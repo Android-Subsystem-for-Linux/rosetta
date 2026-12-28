@@ -17,7 +17,7 @@ flowchart TB
 
 | 项目 | 要求 |
 |---|---|
-| 设备 | arm64 Android 10.0（API 29）以上，宿主页大小为 4 KiB。支持环境与已测试范围不同，见[验收结果](../results/acceptance.md) |
+| 设备 | arm64 Android 10.0（API 29）以上，宿主页大小为 4 KiB 或 16 KiB（容器内客体虚拟页固定为 4 KiB）。支持环境与已测试范围不同，见[验收结果](../results/acceptance.md) |
 | 宿主机 | macOS、Linux 或 Windows（x86_64 / arm64），已安装 `adb`；源码构建另需[构建工具链](../development/building.md#环境) |
 | 程序输入 | Docker 镜像（经手机 App 或 `devtools docker`）或自备 Linux rootfs 目录（经 `devtools runsc`） |
 
@@ -29,7 +29,7 @@ DEVICE_SERIAL=<设备序列号>
 adb -s "$DEVICE_SERIAL" shell getconf PAGE_SIZE
 ```
 
-最后一条须返回 `4096`；当前不支持 16 KiB 页设备。系统页大小与 APK 内 ELF 的 16 KB 段对齐是两回事，不要混淆。
+最后一条须返回 `4096` 或 `16384`；支持 4 KiB 与 16 KiB 宿主页内核（容器内客体页大小恒为 4 KiB），64 KiB 等其他宿主页暂不支持。
 
 `DEVICE_SERIAL` 是本页示例的 shell 变量；每次 `devtools` 调用显式传入 `--device`，无需修改环境变量。设备选择规则见 [DevTools CLI 概览](../subsystems/devtools/overview.md#runsc-命令参考)。
 

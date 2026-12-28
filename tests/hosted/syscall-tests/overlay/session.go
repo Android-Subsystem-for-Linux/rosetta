@@ -27,17 +27,22 @@ func ShimProbeRun(path string, timeout time.Duration) error {
 	}
 	file := os.NewFile(uintptr(fd), "shim-syscall-peer")
 	defer func() { _ = file.Close() }()
-	if err := file.Truncate(16384); err != nil {
+	const (
+		protoBytes = 2 * hosted.ProtocolAlign
+		dataOffset = int64(protoBytes)
+		dataBytes  = 2 * hosted.ProtocolAlign
+	)
+	if err := file.Truncate(int64(protoBytes + dataBytes)); err != nil {
 		return err
 	}
-	pattern := make([]byte, 8192)
+	pattern := make([]byte, dataBytes)
 	for index := range pattern {
 		pattern[index] = byte(index*37 + 11)
 	}
-	if n, err := file.WriteAt(pattern, 8192); err != nil || n != len(pattern) {
+	if n, err := file.WriteAt(pattern, dataOffset); err != nil || n != len(pattern) {
 		return fmt.Errorf("initialize shared data: bytes=%d error=%w", n, err)
 	}
-	message, err := unix.Mmap(fd, 0, int(2*hosted.PageSize), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	message, err := unix.Mmap(fd, 0, int(protoBytes), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
 		return fmt.Errorf("map request/reply: %w", err)
 	}
@@ -66,8 +71,8 @@ func ShimProbeRun(path string, timeout time.Duration) error {
 	if err != nil {
 		return err
 	}
-	page := make([]byte, 4096)
-	if n, err := file.ReadAt(page, 8192); err != nil || n != len(page) {
+	page := make([]byte, hosted.GuestPageSize)
+	if n, err := file.ReadAt(page, dataOffset); err != nil || n != len(page) {
 		return fmt.Errorf("read shared result: bytes=%d error=%w", n, err)
 	}
 	copy(pattern[:8], "SHIMSYNC")

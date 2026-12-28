@@ -1,12 +1,58 @@
 //! 已成功访存的寄存器提交；每个中间状态都能直接恢复，不重读 guest 内存。
 
-use super::{CompileError, Compiler, MemoryOperand};
+use super::{CompileError, Compiler, MemoryOperand, address::add_sub_imm};
 use crate::{
     ir::*,
     recovery::{Binding, Layout, Location, Pc},
 };
 use dynasm::dynasm;
 use dynasmrt::DynasmApi;
+
+/// Soft-MMU 模式下 A64 前/后索引写回的提交计划（不使用 `Location::GuestAddress(16)`）。
+#[derive(Clone, Copy)]
+pub(super) enum SoftMmuWriteback {
+    None,
+    HwGpr {
+        base: Register,
+        hardware: u8,
+        delta: i16,
+    },
+    Sp {
+        delta: i16,
+    },
+    Register {
+        base: Register,
+        reg: u8,
+        delta: i16,
+    },
+}
+
+impl SoftMmuWriteback {
+    pub(super) fn committed_binding(self) -> Option<Binding> {
+        match self {
+            Self::None => None,
+            Self::HwGpr {
+                base,
+                hardware,
+                delta,
+            } => Some(Binding {
+                register: base,
+                location: Location::Displaced {
+                    hardware,
+                    delta: i64::from(delta),
+                },
+            }),
+            Self::Sp { delta } => Some(Binding {
+                register: Register::Sp,
+                location: Location::DisplacedSp(i64::from(delta)),
+            }),
+            Self::Register { base, reg, .. } => Some(Binding {
+                register: base,
+                location: Location::Hardware(reg),
+            }),
+        }
+    }
+}
 
 impl Compiler {
     pub(in crate::backend) fn memory_checkpoint(
@@ -58,6 +104,61 @@ impl Compiler {
             self.write(base, 16, Width::Double)?;
         }
         bindings.retain(|binding| binding.register != base);
+        self.memory_checkpoint(instruction, bindings);
+        Ok(())
+    }
+
+    /// 若写回目标是保留寄存器或向量 lane，在访存指令前先算好 `new_base = old_base + delta`
+    /// 到预留寄存器 `reg`（`17` 或借用临时寄存器），使访存成功后的异步信号无需读 `x16`。
+    pub(super) fn prepare_soft_mmu_writeback(
+        &mut self,
+        wb: SoftMmuWriteback,
+    ) -> Result<(), CompileError> {
+        if let SoftMmuWriteback::Register { base, reg, delta } = wb {
+            let hw = self.read(Value::Register(base), reg)?;
+            self.code.push_u32(add_sub_imm(
+                delta < 0,
+                u32::from(reg),
+                u32::from(hw),
+                u32::from(delta.unsigned_abs()),
+                false,
+            ));
+        }
+        Ok(())
+    }
+
+    /// 紧随 Soft-MMU 快路径访存完成后提交 A64 索引写回并刷新检查点。
+    pub(super) fn commit_soft_mmu_writeback(
+        &mut self,
+        instruction: &Instruction,
+        wb: SoftMmuWriteback,
+        bindings: &mut Vec<Binding>,
+    ) -> Result<(), CompileError> {
+        match wb {
+            SoftMmuWriteback::None => return Ok(()),
+            SoftMmuWriteback::HwGpr {
+                base,
+                hardware,
+                delta,
+            } => {
+                self.code.push_u32(Self::add_immediate(hardware, delta));
+                bindings.retain(|binding| binding.register != base);
+            }
+            SoftMmuWriteback::Sp { delta } => {
+                self.code.push_u32(add_sub_imm(
+                    delta < 0,
+                    31,
+                    31,
+                    u32::from(delta.unsigned_abs()),
+                    false,
+                ));
+                bindings.retain(|binding| binding.register != Register::Sp);
+            }
+            SoftMmuWriteback::Register { base, reg, .. } => {
+                self.write(base, reg, Width::Double)?;
+                bindings.retain(|binding| binding.register != base);
+            }
+        }
         self.memory_checkpoint(instruction, bindings);
         Ok(())
     }

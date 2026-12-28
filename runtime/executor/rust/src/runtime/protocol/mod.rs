@@ -34,7 +34,7 @@ impl ProtocolRegion {
         deep_sleep: u64,
     ) -> io::Result<Self> {
         let invalid = || io::Error::from_raw_os_error(libc::EINVAL);
-        if !offset.is_multiple_of(PAGE_SIZE) {
+        if !offset.is_multiple_of(PROTOCOL_ALIGN) {
             return Err(invalid());
         }
         let file_end = offset.checked_add(PROTOCOL_BYTES).ok_or_else(invalid)?;
@@ -44,14 +44,14 @@ impl ProtocolRegion {
         }
 
         let ro_start = STUB_START;
-        let rw_start = STUB_START + PAGE_SIZE;
-        let rw_len = PROTOCOL_BYTES - PAGE_SIZE;
+        let rw_start = STUB_START + PROTOCOL_ALIGN;
+        let rw_len = PROTOCOL_BYTES - PROTOCOL_ALIGN;
 
         // SAFETY: 冷引导期映射先于任何执行线程和协议视图访问；失败时调用方放弃整个地址空间。
         unsafe {
             space.map([
                 ro_start,
-                PAGE_SIZE,
+                PROTOCOL_ALIGN,
                 libc::PROT_READ as u64,
                 (libc::MAP_FIXED | libc::MAP_SHARED) as u64,
                 file,
@@ -59,7 +59,7 @@ impl ProtocolRegion {
             ])
         }
         .map_err(io::Error::other)?;
-        // SAFETY: 同上；[rw_start, STUB_END) 与 Page 0 不重叠且位于已保留的 stub 窗口内。
+        // SAFETY: 同上；[rw_start, STUB_END) 与只读请求页不重叠且位于已保留的 stub 窗口内。
         unsafe {
             space.map([
                 rw_start,
@@ -67,12 +67,12 @@ impl ProtocolRegion {
                 (libc::PROT_READ | libc::PROT_WRITE) as u64,
                 (libc::MAP_FIXED | libc::MAP_SHARED) as u64,
                 file,
-                offset + PAGE_SIZE,
+                offset + PROTOCOL_ALIGN,
             ])
         }
         .map_err(io::Error::other)?;
 
-        let request = NonNull::new(space.host_address(ro_start, PAGE_SIZE)? as *mut u8)
+        let request = NonNull::new(space.host_address(ro_start, PROTOCOL_ALIGN)? as *mut u8)
             .ok_or_else(invalid)?;
         let rw_base =
             NonNull::new(space.host_address(rw_start, rw_len)? as *mut u8).ok_or_else(invalid)?;
@@ -83,14 +83,14 @@ impl ProtocolRegion {
             NonNull::new_unchecked(
                 rw_base
                     .as_ptr()
-                    .add((DISPATCH_QUEUE_OFFSET - PAGE_SIZE) as usize),
+                    .add((DISPATCH_QUEUE_OFFSET - PROTOCOL_ALIGN) as usize),
             )
         };
         let slots_ptr = unsafe {
             NonNull::new_unchecked(
                 rw_base
                     .as_ptr()
-                    .add((CONTEXT_SLOTS_OFFSET - PAGE_SIZE) as usize),
+                    .add((CONTEXT_SLOTS_OFFSET - PROTOCOL_ALIGN) as usize),
             )
         };
 

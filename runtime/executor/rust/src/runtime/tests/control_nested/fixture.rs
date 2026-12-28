@@ -29,9 +29,10 @@ impl Fixture {
         let previous_mask = Self::birth_mask();
         let (reader, writer) =
             crate::runtime::tests::support::pipe2(libc::O_NONBLOCK | libc::O_CLOEXEC);
+        let page = rustix::param::page_size() as i32;
         assert_eq!(
-            unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) },
-            4096
+            unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETPIPE_SZ, page) },
+            page
         );
         let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
         let mut previous_action: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -77,9 +78,10 @@ impl Fixture {
         let descriptor = unsafe { libc::fcntl(raw, libc::F_GETFD) };
         assert!(descriptor >= 0, "{:?}", io::Error::last_os_error());
         assert_ne!(descriptor & libc::FD_CLOEXEC, 0);
-        assert_eq!(unsafe { libc::fcntl(raw, libc::F_GETPIPE_SZ) }, 4096);
+        let page = rustix::param::page_size() as i32;
+        assert_eq!(unsafe { libc::fcntl(raw, libc::F_GETPIPE_SZ) }, page);
         eprintln!(
-            "nested-control reader={raw} owner_type={} owner_tid={} flags={flags:#x} capacity=4096 signal=SIGCHLD",
+            "nested-control reader={raw} owner_type={} owner_tid={} flags={flags:#x} capacity={page} signal=SIGCHLD",
             owner.type_, owner.pid
         );
     }

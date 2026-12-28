@@ -9,12 +9,12 @@ pub(super) struct Request {
 impl Request {
     pub fn destructive() -> Vec<Self> {
         let mut requests = Vec::new();
-        for (address, length) in [(STUB, PAGE), (STUB + PAGE, PAGE), (STUB, 2 * PAGE)] {
+        for (address, length) in [(STUB, ALIGN), (STUB + ALIGN, ALIGN), (STUB, 2 * ALIGN)] {
             requests.extend([
                 Self::map(address, length),
                 Self {
                     number: libc::SYS_mprotect as u64,
-                    arguments: [address, length, libc::PROT_NONE as u64, 0, 0, 0],
+                    arguments: [address, length, libc::PROT_READ as u64, 0, 0, 0],
                 },
                 Self {
                     number: libc::SYS_munmap as u64,
@@ -25,7 +25,7 @@ impl Request {
         // 后半才命中 stub 协议；必须在清掉低位别名/普通 guest 哨兵之前拒绝。
         requests.push(Self {
             number: libc::SYS_munmap as u64,
-            arguments: [0, STUB + 2 * PAGE, 0, 0, 0, 0],
+            arguments: [0, STUB + 2 * ALIGN, 0, 0, 0, 0],
         });
         requests
     }
@@ -45,7 +45,7 @@ impl Request {
     }
 
     pub fn guest_map() -> Self {
-        Self::map(GUEST, PAGE)
+        Self::map(GUEST, ALIGN)
     }
 
     pub fn benign() -> Self {

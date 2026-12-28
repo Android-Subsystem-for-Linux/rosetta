@@ -64,6 +64,7 @@ impl Aliases {
             values,
             saved_gprs: Vec::new(),
             free_gprs: Vec::new(),
+            saved_vectors: 0,
             temporary: needs_temporary.then(|| free_vectors.next()).flatten(),
             exclusive: true,
         })
@@ -116,9 +117,43 @@ impl Aliases {
             values,
             saved_gprs: Vec::new(),
             free_gprs: free,
+            saved_vectors: 0,
             temporary: None,
             exclusive: false,
         }
+    }
+
+    /// 为 A64 独占区 Soft-MMU 预解基址额外分配一个空闲载体（优先空闲 GPR，否则空闲 Q lane）。
+    pub(in crate::backend) fn allocate_exclusive_carrier(
+        &mut self,
+        instructions: &[Instruction],
+    ) -> Option<Place> {
+        let (gprs, vectors, _) = Self::usage(instructions).ok()?;
+        let mut used_gprs = gprs;
+        let mut used_vectors = vectors | self.saved_vectors;
+        if let Some(temp) = self.temporary {
+            used_vectors |= 1 << temp;
+        }
+        for (_, place) in &self.values {
+            match *place {
+                Place::Gpr(index) => used_gprs |= 1 << index,
+                Place::Lane { vector, .. } => used_vectors |= 1 << vector,
+            }
+        }
+        for &index in &self.saved_gprs {
+            used_gprs |= 1 << index;
+        }
+        if let Some(gpr) =
+            (0..31u8).find(|index| !Compiler::reserved(*index) && used_gprs & (1 << index) == 0)
+        {
+            self.saved_gprs.push(gpr);
+            return Some(Place::Gpr(gpr));
+        }
+        if let Some(vector) = (0..32u8).find(|index| used_vectors & (1 << index) == 0) {
+            self.saved_vectors |= 1 << vector;
+            return Some(Place::Lane { vector, lane: 0 });
+        }
+        None
     }
 }
 

@@ -8,23 +8,39 @@ import (
 )
 
 func TestWireLayout(t *testing.T) {
-	if got := uint64(unsafe.Sizeof(MappingRequest{})); got > PageSize {
-		t.Fatalf("MappingRequest size %d exceeds page %d", got, PageSize)
+	if got := uint64(unsafe.Sizeof(MappingRequest{})); got > ProtocolAlign {
+		t.Fatalf("MappingRequest size %d exceeds protocol alignment %d", got, ProtocolAlign)
 	}
-	if got := uint64(unsafe.Sizeof(MappingReply{})); got > PageSize {
-		t.Fatalf("MappingReply size %d exceeds page %d", got, PageSize)
+	if got := uint64(unsafe.Sizeof(MappingReply{})); got > ProtocolAlign {
+		t.Fatalf("MappingReply size %d exceeds protocol alignment %d", got, ProtocolAlign)
 	}
 	if got := uint64(unsafe.Sizeof(DispatchQueue{})); got != DispatchQueueBytes {
 		t.Fatalf("DispatchQueue size = %d, want %d", got, DispatchQueueBytes)
 	}
+	if DispatchQueueOffset+DispatchQueueBytes > ContextSlotsOffset {
+		t.Fatalf("DispatchQueue [%#x, %#x) overlaps ContextSlotsOffset %#x",
+			DispatchQueueOffset, DispatchQueueOffset+DispatchQueueBytes, ContextSlotsOffset)
+	}
 	if got := uint64(unsafe.Sizeof(ContextSlot{})); got != ContextSlotStride {
 		t.Fatalf("ContextSlot size = %d, want %d", got, ContextSlotStride)
 	}
-	if ProtocolBytes != 0x80B000 {
-		t.Fatalf("ProtocolBytes = %#x, want 0x80b000", ProtocolBytes)
+	if ProtocolBytes != 0x814000 {
+		t.Fatalf("ProtocolBytes = %#x, want 0x814000", ProtocolBytes)
 	}
-	if ProtocolBytes%PageSize != 0 {
-		t.Fatalf("ProtocolBytes %d is not page aligned", ProtocolBytes)
+	for _, tc := range []struct {
+		name string
+		val  uint64
+	}{
+		{"MappingReplyOffset", MappingReplyOffset},
+		{"DispatchQueueOffset", DispatchQueueOffset},
+		{"ContextSlotsOffset", ContextSlotsOffset},
+		{"ProtocolBytes", ProtocolBytes},
+		{"StubStart", StubStart},
+		{"StubEnd", StubEnd},
+	} {
+		if tc.val%ProtocolAlign != 0 {
+			t.Fatalf("%s = %#x is not aligned to ProtocolAlign %#x", tc.name, tc.val, ProtocolAlign)
+		}
 	}
 
 	var q DispatchQueue

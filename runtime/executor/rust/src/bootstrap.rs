@@ -19,21 +19,24 @@ const MIN_THREADS: u32 = 1;
 const MAX_THREADS: u32 = 128;
 
 const _: () = {
-    assert!(PAGE_SIZE == 4096);
-    assert!(MAPPING_REQUEST_SIZE as u64 <= PAGE_SIZE);
-    assert!(MAPPING_REPLY_SIZE as u64 <= PAGE_SIZE);
+    assert!(GUEST_PAGE_SIZE == 4096);
+    assert!(PROTOCOL_ALIGN == 16384);
+    assert!(PROTOCOL_ALIGN.is_multiple_of(GUEST_PAGE_SIZE));
+    assert!(MAPPING_REQUEST_SIZE as u64 <= PROTOCOL_ALIGN);
+    assert!(MAPPING_REPLY_SIZE as u64 <= PROTOCOL_ALIGN);
     assert!(DISPATCH_QUEUE_SIZE as u64 == DISPATCH_QUEUE_BYTES);
     assert!(CONTEXT_SLOT_SIZE as u64 == CONTEXT_SLOT_STRIDE);
     assert!(MAX_CONTEXTS + 1 == MAX_CONTEXT_SLOTS);
     assert!(CONTEXT_SLOTS_BYTES == MAX_CONTEXT_SLOTS as u64 * CONTEXT_SLOT_STRIDE);
     assert!(PROTOCOL_BYTES == CONTEXT_SLOTS_OFFSET + CONTEXT_SLOTS_BYTES);
-    assert!(PROTOCOL_BYTES.is_multiple_of(PAGE_SIZE));
-    assert!(STUB_START.is_multiple_of(PAGE_SIZE));
+    assert!(PROTOCOL_BYTES.is_multiple_of(PROTOCOL_ALIGN));
+    assert!(STUB_START.is_multiple_of(PROTOCOL_ALIGN));
     assert!(STUB_END == STUB_START + PROTOCOL_BYTES);
     assert!(MAPPING_REQUEST_OFFSET == 0);
-    assert!(MAPPING_REPLY_OFFSET == PAGE_SIZE);
-    assert!(DISPATCH_QUEUE_OFFSET.is_multiple_of(PAGE_SIZE));
-    assert!(CONTEXT_SLOTS_OFFSET.is_multiple_of(PAGE_SIZE));
+    assert!(MAPPING_REPLY_OFFSET == PROTOCOL_ALIGN);
+    assert!(DISPATCH_QUEUE_OFFSET == 2 * PROTOCOL_ALIGN);
+    assert!(CONTEXT_SLOTS_OFFSET.is_multiple_of(PROTOCOL_ALIGN));
+    assert!(DISPATCH_QUEUE_OFFSET + DISPATCH_QUEUE_BYTES <= CONTEXT_SLOTS_OFFSET);
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -62,6 +65,8 @@ pub enum LayoutError {
 }
 
 impl Bootstrap {
+    pub const GUEST_PAGE_SIZE: u64 = GUEST_PAGE_SIZE;
+    pub const PROTOCOL_ALIGN: u64 = PROTOCOL_ALIGN;
     pub const STUB_START: u64 = STUB_START;
     pub const MAX_PROCESS_NICE: i32 = 19;
 
@@ -76,9 +81,9 @@ impl Bootstrap {
         let protocol_end = self.protocol_file_offset.checked_add(PROTOCOL_BYTES);
         if self.memory_file_id < 0
             || self.memory_descriptor_id == 0
-            || !self.protocol_file_offset.is_multiple_of(PAGE_SIZE)
+            || !self.protocol_file_offset.is_multiple_of(PROTOCOL_ALIGN)
             || protocol_end.is_none()
-            || !self.minimum_capacity.is_multiple_of(PAGE_SIZE)
+            || !self.minimum_capacity.is_multiple_of(PROTOCOL_ALIGN)
             || self.minimum_capacity > Self::STUB_START
             || !(-20..=20).contains(&self.thread_priority)
         {

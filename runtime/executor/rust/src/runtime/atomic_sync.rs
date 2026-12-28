@@ -11,7 +11,7 @@ use std::{
 
 const _: () = assert!(align_of::<CacheAligned<AtomicBool>>() == 64);
 
-static X64_ENABLED: CacheAligned<AtomicBool> = CacheAligned(AtomicBool::new(false));
+static ENABLED: CacheAligned<AtomicBool> = CacheAligned(AtomicBool::new(false));
 static WRITER: CacheAligned<AtomicU32> = CacheAligned(AtomicU32::new(0));
 static READERS: [ReaderSlot; SLOT_COUNT] = [const { ReaderSlot(AtomicU32::new(0)) }; SLOT_COUNT];
 static ALLOCATED: [AtomicU32; SLOT_COUNT] = [const { AtomicU32::new(0) }; SLOT_COUNT];
@@ -20,14 +20,15 @@ static WAKES: [AtomicI32; SLOT_COUNT] = [const { AtomicI32::new(-1) }; SLOT_COUN
 const ACTIVE: u32 = 1;
 const NOTIFYING: u32 = 2;
 
-/// 单调启用进程级 x86/x64 排他原子同步；须在首次发布 `/dev/xta64` 前配合 `RunControl::suspend` 排空活跃 A64 线程。
-pub(in crate::runtime) fn enable_x64() {
-    X64_ENABLED.0.store(true, Ordering::SeqCst);
+/// 单调启用进程级排他原子同步（供 x86/x64 跨页原子与 16 KiB 宿主上的 A64 `LDXR`/`STXR` 退路共用）；
+/// 若在执行线程已运行后首次启用，调用方须先配合 `RunControl::suspend` 排空活跃线程。
+pub(in crate::runtime) fn enable() {
+    ENABLED.0.store(true, Ordering::SeqCst);
 }
 
 #[inline]
-pub(in crate::runtime) fn is_x64_enabled() -> bool {
-    X64_ENABLED.0.load(Ordering::Acquire)
+pub(in crate::runtime) fn is_enabled() -> bool {
+    ENABLED.0.load(Ordering::Acquire)
 }
 
 pub(in crate::runtime) struct AtomicSlot {
@@ -74,8 +75,8 @@ impl AtomicSlot {
 
     pub(in crate::runtime) fn exclusive(&self) -> io::Result<Exclusive> {
         assert!(
-            is_x64_enabled(),
-            "atomic_sync::exclusive requires x64 mode to be enabled before entering native code"
+            is_enabled(),
+            "atomic_sync::exclusive requires atomic_sync::enable() before entering native code"
         );
         loop {
             match WRITER

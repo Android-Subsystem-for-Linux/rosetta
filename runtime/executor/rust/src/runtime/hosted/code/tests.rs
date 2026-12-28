@@ -1,3 +1,4 @@
+mod deopt;
 mod native;
 pub(in crate::runtime) mod observation;
 mod reads;
@@ -260,7 +261,12 @@ fn a_full_arena_is_flushed_back_to_the_resident_fetch_probe() {
     let _execution = source_thread();
     let features = A64Features::new(false, false);
     // One page: the resident fetch probe plus a few small blocks.
-    let mut code = Code::new(Target::new(features, features).unwrap(), 4096, None).unwrap();
+    let mut code = Code::new(
+        Target::new(features, features).unwrap(),
+        rustix::param::page_size(),
+        None,
+    )
+    .unwrap();
     assert!(code.is_empty());
     let fetch = code.fetch();
     let mut published = 0u64;
@@ -294,7 +300,12 @@ fn concurrent_same_epoch_full_flushes_coalesce_and_preserve_new_code() {
     let features = A64Features::new(false, false);
     let control = Arc::new(crate::runtime::RunControl::default());
     let code = Arc::new(std::sync::Mutex::new(
-        Code::new(Target::new(features, features).unwrap(), 4096, None).unwrap(),
+        Code::new(
+            Target::new(features, features).unwrap(),
+            rustix::param::page_size(),
+            None,
+        )
+        .unwrap(),
     ));
     let full_epoch = {
         let mut guard = code.lock().unwrap();

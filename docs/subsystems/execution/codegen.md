@@ -8,7 +8,7 @@ shim 的 A64 与 x86 / x64 前端共用一个 A64 后端。本页说明后端生
 
 | 虚拟化 | 做法 |
 |---|---|
-| guest 地址 | 加窗口基址 `x27` 后直接访存，不做逐访存范围检查；窗口两端保护页报告越界 |
+| guest 地址 | 4 KiB 宿主与 16 KiB `Uniform` 页直接加窗口基址 `x27` 访存，不做逐访存范围检查（窗口两端 4 GiB 保护带拦截越界）；16 KiB 混合子页热点指令去优化为内联平坦 4 KiB PTE Soft-MMU 发射 |
 | `TPIDR_EL0` / guest TLS | 读写 `Frame` 中的线程私有槽，热产物中驻留在空闲 GPR |
 | A64 `SVC` | 离开生成码，交由 Sentry 处理 Linux 系统调用 |
 | x64 `SYSCALL` | 命中 `/dev/xta64` 直通白名单时经 `platform/asl` 亲和门铃交 Sentry 并在 x64 原地续跑；其余经纯汇编 `shim_interwork_leave_syscall` 交回调用方。`EXECUTION_ENTER_PACKED` 路径显式禁用直通，统一返回 `ExecutionExit::Syscall` |
@@ -79,7 +79,21 @@ A64 硬件 `SP` 保存 `B + guest SP`。以 `SP` 为基址的访存保留原编�
 | `LDXR`/`STXR`、`LDAR`/`STLR` | 发射原生指令；含独占 load 的区域整体留在单一 Artifact，见[独占访问](#独占访问) |
 | x86 / x64 访存 | 普通访存不插屏障，内存序见 [x64 内存序](x64-frontend.md#x64-内存序strongmem0)；当 load 目的非实际原生地址寄存器时先读暂存再提交 |
 
-DBT 不做逐访存范围检查：A64 与 x86/x64 普通数据访存（含栈槽）均将有效地址加 `B` 后直接执行，越出窗口时由保护页或宿主映射报告 `SIGSEGV`。因此运行期非 canonical 数据地址产生带故障地址的 `SIGSEGV`，而非 Linux 对 `#GP`/`#SS` 报告的 `SI_KERNEL`（Linux `#SS` 对应 `SIGBUS`）。
+DBT 在 Direct / Uniform 路径不做逐访存范围检查：A64 与 x86/x64 普通数据访存（含栈槽）均将有效地址加 `B` 后直接执行，越出窗口时由两端保护带或宿主映射报告 `SIGSEGV`。运行期非 canonical 数据地址在 Direct 路径产生带故障地址的 `SIGSEGV`，而非 Linux 对 `#GP`/`#SS` 报告的 `SI_KERNEL`（Linux `#SS` 对应 `SIGBUS`）。
+
+### 16 KiB 子页 Soft-MMU 发射与块首快路径
+
+在 16 KiB 宿主上，后端通过 `Compiler::compile_block_with(..., SoftMmuMode)` 共用同一套 Soft-MMU 发射实现冷单步（`SingleStep`）与热去优化（`Deopt`），不另写客体 ISA 解释器；4 KiB 宿主与未去优化块始终走 `Direct`（零指令变化）。
+
+- **零额外 GPR、零 `NZCV` 内联翻译序列**：仅使用临时寄存器 `x16`/`x17` 覆盖全部 A64/x64/x86 访存族（标量、成对、SIMD、`LD1–LD4`、`FX`/`XSAVE`/`x87`、字符串与原子指令），全路径禁用基址影子、`a64_mapped_base` 与 `Location::GuestAddress(16)`：
+  1. `N > 1` 时先做跨 4 KiB 检测（`add x17, x16, #(N-1); eor x17, x17, x16; tbnz x17, #12, .Lslow_cross`）；
+  2. 动态窗口边界检查（`ldr x17, [x28, #WINDOW_SIZE]; sub x17, x16, x17; bic x17, x17, x16; tbz x17, #63, .Lslow_oob`），无 `NZCV` 副作用地精确拦截 `[window_size, u64::MAX]`；
+  3. 平坦 4 KiB PTE 查询（`ldr x17, [x28, #PAGE_TABLE]; ror x16, x16, #12; ldr x17, [x17, w16, uxtw #3]; ror x16, x16, #52`）；
+  4. `cbz x17, .Luniform` 直通主窗（加 0），否则校验 `PTE_EFF_R` / `PTE_EFF_W`（失败进 `.Lslow`），清除低 12 位得 `alias_delta` 后计算 `host_va = x27 + x16 + x17`。`SingleStep` 模式在 `.Luniform` 前无条件记录 `Frame.soft_mmu_ea` 供 `AliasPool` 截断 `SIGBUS` 恢复精确地址。
+- **跨 4 KiB 跳板（`.Lslow_cross`）**：冷桩在产物末尾保存 `Frame.soft_mmu_ea` 并内嵌 8 字节对齐 64 位 `SoftMmuCrossDesc`（位于 `.Lret - 8`），跳转 `shim_soft_mmu_trampoline`（在宿主栈建立 832 B 帧保存 `x0..x15`、`x19..x26`、`x29..x30`、`q0..q31`、`NZCV`、`FPCR`/`FPSR` 并恢复宿主 `x18`）。Rust 助手 `shim_helper_soft_mmu_cross` 按先 P0 后 P1 校验权限与 EOF，写操作先经 `shim_probe_write_u8`（无竞态 `ldxrb`/`stxrb`）探测两页避免半提交副作用，随后经栈缓冲分半读写并直接提交目的寄存器、前/后索引写回、`LD1–LD4` 交织/去交织或 `x87` 10 字节扩展精度数。成功返回 `.Lret + 4`（跳至提交后恢复点），故障返回 `.Lret + 0`（执行 1 字 `BRK`）。
+- **x64/x86 跨页原子**：`CMPXCHG16B` 先校验 16 字节对齐 `#GP` 再翻译；单 4 KiB 原子翻译一次后原地执行原生 LSE/LLSC 或 16 B 内宽原子；跨 4 KiB 原子经 `ExitKind::AtomicBegin` 进入进程内 `atomic_sync::exclusive()`，再由 Soft-MMU 分半读写提交。
+- **块首 `PTE == 0` 快慢双路径分流（Block-Entry Fast/Slow Split）**：对含循环（含 `REP MOVS/STOS/LODS/CMPS/SCAS`）或至少 2 处去优化访存的块（上限 256 指令、至多 4 个独立入口/前缀拷贝基址、不含原子/独占指令），在块首以零 `NZCV` 守卫核对每个基址满足非跨 4 KiB、在窗口内且 `PTE == 0`。全部命中进入 100% 无损原生 `[x27 + reg]` Fast Body（循环回边留在 Fast Body 内）；任一未命中进入完整 Soft-MMU Slow Body。Uniform 推进到 Mixed 页边界时至多触发 1 次单步过渡故障即转入 Slow Body，无活锁。
+- **A64 块级 `SP` 基址缓存与批量去优化**：保持硬件 `SP = B + guest_sp` 不变。当 A64 块内去优化点为 `[sp, #off]`（支持整块 `SP` 不变、序言常量 `add/sub sp, sp, #imm12` 与尾声 `SP` 恢复，排除循环改写 `SP` 或偏移跨度 `> 4096`），通过 `Aliases` 借用 1 个空闲 GPR 载体，在块首一次完成 16 字节 `SP` 对齐检查（保 `SCTLR_EL1.SA0`）、单 4 KiB 跨度校验与平坦 PTE 翻译，装入 `carrier = sp + sp_delta + alias_delta`（同时覆盖 Uniform 与 M2 混合栈）。命中后块内标量、成对与 SIMD `[sp, #off]` 各退化为单条 `[carrier, #off]` 指令，未命中走完整 Soft-MMU 慢体；运行时通过 `collect_block_sp_access_pcs` 将同块全部 `SP` 访存一次批量去优化，避免连续重编。
 
 ### x64 寻址编码与目的寄存器保护
 
@@ -115,8 +129,8 @@ shim 的 executor 运行在 Android 应用进程中，guest 地址必须平移�
 | 指令 | 处理 |
 |---|---|
 | HINT 空间（`NOP`、`YIELD`、`WFE`/`WFI`、`SEV`、PAuth `*SP`/`1716`、`BTI`、`CSDB` 等） | 按 guest `NOP` 处理。Sentry 不向 guest 提供 PAuth、BTI 或 GCS，不可原样执行以免宿主密钥改写 `LR` |
-| `DC CVAU`/`CVAC`/`CIVAC`/`ZVA` | 以 `B + guest 地址` 执行真实指令 |
-| `IC IVAU` | 执行真实指令并将行地址暂存到 `Frame`；暂存满时回 Rust 交付并重试，见[源码一致性](cache-and-coherence.md#源码一致性) |
+| `DC CVAU`/`CVAC`/`CIVAC`/`ZVA` | Direct 路径以 `B + guest 地址` 执行真实指令；16 KiB Soft-MMU 路径经平坦 PTE 翻译至 `alias_va` 后执行（`DC CVAU`/`CVAC` 走 `CacheRead`，`DC CIVAC` 走 `CacheWrite`，`DC ZVA` 走 `Write`） |
+| `IC IVAU` | 执行真实指令并将逻辑 `guest_ea` 行地址暂存到 `Frame`（Soft-MMU 路径直接读取逻辑 `guest_ea`，不从 `alias_va - x27` 反推）；暂存满时回 Rust 交付并重试，见[源码一致性](cache-and-coherence.md#源码一致性) |
 | `ISB` | 原样执行 |
 | `IC IALLU`/`IALLUIS` | EL0 不可用，交付 `SIGILL` |
 | `DMB` | 原样执行 |
@@ -141,7 +155,14 @@ shim 的 executor 运行在 Android 应用进程中，guest 地址必须平移�
 
 ### 独占访问
 
-含 `LDXR` 的区域按整区寄存器使用分析，将保留寄存器与实际用到的 TLS 放进空闲普通 GPR 或 Q lane，使 `LDXR` 与 `STXR` 之间不访问 `Frame`、不回 Rust，成败完全由硬件独占监视器决定。跨 `BR`/`BL`/`RET` 冷边界保持监视器进展与 `LDXP`/`STXP` 尚未实现。
+含 `LDXR`/`LDXP` 的区域按整区寄存器使用分析，将保留寄存器与实际用到的 TLS 放进空闲普通 GPR 或 Q lane，使 `LDXR`/`LDXP` 与 `STXR`/`STXP` 之间不访问 `Frame`、不回 Rust，成败完全由硬件独占监视器决定。
+
+在 16 KiB 宿主上，含独占区的产物（`Artifact::has_a64_exclusive`）一遇混合子页故障即触发**整区去优化**（跳过冷阈值）：
+
+- **预解载体快路径（`PreResolved`）**：独占窗内无其他混合访存且基址不变时，在 `LDXR`/`LDXP` 之前一次查平坦 PTE 并把 `alias_va` 存入额外借用的空闲 GPR 或 Q lane（同时将 `!EFF_W` 编码到 bit 63），确保 `LDXR..STXR` 之间零额外内存访问；`STXR`/`STXP` 测试 bit 63，无写权限时经冷桩带 `guest_ea` 触发 `BRK #0x7001`，避免只读 M2 页活锁。
+- **排他串行回退（`AtomicSync`）**：独占窗内夹杂其他访存、基址变化或无可用载体时，块入口经 `ExitKind::AtomicBegin` 申请进程内 `atomic_sync::exclusive()`，以 `Frame.soft_mmu_val[1]` 维护局部独占标志并将 `STXR`/`STXP` 降级为普通 Soft-MMU 写入。
+
+跨 `BR`/`BL`/`RET` 冷边界保持硬件独占监视器进展仍不受支持。
 
 ## Target 与 CPU 特性
 

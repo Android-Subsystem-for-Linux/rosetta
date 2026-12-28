@@ -31,12 +31,13 @@ fn another_core_publishes_the_next_target_after_the_reader_has_entered_its_chain
     ) {
         return;
     }
-    const FLAGS: u64 = 0x1e000;
+    const FLAGS: u64 = 0x1_c000;
     let mut fixture = Fixture::new();
+    let host_page = fixture.space.host_page_size();
     unsafe {
         fixture.space.map([
             FLAGS,
-            PAGE,
+            host_page,
             (libc::PROT_READ | libc::PROT_WRITE) as u64,
             (libc::MAP_FIXED | libc::MAP_SHARED) as u64,
             7,

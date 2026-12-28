@@ -71,7 +71,8 @@ impl FaultCase {
             3,
         );
         let pointer = if self.source_fault { 6 } else { 7 };
-        before.gpr[pointer] += 0x1000 - self.width as u64;
+        let boundary = if self.source_fault { 0xc000 } else { 0x1_0000 };
+        before.gpr[pointer] = boundary - self.width as u64;
         model.rsi = before.gpr[6];
         model.rdi = before.gpr[7];
         let sequence_base = before.gpr[pointer] as usize;

@@ -254,6 +254,24 @@ shim_interwork_bridge_direct:
 ldr x30, [x28, #{resume_sp}]
 sub x30, x30, #{record_size}
 and x30, x30, #-16
+ldr x16, [x28, #{page_table}]
+cbz x16, 10f
+ldr x17, [x28, #{window_size}]
+adds x29, x30, #{record_size}
+b.cs shim_bridge_call_slow
+cmp x29, x17
+b.hi shim_bridge_call_slow
+sub x29, x29, #1
+eor x29, x29, x30
+lsr x29, x29, #12
+cbnz x29, shim_bridge_call_slow
+lsr x17, x30, #12
+ldr x17, [x16, x17, lsl #3]
+cbz x17, 10f
+tbz x17, #1, shim_bridge_call_slow
+bic x17, x17, #0xfff
+add x30, x30, x17
+10:
 add x30, x27, x30
 ldr x16, [x28, #{flags}]
 stp x26, x16, [x30, #{record_rip}]
@@ -270,12 +288,35 @@ stp x5, x12, [x30, #{record_gpr}+16]
 stp x13, x14, [x30, #{record_gpr}+32]
 str x15, [x30, #{record_gpr}+48]
 // 与 Box64 call_n 相同，公开寄存器写回 RSP/RBP/RIP：目标函数回调 x64 时以它们为栈与续点。
+// x29 此时仍保存 FPCR，翻译 registers 仅使用 x16/x17/x30。
 ldr x16, [x28, #{call}]
+ldr x17, [x28, #{page_table}]
+cbz x17, 12f
+adds x30, x16, #{registers_pc} + 8
+b.cs shim_bridge_call_slow
+ldr x17, [x28, #{window_size}]
+cmp x30, x17
+b.hi shim_bridge_call_slow
+sub x30, x30, #1
+eor x30, x30, x16
+lsr x30, x30, #12
+cbnz x30, shim_bridge_call_slow
+ldr x17, [x28, #{page_table}]
+lsr x30, x16, #12
+ldr x30, [x17, x30, lsl #3]
+cbz x30, 12f
+tbz x30, #1, shim_bridge_call_slow
+bic x30, x30, #0xfff
+add x16, x16, x30
+12:
 add x16, x27, x16
 stp x4, x5, [x16, #{registers_gpr}+32]
 str x26, [x16, #{registers_pc}]
-sub x16, x30, x27
+ldr x16, [x28, #{resume_sp}]
+sub x16, x16, #{record_size}
+and x16, x16, #-16
 str x16, [x28, #{stack_record}]
+add x30, x27, x16
 .global shim_bridge_call_guarded_end
 .hidden shim_bridge_call_guarded_end
 shim_bridge_call_guarded_end:

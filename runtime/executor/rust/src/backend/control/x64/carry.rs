@@ -27,13 +27,31 @@ impl Compiler {
                         }
                     }
                     Operand::Memory(address) => {
-                        if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
-                            return Ok(());
+                        if self.is_soft_mmu(instruction.pc) {
+                            if !self.x64_guest_address(
+                                instruction,
+                                address,
+                                u16::from(width.bits() / 8),
+                            )? {
+                                return Ok(());
+                            }
+                            self.x64_soft_mmu_load_ea(
+                                instruction,
+                                width,
+                                20,
+                                preserve,
+                                Pc::Guest(instruction.pc),
+                                preserve,
+                            );
+                        } else {
+                            if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
+                                return Ok(());
+                            }
+                            dynasm!(self.code; .arch aarch64; mov x23, x16);
+                            self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+                            self.emit_load(width, 20, 23);
+                            self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                         }
-                        dynasm!(self.code; .arch aarch64; mov x23, x16);
-                        self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                        self.emit_load(width, 20, 23);
-                        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                     }
                 }
                 self.x64_carry_value(kind, width);
@@ -48,19 +66,44 @@ impl Compiler {
                 if source != 20 {
                     dynasm!(self.code; .arch aarch64; mov x20, X(source));
                 }
-                if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
-                    return Ok(());
+                if self.is_soft_mmu(instruction.pc) {
+                    if !self.x64_guest_address(instruction, address, u16::from(width.bits() / 8))? {
+                        return Ok(());
+                    }
+                    dynasm!(self.code; .arch aarch64; mov x23, x16);
+                    self.x64_soft_mmu_load_ea(
+                        instruction,
+                        width,
+                        19,
+                        preserve,
+                        Pc::Guest(instruction.pc),
+                        preserve,
+                    );
+                    self.x64_carry_value(kind, width);
+                    dynasm!(self.code; .arch aarch64; mov x16, x23);
+                    self.x64_soft_mmu_store_ea(
+                        instruction,
+                        width,
+                        21,
+                        preserve,
+                        Pc::Guest(instruction.next_pc()),
+                        0,
+                    );
+                } else {
+                    if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
+                        return Ok(());
+                    }
+                    dynasm!(self.code; .arch aarch64; mov x23, x16);
+                    self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+                    self.emit_load(width, 19, 23);
+                    self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
+                    self.x64_carry_value(kind, width);
+                    dynasm!(self.code; .arch aarch64; mov x16, x23);
+                    self.x64_write_probe(instruction, width.bits() / 8, true);
+                    self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+                    self.emit_store(width, 21, 23);
+                    self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 }
-                dynasm!(self.code; .arch aarch64; mov x23, x16);
-                self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                self.emit_load(width, 19, 23);
-                self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-                self.x64_carry_value(kind, width);
-                dynasm!(self.code; .arch aarch64; mov x16, x23);
-                self.x64_write_probe(instruction, width.bits() / 8, true);
-                self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                self.emit_store(width, 21, 23);
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
             }
             _ => return Err(CompileError::Register),
         }

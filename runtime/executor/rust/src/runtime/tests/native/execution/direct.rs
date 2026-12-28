@@ -8,7 +8,7 @@ use asl_abi_shim::{
 };
 use std::sync::atomic::{AtomicU32, Ordering};
 
-const CACHE: u64 = 0x1_0000;
+const CACHE: u64 = 0x2_0000;
 const TARGET: u64 = LAST;
 const STOP: u64 = LAST + 0x100;
 const STACK: u64 = STATE + 0x800;
@@ -35,7 +35,8 @@ fn setup_direct_bridge(fixture: &mut Fixture, target_words: &[u32]) -> (Arc<Exec
         CACHE,
         (size_of::<ExecutionBridgeCache>() as u64).next_multiple_of(PAGE),
     );
-    Call::writable(fixture, capacity - PAGE, PAGE);
+    let host_page = fixture.space.host_page_size();
+    Call::writable(fixture, capacity - host_page, host_page);
     let enter = Call::publish_entry(fixture, EXECUTION_ENTER, CACHE);
     // 直接把 shim_interwork_bridge_return 准入 JumpTables，跳过 EXECUTION_RETURN Arena 产物。
     let ret_pc = IMAGE + EXECUTION_RETURN as u64;
@@ -69,7 +70,7 @@ fn setup_direct_bridge(fixture: &mut Fixture, target_words: &[u32]) -> (Arc<Exec
 }
 
 fn verify_hot_return_cache() {
-    let mut fixture = Fixture::with_capacity(2 * CAPACITY);
+    let mut fixture = Fixture::with_capacity(3 * CAPACITY);
     let (enter, caller) = setup_direct_bridge(&mut fixture, &[ADD_X0_X0_X1, RET]);
     for _ in 0..2 {
         Call::write(&fixture, REGISTERS, bridge_registers().as_bytes());
@@ -104,7 +105,7 @@ fn verify_hot_return_cache() {
 }
 
 fn verify_slow_pc_and_nzcv() {
-    let mut fixture = Fixture::with_capacity(2 * CAPACITY);
+    let mut fixture = Fixture::with_capacity(3 * CAPACITY);
     let (enter, caller) = setup_direct_bridge(&mut fixture, &[ADD_X0_X0_X1, SVC, RET]);
     let resume_a64 = fixture.publish(TARGET + 8, &[RET]);
     let mut state = caller.clone();
@@ -124,7 +125,8 @@ fn verify_slow_pc_and_nzcv() {
     sentry.fpsr = state.fpsr;
     sentry.window_size = state.window_size;
     // SAFETY: 尚无执行者，去掉 STATE 写权限迫使 shim_bridge_return_guarded 故障转 _slow。
-    unsafe { fixture.space.protect(STATE, PAGE, libc::PROT_READ) }.unwrap();
+    let host_page = fixture.space.host_page_size();
+    unsafe { fixture.space.protect(STATE, host_page, libc::PROT_READ) }.unwrap();
     assert_eq!(
         fixture.execute(&resume_a64, &mut sentry),
         Stop::Boundary(ExitKind::ExecutionReturn)

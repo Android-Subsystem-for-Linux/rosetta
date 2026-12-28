@@ -26,6 +26,10 @@ pub(in crate::runtime::tests) enum Guard {
 impl Guard {
     pub fn new(memory: &mut Reservation, offset: usize, kind: FaultPage) -> Self {
         let page = memory.page_size();
+        assert!(
+            offset.is_multiple_of(page),
+            "guard offset {offset:#x} must be aligned to host page {page:#x}"
+        );
         match kind {
             FaultPage::ReadOnly | FaultPage::NoAccess => Self::Permission {
                 offset,
@@ -228,10 +232,11 @@ pub(in crate::runtime::tests) struct FaultCase<'a> {
 }
 
 impl<'a> FaultCase<'a> {
-    pub const fn load(slot: usize, width: usize, page: FaultPage, label: &'a str) -> Self {
+    pub fn load(slot: usize, width: usize, page: FaultPage, label: &'a str) -> Self {
+        let page_size = rustix::param::page_size();
         Self {
             slot,
-            protected: slot & !4095,
+            protected: slot & !(page_size - 1),
             width,
             page,
             access: FaultAccess::Load,
@@ -289,7 +294,9 @@ pub(in crate::runtime::tests) fn write_positions_at(
     base: usize,
     width: usize,
 ) -> Vec<(usize, usize)> {
-    let next = base + 0x1000;
+    let page = rustix::param::page_size();
+    let base = base.next_multiple_of(page);
+    let next = base + page;
     let mut positions = vec![(base + 0x180, base)];
     for prefix in 1..width {
         positions.extend([(next - prefix, base), (next - prefix, next)]);

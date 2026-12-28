@@ -302,9 +302,20 @@ impl Compiler {
                 if !self.vector_address(instruction, address, 16, false)? {
                     return Ok(());
                 }
-                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                self.code.push_u32(0x3d80_0200 | 16);
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                if self.is_soft_mmu(instruction.pc) {
+                    self.x64_soft_mmu_simd_store_ea(
+                        instruction,
+                        SimdWidth::Quad,
+                        16,
+                        0,
+                        Pc::Guest(instruction.next_pc()),
+                        0,
+                    );
+                } else {
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                    self.code.push_u32(0x3d80_0200 | 16);
+                    self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                }
                 Ok(())
             }
         }

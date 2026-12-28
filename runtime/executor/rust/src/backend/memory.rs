@@ -9,8 +9,15 @@ mod fault;
 mod pair;
 mod rmw;
 mod simd;
+mod soft_mmu;
 mod structure;
 mod transfer;
+
+pub(crate) use soft_mmu::collect_block_sp_access_pcs;
+pub(in crate::backend) use soft_mmu::{
+    A64ExclusiveSoftMmu, CrossPrepare, OwnedSoftMmuMode, SoftMmuAccess, SoftMmuCrossStub,
+    SoftMmuFastPath, SoftMmuState,
+};
 
 use super::{CompileError, Compiler};
 use crate::{
@@ -201,6 +208,13 @@ impl Compiler {
         width: Width,
         target: u8,
     ) -> Result<(), CompileError> {
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, u16::from(width.bits() / 8))? {
+                return Ok(());
+            }
+            self.x64_soft_mmu_load_ea(instruction, width, target, 0, Pc::Guest(instruction.pc), 0);
+            return Ok(());
+        }
         let operand = self.mapped_address(
             MemoryAddress::Offset(address),
             width.bits() / 8,
@@ -309,7 +323,10 @@ impl Compiler {
                     ))
                 });
             }
-            let (rn, cached_base) = match self.shadow_of(&address) {
+            let (rn, cached_base) = match self
+                .sp_cache_carrier(instruction.pc, address.base)
+                .or_else(|| self.shadow_of(&address))
+            {
                 Some(shadow) => (u32::from(shadow), self.a64_reuse_base),
                 None if register_form => {
                     self.register_base_reusing(address.base, instruction, access)?
@@ -329,7 +346,10 @@ impl Compiler {
                 || matches!(index.register, Register::Zero)
                 || self.hardware_register(index.register).is_some())
         {
-            let (rn, cached_base) = match self.shadow_of(&address) {
+            let (rn, cached_base) = match self
+                .sp_cache_carrier(instruction.pc, address.base)
+                .or_else(|| self.shadow_of(&address))
+            {
                 Some(shadow) => (u32::from(shadow), self.a64_reuse_base),
                 None if register_form => {
                     self.register_base_reusing(address.base, instruction, access)?
@@ -538,7 +558,10 @@ impl Compiler {
             && address.displacement % scale == 0
             && (-64..=63).contains(&(address.displacement / scale))
         {
-            let (rn, cached_base) = match self.shadow_of(&address) {
+            let (rn, cached_base) = match self
+                .sp_cache_carrier(instruction.pc, address.base)
+                .or_else(|| self.shadow_of(&address))
+            {
                 Some(shadow) => (u32::from(shadow), self.a64_reuse_base),
                 None => self.register_base_reusing(address.base, instruction, Access::Read)?,
             };

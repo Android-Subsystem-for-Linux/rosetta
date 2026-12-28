@@ -60,6 +60,7 @@ fn visit_location(
         Location::Hardware(_)
         | Location::GuestAddress(_)
         | Location::Displaced { .. }
+        | Location::DisplacedSp(_)
         | Location::VectorLane { .. }
         | Location::Partial { .. }
         | Location::X64Conditional { .. }

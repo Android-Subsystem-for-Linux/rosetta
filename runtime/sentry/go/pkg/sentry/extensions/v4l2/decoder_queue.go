@@ -95,7 +95,7 @@ func (v *videoFD) freeCaptureSlotsLocked(ctx context.Context) {
 }
 
 func (v *videoFD) allocOutputSlotsLocked(count uint32) error {
-	aligned, ok := hostdev.PageRoundUp(uint64(max(v.outSizeImage, defaultOutBufSz)))
+	aligned, ok := hostdev.HostPageRoundUp(uint64(max(v.outSizeImage, defaultOutBufSz)))
 	if !ok {
 		return linuxerr.EINVAL
 	}
@@ -112,7 +112,7 @@ func (v *videoFD) allocOutputSlotsLocked(count uint32) error {
 }
 
 func (v *videoFD) allocCaptureSlotsLocked(count uint32) error {
-	aligned, ok := hostdev.PageRoundUp(uint64(max(v.capSizeImage, calcFrameSize(v.capFourCC, v.capWidth, v.capHeight))))
+	aligned, ok := hostdev.HostPageRoundUp(uint64(max(v.capSizeImage, calcFrameSize(v.capFourCC, v.capWidth, v.capHeight))))
 	if !ok {
 		return linuxerr.EINVAL
 	}

@@ -16,15 +16,17 @@ impl Compiler {
         let previous = self.x64_wide_borrow();
         let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        // 原操作数上的同值字节写探针保留真实故障地址；容器不越出该页。
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        if self.native_lse {
-            self.x64_cas(Width::Byte, 31, 31, 23);
-        } else {
-            dynasm!(self.code; .arch aarch64; mov x16, x23);
-            self.x64_probe_byte(instruction, preserve);
+        // 原操作数上的同值字节写探针保留真实故障地址；Soft-MMU 模式下已由 PTE 检查 EFF_W，略过探针。
+        if !self.is_soft_mmu(instruction.pc) {
+            self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+            if self.native_lse {
+                self.x64_cas(Width::Byte, 31, 31, 23);
+            } else {
+                dynasm!(self.code; .arch aarch64; mov x16, x23);
+                self.x64_probe_byte(instruction, preserve);
+            }
+            self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         }
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         self.x64_wide_inputs(instruction, width);
         dynasm!(self.code; .arch aarch64; and x26, x23, 0xffff_ffff_ffff_fff0;
             and x24, x23, 7; lsl x24, x24, 3);

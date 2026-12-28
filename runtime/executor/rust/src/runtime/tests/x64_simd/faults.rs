@@ -6,7 +6,11 @@ fn actual_load_store_faults_keep_old_xmm_and_retry_current_memory() {
     for probe in Probe::all() {
         for prefix in [false, true] {
             for slot in [SLOT, probe.slot()] {
-                let mut pages = vec![slot & !4095, (slot + probe.width as u64 - 1) & !4095];
+                let page_size = rustix::param::page_size() as u64;
+                let mut pages = vec![
+                    slot & !(page_size - 1),
+                    (slot + probe.width as u64 - 1) & !(page_size - 1),
+                ];
                 pages.dedup();
                 for page in pages {
                     for protection in [
@@ -83,13 +87,16 @@ fn run(probe: Probe, prefix: bool, slot: u64, page: u64, protection: FaultPage) 
 fn movd_at_the_end_of_a_readable_page_never_reads_the_next_four_bytes() {
     let mut fixture = Fixture::new(CAPACITY);
     let code = fixture.code(PC, &[0x66, 0x0f, 0x6e, 0x13]);
-    fixture.write_bytes(0x5ffc, &[1, 2, 3, 4]);
+    let page = fixture.memory.page_size();
+    let guard_page = 0x8000usize;
+    let slot = guard_page - 4;
+    fixture.write_bytes(slot, &[1, 2, 3, 4]);
     fixture
         .memory
-        .protect(0x6000, 4096, libc::PROT_NONE)
+        .protect(guard_page, page, libc::PROT_NONE)
         .unwrap();
     let mut actual = state(&fixture);
-    actual.gpr[3] = 0x5ffc;
+    actual.gpr[3] = slot as u64;
     let mut expected = finish(&actual, 4);
     expected.q[2] = [0; 16];
     expected.q[2][..4].copy_from_slice(&[1, 2, 3, 4]);

@@ -14,6 +14,8 @@ import (
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/hostarch"
+	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
 
@@ -781,5 +783,55 @@ func TestSleepOnDoorbellUnackedStuckTimeoutAndEmptyQueueQuantum(t *testing.T) {
 	}
 	if elapsed > 500*time.Millisecond {
 		t.Fatalf("contended wake took %v (backed off to checkupTimeout), want < 500ms", elapsed)
+	}
+}
+
+func TestProtectIfMappedSemantics(t *testing.T) {
+	// Verify AddressSpace implements platform.ProtectIfMappedAddressSpace and
+	// ignores empty or dead/detached ranges without panicking.
+	var as AddressSpace
+	var iface platform.ProtectIfMappedAddressSpace = &as
+	iface.ProtectIfMapped(hostarch.AddrRange{}, hostarch.Read)
+	as.dead.Store(true)
+	iface.ProtectIfMapped(hostarch.AddrRange{Start: 0x1000, End: 0x2000}, hostarch.Read)
+	as.dead.Store(false)
+	// Nil attachment => !alive() => errDeadSubprocess => must not panic.
+	iface.ProtectIfMapped(hostarch.AddrRange{Start: 0x1000, End: 0x2000}, hostarch.Read)
+
+	// Verify mappingChannel encodes SYS_MPROTECT arguments cleanly on the wire.
+	var req hosted.MappingRequest
+	var reply hosted.MappingReply
+	var ch mappingChannel
+	ch.init(&req, &reply)
+	var dead atomic.Bool
+	var gotSysno uint64
+	var gotArgs [6]uint64
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for atomic.LoadUint32(&req.ReqSeq) == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		gotSysno = req.Sysno
+		gotArgs = req.Args
+		reply.Ret = 0
+		atomic.StoreUint32(&reply.AckSeq, atomic.LoadUint32(&req.ReqSeq))
+		futexWake(&reply.AckSeq, 1)
+	}()
+
+	ar := hostarch.AddrRange{Start: 0x12000, End: 0x15000}
+	if _, err := ch.call(
+		&dead,
+		unix.SYS_MPROTECT,
+		arch.SyscallArgument{Value: uintptr(ar.Start)},
+		arch.SyscallArgument{Value: uintptr(ar.Length())},
+		arch.SyscallArgument{Value: uintptr(hostarch.AccessType{Read: true, Execute: true}.Prot())},
+	); err != nil {
+		t.Fatalf("SYS_MPROTECT mappingChannel.call failed: %v", err)
+	}
+	<-done
+	if gotSysno != unix.SYS_MPROTECT || gotArgs[0] != uint64(ar.Start) || gotArgs[1] != uint64(ar.Length()) || gotArgs[2] != uint64(hostarch.AccessType{Read: true, Execute: true}.Prot()) {
+		t.Fatalf("SYS_MPROTECT wire = (sysno=%d args=%#x), want (%d, [%#x, %#x, %#x])",
+			gotSysno, gotArgs[:3], unix.SYS_MPROTECT, ar.Start, ar.Length(), hostarch.AccessType{Read: true, Execute: true}.Prot())
 	}
 }

@@ -33,7 +33,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PAGE: u64 = PAGE_SIZE;
+const PAGE: u64 = GUEST_PAGE_SIZE;
 const STUB: u64 = Bootstrap::STUB_START;
 const RW: i32 = libc::PROT_READ | libc::PROT_WRITE;
 const RX: i32 = libc::PROT_READ | libc::PROT_EXEC;

@@ -4,27 +4,28 @@ use crate::runtime::{files::Table, memory::AddressSpace};
 
 #[test]
 fn generated_guest_load_uses_the_projection_and_faults_precisely_after_unmap() {
+    let page = rustix::param::page_size() as u64;
     let mut space = AddressSpace::new(
-        4 * 4096,
-        1 << 47..(1 << 47) + 2 * 4096,
+        4 * page as usize,
+        1 << 47..(1 << 47) + 2 * page,
         Arc::new(Table::default()),
     )
     .unwrap();
     let base = space.window_base().unwrap();
     let code = executable(Isa::A64, &0xf940_0020u32.to_le_bytes()); // ldr x0,[x1]
     let mut thread = ExecutionThread::new().unwrap();
-    let logical = 4096 + 24;
+    let logical = page + 24;
     let host = space.host_address(logical, 8).unwrap();
     let arguments = [
-        4096,
-        4096,
+        page,
+        page,
         (libc::PROT_READ | libc::PROT_WRITE) as u64,
         (libc::MAP_FIXED | libc::MAP_PRIVATE | libc::MAP_ANONYMOUS) as u64,
         u64::MAX,
         0,
     ];
     // SAFETY: This test exclusively owns the reserved page and has no active execution.
-    assert_eq!(unsafe { space.map(arguments) }.unwrap(), 4096);
+    assert_eq!(unsafe { space.map(arguments) }.unwrap(), page);
     // SAFETY: host is an aligned writable u64 in the newly mapped owned page.
     unsafe { (host as *mut u64).write(0xf92a_47c5_36e1_b08d) };
     let initial = || {
@@ -45,7 +46,7 @@ fn generated_guest_load_uses_the_projection_and_faults_precisely_after_unmap() {
     );
     assert_eq!(state, expected);
     // SAFETY: The preceding guest access has stopped and no Rust reference aliases the page.
-    unsafe { space.unmap(4096, 4096) }.unwrap();
+    unsafe { space.unmap(page, page) }.unwrap();
     assert!(space.mapping(logical).unwrap().is_none());
     state = initial();
     expected = state.clone();
@@ -61,7 +62,7 @@ fn generated_guest_load_uses_the_projection_and_faults_precisely_after_unmap() {
     assert_eq!(space.window_base().unwrap(), base);
     assert_eq!(space.host_address(logical, 8).unwrap(), host);
     // SAFETY: The faulting access has stopped and the address space owns the whole range.
-    assert_eq!(unsafe { space.map(arguments) }.unwrap(), 4096);
+    assert_eq!(unsafe { space.map(arguments) }.unwrap(), page);
     state = initial();
     expected = state.clone();
     expected.gpr[0] = 0;

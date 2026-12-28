@@ -21,8 +21,8 @@ fn a_warm_call_target_loses_execute_on_success_and_partial_mprotect_failure() {
                 libc::SYS_mprotect,
                 [SECOND, length, libc::PROT_READ as u64, 0, 0, 0]
             ),
-            if partial { -i64::from(libc::ENOMEM) } else { 0 },
-            "the next page is a real hole; the first page was already protected"
+            0,
+            "ProtectIfMapped downgrades mapped pages and silently skips trailing holes"
         );
         fixture.native_fetch_fault(
             &input,
@@ -34,8 +34,10 @@ fn a_warm_call_target_loses_execute_on_success_and_partial_mprotect_failure() {
         assert_eq!(syndrome & 0x3f, 0xf);
         assert_eq!(
             fixture.request(libc::SYS_mprotect, [SECOND, PAGE, RX as u64, 0, 0, 0]),
-            0
+            -i64::from(libc::EACCES),
+            "ProtectIfMapped rejects permission upgrades"
         );
+        fixture.map(SECOND, PAGE, RX, 11, 0, false);
         fixture.native_call(&input, 9);
     }
     fixture.executor.close().unwrap();

@@ -71,6 +71,7 @@ impl Executable {
             target: data.target,
             isa: source.isa(),
             x64_features: data.x64_features,
+            soft_mmu_flags: data.soft_mmu_flags,
         })
     }
 
@@ -159,6 +160,21 @@ impl Executable {
         self.x64_features
     }
 
+    #[inline]
+    pub(in crate::runtime) fn has_soft_mmu(&self) -> bool {
+        (self.soft_mmu_flags & 1) != 0
+    }
+
+    #[inline]
+    pub(in crate::runtime) fn has_a64_exclusive(&self) -> bool {
+        (self.soft_mmu_flags & 2) != 0
+    }
+
+    #[inline]
+    pub(in crate::runtime) fn needs_atomic_sync(&self) -> bool {
+        (self.soft_mmu_flags & 4) != 0
+    }
+
     pub(in crate::runtime) fn bridge_pc(&self) -> Option<u64> {
         self.rare
             .as_deref()
@@ -206,8 +222,7 @@ impl Executable {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn source_for_test(&self) -> Source {
+    pub(in crate::runtime) fn reconstruct_source(&self) -> Source {
         let segments: Vec<(u64, Arc<[u8]>)> = self
             .source_segments()
             .map(|(start, bytes)| (start, Arc::from(bytes)))
@@ -219,5 +234,10 @@ impl Executable {
             source = source.with_reads(rare.reads.clone());
         }
         source
+    }
+
+    #[cfg(test)]
+    pub(crate) fn source_for_test(&self) -> Source {
+        self.reconstruct_source()
     }
 }

@@ -1,4 +1,5 @@
 //! 直接消费唯一已译码输入，建立真实标签、代码与恢复布局。
+mod body;
 mod plt;
 mod record;
 
@@ -19,11 +20,33 @@ struct AssembleInput<'a> {
 
 impl Compiler {
     pub fn compile(source: Source, target: Target) -> Result<Artifact, CompileError> {
-        Self::compile_block(frontend::Block::linear(source, target.guest_a64())?, target)
+        Self::compile_with(source, target, SoftMmuMode::Direct)
+    }
+
+    pub fn compile_with(
+        source: Source,
+        target: Target,
+        mode: SoftMmuMode<'_>,
+    ) -> Result<Artifact, CompileError> {
+        Self::compile_block_with(
+            frontend::Block::linear(source, target.guest_a64())?,
+            target,
+            mode,
+        )
     }
 
     /// 消费前端唯一一次译码的区域，入口可以位于来源中部或重叠指令流中。
     pub fn compile_block(block: frontend::Block, target: Target) -> Result<Artifact, CompileError> {
+        Self::compile_block_with(block, target, SoftMmuMode::Direct)
+    }
+
+    /// 按显式 Soft-MMU 编译模式发射区域（4 KiB / Uniform 传入 `SoftMmuMode::Direct`）。
+    pub fn compile_block_with(
+        block: frontend::Block,
+        target: Target,
+        mode: SoftMmuMode<'_>,
+    ) -> Result<Artifact, CompileError> {
+        let has_soft_mmu = !mode.is_direct();
         let (source, entry_pc, instructions, deferred, continuations) = block.into_parts();
         if source.isa() == Isa::X64 && target.x64_address_width().is_none() {
             return Err(CompileError::Unsupported(
@@ -31,39 +54,78 @@ impl Compiler {
             ));
         }
         let mut aliases = aliases::Aliases::plan(&instructions, source.isa())?;
-        let chainable = !aliases.is_exclusive() && deferred.is_empty();
+        let has_a64_exclusive = source.isa() == Isa::A64 && aliases.is_exclusive();
         let targets = Self::control_targets(source.isa(), &instructions, entry_pc, &continuations);
+        let a64_exclusive = if source.isa() == Isa::A64 {
+            Self::plan_a64_exclusive_soft_mmu(&instructions, entry_pc, &targets, mode, &mut aliases)
+        } else {
+            memory::A64ExclusiveSoftMmu::None
+        };
         let mut entries = vec![entry_pc];
         entries.extend_from_slice(&continuations);
+        let mut needs_atomic_sync = a64_exclusive == memory::A64ExclusiveSoftMmu::AtomicSync;
         if source.isa().is_x86_family() {
             for instruction in &instructions {
                 if Self::needs_atomic_exclusion(&instruction.operation) {
+                    needs_atomic_sync = true;
                     entries.extend([instruction.pc, instruction.next_pc_for(source.isa())]);
                 }
             }
+        } else if source.isa() == Isa::A64 && has_soft_mmu {
+            let mut a64_atomic_ops = false;
+            for instruction in &instructions {
+                if Self::a64_needs_atomic_exclusion(&instruction.operation, instruction.pc, mode) {
+                    a64_atomic_ops = true;
+                    needs_atomic_sync = true;
+                    entries.extend([instruction.pc, instruction.next_pc()]);
+                }
+            }
+            if a64_atomic_ops && !aliases.is_exclusive() {
+                aliases = aliases::Aliases::default();
+            }
         }
+        let chainable = !aliases.is_exclusive() && !mode.is_single_step() && deferred.is_empty();
         let (dead_flags, fused_flags) = if source.isa().is_x86_family() {
             Self::x64_flag_plan(source.isa(), &instructions, &targets, target.x64_fast_nan())
         } else {
             (Vec::new(), Vec::new())
         };
-        let shadows = shadow::Shadows::plan(
-            source.isa(),
-            &instructions,
-            &entries,
-            &targets,
-            &continuations,
-            &aliases,
-            &dead_flags,
-            &fused_flags,
-            target,
-            true,
-        );
+        // Soft-MMU 模式下禁用地址基址影子（避免把宿主映射基址带入需要逻辑 guest_ea 的路径，
+        // 同时释放 x29/x30 供 x64 字符串与旋转指令避让 x16/x17）。
+        let shadows = if has_soft_mmu {
+            shadow::Shadows::default()
+        } else {
+            shadow::Shadows::plan(
+                source.isa(),
+                &instructions,
+                &entries,
+                &targets,
+                &continuations,
+                &aliases,
+                &dead_flags,
+                &fused_flags,
+                target,
+                true,
+            )
+        };
         let fallback_aliases = (!shadows.is_empty()).then(|| aliases.clone());
         if source.isa() == Isa::A64 && !shadows.is_empty() {
             aliases.claim_saved_gprs(shadows.carriers());
         }
         let x64_features = Self::x64_features(source.isa(), &instructions);
+        let owned_mode = memory::OwnedSoftMmuMode::from_mode(mode);
+        let fast_path = Self::plan_soft_mmu_fast_path(
+            source.isa(),
+            &instructions,
+            entry_pc,
+            &targets,
+            &continuations,
+            mode,
+            has_a64_exclusive,
+            needs_atomic_sync,
+            source.execution_entry().is_some(),
+            &mut aliases,
+        );
         let try_emit = |source: Source,
                         deferred: Vec<u64>,
                         aliases: aliases::Aliases,
@@ -78,7 +140,16 @@ impl Compiler {
                 dead_flags: &dead_flags,
                 fused_flags: &fused_flags,
             };
-            let compiler = Self::assemble_fitting(input, target, aliases, chainable, shadows)?;
+            let compiler = Self::assemble_fitting(
+                input,
+                target,
+                aliases,
+                chainable,
+                shadows,
+                &owned_mode,
+                a64_exclusive,
+                &fast_path,
+            )?;
             let verified = compiler.shadows.clone();
             let artifact = compiler.into_artifact(
                 source,
@@ -87,6 +158,9 @@ impl Compiler {
                 instructions.len(),
                 deferred,
                 x64_features,
+                has_soft_mmu,
+                has_a64_exclusive,
+                needs_atomic_sync,
             )?;
             Ok((artifact, verified))
         };
@@ -135,9 +209,22 @@ impl Compiler {
         aliases: aliases::Aliases,
         chainable: bool,
         shadows: &shadow::Shadows,
+        mode: &memory::OwnedSoftMmuMode,
+        a64_exclusive: memory::A64ExclusiveSoftMmu,
+        fast_path: &memory::SoftMmuFastPath,
     ) -> Result<Self, CompileError> {
         let assemble = |aliases, layout| {
-            Self::assemble(input, target, aliases, layout, chainable, shadows.clone())
+            Self::assemble(
+                input,
+                target,
+                aliases,
+                layout,
+                chainable,
+                shadows.clone(),
+                mode.clone(),
+                a64_exclusive,
+                fast_path,
+            )
         };
         let mut compiler = assemble(aliases, control::BranchLayout::Short)?;
         if !compiler.branches_fit()? {
@@ -224,6 +311,9 @@ impl Compiler {
         instruction_count: usize,
         deferred: Vec<u64>,
         x64_features: u8,
+        has_soft_mmu: bool,
+        has_a64_exclusive: bool,
+        needs_atomic_sync: bool,
     ) -> Result<Artifact, CompileError> {
         let chain_offset = self.chain_offset()?;
         let atomic_resumes = self.atomic_resume_offsets()?;
@@ -235,7 +325,7 @@ impl Compiler {
             .code
             .finalize()
             .map_err(|e| CompileError::Relocation(e.to_string()))?;
-        let rebase_safe = self.rebase_safe && source.execution_entry().is_none();
+        let rebase_safe = self.rebase_safe && !has_soft_mmu && source.execution_entry().is_none();
         Ok(Artifact {
             source,
             entry: entry_pc,
@@ -251,6 +341,9 @@ impl Compiler {
             guest_pc_relocations: self.guest_pc_relocations,
             exit_slots,
             x64_features,
+            has_soft_mmu,
+            has_a64_exclusive,
+            needs_atomic_sync,
         })
     }
 
@@ -261,6 +354,9 @@ impl Compiler {
         branch_layout: control::BranchLayout,
         chainable: bool,
         shadows: shadow::Shadows,
+        mode: memory::OwnedSoftMmuMode,
+        a64_exclusive: memory::A64ExclusiveSoftMmu,
+        fast_path: &memory::SoftMmuFastPath,
     ) -> Result<Self, CompileError> {
         let AssembleInput {
             source,
@@ -346,11 +442,18 @@ impl Compiler {
             shadows,
             a64_reuse_base: None,
             a64_mapped_base: None,
+            soft_mmu: memory::SoftMmuState::new(mode, a64_exclusive),
         };
         if let Some(native) = &compiler.native {
             compiler.code.dynamic_label(native.entry);
         }
+        if a64_exclusive == memory::A64ExclusiveSoftMmu::AtomicSync {
+            compiler.atomic_resume_at(entry_pc, None);
+        }
         compiler.enter_aliases(entry_pc)?;
+        if a64_exclusive == memory::A64ExclusiveSoftMmu::AtomicSync {
+            compiler.emit_a64_atomic_sync_entry(entry_pc)?;
+        }
         if let Some(binding) = source.execution_entry()
             && matches!(
                 binding.entry,
@@ -365,20 +468,43 @@ impl Compiler {
             compiler.constant(16, binding.bridge_cache);
             compiler.store64(16, Frame::EXECUTION_BINDING + 8);
         }
-        let next_pc =
-            compiler.emit_instructions(instructions, entry_pc, dead_flags, fused_flags)?;
-        if instructions.last().is_none_or(|instruction| {
-            !matches!(
-                instruction.operation,
-                Operation::Exit {
-                    kind: ExitKind::Jump | ExitKind::Return,
-                    condition: None,
-                    ..
-                } | Operation::X64Return { .. }
-                    | Operation::X64Jump { .. }
-            )
-        }) {
-            compiler.fallthrough(next_pc)?;
+        if matches!(fast_path, memory::SoftMmuFastPath::None) {
+            let next_pc =
+                compiler.emit_instructions(instructions, entry_pc, dead_flags, fused_flags)?;
+            compiler.emit_block_fallthrough(instructions, next_pc)?;
+        } else {
+            let slow_entry = compiler.code.new_dynamic_label();
+            let slow_labels: Labels = targets
+                .iter()
+                .map(|&pc| (pc, compiler.code.new_dynamic_label()))
+                .collect();
+            compiler.emit_soft_mmu_entry_guard(entry_pc, fast_path, slow_entry)?;
+            let entry_recovery = (compiler.recovery_base.clone(), compiler.recovery_base_id);
+
+            compiler.soft_mmu.enter_fast_body(fast_path);
+            let fast_next =
+                compiler.emit_instructions(instructions, entry_pc, dead_flags, fused_flags)?;
+            compiler.emit_block_fallthrough(instructions, fast_next)?;
+
+            compiler.soft_mmu.enter_slow_body();
+            compiler.labels = slow_labels;
+            compiler.recovery_base = entry_recovery.0;
+            compiler.recovery_base_id = entry_recovery.1;
+            compiler.known_flags = None;
+            compiler.known_plain_rotate = false;
+            compiler.known_shift = None;
+            compiler.known_preserved_carry = false;
+            compiler.x64_deferred_dirty = true;
+            compiler.x64_flags_dead = false;
+            compiler.a64_reuse_base = None;
+            compiler.a64_mapped_base = None;
+            compiler.mmx_pc = None;
+            compiler.vector_state = vector::upper::VectorState::default();
+            compiler.checkpoint(Pc::Guest(entry_pc), 0, false);
+            compiler.code.dynamic_label(slow_entry);
+            let slow_next =
+                compiler.emit_instructions(instructions, entry_pc, dead_flags, fused_flags)?;
+            compiler.emit_block_fallthrough(instructions, slow_next)?;
         }
         for (label, pc, length) in std::mem::take(&mut compiler.sp_faults) {
             compiler.checkpoint(Pc::Guest(pc), 0, false);
@@ -391,6 +517,7 @@ impl Compiler {
         compiler.finish_x64_conditions();
         compiler.finish_minmax_nans()?;
         compiler.finish_x64_faults()?;
+        compiler.finish_soft_mmu_stubs()?;
         compiler.finish_cold_exits();
         compiler.finish_exit_stubs();
         compiler.finish_native();
@@ -400,195 +527,23 @@ impl Compiler {
         Ok(compiler)
     }
 
-    fn emit_instructions(
+    fn emit_block_fallthrough(
         &mut self,
         instructions: &[Instruction],
-        entry_pc: u64,
-        dead_flags: &[bool],
-        fused_flags: &[Option<usize>],
-    ) -> Result<u64, CompileError> {
-        if instructions
-            .first()
-            .is_some_and(|first| first.pc != entry_pc)
-        {
-            let label = self.labels[&entry_pc];
-            dynasm!(self.code; .arch aarch64; b =>label);
-        }
-        // 区域内向后转移的目标是循环头。
-        let loop_heads: BTreeSet<u64> = instructions
-            .iter()
-            .filter_map(|instruction| match instruction.operation {
+        next_pc: u64,
+    ) -> Result<(), CompileError> {
+        if instructions.last().is_none_or(|instruction| {
+            !matches!(
+                instruction.operation,
                 Operation::Exit {
-                    kind: ExitKind::Jump,
-                    target: Value::Immediate(target),
+                    kind: ExitKind::Jump | ExitKind::Return,
+                    condition: None,
                     ..
-                }
-                | Operation::X86(X86Operation::Loop { target, .. })
-                    if target <= instruction.pc =>
-                {
-                    Some(target)
-                }
-                _ => None,
-            })
-            .collect();
-        let mut next_pc = instructions.first().map_or(entry_pc, |first| first.pc);
-        // 紧邻融合比较的消费者被打断时直接回退到比较 PC；非紧邻融合比较与带目的生产者
-        // 通过 `recovery_base` 覆盖中间指令直到消费者提交。两种情况下 x19–x22 不变。
-        let mut fused_compare_pc: Option<u64> = None;
-        let mut fused_until: Option<usize> = None;
-        let mut fused_zero_branch: Option<(usize, u8, bool, bool)> = None;
-        // PLT 入口一次发射前三条，跳过其后两条再照常发射 BR。
-        let mut skip = 0;
-        for (position, instruction) in instructions.iter().enumerate() {
-            if skip > 0 {
-                skip -= 1;
-                continue;
-            }
-            if instruction.pc != next_pc {
-                self.a64_mapped_base = None;
-                self.fallthrough(next_pc)?;
-            }
-            // 只为真实块内分支目标创建标签，不为每条普通指令建树节点。
-            if let Some(label) = self.labels.get(&instruction.pc).copied() {
-                self.shadow_hoist(position, instruction.pc);
-                if loop_heads.contains(&instruction.pc) {
-                    self.align_loop_head(instruction.pc);
-                }
-                self.code.dynamic_label(label);
-                self.a64_mapped_base = None;
-                self.known_flags = None;
-                self.known_plain_rotate = false;
-                self.known_shift = None;
-                self.known_preserved_carry = false;
-                self.x64_deferred_dirty = true;
-            }
-            let pc = fused_compare_pc.unwrap_or(instruction.pc);
-            self.checkpoint(Pc::Guest(pc), 0, false);
-            self.shadow_load(position);
-            if self.isa == Isa::A64
-                && let Some(plt) = Self::a64_plt(instructions, position)
-                && instructions[position + 1..position + 4]
-                    .iter()
-                    .all(|next| !self.labels.contains_key(&next.pc))
-            {
-                self.a64_mapped_base = None;
-                let folded = self.a64_plt_emit(&instructions[position..position + 4], plt)?;
-                skip = if folded { 3 } else { 2 };
-                next_pc = instructions[position + skip].next_pc();
-                continue;
-            }
-            if let Some(consumer_pos) = fused_flags.get(position).copied().flatten() {
-                self.x64_emit_fused_producer(
-                    instructions,
-                    position,
-                    consumer_pos,
-                    &mut fused_compare_pc,
-                    &mut fused_until,
-                    &mut fused_zero_branch,
-                )?;
-                next_pc = instruction.next_pc_for(self.isa);
-                continue;
-            }
-            let atomic =
-                self.isa.is_x86_family() && Self::needs_atomic_exclusion(&instruction.operation);
-            if atomic {
-                let carry = match instruction.operation {
-                    Operation::X64LockedCarry { .. }
-                    | Operation::X64LockedUnary {
-                        kind: UnaryKind::Inc | UnaryKind::Dec,
-                        ..
-                    } => match self.known_flags {
-                        Some(KnownFlags::Arithmetic(kind)) => Some(kind),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                self.atomic_resume_at(instruction.pc, carry);
-            }
-            self.x64_flags_dead = dead_flags.get(position).copied().unwrap_or(false);
-            if self.isa.is_x86_family() && !self.x64_flags_dead {
-                self.x64_publish_deferred(&instruction.operation);
-            }
-            self.a64_reuse_base = self.a64_mapped_base.take();
-            if let Some((target_pos, reg, wide, nonzero)) = fused_zero_branch
-                && target_pos == position
-            {
-                fused_zero_branch = None;
-                self.x64_emit_zero_branch(instruction, reg, wide, nonzero)?;
-            } else {
-                self.emit(instruction)?;
-            }
-            self.a64_reuse_base = None;
-            self.x64_flags_dead = false;
-            if self.isa.is_x86_family() {
-                if !Self::x64_keeps_nzcv(&instruction.operation) {
-                    self.known_flags = None;
-                }
-                let dead = dead_flags.get(position).copied().unwrap_or(false);
-                if dead {
-                    // 省略了记录写入：此前关于记录的直线优化都不再成立。
-                    self.known_flags = None;
-                    self.known_plain_rotate = false;
-                    self.known_shift = None;
-                    self.known_preserved_carry = false;
-                }
-                let keeps = Self::x64_keeps_deferred(&instruction.operation) || dead;
-                if !matches!(&instruction.operation, Operation::X64Rotate { .. }) && !keeps {
-                    self.known_plain_rotate = false;
-                }
-                if !matches!(&instruction.operation, Operation::X64Shift { .. }) && !keeps {
-                    self.known_shift = None;
-                }
-                if !matches!(
-                    &instruction.operation,
-                    Operation::X64Unary {
-                        kind: UnaryKind::Inc | UnaryKind::Dec,
-                        ..
-                    }
-                ) && !keeps
-                {
-                    self.known_preserved_carry = false;
-                }
-                if !keeps {
-                    self.x64_deferred_dirty = true;
-                }
-                if fused_until == Some(position) {
-                    fused_until = None;
-                    fused_compare_pc = None;
-                    self.recovery_base = Layout::default();
-                    self.recovery_base_id = 0;
-                    self.known_flags = None;
-                }
-            }
-            if atomic {
-                self.x64_atomic_complete(instruction)?;
-                self.atomic_resume_at(instruction.next_pc_for(self.isa), None);
-            }
-            next_pc = instruction.next_pc_for(self.isa);
-        }
-        Ok(next_pc)
-    }
-
-    /// 循环头对齐到 32 字节，最多填 16 字节 NOP（与 LLVM 对 Cortex-A76 一类核的
-    /// 循环对齐相同）；产物起点按 64 字节发布，偏移对齐即地址对齐。NOP 属于循环头
-    /// 的恢复点，被打断时从循环头重做。
-    fn align_loop_head(&mut self, pc: u64) {
-        // 切换恢复点可能先写出上一点的待提交状态，填充量按其后的偏移计算。
-        self.checkpoint(Pc::Guest(pc), 0, false);
-        let padding = self.code.offset().0.wrapping_neg() % 32;
-        if padding <= 16 {
-            for _ in 0..padding / 4 {
-                self.code.push_u32(0xd503_201f); // NOP
-            }
-        }
-    }
-
-    fn fallthrough(&mut self, pc: u64) -> Result<(), CompileError> {
-        self.checkpoint(Pc::Guest(pc), 0, false);
-        if let Some(label) = self.labels.get(&pc).copied() {
-            dynasm!(self.code; .arch aarch64; b =>label);
-        } else {
-            self.exit(ExitKind::Fallthrough, Value::Immediate(pc), 0)?;
+                } | Operation::X64Return { .. }
+                    | Operation::X64Jump { .. }
+            )
+        }) {
+            self.fallthrough(next_pc)?;
         }
         Ok(())
     }

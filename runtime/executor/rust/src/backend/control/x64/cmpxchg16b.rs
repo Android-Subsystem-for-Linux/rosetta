@@ -12,13 +12,30 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        if !self.x64_memory_address(instruction, address, 16)? {
-            return Ok(());
-        }
-        dynasm!(self.code; .arch aarch64; mov x23, x16);
         let unaligned = self.x64_fault_label(instruction, ExitKind::X64GeneralProtection);
-        dynasm!(self.code; .arch aarch64; and x17, x23, 15);
-        self.zero_condition(17, true, true, unaligned);
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, 16)? {
+                return Ok(());
+            }
+            // 先于 Soft-MMU 检查 16 字节对齐（#GP）；对齐后 16B 访问绝不跨 4 KiB 边界。
+            dynasm!(self.code; .arch aarch64; and x17, x16, 15);
+            self.zero_condition(17, true, true, unaligned);
+            let fault_point = self.make_point(Pc::Guest(instruction.pc), preserve, true);
+            self.emit_soft_mmu_translate(
+                16,
+                crate::backend::memory::SoftMmuAccess::Write,
+                None,
+                fault_point,
+                false,
+            );
+            dynasm!(self.code; .arch aarch64; mov x23, x16);
+        } else {
+            if !self.x64_memory_address(instruction, address, 16)? {
+                return Ok(());
+            }
+            dynasm!(self.code; .arch aarch64; mov x23, x16; and x17, x23, 15);
+            self.zero_condition(17, true, true, unaligned);
+        }
 
         self.x64_atomic_fence(locked);
         if self.native_lse {

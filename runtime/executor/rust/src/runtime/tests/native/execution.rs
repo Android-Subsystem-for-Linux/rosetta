@@ -14,8 +14,8 @@ mod direct;
 
 /// 执行映像：偏移 0 是 enter，偏移 4 是 bridge 返回点。
 const IMAGE: u64 = REMOTE;
-/// 可写的公开状态页。
-const STATE: u64 = 0x8000;
+/// 可写的公开状态页（与 `IMAGE = REMOTE = 0x9400`、`LAST = 0xd600` 在 16 KiB 宿主上分属不同宿主页）。
+const STATE: u64 = 0x1_0000;
 const REGISTERS: u64 = STATE;
 const SEGMENTS: u64 = STATE + 0x300;
 const FLOATING: u64 = STATE + 0x400;
@@ -81,7 +81,8 @@ impl Call {
 
     /// 布置状态页与 enter 入口；x64 从 CALLEE 开始。
     fn prepare(fixture: &mut Fixture, registers: &ExecutionRegisters) -> Arc<Executable> {
-        Self::writable(fixture, STATE, PAGE);
+        let host_page = fixture.space.host_page_size();
+        Self::writable(fixture, STATE, host_page);
         let view = ExecutionStateView {
             registers: REGISTERS,
             segments: SEGMENTS,
@@ -246,7 +247,9 @@ fn entry_copy_fault_keeps_the_call_retryable() {
     let mut registers = Call::registers(41);
     registers.vectors.fill([0x51; 16]);
     let entry = Call::prepare(&mut fixture, &registers);
-    let fault_page = STATE + PAGE;
+    let host_page = fixture.space.host_page_size();
+    let fault_page = 0x1_8000;
+    Call::writable(&mut fixture, fault_page - host_page, host_page);
     let cross_page = fault_page - 352;
     Call::write(&fixture, cross_page, registers.as_bytes());
     let view = ExecutionStateView {
@@ -257,8 +260,8 @@ fn entry_copy_fault_keeps_the_call_retryable() {
         doorbell: 0,
     };
     Call::write(&fixture, VIEW, view.as_bytes());
-    // SAFETY: 此页属于当前夹具，改变权限时没有运行中的执行者。
-    unsafe { fixture.space.protect(fault_page, PAGE, libc::PROT_NONE) }.unwrap();
+    // SAFETY: 此页属于当前夹具，解除映射时没有运行中的执行者。
+    unsafe { fixture.space.unmap(fault_page, host_page) }.unwrap();
     fixture.publish_x64(CALLEE, &X64_CODE);
     let mut state = Call::caller(&mut fixture);
     state.q[8..16].fill([0x92; 16]);
@@ -274,7 +277,7 @@ fn entry_copy_fault_keeps_the_call_retryable() {
         assert_eq!(state.execution.state.registers, 0);
         assert!(state.q[8..16].iter().all(|q| q[..8] == [0x92; 8]));
     }
-    Call::writable(&mut fixture, fault_page, PAGE);
+    Call::writable(&mut fixture, fault_page, host_page);
     let Stop::Fault(fault) = fixture.execute(&entry, &mut state) else {
         panic!("the retried call must reach the caller's BRK");
     };

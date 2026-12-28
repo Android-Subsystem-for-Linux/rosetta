@@ -10,11 +10,11 @@ struct Callback;
 
 impl Callback {
     const X64_STACK: u64 = STATE + 0x900;
-    const BRIDGE_CACHE: u64 = 0x10000;
+    const BRIDGE_CACHE: u64 = 0x2_0000;
     const BRIDGE_TARGET: u64 = LAST;
     const BRIDGE_STOP: u64 = LAST + 0x100;
     const BRIDGE_RESUME: u64 = CALLEE + 0x20;
-    const INNER_PAGE: u64 = 0xb000;
+    const INNER_PAGE: u64 = 0x4_0000;
     const INNER_VIEW: u64 = Self::INNER_PAGE + 0x400;
     const INNER_STACK: u64 = Self::INNER_PAGE + 0x900;
     const INNER_PC: u64 = CALLEE + 0x400;
@@ -151,7 +151,8 @@ fn callback_call_retries_stack_write_fault_without_side_effects() {
         return;
     }
     let mut fixture = Fixture::new();
-    let fault_page = STATE + PAGE;
+    let host_page = fixture.space.host_page_size();
+    let fault_page = 0x1_8000;
     let mut registers = ExecutionRegisters {
         flags: 0x202,
         ..ExecutionRegisters::default()
@@ -164,7 +165,7 @@ fn callback_call_retries_stack_write_fault_without_side_effects() {
     fixture.publish_x64(CALLEE, &[0x48, 0x8d, 0x47, 0x01, 0xc3]);
 
     // SAFETY: 夹具独占窗口，当前无运行中的执行者。
-    unsafe { fixture.space.protect(fault_page, PAGE, libc::PROT_NONE) }.unwrap();
+    unsafe { fixture.space.unmap(fault_page, host_page) }.unwrap();
     let input = Callback::caller(&mut fixture, CALLEE);
     let mut state = input.clone();
     assert_eq!(
@@ -181,7 +182,7 @@ fn callback_call_retries_stack_write_fault_without_side_effects() {
         assert_eq!(&got[..8], &want[..8]);
     }
 
-    Call::writable(&mut fixture, fault_page, PAGE);
+    Call::writable(&mut fixture, fault_page, host_page);
     let Stop::Fault(fault) = fixture.execute(&call_entry, &mut state) else {
         panic!("retried callback must reach caller's BRK");
     };
@@ -258,7 +259,7 @@ fn callback_nested_inside_bridge_parks_and_restores_outer_bridge() {
     if Fixture::child(&name) {
         return;
     }
-    let mut fixture = Fixture::with_capacity(2 * CAPACITY);
+    let mut fixture = Fixture::with_capacity(3 * CAPACITY);
     let mut outer_regs = ExecutionRegisters {
         pc: CALLEE,
         flags: 0x202,
@@ -274,8 +275,9 @@ fn callback_nested_inside_bridge_parks_and_restores_outer_bridge() {
         Callback::BRIDGE_CACHE,
         (size_of::<ExecutionBridgeCache>() as u64).next_multiple_of(PAGE),
     );
-    Call::writable(&mut fixture, capacity - PAGE, PAGE);
-    Call::writable(&mut fixture, Callback::INNER_PAGE, PAGE);
+    let host_page = fixture.space.host_page_size();
+    Call::writable(&mut fixture, capacity - host_page, host_page);
+    Call::writable(&mut fixture, Callback::INNER_PAGE, host_page);
 
     let enter_entry = Call::publish_entry(&mut fixture, EXECUTION_ENTER, Callback::BRIDGE_CACHE);
     Call::publish_entry(&mut fixture, EXECUTION_RETURN, Callback::BRIDGE_CACHE);
@@ -338,7 +340,8 @@ fn callback_nested_inside_bridge_parks_and_restores_outer_bridge() {
         ; stp x19, x20, [sp, #16]
         ; add x19, x0, x1
         ; mov x0, #Callback::INNER_PC
-        ; mov x1, #Callback::INNER_VIEW
+        ; movz x1, #4, lsl #16
+        ; add x1, x1, #0x400
     );
     target.push_u32(Fixture::branch(
         Callback::BRIDGE_TARGET + target.offset().0 as u64,

@@ -18,7 +18,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-if [ "${SKIP_GRAPHICS}" != "1" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
     rm -rf /tmp/.X99-lock /tmp/.X11-unix/X99
     Xvfb :99 -screen 0 1280x720x24 >/tmp/xvfb.log 2>&1 &
     XVFB_PID="$!"

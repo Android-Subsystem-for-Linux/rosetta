@@ -12,10 +12,11 @@ mod permissions;
 mod projection;
 mod protocol;
 mod source;
+mod subpage;
 mod watch;
 
 const PAGE: u64 = 4096;
-const CAPACITY: u64 = 6 * PAGE;
+const CAPACITY: u64 = 8 * PAGE;
 const STUB: u64 = 1 << 47;
 const RW: i32 = libc::PROT_READ | libc::PROT_WRITE;
 const PRIVATE: i32 = libc::MAP_FIXED | libc::MAP_PRIVATE;
@@ -24,8 +25,13 @@ const SHARED: i32 = libc::MAP_FIXED | libc::MAP_SHARED;
 struct Fixture;
 
 impl Fixture {
+    fn host_page() -> u64 {
+        rustix::param::page_size() as u64
+    }
+
     fn space(table: Arc<Table>) -> AddressSpace {
-        AddressSpace::new(CAPACITY as usize, STUB..STUB + 2 * PAGE, table).unwrap()
+        let stub_bytes = 2 * Self::host_page();
+        AddressSpace::new(CAPACITY as usize, STUB..STUB + stub_bytes, table).unwrap()
     }
 
     fn empty() -> AddressSpace {
@@ -102,6 +108,40 @@ impl Fixture {
                 let permissions = fields.next().unwrap();
                 (lo <= address && address < hi).then(|| permissions.to_owned())
             })
+    }
+
+    /// 跨 4 KiB / 16 KiB 宿主统一读取 guest 页的有效宿主权限：
+    /// - 4 KiB 宿主或 16 KiB `Uniform`/`M1` 直映（`PTE == 0`）：直接核对 `/proc/self/maps`；
+    /// - 16 KiB `M2` 别名槽：核对别名槽原生无执行位（`x == '-'`）且结合平坦 PTE 的 `EFF_R`/`EFF_W` 报告有效权限。
+    fn guest_permissions(space: &AddressSpace, guest_addr: u64) -> Option<String> {
+        let base = space.window_base().unwrap();
+        let Some(pte) = space.pte_for(guest_addr) else {
+            return Self::permissions(base + guest_addr);
+        };
+        if pte == 0 {
+            return Self::permissions(base + guest_addr);
+        }
+        if pte & crate::soft_mmu::PTE_MAPPED == 0 {
+            return Some("---p".to_owned());
+        }
+        let host_va = space.guest_host_va(guest_addr);
+        let kernel = Self::permissions(host_va)?;
+        let bytes = kernel.as_bytes();
+        assert_eq!(
+            bytes[2], b'-',
+            "native alias slot must strip EXEC: {kernel}"
+        );
+        let r = if pte & crate::soft_mmu::PTE_EFF_R != 0 {
+            b'r'
+        } else {
+            b'-'
+        };
+        let w = if pte & crate::soft_mmu::PTE_EFF_W != 0 {
+            b'w'
+        } else {
+            b'-'
+        };
+        Some(String::from_utf8(vec![r, w, b'-', bytes[3]]).unwrap())
     }
 
     fn entries(space: &AddressSpace) -> Vec<(Range<u64>, u64, i32)> {

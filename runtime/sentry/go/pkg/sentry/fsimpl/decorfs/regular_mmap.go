@@ -3,6 +3,8 @@
 package decorfs
 
 import (
+	"io"
+
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/hostarch"
@@ -34,20 +36,49 @@ func (d *dentry) CopyMapping(ctx context.Context, ms memmap.MappingSpace, _, dst
 }
 
 // Translate implements memmap.Mappable.Translate.
-func (d *dentry) Translate(_ context.Context, _, optional memmap.MappableRange, _ hostarch.AccessType) ([]memmap.Translation, error) {
+func (d *dentry) Translate(_ context.Context, required, optional memmap.MappableRange, _ hostarch.AccessType) ([]memmap.Translation, error) {
 	d.inode.handleMu.RLock()
 	defer d.inode.handleMu.RUnlock()
-	if d.inode.readFD.RacyLoad() < 0 {
+	fd := d.inode.readFD.RacyLoad()
+	if fd < 0 {
 		return nil, &memmap.BusError{Err: unix.EBADF}
 	}
-	return []memmap.Translation{
+	var size uint64
+	if d.inode.fs.exclusive {
+		size = d.inode.size.Load()
+	} else {
+		var st unix.Stat_t
+		if err := unix.Fstat(int(fd), &st); err != nil {
+			return nil, &memmap.BusError{Err: err}
+		}
+		if st.Size > 0 {
+			size = uint64(st.Size)
+		}
+	}
+	pgend, ok := hostarch.PageRoundUp(size)
+	if !ok || required.Start >= pgend {
+		return nil, &memmap.BusError{Err: io.EOF}
+	}
+	var beyondEOF bool
+	if required.End > pgend {
+		beyondEOF = true
+		required.End = pgend
+	}
+	if optional.End > pgend {
+		optional.End = pgend
+	}
+	ts := []memmap.Translation{
 		{
 			Source: optional,
 			File:   &d.inode.mmapFile,
 			Offset: optional.Start,
 			Perms:  hostarch.AnyAccess,
 		},
-	}, nil
+	}
+	if beyondEOF {
+		return ts, &memmap.BusError{Err: io.EOF}
+	}
+	return ts, nil
 }
 
 // InvalidateUnsavable implements memmap.Mappable.InvalidateUnsavable.

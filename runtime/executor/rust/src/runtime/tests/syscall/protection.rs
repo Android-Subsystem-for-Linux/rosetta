@@ -9,8 +9,8 @@ use dispatch::Service;
 use request::Request;
 use snapshot::Snapshot;
 
-const GUARD: u64 = 2 * PAGE;
-const GUEST: u64 = 4 * PAGE;
+const GUARD: u64 = 2 * ALIGN;
+const GUEST: u64 = 4 * ALIGN;
 const GUARD_BYTE: u8 = 0x71;
 const GUEST_BYTE: u8 = 0xc3;
 
@@ -28,8 +28,8 @@ fn self_destructive_requests_reply_ebusy_and_keep_the_service_alive() {
         libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
         0,
     );
-    let guard = fixture.space.host_address(GUARD, PAGE).unwrap();
-    unsafe { (guard as *mut u8).write_bytes(GUARD_BYTE, PAGE as usize) };
+    let guard = fixture.space.host_address(GUARD, ALIGN).unwrap();
+    unsafe { (guard as *mut u8).write_bytes(GUARD_BYTE, ALIGN as usize) };
     {
         let message = fixture.message().unwrap(); // 真实构造成功后，两协议页已固定。
         let peer = fixture.peer;
@@ -69,7 +69,7 @@ fn self_destructive_requests_reply_ebusy_and_keep_the_service_alive() {
         // 所有原生写者已经 join，才在测试线程完整读取页与真实权限。
         Snapshot::take(&fixture.space);
         assert_eq!(unsafe { (guard as *const u8).read_volatile() }, GUARD_BYTE);
-        let guest = fixture.space.host_address(GUEST, PAGE).unwrap();
+        let guest = fixture.space.host_address(GUEST, ALIGN).unwrap();
         let bytes = unsafe { (guest as *const [u8; PAGE as usize]).read_volatile() };
         assert!(bytes.iter().all(|byte| *byte == GUEST_BYTE));
     }

@@ -96,12 +96,30 @@ impl Compiler {
         self.code.push_u32(0x4e01_0ef0);
         self.code.dynamic_label(wide_body);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        dynasm!(self.code; .arch aarch64;
-            add x16, x27, x7;
-            add x17, x16, 15;
-            eor x17, x17, x16
-        );
-        self.x64_bit_condition(17, 12, true, wide_edge);
+        let soft_mmu = self.is_soft_mmu(instruction.pc);
+        if soft_mmu {
+            dynasm!(self.code; .arch aarch64;
+                mov x16, x7;
+                add x17, x16, 15;
+                eor x17, x17, x16
+            );
+            self.x64_bit_condition(17, 12, true, wide_edge);
+            let wide_fault = self.make_point(Pc::Guest(instruction.pc), preserve, true);
+            self.emit_soft_mmu_translate(
+                16,
+                crate::backend::memory::SoftMmuAccess::Write,
+                None,
+                wide_fault,
+                false,
+            );
+        } else {
+            dynasm!(self.code; .arch aarch64;
+                add x16, x27, x7;
+                add x17, x16, 15;
+                eor x17, x17, x16
+            );
+            self.x64_bit_condition(17, 12, true, wide_edge);
+        }
         self.x64_string_save_old(StringKind::Store, true);
         self.checkpoint(Pc::Guest(instruction.pc), layout, false);
         dynasm!(self.code; .arch aarch64; add x7, x7, 16; sub x1, x1, 16);
@@ -111,6 +129,17 @@ impl Compiler {
         self.zero_condition(1, true, false, done);
         dynasm!(self.code; .arch aarch64; cmp x1, 16; b.hs =>wide_body; b =>byte_body; =>wide_edge);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
+        if soft_mmu {
+            // x16 仍持有未推进的 x7（guest_ea）；单字节写转换在保存 x17 前完成。
+            let edge_fault = self.make_point(Pc::Guest(instruction.pc), preserve, true);
+            self.emit_soft_mmu_translate(
+                1,
+                crate::backend::memory::SoftMmuAccess::Write,
+                None,
+                edge_fault,
+                false,
+            );
+        }
         self.x64_string_save_old(StringKind::Store, true);
         self.checkpoint(Pc::Guest(instruction.pc), layout, false);
         dynasm!(self.code; .arch aarch64; add x7, x7, 1; sub x1, x1, 1);
@@ -149,11 +178,40 @@ impl Compiler {
         let source = Self::x64_string_address(6, address_width, source_segment);
         let destination = Self::x64_string_address(7, address_width, None);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
+        let soft_mmu = self.is_soft_mmu(instruction.pc);
+        let iterated_pc = if repeat {
+            instruction.pc
+        } else {
+            instruction.next_pc_for(self.isa)
+        };
         match kind {
             StringKind::Move | StringKind::Store => {
                 if kind == StringKind::Move
                     && !self.x64_string_read(instruction, source, width, preserve, 23)?
                 {
+                    return Ok(());
+                }
+                if soft_mmu {
+                    if !self.x64_guest_address(
+                        instruction,
+                        destination,
+                        u16::from(width.bits() / 8),
+                    )? {
+                        return Ok(());
+                    }
+                    // Soft-MMU 模式下影子关闭，使用 x30 保存旧 RCX 以避让 x16/x17。
+                    self.x64_string_save_old_soft_mmu(kind, repeat);
+                    let layout = self.x64_string_commit_layout_soft_mmu(kind, repeat);
+                    self.checkpoint(Pc::Guest(instruction.pc), layout, false);
+                    self.x64_string_advance(kind, repeat, address_width);
+                    self.x64_soft_mmu_store_ea(
+                        instruction,
+                        width,
+                        23,
+                        layout,
+                        Pc::Guest(iterated_pc),
+                        0,
+                    );
                     return Ok(());
                 }
                 if !self.x64_memory_address(instruction, destination, width.bits() / 8)? {
@@ -169,6 +227,26 @@ impl Compiler {
                 self.x64_string_iterated(instruction, repeat);
             }
             StringKind::Load => {
+                if soft_mmu {
+                    if !self.x64_guest_address(instruction, source, u16::from(width.bits() / 8))? {
+                        return Ok(());
+                    }
+                    self.x64_string_save_old_soft_mmu(kind, repeat);
+                    let layout = self.x64_string_commit_layout_soft_mmu(kind, repeat);
+                    self.checkpoint(Pc::Guest(instruction.pc), layout, false);
+                    self.x64_string_advance(kind, repeat, address_width);
+                    self.x64_soft_mmu_load_ea(
+                        instruction,
+                        width,
+                        23,
+                        layout,
+                        Pc::Guest(instruction.pc),
+                        layout,
+                    );
+                    self.write(Register::Gpr(0), 23, width)?;
+                    self.x64_string_iterated(instruction, repeat);
+                    return Ok(());
+                }
                 if !self.x64_memory_address(instruction, source, width.bits() / 8)? {
                     return Ok(());
                 }
@@ -218,6 +296,20 @@ impl Compiler {
         preserve: u32,
         destination: u8,
     ) -> Result<bool, CompileError> {
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, u16::from(width.bits() / 8))? {
+                return Ok(false);
+            }
+            self.x64_soft_mmu_load_ea(
+                instruction,
+                width,
+                destination,
+                preserve,
+                Pc::Guest(instruction.pc),
+                preserve,
+            );
+            return Ok(true);
+        }
         if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
             return Ok(false);
         }
@@ -318,5 +410,36 @@ impl Compiler {
 
     fn x64_string_commit_layout(&mut self, kind: StringKind, repeat: bool) -> u32 {
         self.x64_string_commit_bindings(Self::x64_string_saved_pairs(kind), repeat, true)
+    }
+
+    fn x64_string_save_old_soft_mmu(&mut self, kind: StringKind, repeat: bool) {
+        for &(source, destination) in Self::x64_string_saved_pairs(kind) {
+            dynasm!(self.code; .arch aarch64; mov X(destination), X(source));
+        }
+        if repeat {
+            dynasm!(self.code; .arch aarch64; mov x30, x1);
+        }
+    }
+
+    fn x64_string_commit_layout_soft_mmu(&mut self, kind: StringKind, repeat: bool) -> u32 {
+        let pairs = Self::x64_string_saved_pairs(kind);
+        let mut bindings = Vec::with_capacity(pairs.len() + usize::from(repeat));
+        for &(register, location) in pairs {
+            bindings.push(Binding {
+                register: Register::Gpr(register),
+                location: Location::Hardware(location),
+            });
+        }
+        if repeat {
+            bindings.push(Binding {
+                register: Register::Gpr(1),
+                location: Location::Hardware(30),
+            });
+        }
+        self.layout(Layout {
+            bindings,
+            preserve_deferred: true,
+            ..Layout::default()
+        })
     }
 }

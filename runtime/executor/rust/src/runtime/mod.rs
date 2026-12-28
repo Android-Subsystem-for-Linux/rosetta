@@ -25,8 +25,10 @@ mod mmap;
 pub(crate) mod native;
 pub mod protocol;
 mod run_control;
+mod scratch;
 mod shared;
 mod signal;
+mod soft_mmu;
 
 pub(crate) use crate::abi;
 pub use arena::Arena;
@@ -72,6 +74,8 @@ pub struct Executable {
     target: Target,
     isa: Isa,
     x64_features: u8,
+    /// 位 0 = `has_soft_mmu`，位 1 = `has_a64_exclusive`，位 2 = `needs_atomic_sync`。
+    soft_mmu_flags: u8,
 }
 
 const _: () = assert!(std::mem::size_of::<Executable>() <= 104);

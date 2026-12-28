@@ -14,7 +14,11 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         let bytes = self.x64_stack_bytes(instruction, width)?;
         if let Operand::Memory(address) = source {
-            if !self.x64_memory_address(instruction, address, bytes)? {
+            if self.is_soft_mmu(instruction.pc) {
+                if !self.x64_guest_address(instruction, address, u16::from(bytes))? {
+                    return Ok(());
+                }
+            } else if !self.x64_memory_address(instruction, address, bytes)? {
                 return Ok(());
             }
             self.x64_stack_read(instruction, bytes);
@@ -22,14 +26,14 @@ impl Compiler {
         let data = match source {
             Operand::Memory(_) => 23,
             Operand::Value(Value::Immediate(value)) => {
-                self.read(Value::Immediate(value & width.mask()), 17)?
+                self.read(Value::Immediate(value & width.mask()), 23)?
             }
             // PUSH RSP 存入递减之前的值。
             Operand::Value(Value::Register(Register::Gpr(4))) => {
-                dynasm!(self.code; .arch aarch64; mov x17, x4);
-                17
+                dynasm!(self.code; .arch aarch64; mov x23, x4);
+                23
             }
-            Operand::Value(value) => self.read(value, 17)?,
+            Operand::Value(value) => self.read(value, 23)?,
         };
         self.x64_stack_push(instruction, bytes, data);
         Ok(())
@@ -49,26 +53,54 @@ impl Compiler {
                 self.x64_pop_register(instruction, register, width, 4)
             }
             Operand::Memory(mut address) => {
-                self.x64_stack_top();
+                if self.is_soft_mmu(instruction.pc) {
+                    self.x64_guest_stack_top();
+                } else {
+                    self.x64_stack_top();
+                }
                 self.x64_stack_read(instruction, bytes);
                 // RSP/ESP 不能作为 SIB 索引；位移合并在 16/32 位截断与 FS/GS 叠加以前进行。
                 if address.base == Value::Register(Register::Gpr(4)) {
                     address.displacement = address.displacement.wrapping_add(i64::from(bytes));
                 }
-                if !self.x64_memory_address(instruction, address, bytes)? {
-                    return Ok(());
+                if self.is_soft_mmu(instruction.pc) {
+                    if !self.x64_guest_address(instruction, address, u16::from(bytes))? {
+                        return Ok(());
+                    }
+                    let rsp_displaced = self.layout(Layout {
+                        bindings: vec![Binding {
+                            register: Register::Gpr(4),
+                            location: Location::Displaced {
+                                hardware: 4,
+                                delta: i64::from(bytes),
+                            },
+                        }],
+                        ..Layout::default()
+                    });
+                    self.x64_soft_mmu_store_ea(
+                        instruction,
+                        width,
+                        23,
+                        0,
+                        Pc::Guest(instruction.next_pc_for(self.isa)),
+                        rsp_displaced,
+                    );
+                } else {
+                    if !self.x64_memory_address(instruction, address, bytes)? {
+                        return Ok(());
+                    }
+                    self.x64_stack_store(instruction, bytes, 23);
+                    self.x64_stack_checkpoint(
+                        instruction,
+                        vec![Binding {
+                            register: Register::Gpr(4),
+                            location: Location::Displaced {
+                                hardware: 4,
+                                delta: i64::from(bytes),
+                            },
+                        }],
+                    );
                 }
-                self.x64_stack_store(instruction, bytes, 23);
-                self.x64_stack_checkpoint(
-                    instruction,
-                    vec![Binding {
-                        register: Register::Gpr(4),
-                        location: Location::Displaced {
-                            hardware: 4,
-                            delta: i64::from(bytes),
-                        },
-                    }],
-                );
                 self.x64_add_sp(u32::from(bytes));
                 self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
                 Ok(())
@@ -102,7 +134,11 @@ impl Compiler {
         width: Width,
     ) -> Result<(), CompileError> {
         let bytes = self.x64_stack_bytes(instruction, width)?;
-        self.x64_stack_top();
+        if self.is_soft_mmu(instruction.pc) {
+            self.x64_guest_stack_top();
+        } else {
+            self.x64_stack_top();
+        }
         self.x64_stack_read(instruction, bytes);
         let writable = if width == Width::Half {
             POP_FLAGS & 0xffff
@@ -170,39 +206,48 @@ impl Compiler {
         let x86 = self.isa == Isa::X86;
         let full_width = if x86 { Width::Word } else { Width::Double };
         let next_pc = instruction.next_pc_for(self.isa);
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        if let Register::Gpr(target @ (0..=3 | 5..=15)) = destination
-            && (!x86 || target < 8)
-            && base == 4
-            && width == full_width
-        {
-            // LDR Xt/Wt, [X27, X4]：直接写目的；RSP/ESP 随后一条 ADD 提交。
-            let load_op = if x86 { 0xb860_6800 } else { 0xf860_6800 };
+        if self.is_soft_mmu(instruction.pc) {
+            if x86 {
+                dynasm!(self.code; .arch aarch64; mov w16, W(base));
+            } else {
+                dynasm!(self.code; .arch aarch64; mov x16, X(base));
+            }
+            self.x64_soft_mmu_load_ea(instruction, width, 23, 0, Pc::Guest(instruction.pc), 0);
+        } else {
+            self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+            if let Register::Gpr(target @ (0..=3 | 5..=15)) = destination
+                && (!x86 || target < 8)
+                && base == 4
+                && width == full_width
+            {
+                // LDR Xt/Wt, [X27, X4]：直接写目的；RSP/ESP 随后一条 ADD 提交。
+                let load_op = if x86 { 0xb860_6800 } else { 0xf860_6800 };
+                self.code
+                    .push_u32(load_op | (4 << 16) | (27 << 5) | u32::from(target));
+                self.x64_stack_checkpoint(
+                    instruction,
+                    vec![Binding {
+                        register: Register::Gpr(4),
+                        location: Location::Displaced {
+                            hardware: 4,
+                            delta: i64::from(bytes),
+                        },
+                    }],
+                );
+                self.x64_add_sp(u32::from(bytes));
+                self.checkpoint(Pc::Guest(next_pc), 0, false);
+                return Ok(());
+            }
+            // LDRH/LDR W/LDR X x23, [x27, Xbase]；x23 只是捕获值。
+            let load_op = match bytes {
+                2 => 0x7860_6800,
+                4 => 0xb860_6800,
+                _ => 0xf860_6800,
+            };
             self.code
-                .push_u32(load_op | (4 << 16) | (27 << 5) | u32::from(target));
-            self.x64_stack_checkpoint(
-                instruction,
-                vec![Binding {
-                    register: Register::Gpr(4),
-                    location: Location::Displaced {
-                        hardware: 4,
-                        delta: i64::from(bytes),
-                    },
-                }],
-            );
-            self.x64_add_sp(u32::from(bytes));
-            self.checkpoint(Pc::Guest(next_pc), 0, false);
-            return Ok(());
+                .push_u32(load_op | (u32::from(base) << 16) | (27 << 5) | 23);
+            self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         }
-        // LDRH/LDR W/LDR X x23, [x27, Xbase]；x23 只是捕获值。
-        let load_op = match bytes {
-            2 => 0x7860_6800,
-            4 => 0xb860_6800,
-            _ => 0xf860_6800,
-        };
-        self.code
-            .push_u32(load_op | (u32::from(base) << 16) | (27 << 5) | 23);
-        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         if destination == Register::Gpr(4) {
             if width == Width::Half {
                 if x86 {

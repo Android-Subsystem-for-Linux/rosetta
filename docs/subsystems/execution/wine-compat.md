@@ -33,7 +33,7 @@ flowchart TB
 | 线程私有状态 | `Arm64EcThreadState` 存于 `TEB->ChpeV2CpuAreaInfo->emulator_data[0]` | `Wow64ThreadState` 存于 `TEB->TlsSlots[WOW64_TLS_EMU]`（slot 17），不覆写 Wine 的 `WOW64_TLS_CPURESERVED`（slot 1） |
 | `/dev/xta64` 模式 | `EXECUTION_ISA_X64` + `PEB->EcCodeBitMap`，经 `EXECUTION_ENTER_PACKED` 零拷贝入场 | `EXECUTION_ISA_X86`，经 `EXECUTION_ENTER` 带 `EXECUTION_VIEW_MODE_X86 \| EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL` 入场 |
 
-`src/xta64.rs` 仅在进程初始化与终止阶段使用 Linux AArch64 原始 `svc #0`（`openat`、`ioctl`、`mmap`、`close`、`munmap`）映射与释放 4 KiB 只读执行映像，并在映射完成后立即关闭设备与映像 FD；热路径零 `svc #0`。
+`src/xta64.rs` 仅在进程初始化与终止阶段使用 Linux AArch64 原始 `svc #0`（`openat`、`ioctl`、`mmap`、`close`、`munmap`）映射与释放只读执行映像，并在映射完成后立即关闭设备与映像 FD；热路径零 `svc #0`。同时，仿真器辅助读写内存与桩代码页（`alloc_rw_page`、`alloc_rx_stub_page`）统一按 16 KiB 粒度提交，在 4 KiB 与 16 KiB 宿主内核上均保持 `Uniform` 硬件直映，避免热控制结构与跳转桩落入 16 KiB 混合子页。
 
 ---
 
@@ -43,7 +43,7 @@ flowchart TB
 
 - **零拷贝寄存器直通**：`ExitToX64`、`RetToEntryThunk`、`DispatchJump` 与 `ExitFunctionEC` 经 `EXECUTION_ENTER_PACKED` 互调，按 ARM64EC ABI 映射直接把 GPR 换入 `x0..x15`、`XMM0..15` 原地留在 `q0..q15`，保留 TEB 寄存器 `x18`，省去 384 B 寄存器内存拷贝。
 - **EntryThunk 栈对齐与多参调用**：返回 ARM64EC 且 `[x9 - 4] & 3 == 1` 时进入 `$ientry_thunk` 分支，按规范向 `x9` 传递目标地址、向 `x4` 传递栈参数基址以支持 5 参及以上调用。标准 Win64 调用（`RSP % 16 == 8`）弹出返回地址至 `lr` 并保持 `sp` 16 B 对齐；非对齐调用（`RSP % 16 == 0`）将返回地址留在栈上维持 `sp` 对齐，把 `x4` 设为 `RSP + 8`，并将 `lr` 指向 `ProcessInit` 在非 EC 页分配的 1 字节 x64 `RET` 桩（`0xC3`）。
-- **用户 VA 上界与位图查验**：`ProcessInit` 经 `NtQuerySystemInformation(SystemBasicInformation)` 获取 `MaximumUserModeAddress`（封顶 `1 << 47`）并读取 `PEB->EcCodeBitMap`（`TEB + 0x60 → +0x368`）传给 `/dev/xta64`。`DispatchJump` 先核对上界再查位图，`shim` 在 x64 出口未命中时经 3 指令共享桩 `INTERWORK_NATIVE_CHECK` 查同一位图，命中即零拷贝返回 `ExecutionExit::NativeTarget`。
+- **用户 VA 上界与位图查验**：`ProcessInit` 经 `NtQuerySystemInformation(SystemBasicInformation)` 获取 `MaximumUserModeAddress`（封顶 `1 << 47`）并读取 `PEB->EcCodeBitMap`（`TEB + 0x60 → +0x368`）传给 `/dev/xta64`。`DispatchJump` 先核对上界再查位图，`shim` 在 x64 出口未命中时经共享桩 `INTERWORK_NATIVE_CHECK` 查同一位图（16 KiB 宿主上支持按平坦 4 KiB PTE 透明穿透落在 M2 页的位图，Uniform 下 `PTE == 0` 零额外访存），命中即零拷贝返回 `ExecutionExit::NativeTarget`。
 - **协作挂起（零客体栈占用）**：`ThreadInit` 在 Wine 11.16 未分配 `ChpeV2CpuAreaInfo.SuspendDoorbell` 时将其指向 `Arm64EcThreadState.doorbell`（`ThreadTerm` 释放前清零）。`ExitFunctionEC` 退场提交前先恢复硬件 `NZCV`，再执行 `SeqCst` 序列 `stlrb InSimulation = 0 → dmb ish → ldar SuspendDoorbell`，消除 Dekker 丢挂起竞态。门铃非零时切回 `EmulatorStackBase`，将实时寄存器写入 `Arm64EcThreadState` 并经 `NtContinue` 交付挂起或 APC，不占用客体栈。EntryThunk 边界唤醒经 `arm64ec_suspend_resume_trampoline` 还原 `x9`/`x17`/`x30`/`x4`；入场期门铃由 `ExecutionStateView.doorbell` 在 `shim` 拦截返回 `Retry`。
 - **原始 `SYSCALL` / `INT 0x2E` 分发**：冷退收到 `ExecutionExit::Syscall` 或 `INT 0x2E` 时先清 `InSimulation = 0`，避免客体栈守卫页扩展误入异常恢复。随后在客体栈构建 16 B 对齐 `KiExceptionFrame`（含 `ARM64_NT_CONTEXT` 与 `STATUS_EMULATION_SYSCALL` 异常记录），经 `AuxiliaryIAT`（`__imp_KiUserExceptionDispatcher`）取得原生 ARM64 `ntdll!KiUserExceptionDispatcher` 地址后切栈尾跳。
 - **受保护加载窗与 SEH 异常恢复**：`ResetToConsistentState` 在 `InSimulation != 0` 时从 `Arm64EcThreadState` 导出 `ContextAmd64`（若附带合法 `CONTEXT_EX` + AVX `XSTATE` 则对称同步 YMM 高 128 位）与 `ARM64_NT_CONTEXT`。若硬件故障恰落在 `ExitFunctionEC` 读客体指令/栈的受保护窗口（`arm64ec_exit_load_start..arm64ec_exit_load_end`）内，先从实时 `native_ctx`（含 `x16 = RSP`、`x9 = RIP`、`x6 = NZCV`）还原 `Arm64EcThreadState` 再导出，确保 SEH 精确展开。
@@ -55,7 +55,7 @@ flowchart TB
 
 `src/wow64.rs` 承接 Wine 10/11 32 位 WoW64 CPU 仿真接口：
 
-- **`bopcode` 与 `unxcode` 桩**：`BTCpuProcessInit` 在 4 GiB 以下分配 1 页 `PAGE_EXECUTE_READ` 内存，分别在 `+0x00`（`BTCpuGetBopCode`）与 `+0x10`（`__wine_get_unix_opcode`）写入 3 字节 `CD 2E C3`（`INT 0x2E; RET`），并打开 `EXECUTION_ISA_X86` 执行映像。
+- **`bopcode` 与 `unxcode` 桩**：`BTCpuProcessInit` 在 4 GiB 以下按 16 KiB 粒度分配 `PAGE_EXECUTE_READ` 桩代码页，分别在 `+0x00`（`BTCpuGetBopCode`）与 `+0x10`（`__wine_get_unix_opcode`）写入 3 字节 `CD 2E C3`（`INT 0x2E; RET`），并打开 `EXECUTION_ISA_X86` 执行映像。
 - **执行循环与分派**：`BTCpuSimulate` 在循环中置位 `state.in_simulation` 并调用 `EXECUTION_ENTER`。收到 `INT 0x2E` 时按 `PC` 分派：`bopcode` 弹出返回地址并调用 `Wow64SystemServiceEx(eax, esp + 4)`；`unxcode` 依次弹出返回地址、`handle`、`code`、`args` 并解引用 `ntdll.dll` 的 `DATA` 导出 `__wine_unix_call_dispatcher`。其他软件中断、`Breakpoint`、`DivideError`、`FloatingPoint`、`GeneralProtection` 与 `Unsupported` 映射为对应 NTSTATUS 后经 `Wow64RaiseException` 交付。
 - **嵌套回调 TLS 保护与异常恢复**：`BTCpuSimulate` 入口调用 `RtlCaptureContext` 保存 ARM64 入口帧并写入 `WOW64_TLS_ENTRY_CONTEXT`（slot 18）。每次系统调用、Unix 调用或 `Wow64RaiseException` 返回后显式回写本帧指针，避免嵌套 APC 或用户回调覆盖槽位；硬件故障进入 `BTCpuResetToConsistentState` 时同步 x86 现场至 `WOW64_CONTEXT` 并恢复入口 ARM64 帧供 SEH 展开。
 - **上下文读写、远端挂起与状态同步**：`BTCpuGetContext` 与 `BTCpuSetContext` 统一委托 `ntdll!NtQueryInformationThread` / `NtSetInformationThread(ThreadWow64Context)`，兼顾伪句柄与 `OpenThread` 真实句柄。`BTCpuSuspendLocalThread` 委托 `ntdll!NtSuspendThread`，并在首次运行到挂起转换（`prev == 0`）且远端线程停在 `shim` 中断返回点时经 `NtReadVirtualMemory` 读取 `WOW64_TLS_EMU` 并回写 `wineserver`。`Retry` 或系统调用返回时检查 `WOW64_CPURESERVED_FLAG_RESET_STATE`：置位则全量重载 `WOW64_CONTEXT` 并按 `TEB + WowTebOffset` 刷新 `FS` 基址，清零则在 `Retry` 时把最新现场刷回 `WOW64_CONTEXT`。收到 `SegmentLoad` 且目标为 `FS` 时同步刷新 TEB32 基址。

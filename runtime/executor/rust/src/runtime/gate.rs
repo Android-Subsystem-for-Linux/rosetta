@@ -1,5 +1,9 @@
 //! 执行映像入口的冷路径 ISA 切换（缺页/`Writebacks`/`DIT`/罕见延迟标志/直通 syscall
 //! 预写与恢复）。热路径全部由 `interwork.S` 在同一原生调用内完成，不经 Rust。
+mod memory;
+
+pub(in crate::runtime) use memory::AccessFault;
+
 use crate::{
     runtime::asm,
     source::Isa,
@@ -14,14 +18,6 @@ use zerocopy::{FromBytes, FromZeros, IntoBytes};
 
 pub(crate) struct Gate;
 
-/// 执行状态复制访问故障，带缺页处理所需的精确 guest 地址。
-#[derive(Debug, thiserror::Error)]
-#[error("execution state access fault at {address:#x}, write={write}")]
-pub(in crate::runtime) struct AccessFault {
-    pub address: u64,
-    pub write: bool,
-}
-
 impl Gate {
     /// A64 调用 enter：x0 是 `ExecutionStateView` 的 guest 地址，LR 是返回点。
     ///
@@ -33,7 +29,7 @@ impl Gate {
         // SAFETY: 调用方保证信号处置与窗口。
         unsafe { Self::park(frame) }?;
         let argument = frame.gpr[0];
-        let window = (frame.window_base, frame.window_size);
+        let window = Self::window(frame);
         let mut view = ExecutionStateView::new_zeroed();
         let mut scalars = [0_u64; 2];
         let mut segments = ExecutionSegments::new_zeroed();
@@ -112,7 +108,7 @@ impl Gate {
         unsafe { Self::park(frame) }?;
         let target_pc = frame.gpr[0];
         let view_arg = frame.gpr[1];
-        let window = (frame.window_base, frame.window_size);
+        let window = Self::window(frame);
         let mut view = ExecutionStateView::new_zeroed();
         let mut registers = ExecutionRegisters::new_zeroed();
         let mut segments = ExecutionSegments::new_zeroed();
@@ -162,7 +158,7 @@ impl Gate {
         let target_pc = frame.gpr[20];
         let rflags = frame.gpr[21];
         let view_addr = frame.gpr[22];
-        let window = (frame.window_base, frame.window_size);
+        let window = Self::window(frame);
         let mut view = ExecutionStateView::new_zeroed();
         let mut segments = ExecutionSegments::new_zeroed();
         let mut floating = ExecutionFloatingPoint::new_zeroed();
@@ -211,7 +207,7 @@ impl Gate {
             return Err(io::Error::other("x86/x64 export has no execution call"));
         }
         let view = frame.execution.state;
-        let window = (frame.window_base, frame.window_size);
+        let window = Self::window(frame);
         let scalars = [frame.flags, frame.pc];
         let segments = frame.execution_segments();
         let floating = frame.execution_floating_point();
@@ -259,7 +255,7 @@ impl Gate {
         frame: &Frame,
         sp_rec: u64,
     ) -> io::Result<()> {
-        let window = (frame.window_base, frame.window_size);
+        let window = Self::window(frame);
         // SAFETY: 调用方保证窗口与信号处置；写入故障返回 AccessFault 供回退常规路径。
         unsafe { Self::write(window, sp_rec, frame.execution.as_bytes()) }
     }
@@ -273,7 +269,7 @@ impl Gate {
         if frame.isa() != Isa::A64 {
             return Err(io::Error::other("syscall resume requires an A64 frame"));
         }
-        let window = (frame.window_base, frame.window_size);
+        let window = Self::window(frame);
         let mut call_bytes = [0u8; ExecutionCall::SIZE];
         let mut registers = ExecutionRegisters::new_zeroed();
         let mut segments = ExecutionSegments::new_zeroed();
@@ -335,7 +331,7 @@ impl Gate {
     ///
     /// # Safety
     /// 与 [`Self::enter`] 相同。
-    unsafe fn check_doorbell(window: (u64, u64), doorbell: u64) -> io::Result<bool> {
+    unsafe fn check_doorbell(window: (u64, u64, u64), doorbell: u64) -> io::Result<bool> {
         if doorbell == 0 {
             return Ok(false);
         }
@@ -345,10 +341,10 @@ impl Gate {
                 format!("misaligned execution doorbell: {doorbell:#x}"),
             ));
         }
-        let address = Self::host(window, doorbell, size_of::<u32>())?;
-        // SAFETY: `address` 4 字节对齐且位于 guest 窗口内，由信号修正处理同步缺页。
+        let address = Self::translate_host(window, doorbell, size_of::<u32>(), false)?;
+        // SAFETY: `address` 4 字节对齐且位于存活窗口/别名槽内，由信号修正处理同步缺页。
         let word = unsafe { asm::source_load_u32_acquire(address) }.map_err(|fault| {
-            Self::access_fault(window.0, address, size_of::<u32>(), fault, false)
+            Self::access_fault_at(doorbell, address, size_of::<u32>(), fault, false)
         })?;
         Ok(word != 0)
     }
@@ -387,7 +383,7 @@ impl Gate {
         let record = frame.execution.stack_record;
         let floating = frame.execution_floating_point();
         // SAFETY: 记录位置由 interwork_bridge 提交调用时写入，调用方保证窗口与信号处置。
-        let window = (frame.window_base, frame.window_size);
+        let window = Self::window(frame);
         unsafe {
             Self::write(
                 window,
@@ -413,7 +409,7 @@ impl Gate {
             return Err(io::Error::other("bridge return requires an A64 frame"));
         }
         let mut bytes = [0; ExecutionBridgeRecord::SIZE];
-        let window = (frame.window_base, frame.window_size);
+        let window = Self::window(frame);
         // SAFETY: 调用方保证信号处置与窗口。
         unsafe {
             Self::read(window, frame.sp, &mut bytes)?;
@@ -442,78 +438,5 @@ impl Gate {
         }
         frame.finish_execution_bridge(&record);
         Ok(())
-    }
-
-    unsafe fn resident(
-        window: (u64, u64),
-        pointer: u64,
-        length: usize,
-        write: bool,
-    ) -> io::Result<()> {
-        let host = Self::host(window, pointer, length)?;
-        let page = crate::runtime::memory::AddressSpace::PAGE_SIZE;
-        let mut address = pointer;
-        while address < pointer + length as u64 {
-            let mut byte = [0];
-            let actual = host + (address - pointer);
-            // SAFETY: 范围位于窗口内；叶函数的信号修正处理尚未建立的映射。
-            let probe = unsafe {
-                asm::source_copy(&mut byte, actual).and_then(|()| {
-                    if write {
-                        asm::guest_write(actual, &byte)
-                    } else {
-                        Ok(())
-                    }
-                })
-            };
-            // 读探针也可能遇到完全未映射的页，建立映射时仍需满足调用方的写权限。
-            probe.map_err(|fault| Self::access_fault(window.0, actual, 1, fault, write))?;
-            address = (address & !(page - 1)) + page;
-        }
-        Ok(())
-    }
-
-    fn host(window: (u64, u64), pointer: u64, length: usize) -> io::Result<u64> {
-        let (base, size) = window;
-        match pointer.checked_add(length as u64) {
-            Some(end) if pointer != 0 && end <= size => Ok(base + pointer),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "execution state {pointer:#x}+{length:#x} outside guest window size={size:#x}"
-                ),
-            )),
-        }
-    }
-
-    unsafe fn read(window: (u64, u64), pointer: u64, bytes: &mut [u8]) -> io::Result<()> {
-        let address = Self::host(window, pointer, bytes.len())?;
-        // SAFETY: 地址在窗口内；信号修正返回同步复制故障的地址。
-        unsafe { asm::source_copy(bytes, address) }
-            .map_err(|fault| Self::access_fault(window.0, address, bytes.len(), fault, false))
-    }
-
-    unsafe fn write(window: (u64, u64), pointer: u64, bytes: &[u8]) -> io::Result<()> {
-        let address = Self::host(window, pointer, bytes.len())?;
-        // SAFETY: 地址在窗口内；信号修正返回同步复制故障的地址。
-        unsafe { asm::guest_write(address, bytes) }
-            .map_err(|fault| Self::access_fault(window.0, address, bytes.len(), fault, true))
-    }
-
-    #[cold]
-    fn access_fault(base: u64, start: u64, length: usize, fault: u64, write: bool) -> io::Error {
-        if (start..start + length as u64).contains(&fault) {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                AccessFault {
-                    address: fault - base,
-                    write,
-                },
-            )
-        } else {
-            io::Error::other(format!(
-                "execution copy fault outside guest range {start:#x}+{length:#x}: {fault:#x}"
-            ))
-        }
     }
 }

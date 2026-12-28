@@ -14,8 +14,13 @@ import (
 )
 
 const (
-	// PageSize is the fixed 4 KiB protocol page size shared by Sentry and executor.
-	PageSize uint64 = 4096
+	// GuestPageSize is the fixed 4 KiB guest virtual page size shared by Sentry
+	// and executor.
+	GuestPageSize uint64 = 4096
+	// ProtocolAlign is the 16 KiB host-page alignment for protocol sub-regions
+	// so MappingRequest (RO) and MappingReply..ContextSlots (RW) have
+	// independent host protections on both 4 KiB and 16 KiB kernels.
+	ProtocolAlign uint64 = 16384
 	// CacheLineSize isolates producer/consumer atomics across cores.
 	CacheLineSize uint64 = 64
 
@@ -23,12 +28,12 @@ const (
 	// (disjoint from the low guest window).
 	StubStart uint64 = 1 << 47
 
-	// Single contiguous protocol allocation layout (total ProtocolBytes = 0x80B000).
+	// Single contiguous protocol allocation layout (total ProtocolBytes = 0x814000).
 	MappingRequestOffset uint64 = 0
-	MappingReplyOffset   uint64 = PageSize
-	DispatchQueueOffset  uint64 = 2 * PageSize
-	DispatchQueueBytes   uint64 = 9 * PageSize
-	ContextSlotsOffset   uint64 = DispatchQueueOffset + DispatchQueueBytes
+	MappingReplyOffset   uint64 = ProtocolAlign
+	DispatchQueueOffset  uint64 = 2 * ProtocolAlign
+	DispatchQueueBytes   uint64 = 9 * GuestPageSize
+	ContextSlotsOffset   uint64 = 5 * ProtocolAlign
 	ContextSlotStride    uint64 = 2048
 	MaxContextSlots      uint32 = 4096
 	MaxContexts          uint32 = MaxContextSlots - 1
@@ -114,7 +119,7 @@ type DispatchQueue struct {
 	WakeSeq uint32
 	_       [CacheLineSize - 4]byte
 
-	_    [PageSize - 4*CacheLineSize]byte
+	_    [GuestPageSize - 4*CacheLineSize]byte
 	Ring [MaxContextSlots]uint64
 }
 

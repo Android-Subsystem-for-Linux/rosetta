@@ -7,8 +7,17 @@ fn snapshot_uses_private_cow_bytes_instead_of_the_backing_file() {
         .unwrap();
     let table = Fixture::table(file);
     let mut space = Fixture::space(Arc::clone(&table));
-    unsafe { space.map(Fixture::arguments(0, PAGE, RW, PRIVATE, 0)) }.unwrap();
-    Fixture::store(space.window_base().unwrap() + 23, 0xa7);
+    unsafe {
+        space.map(Fixture::arguments(
+            0,
+            PAGE,
+            RW | libc::PROT_EXEC,
+            PRIVATE,
+            0,
+        ))
+    }
+    .unwrap();
+    Fixture::store(space.guest_host_va(23), 0xa7);
     unsafe { space.protect(0, PAGE, RX) }.unwrap();
     let mut expected = vec![1; PAGE as usize];
     expected[23] = 0xa7;
@@ -43,7 +52,7 @@ fn last_file_page_keeps_zero_and_dirty_bytes_beyond_the_real_eof() {
         space.read_code(PAGE + 9, 40).unwrap(),
         [vec![2; 8], vec![0; 32]].concat()
     );
-    let address = space.window_base().unwrap() + PAGE + 61;
+    let address = space.guest_host_va(PAGE + 61);
     Fixture::store(address, 0xd7);
     unsafe { space.protect(0, 2 * PAGE, RX) }.unwrap();
     let mut expected = vec![0; 2 * PAGE as usize];
@@ -61,5 +70,5 @@ fn last_file_page_keeps_zero_and_dirty_bytes_beyond_the_real_eof() {
         rustix::io::pread(resource.file(), &mut backing, PAGE + 61).unwrap(),
         0
     );
-    assert_eq!(Fixture::byte(address), 0xd7);
+    assert_eq!(Fixture::byte(space.guest_host_va(PAGE + 61)), 0xd7);
 }

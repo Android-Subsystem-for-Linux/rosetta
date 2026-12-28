@@ -1,10 +1,16 @@
 //! 独占指令保持原生 monitor；地址搬运与状态提交只用真实寄存器。
-use super::{Access, CompileError, Compiler};
+mod atomic_sync;
+
+use super::{A64ExclusiveSoftMmu, Access, CompileError, Compiler, SoftMmuAccess};
 use crate::{
+    backend::control::range::ConditionalBranch,
     ir::*,
     recovery::{Binding, Layout, Location, Pc},
     source::Isa,
+    state::Frame,
 };
+use dynasm::dynasm;
+use dynasmrt::DynasmApi;
 impl Compiler {
     pub(in crate::backend) fn exclusive_load(
         &mut self,
@@ -17,7 +23,31 @@ impl Compiler {
         if self.isa != Isa::A64 {
             return Err(CompileError::Unsupported("non-A64 exclusive load"));
         }
-        let rn = self.register_base(Value::Register(base), instruction, Access::Read)?;
+        let excl_mode = self.a64_exclusive_soft_mmu();
+        let use_soft_mmu =
+            excl_mode != A64ExclusiveSoftMmu::None || self.is_soft_mmu(instruction.pc);
+        let rn = if use_soft_mmu {
+            let hw = self.memory_base(Value::Register(base), instruction, Access::Read)?;
+            if hw != 16 {
+                dynasm!(self.code; .arch aarch64; mov x16, X(hw));
+            }
+            let fault_point = self.make_point(Pc::Guest(instruction.pc), 0, true);
+            let track_write = matches!(excl_mode, A64ExclusiveSoftMmu::PreResolved { .. });
+            self.emit_soft_mmu_translate(
+                width.bits() / 8,
+                SoftMmuAccess::Read,
+                None,
+                fault_point,
+                track_write,
+            );
+            if let A64ExclusiveSoftMmu::PreResolved { carrier, .. } = excl_mode {
+                self.write_place(carrier, 16, Width::Double);
+                dynasm!(self.code; .arch aarch64; and x16, x16, 0x7fff_ffff_ffff_ffff);
+            }
+            16u32
+        } else {
+            self.register_base(Value::Register(base), instruction, Access::Read)?
+        };
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         self.emit_ldxr(width, acquire, rn as u8, 17);
         // 固定 scratch 目的使 guest Rn/Rt 别名在真实 Data Abort 时仍有原值。
@@ -31,6 +61,10 @@ impl Compiler {
             }]
         };
         self.memory_checkpoint(instruction, &bindings);
+        if excl_mode == A64ExclusiveSoftMmu::AtomicSync {
+            dynasm!(self.code; .arch aarch64; mov x16, 1);
+            self.store64(16, Frame::SOFT_MMU_VAL + 8);
+        }
         self.write(destination, 17, width)?;
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
@@ -48,20 +82,76 @@ impl Compiler {
         if self.isa != Isa::A64 {
             return Err(CompileError::Unsupported("non-A64 exclusive store"));
         }
+        match self.a64_exclusive_soft_mmu() {
+            A64ExclusiveSoftMmu::AtomicSync => {
+                return self.exclusive_store_atomic_sync(
+                    instruction,
+                    status,
+                    source,
+                    base,
+                    width,
+                    release,
+                );
+            }
+            A64ExclusiveSoftMmu::PreResolved { carrier, .. } => {
+                return self.exclusive_store_preresolved(
+                    instruction,
+                    status,
+                    source,
+                    base,
+                    width,
+                    release,
+                    carrier,
+                );
+            }
+            A64ExclusiveSoftMmu::None if self.is_soft_mmu(instruction.pc) => {
+                let hw = self.memory_base(
+                    Value::Register(base),
+                    instruction,
+                    Access::Write(Value::Register(source)),
+                )?;
+                if hw != 16 {
+                    dynasm!(self.code; .arch aarch64; mov x16, X(hw));
+                }
+                let fault_point = self.make_point(Pc::Guest(instruction.pc), 0, true);
+                self.emit_soft_mmu_translate(
+                    width.bits() / 8,
+                    SoftMmuAccess::Write,
+                    None,
+                    fault_point,
+                    false,
+                );
+                let data = self.read(Value::Register(source), 17)?;
+                return self.finish_exclusive_store_native(
+                    instruction,
+                    status,
+                    data,
+                    16,
+                    width,
+                    release,
+                );
+            }
+            A64ExclusiveSoftMmu::None => {}
+        }
         let rn = self.register_base(
             Value::Register(base),
             instruction,
             Access::Write(Value::Register(source)),
         )?;
         let data = self.read(Value::Register(source), 17)?;
-        let direct = match status {
-            Register::Zero => Some(31),
-            Register::Gpr(index) if !Self::reserved(index) => Some(index),
-            _ => match self.aliased(status) {
-                Some(super::super::aliases::Place::Gpr(index)) => Some(index),
-                _ => None,
-            },
-        };
+        self.finish_exclusive_store_native(instruction, status, data, rn as u8, width, release)
+    }
+
+    fn finish_exclusive_store_native(
+        &mut self,
+        instruction: &Instruction,
+        status: Register,
+        data: u8,
+        rn: u8,
+        width: Width,
+        release: bool,
+    ) -> Result<(), CompileError> {
+        let direct = self.direct_exclusive_reg(status);
         let (result, saved) = if let Some(index) = direct {
             (index, None)
         } else {
@@ -85,7 +175,73 @@ impl Compiler {
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.pc), layout, true);
-        self.emit_stxr(width, release, result, rn as u8, data);
+        self.emit_stxr(width, release, result, rn, data);
+        let mut after = before.clone();
+        if direct.is_none() {
+            after.push(Binding {
+                register: status,
+                location: Location::Hardware(result),
+            });
+        }
+        self.memory_checkpoint(instruction, &after);
+        if direct.is_none() {
+            self.write(status, result, Width::Word)?;
+            self.memory_checkpoint(instruction, &before);
+            self.restore_temporary(result, saved.expect("saved temporary"));
+        }
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        Ok(())
+    }
+
+    fn exclusive_store_preresolved(
+        &mut self,
+        instruction: &Instruction,
+        status: Register,
+        source: Register,
+        base: Register,
+        width: Width,
+        release: bool,
+        carrier: super::super::aliases::Place,
+    ) -> Result<(), CompileError> {
+        let data = self.read(Value::Register(source), 17)?;
+        let direct = self.direct_exclusive_reg(status);
+        let (result, saved) = if let Some(index) = direct {
+            (index, None)
+        } else {
+            let index = (0..31u8)
+                .find(|index| {
+                    !Self::reserved(*index) && *index != data && !self.aliases.occupied(*index)
+                })
+                .ok_or(CompileError::Register)?;
+            let location = self.preserve_temporary(index, 0)?;
+            (index, Some(location))
+        };
+        let before: Vec<_> = saved
+            .into_iter()
+            .map(|location| Binding {
+                register: Register::Gpr(result),
+                location,
+            })
+            .collect();
+        let layout = self.layout(Layout {
+            bindings: before.clone(),
+            ..Layout::default()
+        });
+        let fault_point = self.make_point(Pc::Guest(instruction.pc), layout, true);
+        let slow_write = self.queue_soft_mmu_excl_write(fault_point, base);
+        self.checkpoint(Pc::Guest(instruction.pc), layout, false);
+        let rn = self.read_place(carrier, 16);
+        // 零访存权限守卫：若 LDXR 预解时 PTE.EFF_W == 0（bit 63 == 1），跳冷桩触发 BRK #0x7001。
+        self.conditional_branch(
+            ConditionalBranch::Bit {
+                register: rn,
+                bit: 63,
+                nonzero: true,
+            },
+            slow_write,
+        );
+        self.restore_point(fault_point);
+        self.emit_stxr(width, release, result, rn, data);
         let mut after = before.clone();
         if direct.is_none() {
             after.push(Binding {
@@ -117,7 +273,31 @@ impl Compiler {
         if destinations[0] == destinations[1] {
             return Err(CompileError::Unsupported("overlapping exclusive load pair"));
         }
-        let rn = self.register_base(Value::Register(base), instruction, Access::Read)?;
+        let excl_mode = self.a64_exclusive_soft_mmu();
+        let use_soft_mmu =
+            excl_mode != A64ExclusiveSoftMmu::None || self.is_soft_mmu(instruction.pc);
+        let rn = if use_soft_mmu {
+            let hw = self.memory_base(Value::Register(base), instruction, Access::Read)?;
+            if hw != 16 {
+                dynasm!(self.code; .arch aarch64; mov x16, X(hw));
+            }
+            let fault_point = self.make_point(Pc::Guest(instruction.pc), 0, true);
+            let track_write = matches!(excl_mode, A64ExclusiveSoftMmu::PreResolved { .. });
+            self.emit_soft_mmu_translate(
+                (width.bits() / 8) * 2,
+                SoftMmuAccess::Read,
+                None,
+                fault_point,
+                track_write,
+            );
+            if let A64ExclusiveSoftMmu::PreResolved { carrier, .. } = excl_mode {
+                self.write_place(carrier, 16, Width::Double);
+                dynasm!(self.code; .arch aarch64; and x16, x16, 0x7fff_ffff_ffff_ffff);
+            }
+            16u32
+        } else {
+            self.register_base(Value::Register(base), instruction, Access::Read)?
+        };
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         // Hardware Xt1=16, Xt2=17 guarantees Xt1 != Xt2 and preserves guest Rn/Rt on abort.
         self.emit_ldxp(width, acquire, rn as u8, 16, 17);
@@ -141,6 +321,10 @@ impl Compiler {
             bindings.retain(|binding| binding.register != dest);
             self.memory_checkpoint(instruction, &bindings);
         }
+        if excl_mode == A64ExclusiveSoftMmu::AtomicSync {
+            dynasm!(self.code; .arch aarch64; mov x16, 1);
+            self.store64(16, Frame::SOFT_MMU_VAL + 8);
+        }
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
     }
@@ -157,11 +341,48 @@ impl Compiler {
         if self.isa != Isa::A64 || !matches!(width, Width::Word | Width::Double) {
             return Err(CompileError::Unsupported("non-A64 exclusive store pair"));
         }
-        let rn = self.register_base(
-            Value::Register(base),
-            instruction,
-            Access::Write(Value::Register(sources[0])),
-        )?;
+        let excl_mode = self.a64_exclusive_soft_mmu();
+        if excl_mode == A64ExclusiveSoftMmu::AtomicSync {
+            return self.exclusive_store_pair_atomic_sync(
+                instruction,
+                status,
+                sources,
+                base,
+                width,
+                release,
+            );
+        }
+        let preresolved = match excl_mode {
+            A64ExclusiveSoftMmu::PreResolved { carrier, .. } => Some(carrier),
+            _ => None,
+        };
+        let rn = if preresolved.is_some() {
+            0u32 // 在下方 read_place(carrier, 16) 填入
+        } else if self.is_soft_mmu(instruction.pc) {
+            let hw = self.memory_base(
+                Value::Register(base),
+                instruction,
+                Access::Write(Value::Register(sources[0])),
+            )?;
+            if hw != 16 {
+                dynasm!(self.code; .arch aarch64; mov x16, X(hw));
+            }
+            let fault_point = self.make_point(Pc::Guest(instruction.pc), 0, true);
+            self.emit_soft_mmu_translate(
+                (width.bits() / 8) * 2,
+                SoftMmuAccess::Write,
+                None,
+                fault_point,
+                false,
+            );
+            16u32
+        } else {
+            self.register_base(
+                Value::Register(base),
+                instruction,
+                Access::Write(Value::Register(sources[0])),
+            )?
+        };
         let mut avoid = 0u32;
         for register in [status, sources[0], sources[1], base] {
             if let Register::Gpr(index) = register {
@@ -196,8 +417,25 @@ impl Compiler {
             bindings: before.clone(),
             ..Layout::default()
         });
-        self.checkpoint(Pc::Guest(instruction.pc), layout, true);
-        self.emit_stxp(width, release, result, rn as u8, data0, data1);
+        let fault_point = self.make_point(Pc::Guest(instruction.pc), layout, true);
+        let final_rn = if let Some(carrier) = preresolved {
+            let slow_write = self.queue_soft_mmu_excl_write(fault_point, base);
+            self.checkpoint(Pc::Guest(instruction.pc), layout, false);
+            let rn = self.read_place(carrier, 16);
+            self.conditional_branch(
+                ConditionalBranch::Bit {
+                    register: rn,
+                    bit: 63,
+                    nonzero: true,
+                },
+                slow_write,
+            );
+            rn
+        } else {
+            rn as u8
+        };
+        self.restore_point(fault_point);
+        self.emit_stxp(width, release, result, final_rn, data0, data1);
         let mut after = before;
         if direct_status.is_none() {
             after.push(Binding {

@@ -38,6 +38,7 @@ fn pointwise_oracle_checks_mixed_edits_after_every_operation() {
                             protection,
                             protocol: false,
                             flags,
+                            private_dirty: false,
                             resource: Some(resources[resource].clone()),
                         },
                     )

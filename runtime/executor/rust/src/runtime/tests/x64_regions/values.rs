@@ -52,9 +52,10 @@ fn memory_fault_after_an_earlier_target_keeps_prefix_and_retries_at_the_real_pc(
     expected.gpr[0] = 4;
     expected.flags &= !0x8d5;
     expected.pc = PC + 3;
+    let page = fixture.memory.page_size();
     fixture
         .memory
-        .protect(0x4000, 4096, libc::PROT_NONE)
+        .protect(0x4000, page, libc::PROT_NONE)
         .unwrap();
     let Stop::Fault(fault) = fixture.execute(&code, &mut state) else {
         panic!("real read fault");
@@ -64,7 +65,7 @@ fn memory_fault_after_an_earlier_target_keeps_prefix_and_retries_at_the_real_pc(
     assert_eq!(state, expected);
     fixture
         .memory
-        .protect(0x4000, 4096, libc::PROT_READ | libc::PROT_WRITE)
+        .protect(0x4000, page, libc::PROT_READ | libc::PROT_WRITE)
         .unwrap();
     let resume = fixture.publish(artifact(state.pc, &bytes));
     expected.gpr[1] = 17;

@@ -9,7 +9,7 @@ fn successful_views_keep_queue_and_context_pages_stable_until_retirement() {
         let host = space.host_address(address, PAGE).unwrap();
         let before = unsafe { (host as *const [u8; PAGE as usize]).read_volatile() };
         let errors = [
-            unsafe { space.protect(address, PAGE, libc::PROT_NONE) },
+            unsafe { space.protect(address, PAGE, libc::PROT_READ) },
             unsafe { space.unmap(address, PAGE) },
             unsafe {
                 space.map([

@@ -1,10 +1,14 @@
+mod soft_mmu;
+
 use super::source::Entry;
 use super::*;
 use crate::{
     ir::ExitKind,
     runtime::{
         Executable, ExecutionThread, Fault, JumpTables, Stop,
+        memory::AliasResolution,
         protocol::{Context, Thread},
+        signal::{NativeOutcome, SoftMmuTrapKind},
     },
     source::Isa,
     state::Frame,
@@ -96,7 +100,7 @@ impl State {
         let isa = context.frame().isa();
         // 热路径：持执行许可直接借用跳转表准入产物，省去 4 次原子 Arc 引用计数操作；
         // 保留 source.rs 的写重试与 A64 对齐前置守卫。
-        let stop = if written.is_none()
+        let outcome = if written.is_none()
             && !(isa == Isa::A64 && !pc.is_multiple_of(4))
             // SAFETY: 整个借用期 `context` 持续持 `ExecutionPermit`，产物不被回收。
             && let Some(code) = unsafe { self.admissions.get_ref(isa, pc) }
@@ -125,15 +129,52 @@ impl State {
                         }
                         return Ok(StepOutcome::Continue);
                     };
-                    stop
+                    NativeOutcome::Stop(stop)
+                }
+                Ok(Entry::WatchSuspend(ranges)) => {
+                    if let Some(stop) = context.poll_interrupt(execution, &self.control)? {
+                        NativeOutcome::Stop(stop)
+                    } else {
+                        context.drop_permit();
+                        let pause = self.control.suspend(|| self.notify())?;
+                        let mut space = self.space.lock().expect("hosted address space poisoned");
+                        for range in ranges {
+                            space.watch_code(range)?;
+                        }
+                        drop(space);
+                        pause.resume()?;
+                        return Ok(StepOutcome::Continue);
+                    }
+                }
+                Ok(Entry::EvictAliasPool) => {
+                    if let Some(stop) = context.poll_interrupt(execution, &self.control)? {
+                        NativeOutcome::Stop(stop)
+                    } else {
+                        context.drop_permit();
+                        self.evict_alias_pool_suspended()?;
+                        return Ok(StepOutcome::Continue);
+                    }
+                }
+                Ok(Entry::EnableAtomicSync) => {
+                    if let Some(stop) = context.poll_interrupt(execution, &self.control)? {
+                        NativeOutcome::Stop(stop)
+                    } else {
+                        context.drop_permit();
+                        let pause = self.control.suspend(|| self.notify())?;
+                        crate::runtime::atomic_sync::enable();
+                        pause.resume()?;
+                        return Ok(StepOutcome::Continue);
+                    }
                 }
                 Ok(Entry::Code(code, base, tables)) => {
                     // SAFETY: 当前持有 `ExecutionPermit` 且 `code`/`tables` 在本次调用期间存活。
                     unsafe { self.execute_code(context, execution, &code, base, &tables) }?
                 }
-                Ok(Entry::Event(stop)) => context
-                    .poll_interrupt(execution, &self.control)?
-                    .unwrap_or(stop),
+                Ok(Entry::Event(stop)) => NativeOutcome::Stop(
+                    context
+                        .poll_interrupt(execution, &self.control)?
+                        .unwrap_or(stop),
+                ),
                 Err(error) => {
                     let Some(stop) = context.poll_interrupt(execution, &self.control)? else {
                         log::error!(
@@ -144,11 +185,20 @@ impl State {
                         );
                         return Err(error);
                     };
-                    stop
+                    NativeOutcome::Stop(stop)
                 }
             }
         };
-        Ok(StepOutcome::Stopped(stop))
+        self.resolve_native_outcome(context, execution, outcome, written)
+    }
+
+    fn prepare_native_frame(&self, frame: &mut Frame) {
+        frame.window_size = self.window_size;
+        frame.page_table = self.page_table_base;
+        frame.syscall_map = self.syscall_map.as_ptr() as u64;
+        frame.x64_features = Arc::as_ptr(&self.x64_features) as u64;
+        frame.allowed_isa = self.execution_isa.load(Ordering::Acquire);
+        frame.native_code_bitmap = self.native_code_bitmap.load(Ordering::Acquire);
     }
 
     /// # Safety
@@ -160,24 +210,27 @@ impl State {
         code: &Executable,
         base: u64,
         tables: &JumpTables,
-    ) -> io::Result<Stop> {
-        let frame = context.frame_mut();
-        frame.window_size = self.window_size;
-        frame.syscall_map = self.syscall_map.as_ptr() as u64;
-        frame.x64_features = Arc::as_ptr(&self.x64_features) as u64;
-        frame.allowed_isa = self.execution_isa.load(Ordering::Acquire);
-        frame.native_code_bitmap = self.native_code_bitmap.load(Ordering::Acquire);
+    ) -> io::Result<NativeOutcome> {
+        self.prepare_native_frame(context.frame_mut());
         // SAFETY: 沿用 `execute_code` 前提。
-        unsafe { context.execute(execution, code, base, &self.control, Some(tables)) }.inspect_err(
-            |error| {
-                log::error!(
-                    "hosted execution failed before context release: cid={} pc={:#x} syscall={} error={error:?}",
-                    context.id(),
-                    context.frame().pc,
-                    context.frame().gpr[8]
-                );
-            },
-        )
+        unsafe {
+            context.execute_hosted(
+                execution,
+                code,
+                base,
+                &self.control,
+                Some(tables),
+                self.alias_pool_range.clone(),
+            )
+        }
+        .inspect_err(|error| {
+            log::error!(
+                "hosted execution failed before context release: cid={} pc={:#x} syscall={} error={error:?}",
+                context.id(),
+                context.frame().pc,
+                context.frame().gpr[8]
+            );
+        })
     }
 
     /// 任何返回 Rust 的出口都先交付本次原生调用暂存的 IC 行。
@@ -194,12 +247,12 @@ impl State {
 
     fn handle_x64_stop<'a, 'q>(
         &'q self,
-        context: Context<'a, 'q>,
+        mut context: Context<'a, 'q>,
         stop: Stop,
     ) -> io::Result<X64Stop<'a, 'q>> {
         if stop == Stop::Boundary(ExitKind::Syscall)
             && let Some(a64_nr) = self.direct_syscall_target(context.frame())
-            && let Some((sp_rec, resume_pc)) = self.prepare_x64_direct_syscall(context.frame())?
+            && let Some((sp_rec, resume_pc)) = self.prepare_x64_direct_syscall(&mut context)?
         {
             let gpr = context.frame().gpr;
             self.mark_sentry_write(
@@ -263,8 +316,8 @@ impl State {
                 | ExitKind::ExecutionCall
                 | ExitKind::ExecutionEnterPacked),
             ) => {
-                if let Some(fault) = self.execution_transition(context.frame_mut(), kind)? {
-                    let fault = self.execution_park(context.frame_mut())?.unwrap_or(fault);
+                if let Some(fault) = self.execution_transition(&mut context, kind)? {
+                    let fault = self.execution_park(&mut context)?.unwrap_or(fault);
                     context.complete(Stop::Fault(fault), &self.control)?;
                     return Ok(None);
                 }
@@ -331,11 +384,11 @@ impl State {
         advance_pc: bool,
     ) -> io::Result<()> {
         let cid = context.id();
-        let frame = context.frame_mut();
-        if let Some(fault) = self.execution_park(frame)? {
+        if let Some(fault) = self.execution_park(&mut context)? {
             context.complete(Stop::Fault(fault), &self.control)?;
             return Ok(());
         }
+        let frame = context.frame_mut();
         if advance_pc {
             frame.pc = frame.pc.wrapping_add(4);
         }
@@ -387,7 +440,7 @@ impl State {
                 Some(fault),
             );
         }
-        let fault = self.execution_park(context.frame_mut())?.unwrap_or(fault);
+        let fault = self.execution_park(&mut context)?.unwrap_or(fault);
         context.complete(Stop::Fault(fault), &self.control)?;
         Ok(None)
     }

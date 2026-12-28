@@ -11,6 +11,7 @@ from asl_device.upstream.compare import FrozenRun, build_layers, same_json
 from asl_device.upstream.ntsync import parse_tap_report
 from asl_device.upstream.policy import TargetPolicy, plan_shards
 from asl_device.upstream.rootfs import upstream_aux_guest_path, upstream_rootfs_guest_path
+from asl_device.upstream.runner import parse_kernel_page_size
 from asl_device.upstream.shard import RunReport, ShardReport, TargetReport, apply_gtest_result
 
 
@@ -181,3 +182,12 @@ def test_parse_tap_report(tmp_path: Path) -> None:
     assert ok is True
     assert report.expected == ["global.sem_basic", "global.mutex_owner"]
     assert report.skipped == ["global.mutex_owner"]
+
+
+def test_parse_kernel_page_size() -> None:
+    assert parse_kernel_page_size("Size: 16 kB\nKernelPageSize:        4 kB\n") == 4096
+    assert parse_kernel_page_size("Size: 16 kB\nKernelPageSize:       16 kB\n") == 16384
+    with pytest.raises(RuntimeError, match="unsupported device host page size"):
+        parse_kernel_page_size("KernelPageSize:       64 kB\n")
+    with pytest.raises(RuntimeError, match="cannot determine device KernelPageSize"):
+        parse_kernel_page_size("Size: 16 kB\n")

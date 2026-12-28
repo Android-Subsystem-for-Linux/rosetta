@@ -160,30 +160,69 @@ impl Compiler {
                     X87Width::Double => 8,
                     X87Width::Extended => 10,
                 };
-                if !self.x64_memory_address(instruction, address, bytes)? {
-                    return Ok(None);
-                }
-                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                match width {
-                    X87Width::Single => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
-                    X87Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
-                    X87Width::Extended => {
-                        dynasm!(self.code; .arch aarch64; ldr x23, [x16]; ldrh w24, [x16, 8])
+                if self.is_soft_mmu(instruction.pc) {
+                    if !self.x64_guest_address(instruction, address, u16::from(bytes))? {
+                        return Ok(None);
                     }
+                    match width {
+                        X87Width::Single => self.x64_soft_mmu_load_ea(
+                            instruction,
+                            Width::Word,
+                            23,
+                            0,
+                            Pc::Guest(instruction.pc),
+                            0,
+                        ),
+                        X87Width::Double => self.x64_soft_mmu_load_ea(
+                            instruction,
+                            Width::Double,
+                            23,
+                            0,
+                            Pc::Guest(instruction.pc),
+                            0,
+                        ),
+                        X87Width::Extended => self.x87_soft_mmu_ext_transfer(instruction, true),
+                    }
+                } else {
+                    if !self.x64_memory_address(instruction, address, bytes)? {
+                        return Ok(None);
+                    }
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                    match width {
+                        X87Width::Single => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
+                        X87Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
+                        X87Width::Extended => {
+                            dynasm!(self.code; .arch aarch64; ldr x23, [x16]; ldrh w24, [x16, 8])
+                        }
+                    }
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                 }
-                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                 Ok(Some(x87::encode_load_memory(width)))
             }
             X87Source::IntegerMemory { address, width } => {
                 if !matches!(width, Width::Half | Width::Word | Width::Double) {
                     return Err(CompileError::Unsupported("x87 integer load width"));
                 }
-                if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
-                    return Ok(None);
+                if self.is_soft_mmu(instruction.pc) {
+                    if !self.x64_guest_address(instruction, address, u16::from(width.bits() / 8))? {
+                        return Ok(None);
+                    }
+                    self.x64_soft_mmu_load_ea(
+                        instruction,
+                        width,
+                        23,
+                        0,
+                        Pc::Guest(instruction.pc),
+                        0,
+                    );
+                } else {
+                    if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
+                        return Ok(None);
+                    }
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                    self.emit_load(width, 23, 16);
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                 }
-                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                self.emit_load(width, 23, 16);
-                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                 Ok(Some(x87::encode_load_integer(width)))
             }
         }
@@ -243,7 +282,12 @@ impl Compiler {
             X87Width::Double => 8,
             X87Width::Extended => 10,
         };
-        if !self.x64_memory_address(instruction, address, bytes)? {
+        let soft_mmu = self.is_soft_mmu(instruction.pc);
+        if soft_mmu {
+            if !self.x64_guest_address(instruction, address, u16::from(bytes))? {
+                return Ok(());
+            }
+        } else if !self.x64_memory_address(instruction, address, bytes)? {
             return Ok(());
         }
         dynasm!(self.code; .arch aarch64; fmov d16, x16);
@@ -252,18 +296,96 @@ impl Compiler {
         // Helper 仅返回待写值（x23/x24）与最终 X87_STATUS（x25）；跳板保留 q16（目的地址），
         // 先在 Arena 写回 guest 内存成功后再提交弹栈与状态字。
         dynasm!(self.code; .arch aarch64; fmov x16, d16);
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        match width {
-            X87Width::Single => dynasm!(self.code; .arch aarch64; str w23, [x16]),
-            X87Width::Double => dynasm!(self.code; .arch aarch64; str x23, [x16]),
-            X87Width::Extended => {
-                dynasm!(self.code; .arch aarch64; str x23, [x16]; strh w24, [x16, 8])
+        if soft_mmu {
+            match width {
+                X87Width::Single => self.x64_soft_mmu_store_ea(
+                    instruction,
+                    Width::Word,
+                    23,
+                    0,
+                    Pc::Guest(instruction.pc),
+                    0,
+                ),
+                X87Width::Double => self.x64_soft_mmu_store_ea(
+                    instruction,
+                    Width::Double,
+                    23,
+                    0,
+                    Pc::Guest(instruction.pc),
+                    0,
+                ),
+                X87Width::Extended => self.x87_soft_mmu_ext_transfer(instruction, false),
             }
+        } else {
+            self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+            match width {
+                X87Width::Single => dynasm!(self.code; .arch aarch64; str w23, [x16]),
+                X87Width::Double => dynasm!(self.code; .arch aarch64; str x23, [x16]),
+                X87Width::Extended => {
+                    dynasm!(self.code; .arch aarch64; str x23, [x16]; strh w24, [x16, 8])
+                }
+            }
+            self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         }
-        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         self.store64(25, Frame::X87_STATUS);
         self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         Ok(())
+    }
+
+    fn x87_soft_mmu_ext_transfer(&mut self, instruction: &Instruction, load: bool) {
+        let fault_point = self.make_point(Pc::Guest(instruction.pc), 0, true);
+        let resume_point = self.make_point(Pc::Guest(instruction.pc), 0, false);
+        let cross = self.code.new_dynamic_label();
+        let done = self.code.new_dynamic_label();
+        let desc =
+            crate::soft_mmu::SoftMmuCrossDesc::encode_normal(crate::soft_mmu::SoftMmuNormalDesc {
+                op: if load {
+                    crate::soft_mmu::SoftMmuOp::X87ExtLoad
+                } else {
+                    crate::soft_mmu::SoftMmuOp::X87ExtStore
+                },
+                size_log2: 0,
+                ext: crate::soft_mmu::SoftMmuExt::Zero64,
+                wb_is_pre: false,
+                wb_wrap32: false,
+                target0: crate::soft_mmu::TargetSlot::HwGpr(23),
+                target1: crate::soft_mmu::TargetSlot::HwGpr(24),
+                wb_target: crate::soft_mmu::TargetSlot::None,
+                wb_delta: 0,
+            });
+        self.queue_soft_mmu_cross(crate::backend::memory::SoftMmuCrossStub {
+            label: cross,
+            fault_point,
+            resume_point,
+            resume_label: done,
+            desc,
+            slow_brk: if load {
+                crate::soft_mmu::SOFT_MMU_BRK_SLOW_READ
+            } else {
+                crate::soft_mmu::SOFT_MMU_BRK_SLOW_WRITE
+            },
+            prepare: crate::backend::memory::CrossPrepare::None,
+            reload_x16: false,
+        });
+        self.emit_soft_mmu_translate(
+            10,
+            if load {
+                crate::backend::memory::SoftMmuAccess::Read
+            } else {
+                crate::backend::memory::SoftMmuAccess::Write
+            },
+            Some(cross),
+            fault_point,
+            false,
+        );
+        self.restore_point(fault_point);
+        if load {
+            dynasm!(self.code; .arch aarch64; ldr x23, [x16]; ldrh w24, [x16, 8]);
+        } else {
+            dynasm!(self.code; .arch aarch64; str x23, [x16]; strh w24, [x16, 8]);
+        }
+        self.restore_point(resume_point);
+        self.code.dynamic_label(done);
     }
 
     fn x87_store_integer(
@@ -278,16 +400,25 @@ impl Compiler {
             return Err(CompileError::Unsupported("x87 integer store width"));
         }
         let bytes = width.bits() / 8;
-        if !self.x64_memory_address(instruction, address, bytes)? {
+        let soft_mmu = self.is_soft_mmu(instruction.pc);
+        if soft_mmu {
+            if !self.x64_guest_address(instruction, address, u16::from(bytes))? {
+                return Ok(());
+            }
+        } else if !self.x64_memory_address(instruction, address, bytes)? {
             return Ok(());
         }
         dynasm!(self.code; .arch aarch64; fmov d16, x16);
         self.constant(23, x87::encode_store_integer(width, truncate, pop));
         self.emit_x87_helper_call(instruction, HelperId::X87StoreInteger);
         dynasm!(self.code; .arch aarch64; fmov x16, d16);
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        self.emit_store(width, 23, 16);
-        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+        if soft_mmu {
+            self.x64_soft_mmu_store_ea(instruction, width, 23, 0, Pc::Guest(instruction.pc), 0);
+        } else {
+            self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+            self.emit_store(width, 23, 16);
+            self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+        }
         self.store64(25, Frame::X87_STATUS);
         self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         Ok(())

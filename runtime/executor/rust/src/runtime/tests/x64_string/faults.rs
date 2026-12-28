@@ -64,10 +64,10 @@ fn rep_second_iteration_faults_keep_exact_prefix_and_allow_retry() {
                     values::initial_for_test(&fixture, true, false, false, 3);
                 let is_source = source_fault || kind == StringKind::Load;
                 if is_source {
-                    before.gpr[6] = SRC + 0x1000 - width as u64;
+                    before.gpr[6] = 0xc000 - width as u64;
                     model.rsi = before.gpr[6];
                 } else {
-                    before.gpr[7] = DST + 0x1000 - width as u64;
+                    before.gpr[7] = 0x1_0000 - width as u64;
                     model.rdi = before.gpr[7];
                 }
                 let completed = model::run(kind, width, true, false, false, Some(1), model.clone());
@@ -77,6 +77,7 @@ fn rep_second_iteration_faults_keep_exact_prefix_and_allow_retry() {
                 } else {
                     completed.rdi
                 };
+                let page_size = fixture.memory.page_size();
                 let case = if is_source {
                     FaultCase::load(
                         fault_address as usize,
@@ -87,7 +88,7 @@ fn rep_second_iteration_faults_keep_exact_prefix_and_allow_retry() {
                 } else {
                     FaultCase::write(
                         fault_address as usize,
-                        (fault_address as usize) & !0xfff,
+                        (fault_address as usize) & !(page_size - 1),
                         width,
                         "string-rep",
                     )
@@ -115,10 +116,11 @@ fn rep_stosb_wide_store_page_fault_keeps_exact_prefix_and_retries() {
     let mut fixture = Fixture::new(CAPACITY);
     let code = fixture.code(PC, &bytes);
     let (mut before, mut model) = values::initial_for_test(&fixture, true, false, false, 64);
-    let start = DST + 0x0fe5;
+    let boundary = 0x1_0000_u64;
+    let start = boundary - 0x1b;
     before.gpr[7] = start;
     model.rdi = start;
-    let prefix = 0x1000 - 0x0fe5;
+    let prefix = (boundary - start) as usize;
     let completed = model::run(
         StringKind::Store,
         1,
@@ -138,6 +140,7 @@ fn rep_stosb_wide_store_page_fault_keeps_exact_prefix_and_retries() {
         model.clone(),
     );
     let slot = completed.rdi as usize;
+    let page_size = fixture.memory.page_size();
     check_rep_fault_and_retry(
         &mut fixture,
         &code,
@@ -146,7 +149,7 @@ fn rep_stosb_wide_store_page_fault_keeps_exact_prefix_and_retries() {
             initial: &model,
             completed: &completed,
             final_model: &final_model,
-            case: FaultCase::write(slot, slot & !0xfff, 1, "string-rep-wide"),
+            case: FaultCase::write(slot, slot & !(page_size - 1), 1, "string-rep-wide"),
             length: bytes.len(),
         },
     );

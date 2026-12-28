@@ -8,7 +8,11 @@ impl Compiler {
         store: bool,
         address: Address,
     ) -> Result<(), CompileError> {
-        if !self.x64_memory_address(instruction, address, 4)? {
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, 4)? {
+                return Ok(());
+            }
+        } else if !self.x64_memory_address(instruction, address, 4)? {
             return Ok(());
         }
         dynasm!(self.code; .arch aarch64; mov x23, x16);
@@ -40,7 +44,11 @@ impl Compiler {
         } else {
             28
         };
-        if !self.x64_memory_address(instruction, address, bytes)? {
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, u16::from(bytes))? {
+                return Ok(());
+            }
+        } else if !self.x64_memory_address(instruction, address, bytes)? {
             return Ok(());
         }
         dynasm!(self.code; .arch aarch64; mov x23, x16);
@@ -82,7 +90,11 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         let env_bytes = if size16 { 14u32 } else { 28u32 };
         let total = (env_bytes + 80) as u8;
-        if !self.x64_memory_address(instruction, address, total)? {
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, u16::from(total))? {
+                return Ok(());
+            }
+        } else if !self.x64_memory_address(instruction, address, total)? {
             return Ok(());
         }
         dynasm!(self.code; .arch aarch64; mov x23, x16);
@@ -111,7 +123,11 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         let env_bytes = if size16 { 14u32 } else { 28u32 };
         let total = (env_bytes + 80) as u8;
-        if !self.x64_memory_address(instruction, address, total)? {
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, u16::from(total))? {
+                return Ok(());
+            }
+        } else if !self.x64_memory_address(instruction, address, total)? {
             return Ok(());
         }
         dynasm!(self.code; .arch aarch64; mov x23, x16);
@@ -142,7 +158,11 @@ impl Compiler {
         address: Option<Address>,
     ) -> Result<(), CompileError> {
         if let Some(address) = address {
-            if !self.x64_memory_address(instruction, address, 2)? {
+            if self.is_soft_mmu(instruction.pc) {
+                if !self.x64_guest_address(instruction, address, 2)? {
+                    return Ok(());
+                }
+            } else if !self.x64_memory_address(instruction, address, 2)? {
                 return Ok(());
             }
             dynasm!(self.code; .arch aarch64; mov x23, x16);

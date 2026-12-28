@@ -207,20 +207,23 @@ fn readonly_and_cross_page_pairs_never_partially_commit() {
     let bytes = encoding(true);
     for lse in [false, true] {
         let code = fixture.publish(Fixture::artifact(PC, &bytes, Fixture::x64_target(lse)));
+        let page_size = fixture.memory.page_size();
+        let base = (SLOT as usize).next_multiple_of(page_size) as u64;
+        let next = base + page_size as u64;
         for (slot, protect_last) in [
-            (SLOT, false),
-            (SLOT + 1, false),
-            (0x7000 - 1, false),
-            (0x7000 - 1, true),
-            (0x7000 - 3, false),
-            (0x7000 - 3, true),
-            (0x7000 - 7, false),
-            (0x7000 - 7, true),
+            (base, false),
+            (base + 1, false),
+            (next - 1, false),
+            (next - 1, true),
+            (next - 3, false),
+            (next - 3, true),
+            (next - 7, false),
+            (next - 7, true),
         ] {
             let protected = if protect_last {
-                (slot as usize + 7) & !0xfff
+                (slot as usize + 7) & !(page_size - 1)
             } else {
-                slot as usize & !0xfff
+                slot as usize & !(page_size - 1)
             };
             for success in [false, true] {
                 fixture.assert_memory_fault_and_retry(

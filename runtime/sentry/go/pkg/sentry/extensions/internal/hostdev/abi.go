@@ -81,9 +81,9 @@ func AlignUp(v, align uint64) uint64 {
 	return v + (align - rem)
 }
 
-// PageRoundUp rounds size up to hostarch.PageSize, returning false on zero or overflow.
-func PageRoundUp(size uint64) (uint64, bool) {
-	pageSize := uint64(hostarch.PageSize)
+// HostPageRoundUp rounds size up to hostarch.HostPageSize, returning false on zero or overflow.
+func HostPageRoundUp(size uint64) (uint64, bool) {
+	pageSize := uint64(hostarch.HostPageSize)
 	if size == 0 || size > math.MaxUint64-pageSize {
 		return 0, false
 	}

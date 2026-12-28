@@ -34,12 +34,26 @@ impl Compiler {
             (Operand::Value(Value::Register(destination)), Operand::Memory(address)) => {
                 let preserve = self.preserve_deferred_layout();
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-                if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
-                    return Ok(());
+                if self.is_soft_mmu(instruction.pc) {
+                    if !self.x64_guest_address(instruction, address, u16::from(width.bits() / 8))? {
+                        return Ok(());
+                    }
+                    self.x64_soft_mmu_load_ea(
+                        instruction,
+                        width,
+                        23,
+                        preserve,
+                        Pc::Guest(instruction.pc),
+                        preserve,
+                    );
+                } else {
+                    if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
+                        return Ok(());
+                    }
+                    self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+                    self.emit_load(width, 23, 16);
+                    self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                 }
-                self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                self.emit_load(width, 23, 16);
-                self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                 self.x64_reverse(width);
                 self.x64_commit(instruction, &[(destination, 23, width)])?;
             }
@@ -51,13 +65,27 @@ impl Compiler {
                     dynasm!(self.code; .arch aarch64; mov x23, X(source));
                 }
                 self.x64_reverse(width);
-                if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
-                    return Ok(());
+                if self.is_soft_mmu(instruction.pc) {
+                    if !self.x64_guest_address(instruction, address, u16::from(width.bits() / 8))? {
+                        return Ok(());
+                    }
+                    self.x64_soft_mmu_store_ea(
+                        instruction,
+                        width,
+                        23,
+                        preserve,
+                        Pc::Guest(instruction.next_pc()),
+                        0,
+                    );
+                } else {
+                    if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
+                        return Ok(());
+                    }
+                    dynasm!(self.code; .arch aarch64; mov x24, x16);
+                    self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+                    self.emit_store(width, 23, 24);
+                    self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 }
-                dynasm!(self.code; .arch aarch64; mov x24, x16);
-                self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                self.emit_store(width, 23, 24);
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
             }
             _ => return Err(CompileError::Unsupported("x64 MOVBE operands")),
         }

@@ -66,11 +66,22 @@ ALL_CAPABILITIES: tuple[str, ...] = (
     "CAP_WAKE_ALARM",
 )
 
-_PAGE_SIZE_RE = re.compile(r"(?m)^KernelPageSize:\s+4 kB$")
+_PAGE_SIZE_RE = re.compile(r"(?m)^KernelPageSize:\s+(\d+)\s+kB$")
+_SUPPORTED_HOST_PAGE_SIZES = (4096, 16384)
 _DEXOPT_DUMPSYS_RE = re.compile(
     r"(?m)^[ \t]*path: [^\r\n]+/base\.apk\r?\n[ \t]+arm64: \[status=([^\]]+)\]"
 )
 _OATDUMP_FILTER_RE = re.compile(r"(?m)^compiler-filter = (\S+)\s*$")
+
+
+def parse_kernel_page_size(smaps: str) -> int:
+    match = _PAGE_SIZE_RE.search(smaps)
+    if not match:
+        raise RuntimeError("cannot determine device KernelPageSize from /proc/self/smaps")
+    page_size = int(match.group(1)) * 1024
+    if page_size not in _SUPPORTED_HOST_PAGE_SIZES:
+        raise RuntimeError(f"unsupported device host page size: {page_size} bytes")
+    return page_size
 
 
 def _count_online_cpus(online: str) -> int:
@@ -289,8 +300,7 @@ class UpstreamRun:
                 f"{path} exists: frozen runs are not overwritten; use a new --report"
             )
         smaps = ws.adb.shell("cat", "/proc/self/smaps")
-        if not _PAGE_SIZE_RE.search(smaps):
-            raise RuntimeError("the baseline requires a device with 4 KiB pages")
+        page_size = parse_kernel_page_size(smaps)
         online = ws.adb.shell("cat", "/sys/devices/system/cpu/online")
         elf = {t: file_digest(self.target_path(t)) for t in self.targets}
         inputs: dict[str, str] = {}
@@ -330,7 +340,7 @@ class UpstreamRun:
             "kernel": ws.adb.shell("uname", "-a"),
             "cpus": _count_online_cpus(online),
             "cpu_online": online,
-            "page_size": 4096,
+            "page_size": page_size,
             "source": git_head(self.ctx.root),
             "source_diff": diff_sha,
         }
@@ -372,8 +382,9 @@ class UpstreamRun:
             "scopes": scopes,
         }
         write_json(os.path.join(self.ctx.report, "summary.json"), summary)
+        page_kib = int(frozen["page_size"]) // 1024
         print(
-            f"{self.arch} 4 KiB: pass={summary['pass']} fail={len(failed)} "
+            f"{self.arch} {page_kib} KiB: pass={summary['pass']} fail={len(failed)} "
             f"total={summary['total']}; results: {self.ctx.report}"
         )
         return len(failed)

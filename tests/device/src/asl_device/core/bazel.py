@@ -299,6 +299,43 @@ def bazel_query(ctx: DeviceContext, expr: str) -> list[str]:
     return res.stdout.decode("utf-8", errors="replace").split()
 
 
+def bazel_filter_compatible(
+    ctx: DeviceContext,
+    config: str,
+    targets: Sequence[str],
+) -> list[str]:
+    if not targets:
+        return []
+    bin_path = resolve_bazel_bin(ctx)
+    args = ["cquery"]
+    if ctx.bazel_config:
+        args.append(f"--config={ctx.bazel_config}")
+    if config and config != ctx.bazel_config:
+        args.append(f"--config={config}")
+    args.extend(
+        [
+            f"set({' '.join(targets)})",
+            "--output=starlark",
+            '--starlark:expr="" if "IncompatiblePlatformProvider" in providers(target) else str(target.label)',
+        ]
+    )
+    res = subprocess.run(
+        [bin_path, *args],
+        cwd=ctx.root,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=sys.stderr,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"bazel cquery compatible targets: exit status {res.returncode}")
+    return [
+        label
+        for raw in res.stdout.decode("utf-8", errors="replace").splitlines()
+        if (label := raw.strip().lstrip("@"))
+    ]
+
+
 def run_bazel_test_logged(
     ctx: DeviceContext,
     extra_args: Sequence[str],

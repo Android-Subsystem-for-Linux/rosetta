@@ -52,7 +52,7 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        self.x64_bit_test_address(address, offset, width)?;
+        self.x64_bit_test_address(address, offset, width, !self.is_soft_mmu(instruction.pc))?;
         dynasm!(self.code; .arch aarch64; mov x23, x16);
 
         let op = atomic::AtomicOp {
@@ -71,11 +71,12 @@ impl Compiler {
                 this.x64_bit_test_aligned(op, kind, atomic_kind);
                 Ok(())
             },
-            |this| {
+            |this, cross_4k| {
                 this.x64_atomic_unaligned_fallback(
                     op,
                     atomic_kind,
                     26,
+                    cross_4k,
                     |this| this.x64_bit_test_value(kind, width),
                     |this| {
                         this.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
@@ -136,6 +137,7 @@ impl Compiler {
         address: Address,
         offset: Value,
         width: Width,
+        add_window: bool,
     ) -> Result<(), CompileError> {
         let bit_offset = self.read(offset, 24)?;
         if bit_offset != 24 {
@@ -178,9 +180,10 @@ impl Compiler {
                 dynasm!(self.code; .arch aarch64; add x16, x16, X(tls));
             }
         }
-        dynasm!(self.code; .arch aarch64;
-            and x24, x24, u64::from(bits - 1);
-            add x16, x27, x16);
+        dynasm!(self.code; .arch aarch64; and x24, x24, u64::from(bits - 1));
+        if add_window {
+            dynasm!(self.code; .arch aarch64; add x16, x27, x16);
+        }
         Ok(())
     }
 
@@ -224,10 +227,22 @@ impl Compiler {
                 self.x64_bit_test_offset(offset, width)?;
             }
             Operand::Memory(address) => {
-                self.x64_bit_test_address(address, offset, width)?;
-                self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                self.emit_load(width, 25, 16);
-                self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
+                if self.is_soft_mmu(instruction.pc) {
+                    self.x64_bit_test_address(address, offset, width, false)?;
+                    self.x64_soft_mmu_load_ea(
+                        instruction,
+                        width,
+                        25,
+                        preserve,
+                        Pc::Guest(instruction.pc),
+                        preserve,
+                    );
+                } else {
+                    self.x64_bit_test_address(address, offset, width, true)?;
+                    self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+                    self.emit_load(width, 25, 16);
+                    self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
+                }
             }
             _ => return Err(CompileError::Register),
         }

@@ -10,10 +10,16 @@ const RX: i32 = libc::PROT_READ | libc::PROT_EXEC;
 #[test]
 fn reads_contiguous_executable_mappings_and_stops_at_budget_gap_or_permissions() {
     let mut space = Fixture::empty();
-    let base = space.window_base().unwrap();
-    for (page, byte) in [(0, 0x31), (1, 0x72), (3, 0x93), (5, 0xb5)] {
-        Fixture::anonymous(&mut space, page * PAGE, PAGE, RW);
-        unsafe { std::ptr::write_bytes((base + page * PAGE) as *mut u8, byte, PAGE as usize) };
+    let last_page = CAPACITY / PAGE - 1;
+    for (page, byte) in [(0, 0x31), (1, 0x72), (3, 0x93), (last_page, 0xb5)] {
+        Fixture::anonymous(&mut space, page * PAGE, PAGE, RW | libc::PROT_EXEC);
+        unsafe {
+            std::ptr::write_bytes(
+                space.guest_host_va(page * PAGE) as *mut u8,
+                byte,
+                PAGE as usize,
+            )
+        };
         unsafe { space.protect(page * PAGE, PAGE, RX) }.unwrap();
     }
     Fixture::anonymous(&mut space, 2 * PAGE, PAGE, libc::PROT_READ);
@@ -37,7 +43,10 @@ fn reads_contiguous_executable_mappings_and_stops_at_budget_gap_or_permissions()
         Some(libc::EFAULT)
     );
     assert_eq!(space.read_code(CAPACITY - 8, 32).unwrap(), vec![0xb5; 8]);
-    assert_eq!(Fixture::permissions(base).as_deref(), Some("r--p"));
+    assert_eq!(
+        Fixture::guest_permissions(&space, 0).as_deref(),
+        Some("r--p")
+    );
 }
 
 #[test]
@@ -51,7 +60,7 @@ fn execute_only_sources_are_reported_without_native_reads() {
     );
     assert_eq!(space.read_code(PAGE - 3, 8).unwrap(), vec![0; 3]);
     assert_eq!(
-        Fixture::permissions(space.window_base().unwrap() + PAGE).as_deref(),
+        Fixture::guest_permissions(&space, PAGE).as_deref(),
         Some("---p")
     );
 }
@@ -88,7 +97,7 @@ fn native_code_bitmap_reads_set_clear_and_cross_page_ranges() {
     // SAFETY: 夹具独占窗口。
     unsafe { space.map(Fixture::arguments(0, PAGE, RX, SHARED, 0)) }.unwrap();
     Fixture::anonymous(&mut space, PAGE, PAGE, RW);
-    Fixture::store(space.window_base().unwrap() + PAGE, 1u8 << 3);
+    Fixture::store(space.guest_host_va(PAGE), 1u8 << 3);
     assert!(space.is_native_code(3 * PAGE).unwrap());
     assert!(!space.is_native_code(2 * PAGE).unwrap());
     assert!(space.range_has_native_code(2 * PAGE + 0xff0, 0x20).unwrap());

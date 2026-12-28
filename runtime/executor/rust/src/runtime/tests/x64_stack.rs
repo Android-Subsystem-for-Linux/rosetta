@@ -14,7 +14,7 @@ use super::*;
 use model::{Case, Effect, Source as Input};
 
 const PC: u64 = 0x1003;
-const STACK: u64 = 0x8000;
+const STACK: u64 = 0x1_0000;
 const CAPACITY: usize = 128 * 1024;
 const DATA: u64 = 0x8877_6655_4433_2280;
 

@@ -360,11 +360,13 @@ fn fxrstor_fault_mid_restore_preserves_live_xmm_from_earlier_instruction_in_bloc
     let source = input(&fixture);
     let image = saved_image(&source, false, [0; 512]);
     // 把 FXRSTOR 映像放在页尾，使前几个字段/xmm0..xmm7 可读而后续 xmm 跨入 PROT_NONE 故障页。
-    let base = 0x5f00_u64;
+    let page = fixture.memory.page_size();
+    let guard_page = 0x8000usize;
+    let base = (guard_page - 256) as u64;
     fixture.write_bytes(base as usize, &image[..256]);
     fixture
         .memory
-        .protect(0x6000, 4096, libc::PROT_NONE)
+        .protect(guard_page, page, libc::PROT_NONE)
         .unwrap();
     // 块内先执行 paddd xmm12, xmm13 改写硬件 v12（Frame.q[12] 保持旧入口值），随后 fxrstor [rbx] 在 xmm10+ 故障。
     let bytes = [
@@ -383,7 +385,7 @@ fn fxrstor_fault_mid_restore_preserves_live_xmm_from_earlier_instruction_in_bloc
     };
     fixture
         .memory
-        .protect(0x6000, 4096, libc::PROT_READ | libc::PROT_WRITE)
+        .protect(guard_page, page, libc::PROT_READ | libc::PROT_WRITE)
         .unwrap();
     assert_eq!(fault.signal(), libc::SIGSEGV);
     assert_eq!(actual.pc, PC + 5);

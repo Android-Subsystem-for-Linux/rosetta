@@ -29,6 +29,33 @@ impl Compiler {
                 }
             }
             Operand::Memory(address) => {
+                if self.is_soft_mmu(instruction.pc) {
+                    if !self.x64_guest_address(instruction, address, u16::from(width.bits() / 8))? {
+                        self.known_flags = None;
+                        return Ok(());
+                    }
+                    dynasm!(self.code; .arch aarch64; mov x24, x16);
+                    self.x64_soft_mmu_load_ea(
+                        instruction,
+                        width,
+                        23,
+                        preserve,
+                        Pc::Guest(instruction.pc),
+                        preserve,
+                    );
+                    self.x64_unary_value(kind, width)?;
+                    dynasm!(self.code; .arch aarch64; mov x16, x24);
+                    let source = if kind == UnaryKind::Not { 23 } else { 21 };
+                    self.x64_soft_mmu_store_ea(
+                        instruction,
+                        width,
+                        source,
+                        preserve,
+                        Pc::Guest(instruction.next_pc()),
+                        0,
+                    );
+                    return Ok(());
+                }
                 if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
                     self.known_flags = None;
                     return Ok(());

@@ -92,9 +92,12 @@ def _parse_runner_defaults(defs_path: Path, constants: dict[str, int]) -> dict[s
             continue
         args = stmt.args.args
         defaults = stmt.args.defaults
+        if len(defaults) > len(args):
+            raise SystemExit(f"{defs_path}:{stmt.lineno}: mismatched defaults for {stmt.name}")
         offset = len(args) - len(defaults)
         params: dict[str, object] = {}
-        for arg, default in zip(args[offset:], defaults, strict=True):
+        for idx, default in enumerate(defaults):
+            arg = args[offset + idx]
             if arg.arg in (
                 "size",
                 "timeout",

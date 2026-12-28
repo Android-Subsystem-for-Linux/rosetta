@@ -31,6 +31,8 @@ pub(super) struct Aliases {
     saved_gprs: Vec<u8>,
     /// 非排他 A64 区域在 `values` 分配完毕后剩余的完全未使用 GPR。
     free_gprs: Vec<u8>,
+    /// 供 Soft-MMU 独占预解等额外借用的 Q 向量位图（入口保存标记，出口从 Frame 恢复）。
+    saved_vectors: u32,
     temporary: Option<u8>,
     exclusive: bool,
 }

@@ -85,6 +85,15 @@ impl Compiler {
     }
 
     pub(super) fn x64_stack_read(&mut self, instruction: &Instruction, bytes: u8) {
+        if self.is_soft_mmu(instruction.pc) {
+            let width = match bytes {
+                2 => Width::Half,
+                4 => Width::Word,
+                _ => Width::Double,
+            };
+            self.x64_soft_mmu_load_ea(instruction, width, 23, 0, Pc::Guest(instruction.pc), 0);
+            return;
+        }
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         // x23 是栈操作的捕获值，不对应 guest GPR，也不占延迟标志记录。
         self.code.push_u32(match bytes {
@@ -125,6 +134,76 @@ impl Compiler {
     /// 由递减后的值加回；store 本身是提交点。与普通 MOV 相同，跨页 store 在后一页
     /// 故障前可能已写入前一页，重做写入相同字节，故障交付给 guest 时可见。
     pub(super) fn x64_stack_push(&mut self, instruction: &Instruction, bytes: u8, data: u8) {
+        if self.is_soft_mmu(instruction.pc) {
+            debug_assert!(!matches!(data, 16 | 17));
+            let x86 = self.isa == Isa::X86;
+            if x86 {
+                dynasm!(self.code; .arch aarch64; sub w16, w4, u32::from(bytes));
+            } else {
+                dynasm!(self.code; .arch aarch64; sub x16, x4, u32::from(bytes));
+            }
+            let fault_point = self.make_point(Pc::Guest(instruction.pc), 0, true);
+            let done_point =
+                self.make_point(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
+            let cross = self.code.new_dynamic_label();
+            let done = self.code.new_dynamic_label();
+            let target0 = if data == 31 {
+                crate::soft_mmu::TargetSlot::Zero
+            } else {
+                crate::soft_mmu::TargetSlot::HwGpr(data)
+            };
+            let desc = crate::soft_mmu::SoftMmuCrossDesc::encode_normal(
+                crate::soft_mmu::SoftMmuNormalDesc {
+                    op: crate::soft_mmu::SoftMmuOp::GprStore,
+                    size_log2: bytes.trailing_zeros() as u8,
+                    ext: crate::soft_mmu::SoftMmuExt::Zero64,
+                    wb_is_pre: true,
+                    wb_wrap32: x86,
+                    target0,
+                    target1: crate::soft_mmu::TargetSlot::None,
+                    wb_target: crate::soft_mmu::TargetSlot::HwGpr(4),
+                    wb_delta: 0,
+                },
+            );
+            self.queue_soft_mmu_cross(crate::backend::memory::SoftMmuCrossStub {
+                label: cross,
+                fault_point,
+                resume_point: done_point,
+                resume_label: done,
+                desc,
+                slow_brk: crate::soft_mmu::SOFT_MMU_BRK_SLOW_WRITE,
+                prepare: crate::backend::memory::CrossPrepare::None,
+                reload_x16: false,
+            });
+            self.emit_soft_mmu_translate(
+                bytes,
+                crate::backend::memory::SoftMmuAccess::Write,
+                Some(cross),
+                fault_point,
+                false,
+            );
+            self.x64_sub_sp(u32::from(bytes));
+            let layout = self.layout(Layout {
+                bindings: vec![Binding {
+                    register: Register::Gpr(4),
+                    location: Location::Displaced {
+                        hardware: 4,
+                        delta: i64::from(bytes),
+                    },
+                }],
+                ..Layout::default()
+            });
+            self.checkpoint(Pc::Guest(instruction.pc), layout, true);
+            let width = match bytes {
+                2 => Width::Half,
+                4 => Width::Word,
+                _ => Width::Double,
+            };
+            self.emit_store(width, data, 16);
+            self.code.dynamic_label(done);
+            self.restore_point(done_point);
+            return;
+        }
         self.x64_sub_sp(u32::from(bytes));
         let layout = self.layout(Layout {
             bindings: vec![Binding {
@@ -154,7 +233,7 @@ impl Compiler {
         bytes: u8,
         preserve_deferred: bool,
     ) {
-        if bytes <= 1 {
+        if bytes <= 1 || self.is_soft_mmu(instruction.pc) {
             return;
         }
         let preserved = self.layout(Layout {

@@ -1,7 +1,7 @@
 use super::*;
 use memory::encoding;
 
-const SLOT: usize = 0x3000;
+const SLOT: usize = 0x4000;
 
 fn expected(mut before: Frame, flags: u64, length: usize) -> Frame {
     before.flags = flags;

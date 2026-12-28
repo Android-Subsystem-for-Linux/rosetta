@@ -3,7 +3,7 @@
 mod calls;
 mod condition;
 mod native;
-mod range;
+pub(in crate::backend) mod range;
 mod x64;
 
 pub(super) use calls::ReturnLabels;

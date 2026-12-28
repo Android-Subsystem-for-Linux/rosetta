@@ -58,6 +58,20 @@ impl Compiler {
         width: Width,
     ) -> Result<(), CompileError> {
         let bytes = width.bits() / 8;
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, u16::from(bytes))? {
+                return Ok(());
+            }
+            self.x64_soft_mmu_store_ea(
+                instruction,
+                width,
+                23,
+                0,
+                Pc::Guest(instruction.next_pc()),
+                0,
+            );
+            return Ok(());
+        }
         if !self.x64_memory_address(instruction, address, bytes)? {
             return Ok(());
         }

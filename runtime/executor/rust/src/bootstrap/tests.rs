@@ -2,7 +2,7 @@ use super::*;
 
 fn configuration(threads: u32) -> Bootstrap {
     Bootstrap {
-        protocol_file_offset: 0x2000,
+        protocol_file_offset: PROTOCOL_ALIGN,
         memory_file_id: 3,
         memory_descriptor_id: 1,
         deep_sleep_ticks: 1,
@@ -31,9 +31,11 @@ fn invalid_runtime_bootstrap_parameters_are_rejected() {
     for change in [
         |v: &mut Bootstrap| v.maximum_threads = 0,
         |v: &mut Bootstrap| v.maximum_threads = 129,
-        |v: &mut Bootstrap| v.protocol_file_offset = !4095,
+        |v: &mut Bootstrap| v.protocol_file_offset = !(PROTOCOL_ALIGN - 1),
+        |v: &mut Bootstrap| v.protocol_file_offset = GUEST_PAGE_SIZE,
         |v: &mut Bootstrap| v.protocol_file_offset = 1,
-        |v: &mut Bootstrap| v.minimum_capacity = Bootstrap::STUB_START + PAGE_SIZE,
+        |v: &mut Bootstrap| v.minimum_capacity = GUEST_PAGE_SIZE,
+        |v: &mut Bootstrap| v.minimum_capacity = Bootstrap::STUB_START + PROTOCOL_ALIGN,
         |v: &mut Bootstrap| v.memory_file_id = -1,
         |v: &mut Bootstrap| v.memory_descriptor_id = 0,
         |v: &mut Bootstrap| v.thread_priority = 21,

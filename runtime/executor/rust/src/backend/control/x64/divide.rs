@@ -54,12 +54,26 @@ impl Compiler {
                 }
             }
             Operand::Memory(address) => {
-                if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
-                    return Ok(false);
+                if self.is_soft_mmu(instruction.pc) {
+                    if !self.x64_guest_address(instruction, address, u16::from(width.bits() / 8))? {
+                        return Ok(false);
+                    }
+                    self.x64_soft_mmu_load_ea(
+                        instruction,
+                        width,
+                        24,
+                        preserve,
+                        Pc::Guest(instruction.pc),
+                        preserve,
+                    );
+                } else {
+                    if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
+                        return Ok(false);
+                    }
+                    self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+                    self.emit_load(width, 24, 16);
+                    self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                 }
-                self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                self.emit_load(width, 24, 16);
-                self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
             }
         }
         match (kind, width) {

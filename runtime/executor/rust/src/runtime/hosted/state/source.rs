@@ -5,12 +5,17 @@ mod fold;
 use super::super::code::Prepared;
 use super::*;
 use crate::{
+    backend::{Artifact, Compiler},
     frontend::{Block, DecodeError, MAX_SOURCE_BYTES, Scan},
     runtime::{
         Cache, Executable, ExecutionThread, Fault, JumpTables, Stop, cache::FAST_PREFIX_BYTES,
     },
+    soft_mmu::SoftMmuMode,
     source::{Isa, Source},
 };
+use fault::FetchFaultOutcome;
+use fold::FoldOutcome;
+use std::ops::Range;
 
 /// 取得来源前在 Code 锁内记下的编译条件；revision 变化说明其间有失效事件，编译结果作废。
 struct Conditions {
@@ -19,8 +24,21 @@ struct Conditions {
     /// 本 ISA 的编译条件。
     compile: Target,
     revision: u64,
-    /// 可以查询持久缓存：编译条件是 attach 的那组，入口页也没有被改写过。
+    /// 可以查询持久缓存：编译条件是 attach 的那组，入口页既未改写也无去优化 PC。
     persistent: bool,
+}
+
+enum Admitted {
+    Ready(Arc<Executable>),
+    Missing,
+    WatchSuspend(Vec<Range<u64>>),
+    EnableAtomicSync,
+}
+
+enum InitialSource {
+    Source(Source),
+    Event(Stop),
+    NeedsEviction,
 }
 
 pub(super) enum Entry {
@@ -29,6 +47,12 @@ pub(super) enum Entry {
     Retry,
     /// 代码区满额：携带发现满额时的回收代际，在写许可下合并同代回收后重试。
     Full(u64),
+    /// 16 KiB 宿主需在 `RunControl::suspend()` 下对 `Uniform`/`M1` 页施加写监视。
+    WatchSuspend(Vec<Range<u64>>),
+    /// 16 KiB 宿主需在 `RunControl::suspend()` 下淘汰冷 `AliasPool` 槽位后重试。
+    EvictAliasPool,
+    /// 首次发布需要 `AtomicBegin` 的产物前，需在 `RunControl::suspend()` 下排空并全局启用 `atomic_sync`。
+    EnableAtomicSync,
 }
 
 impl State {
@@ -76,22 +100,31 @@ impl State {
                 || code.get(pc, isa).is_some_and(|current| {
                     Code::depends_on(&current, written..written + AddressSpace::PAGE_SIZE)
                 }))
-            && let Some(step) = Self::single_step(&space, &mut code, pc, isa)?
         {
-            return Ok(match step {
-                Some(executable) => Entry::Code(executable, base, code.tables()),
-                None => Entry::Full(code.arena_epoch()),
-            });
+            if self.page_table_base != 0 && !crate::runtime::atomic_sync::is_enabled() {
+                return Ok(Entry::EnableAtomicSync);
+            }
+            if let Some(step) = Self::single_step(&space, &mut code, pc, isa)? {
+                return Ok(match step {
+                    Some(executable) => Entry::Code(executable, base, code.tables()),
+                    None => Entry::Full(code.arena_epoch()),
+                });
+            }
         }
-        if let Some(current) = Self::admitted(&mut space, &mut code, pc, isa)? {
-            return Ok(Entry::Code(current, base, code.tables()));
+        match Self::admitted(&mut space, &mut code, pc, isa)? {
+            Admitted::Ready(current) => return Ok(Entry::Code(current, base, code.tables())),
+            Admitted::WatchSuspend(ranges) => return Ok(Entry::WatchSuspend(ranges)),
+            Admitted::EnableAtomicSync => return Ok(Entry::EnableAtomicSync),
+            Admitted::Missing => {}
         }
         let compile = code.target_for(isa);
         let conditions = Conditions {
             target: code.target,
             compile,
             revision: code.revision(),
-            persistent: compile == code.target && !code.rewritten_page(pc),
+            persistent: compile == code.target
+                && !code.rewritten_page(pc)
+                && !code.has_deopt_in_page(page),
         };
         drop(code);
         if let Some(key) = Self::prescan_fast_key(&space, pc, page, isa, &conditions)? {
@@ -102,8 +135,9 @@ impl State {
             space = self.space.lock().expect("hosted address space poisoned");
         }
         let source = match self.initial_source(execution, space, pc, isa)? {
-            Ok(source) => source,
-            Err(stop) => return Ok(Entry::Event(stop)),
+            InitialSource::Source(source) => source,
+            InitialSource::Event(stop) => return Ok(Entry::Event(stop)),
+            InitialSource::NeedsEviction => return Ok(Entry::EvictAliasPool),
         };
         self.compile_source(source, pc, &conditions, base)
     }
@@ -230,10 +264,17 @@ impl State {
         if code.revision() != conditions.revision {
             return Ok(Some(Entry::Retry));
         }
-        if let Some(current) = Self::admitted(&mut space, &mut code, pc, isa)? {
-            return Ok(Some(Entry::Code(current, base, code.tables())));
+        match Self::admitted(&mut space, &mut code, pc, isa)? {
+            Admitted::Ready(current) => {
+                return Ok(Some(Entry::Code(current, base, code.tables())));
+            }
+            Admitted::WatchSuspend(ranges) => return Ok(Some(Entry::WatchSuspend(ranges))),
+            Admitted::EnableAtomicSync => return Ok(Some(Entry::EnableAtomicSync)),
+            Admitted::Missing => {}
         }
-        if code.has_rewritten_source(prepared.source()) {
+        if code.has_rewritten_source(prepared.source())
+            || code.soft_mmu_plan(prepared.source()).is_some()
+        {
             return Ok(None);
         }
         Self::finish_publish(space, code, prepared, base).map(Some)
@@ -245,8 +286,21 @@ impl State {
         prepared: Prepared,
         base: u64,
     ) -> io::Result<Entry> {
+        if prepared.needs_atomic_sync() && !crate::runtime::atomic_sync::is_enabled() {
+            return Ok(Entry::EnableAtomicSync);
+        }
         let isa = prepared.source().isa();
         if isa.watches_code_writes() {
+            let suspend_ranges: Vec<Range<u64>> = prepared
+                .source()
+                .segments()
+                .iter()
+                .map(|segment| segment.start()..segment.end())
+                .filter(|range| space.needs_watch_suspend(range.clone()))
+                .collect();
+            if !suspend_ranges.is_empty() {
+                return Ok(Entry::WatchSuspend(suspend_ranges));
+            }
             // 先去掉写权限再核对字节：其后的写入必然故障，此前的写入由核对发现。
             for segment in prepared.source().segments() {
                 space.watch_code(segment.start()..segment.end())?;
@@ -277,7 +331,7 @@ impl State {
         space: std::sync::MutexGuard<'_, AddressSpace>,
         pc: u64,
         isa: Isa,
-    ) -> io::Result<Result<Source, Stop>> {
+    ) -> io::Result<InitialSource> {
         if let Some(binding) = space.execution_entry(pc, isa)? {
             // x64 只能经映像入口进入，编译入口前先按映像配置选定 x64 编译条件与直通表，
             // 跳转表里就没有按另一组条件编译的 x64 入口。已准入的入口与当前配置一致，
@@ -291,8 +345,8 @@ impl State {
                 self.set_execution_isa(config.isa);
                 self.set_native_code_bitmap(config.native_code_bitmap);
             }
-            return Ok(Ok(
-                Source::for_execution_entry(pc, binding).expect("aligned execution entry")
+            return Ok(InitialSource::Source(
+                Source::for_execution_entry(pc, binding).expect("aligned execution entry"),
             ));
         }
         let page = pc / AddressSpace::PAGE_SIZE * AddressSpace::PAGE_SIZE;
@@ -311,15 +365,16 @@ impl State {
         } else {
             // 短读未到真实入口时，只用入口的实际故障探针；不能把它标成页首。
             match self.fetch_fault(execution, pc, base)? {
-                Ok(word) => (pc, word),
-                Err(stop) => return Ok(Err(stop)),
+                FetchFaultOutcome::Bytes(word) => (pc, word),
+                FetchFaultOutcome::Stop(stop) => return Ok(InitialSource::Event(stop)),
+                FetchFaultOutcome::NeedsEviction => return Ok(InitialSource::NeedsEviction),
             }
         };
         if isa == Isa::A64 {
             bytes.truncate(bytes.len() & !3);
         }
-        Ok(Ok(
-            Source::new(isa, start, bytes).expect("complete guest source prefix")
+        Ok(InitialSource::Source(
+            Source::new(isa, start, bytes).expect("complete guest source prefix"),
         ))
     }
 
@@ -352,26 +407,49 @@ impl State {
         let prepared = if Self::may_fold(&block) {
             Err(block)
         } else {
-            let persistent = conditions.persistent && block.source().reads().is_empty();
+            let plan = if self.page_table_base != 0 {
+                self.code
+                    .lock()
+                    .expect("hosted code poisoned")
+                    .soft_mmu_plan(block.source())
+            } else {
+                None
+            };
+            let mode = plan
+                .as_ref()
+                .map_or(SoftMmuMode::Direct, SoftMmuMode::Deopt);
+            let persistent =
+                conditions.persistent && mode.is_direct() && block.source().reads().is_empty();
             Ok(self
                 .translator
-                .translate(block, conditions.compile, persistent)?)
+                .translate_with_mode(block, conditions.compile, persistent, mode)?)
         };
         let mut space = self.space.lock().expect("hosted address space poisoned");
         let mut code = self.code.lock().expect("hosted code poisoned");
         if code.revision() != conditions.revision {
             return Ok(Entry::Retry);
         }
-        if let Some(current) = Self::admitted(&mut space, &mut code, pc, isa)? {
-            return Ok(Entry::Code(current, base, code.tables()));
+        match Self::admitted(&mut space, &mut code, pc, isa)? {
+            Admitted::Ready(current) => return Ok(Entry::Code(current, base, code.tables())),
+            Admitted::WatchSuspend(ranges) => return Ok(Entry::WatchSuspend(ranges)),
+            Admitted::EnableAtomicSync => return Ok(Entry::EnableAtomicSync),
+            Admitted::Missing => {}
         }
         let prepared = match prepared {
             Ok(prepared) => prepared,
             Err(block) => {
-                let block = Self::fold(&mut space, code.bridge_cache(), block)?;
+                let block = match Self::fold_checked(&mut space, code.bridge_cache(), block)? {
+                    FoldOutcome::Done(block) => block,
+                    FoldOutcome::WatchSuspend(ranges) => return Ok(Entry::WatchSuspend(ranges)),
+                };
                 let target = code.target_for(isa);
-                let persistent = code.persistent(block.source(), target);
-                self.translator.translate(block, target, persistent)?
+                let plan = code.soft_mmu_plan(block.source());
+                let mode = plan
+                    .as_ref()
+                    .map_or(SoftMmuMode::Direct, SoftMmuMode::Deopt);
+                let persistent = code.persistent(block.source(), target) && mode.is_direct();
+                self.translator
+                    .translate_with_mode(block, target, persistent, mode)?
             }
         };
         Self::finish_publish(space, code, prepared, base)
@@ -386,12 +464,33 @@ impl State {
         code: &mut Code,
         pc: u64,
         isa: Isa,
-    ) -> io::Result<Option<Arc<Executable>>> {
+    ) -> io::Result<Admitted> {
         let Some(current) = code.get(pc, isa) else {
-            return Ok(None);
+            return Ok(Admitted::Missing);
         };
+        if current.needs_atomic_sync() && !crate::runtime::atomic_sync::is_enabled() {
+            return Ok(Admitted::EnableAtomicSync);
+        }
         if code.is_admitted(&current) {
-            return Ok(Some(current));
+            return Ok(Admitted::Ready(current));
+        }
+        let mut suspend_ranges = Vec::new();
+        if isa.watches_code_writes() {
+            for (start, bytes) in current.source_segments() {
+                let range = start..start + bytes.len() as u64;
+                if space.needs_watch_suspend(range.clone()) {
+                    suspend_ranges.push(range);
+                }
+            }
+        }
+        for segment in current.source_reads() {
+            let range = segment.start()..segment.end();
+            if space.data_needs_watch_suspend(range.clone())? {
+                suspend_ranges.push(range);
+            }
+        }
+        if !suspend_ranges.is_empty() {
+            return Ok(Admitted::WatchSuspend(suspend_ranges));
         }
         if isa.watches_code_writes() {
             for (start, bytes) in current.source_segments() {
@@ -401,15 +500,16 @@ impl State {
         for segment in current.source_reads() {
             if !space.watch_data(segment.start()..segment.end())? {
                 code.revoke(pc, isa);
-                return Ok(None);
+                return Ok(Admitted::Missing);
             }
         }
         // SAFETY: native 已放行同步信号并登记执行线程；permit 与 AS 锁稳定映射。
         let current = unsafe { code.validate(space, pc, isa) };
-        if let Some(current) = &current {
-            code.admit_native(current)?;
+        if let Some(current) = current {
+            code.admit_native(&current)?;
+            return Ok(Admitted::Ready(current));
         }
-        Ok(current)
+        Ok(Admitted::Missing)
     }
 
     /// 按当前字节只译一条指令，执行一次即弃，不准入原生索引；本条写入

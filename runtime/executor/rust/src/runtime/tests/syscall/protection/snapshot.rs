@@ -28,7 +28,7 @@ impl Snapshot {
     pub fn take(space: &AddressSpace) -> Self {
         for (address, protection) in [
             (STUB, libc::PROT_READ),
-            (STUB + PAGE, libc::PROT_READ | libc::PROT_WRITE),
+            (STUB + ALIGN, libc::PROT_READ | libc::PROT_WRITE),
         ] {
             let mapping = space.mapping(address).unwrap().unwrap();
             assert_eq!(mapping.protection, protection);

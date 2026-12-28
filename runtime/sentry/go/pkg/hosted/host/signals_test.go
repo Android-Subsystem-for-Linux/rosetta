@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/hosted"
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/hosted/proxy"
 	"golang.org/x/sys/unix"
@@ -82,7 +83,7 @@ func (p *bootstrapProxy) SpawnExecutor(_ context.Context, nativeThreads int64) (
 
 func TestBootstrapErrorConfirmsCleanupAfterSpawn(t *testing.T) {
 	validReady, err := proto.Marshal(&hostedpb.ExecutorReady{
-		Capacity: 4096, Pid: 100, SyscallTid: 101,
+		Capacity: hosted.ProtocolAlign, Pid: 100, SyscallTid: 101,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -174,7 +175,7 @@ func TestBootstrapErrorConfirmsCleanupAfterSpawn(t *testing.T) {
 						return nil
 					},
 				}, nil
-			}}, nil)
+			}}, nil, nil)
 			host.openTransport = func(proxy.SpawnedExecutor) (ExecutorTransport, error) {
 				if tc.openErr != nil {
 					return nil, tc.openErr
@@ -343,5 +344,24 @@ func TestSignalPipeConcurrentClose(t *testing.T) {
 	}
 	if _, err := unix.Read(replacement.read, make([]byte, 1)); err != unix.EAGAIN {
 		t.Fatalf("retired attachment touched a replacement FD: %v", err)
+	}
+}
+
+func TestCommitCapacityProtocolAlignment(t *testing.T) {
+	var h Host
+	if err := h.CommitCapacity(0); err == nil {
+		t.Fatal("CommitCapacity(0) succeeded, want error")
+	}
+	if err := h.CommitCapacity(hosted.GuestPageSize); err == nil {
+		t.Fatalf("CommitCapacity(%d) succeeded, want ProtocolAlign(%d) alignment error", hosted.GuestPageSize, hosted.ProtocolAlign)
+	}
+	if err := h.CommitCapacity(hosted.ProtocolAlign); err != nil {
+		t.Fatalf("CommitCapacity(%d) failed: %v", hosted.ProtocolAlign, err)
+	}
+	if got := h.LogicalCapacity(); got != hosted.ProtocolAlign {
+		t.Fatalf("LogicalCapacity() = %d, want %d", got, hosted.ProtocolAlign)
+	}
+	if err := h.CommitCapacity(2 * hosted.ProtocolAlign); err == nil {
+		t.Fatal("second CommitCapacity succeeded, want error")
 	}
 }

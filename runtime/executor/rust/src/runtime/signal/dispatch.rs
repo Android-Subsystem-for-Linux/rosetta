@@ -111,6 +111,19 @@ impl Registration {
             && let Some(active) = unsafe { slot.active.load(Ordering::Acquire).as_ref() }
         {
             let context = unsafe { &mut *raw.cast::<libc::ucontext_t>() };
+            if signal == libc::SIGTRAP && context.uc_mcontext.pc == asm::soft_mmu_abort_brk() {
+                let resume_pc = context.uc_mcontext.regs[16];
+                if let Some((executable, offset)) = unsafe { active.owner(resume_pc) } {
+                    slot.active.store(std::ptr::null_mut(), Ordering::Release);
+                    // SAFETY: active 已撤下，当前 handler 独占本次调用的栈槽与内核 ucontext。
+                    unsafe {
+                        Self::capture_soft_mmu_abort(
+                            active, context, executable, offset, resume_pc,
+                        );
+                    }
+                    return;
+                }
+            }
             if let Some((executable, offset)) = unsafe { active.owner(context.uc_mcontext.pc) } {
                 // 同线程恢复期间不允许递归使用正在改写的记录。
                 slot.active.store(std::ptr::null_mut(), Ordering::Release);
@@ -139,6 +152,34 @@ impl Registration {
 
     #[cold]
     #[inline(never)]
+    unsafe fn capture_soft_mmu_abort(
+        active: &Active,
+        raw: &mut libc::ucontext_t,
+        executable: PendingExecutable,
+        offset: u32,
+        resume_pc: u64,
+    ) {
+        let mut context = SignalContext::new(raw);
+        // SAFETY: active 已撤下，当前 handler 独占本次调用栈槽；x16 保存跨页跳板精确续点。
+        match context.capture() {
+            Ok(mut native) => unsafe {
+                native.pc = resume_pc;
+                *active.pending.get() = Some(PendingRecovery {
+                    executable,
+                    offset,
+                    native,
+                    kind: RecoveryKind::Interrupt,
+                });
+            },
+            Err(error) => unsafe {
+                *active.failed.get() = Some(SignalFailure::Context(error));
+            },
+        }
+        unsafe { active.redirect(&mut context, true) };
+    }
+
+    #[cold]
+    #[inline(never)]
     #[expect(
         clippy::too_many_arguments,
         reason = "outlined signal fault capture avoids bloating the hot SIGCHLD handler stack frame"
@@ -146,7 +187,7 @@ impl Registration {
     unsafe fn capture_fault(
         active: &Active,
         raw: &mut libc::ucontext_t,
-        executable: &Executable,
+        executable: PendingExecutable,
         offset: u32,
         signal: i32,
         code: i32,

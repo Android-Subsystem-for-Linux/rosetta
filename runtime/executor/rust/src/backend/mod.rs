@@ -27,6 +27,7 @@ mod registers;
 mod shadow;
 mod vector;
 
+pub use crate::soft_mmu::{SoftMmuMode, SoftMmuPlan};
 pub use artifact::{
     Artifact, ExitSlot, ExitSlotKind, GuestPcRelocation, RecoveryTable, StatePoint,
 };
@@ -35,6 +36,20 @@ pub use artifact::{
     any(target_os = "android", target_os = "linux")
 ))]
 pub(crate) use artifact::{CachedPackage, MaterializedPackage};
+#[cfg_attr(
+    all(
+        not(test),
+        not(all(
+            target_arch = "aarch64",
+            any(target_os = "android", target_os = "linux")
+        ))
+    ),
+    expect(
+        unused_imports,
+        reason = "consumed by A64 hosted runtime batch SP deopt"
+    )
+)]
+pub(crate) use memory::collect_block_sp_access_pcs;
 
 use crate::{
     frontend::{self, DecodeError},
@@ -146,6 +161,8 @@ pub struct Compiler {
     a64_reuse_base: Option<u8>,
     /// 本条指令结束后仍保留在 x16 的 A64 映射基址，供下一条顺序指令消费。
     a64_mapped_base: Option<u8>,
+    /// Soft-MMU 编译模式、A64 独占区计划与冷桩队列。
+    soft_mmu: memory::SoftMmuState,
 }
 
 impl Compiler {
@@ -172,18 +189,8 @@ impl Compiler {
     }
 
     fn checkpoint(&mut self, pc: Pc, layout: u32, memory: bool) {
-        let (pc, layout) = if let Some(pc) = self.mmx_pc {
-            (Pc::Guest(pc), 0)
-        } else {
-            (pc, layout)
-        };
-        let layout = if layout == 0 && pc != Pc::Exit {
-            self.recovery_base_id
-        } else {
-            layout
-        };
-        let pc = self.vector_state.checkpoint_pc(pc);
-        self.checkpoint_raw(pc, layout, memory);
+        let point = self.make_point(pc, layout, memory);
+        self.restore_point(point);
     }
 
     /// 出口在 leave_aliases 之后：现场已是规范 bank，不叠加区域别名的基础布局。

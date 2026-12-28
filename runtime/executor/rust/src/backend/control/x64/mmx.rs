@@ -61,15 +61,32 @@ impl Compiler {
                 }
             }
             Operand::Memory(address) => {
-                let bytes = width.bits() / 8;
-                if !self.x64_memory_address(instruction, address, bytes)? {
-                    return Ok(());
+                if !matches!(width, Width::Word | Width::Double) {
+                    return Err(CompileError::Unsupported("MMX load width"));
                 }
-                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                match width {
-                    Width::Word => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
-                    _ => return Err(CompileError::Unsupported("MMX load width")),
+                let bytes = width.bits() / 8;
+                if self.is_soft_mmu(instruction.pc) {
+                    if !self.x64_guest_address(instruction, address, u16::from(bytes))? {
+                        return Ok(());
+                    }
+                    self.x64_soft_mmu_load_ea(
+                        instruction,
+                        width,
+                        23,
+                        0,
+                        Pc::Guest(instruction.pc),
+                        0,
+                    );
+                } else {
+                    if !self.x64_memory_address(instruction, address, bytes)? {
+                        return Ok(());
+                    }
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                    match width {
+                        Width::Word => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
+                        Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
+                        _ => unreachable!(),
+                    }
                 }
                 23
             }
@@ -105,7 +122,66 @@ impl Compiler {
                 self.mmx_publish(instruction, None, false, bindings)
             }
             Operand::Memory(address) => {
+                if !matches!(width, Width::Word | Width::Double) {
+                    return Err(CompileError::Unsupported("MMX store width"));
+                }
                 let bytes = width.bits() / 8;
+                if self.is_soft_mmu(instruction.pc) {
+                    if !self.x64_guest_address(instruction, address, u16::from(bytes))? {
+                        return Ok(());
+                    }
+                    self.load64(23, Frame::X87 + u32::from(source) * 16);
+                    let publish_layout = self.layout(Layout {
+                        complete_mmx: Some(MmxCompletion {
+                            destination: None,
+                            empty: false,
+                        }),
+                        ..Layout::default()
+                    });
+                    // 跨 4 KiB 写成功后已进入 `mmx_publish` 阶段（`mmx_pc = None`）。
+                    let fault_point = self.make_point(Pc::Guest(instruction.pc), 0, true);
+                    let saved_mmx_pc = self.mmx_pc.take();
+                    let resume_point =
+                        self.make_point(Pc::Guest(instruction.next_pc()), publish_layout, false);
+                    self.mmx_pc = saved_mmx_pc;
+                    let cross = self.code.new_dynamic_label();
+                    let done = self.code.new_dynamic_label();
+                    let desc = crate::soft_mmu::SoftMmuCrossDesc::encode_normal(
+                        crate::soft_mmu::SoftMmuNormalDesc {
+                            op: crate::soft_mmu::SoftMmuOp::GprStore,
+                            size_log2: bytes.trailing_zeros() as u8,
+                            ext: crate::soft_mmu::SoftMmuExt::Zero64,
+                            wb_is_pre: false,
+                            wb_wrap32: false,
+                            target0: crate::soft_mmu::TargetSlot::HwGpr(23),
+                            target1: crate::soft_mmu::TargetSlot::None,
+                            wb_target: crate::soft_mmu::TargetSlot::None,
+                            wb_delta: 0,
+                        },
+                    );
+                    self.queue_soft_mmu_cross(crate::backend::memory::SoftMmuCrossStub {
+                        label: cross,
+                        fault_point,
+                        resume_point,
+                        resume_label: done,
+                        desc,
+                        slow_brk: crate::soft_mmu::SOFT_MMU_BRK_SLOW_WRITE,
+                        prepare: crate::backend::memory::CrossPrepare::None,
+                        reload_x16: false,
+                    });
+                    self.emit_soft_mmu_translate(
+                        bytes,
+                        crate::backend::memory::SoftMmuAccess::Write,
+                        Some(cross),
+                        fault_point,
+                        false,
+                    );
+                    self.restore_point(fault_point);
+                    self.emit_store(width, 23, 16);
+                    self.code.dynamic_label(done);
+                    self.restore_point(resume_point);
+                    return self.mmx_publish(instruction, None, false, Vec::new());
+                }
                 if !self.x64_memory_address(instruction, address, bytes)? {
                     return Ok(());
                 }
@@ -114,7 +190,7 @@ impl Compiler {
                 match width {
                     Width::Word => dynasm!(self.code; .arch aarch64; str w23, [x16]),
                     Width::Double => dynasm!(self.code; .arch aarch64; str x23, [x16]),
-                    _ => return Err(CompileError::Unsupported("MMX store width")),
+                    _ => unreachable!(),
                 }
                 self.mmx_publish(instruction, None, false, Vec::new())
             }

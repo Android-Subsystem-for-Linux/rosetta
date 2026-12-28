@@ -70,7 +70,11 @@ impl Compiler {
         if source_value != 24 {
             dynasm!(self.code; .arch aarch64; mov x24, X(source_value));
         }
-        if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, u16::from(width.bits() / 8))? {
+                return Ok(());
+            }
+        } else if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
             return Ok(());
         }
         dynasm!(self.code; .arch aarch64; mov x23, x16);
@@ -85,11 +89,12 @@ impl Compiler {
         self.x64_atomic_dispatch(
             op,
             |this| this.x64_xadd_aligned(op, source, kind),
-            |this| {
+            |this, cross_4k| {
                 this.x64_atomic_unaligned_fallback(
                     op,
                     kind,
                     26,
+                    cross_4k,
                     |this| this.x64_atomic_add_value(width),
                     |this| {
                         this.write(source, 25, width)?;

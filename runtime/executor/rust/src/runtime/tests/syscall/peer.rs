@@ -17,19 +17,25 @@ impl Peer {
 
     pub fn ack_seq(&self) -> &AtomicU32 {
         unsafe {
-            &*((self.base as usize + PAGE as usize + abi::MAPPING_REPLY_ACK_SEQ_OFFSET) as *const _)
+            &*((self.base as usize + ALIGN as usize + abi::MAPPING_REPLY_ACK_SEQ_OFFSET)
+                as *const _)
         }
     }
 
     pub fn result(&self) -> &AtomicU64 {
         unsafe {
-            &*((self.base as usize + PAGE as usize + abi::MAPPING_REPLY_RET_OFFSET) as *const _)
+            &*((self.base as usize + ALIGN as usize + abi::MAPPING_REPLY_RET_OFFSET) as *const _)
         }
     }
 
-    pub fn bytes(&self) -> [u8; 2 * PAGE as usize] {
-        // 无服务线程、无新请求时核完整页，不读取正在更新的普通 payload。
-        unsafe { (self.base as *const [u8; 2 * PAGE as usize]).read_volatile() }
+    pub fn bytes(&self) -> Vec<u8> {
+        // 无服务线程、无新请求时核完整协议槽，不读取正在更新的普通 payload。
+        let len = (2 * ALIGN) as usize;
+        let mut out = vec![0u8; len];
+        for (index, slot) in out.iter_mut().enumerate() {
+            *slot = unsafe { (self.base as *const u8).add(index).read_volatile() };
+        }
+        out
     }
 
     pub fn publish(&self, number: u64, arguments: [u64; 6]) -> u32 {

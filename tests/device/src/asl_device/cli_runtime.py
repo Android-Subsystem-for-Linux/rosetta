@@ -170,7 +170,7 @@ def register_runtime_commands(group: click.Group) -> None:
                 "--skip-graphics",
                 is_flag=True,
                 default=False,
-                help="Skip Vulkan/DXVK/VKD3D checks and omit dev.asl.graphics.",
+                help="Skip Vulkan/DXVK/VKD3D checks and set dev.asl.graphics=false.",
             ),
             opt(
                 "--vulkan-driver",

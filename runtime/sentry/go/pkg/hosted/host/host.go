@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/hosted"
 	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/hosted/files"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/hosted/proxy"
@@ -77,7 +78,9 @@ func (*Host) NewMemoryFile(name string) (*pgalloc.MemoryFile, error) {
 		return nil, err
 	}
 	file := os.NewFile(uintptr(fd), name)
-	memory, err := pgalloc.NewMemoryFile(file, pgalloc.MemoryFileOpts{})
+	memory, err := pgalloc.NewMemoryFile(file, pgalloc.MemoryFileOpts{
+		DelayedEviction: pgalloc.DelayedEvictionManual,
+	})
 	if err != nil {
 		_ = file.Close()
 		return nil, err
@@ -136,7 +139,7 @@ func (h *Host) sessionSnapshot() hostSession {
 func (h *Host) CommitCapacity(limit uint64) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if limit == 0 || h.limit != 0 {
+	if limit == 0 || limit%hosted.ProtocolAlign != 0 || h.limit != 0 {
 		return fmt.Errorf("host: 不能承诺逻辑容量 %d,当前上限 %d", limit, h.limit)
 	}
 	h.limit = limit
@@ -283,8 +286,8 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 		return nil, fmt.Errorf("host: executor ready: %w", err)
 	}
 	capacity := ready.Capacity
-	if capacity == 0 {
-		return nil, errors.New("host: executor 未报告逻辑地址容量")
+	if capacity == 0 || capacity%hosted.ProtocolAlign != 0 {
+		return nil, fmt.Errorf("host: executor 报告的逻辑地址容量 %#x 非法（须按 %#x 对齐）", capacity, hosted.ProtocolAlign)
 	}
 	if ready.Pid <= 0 || ready.SyscallTid <= 0 {
 		return nil, errors.New("host: executor 没有报告有效的原生身份")
@@ -327,7 +330,7 @@ func (p *signalPipe) init() error {
 		return err
 	}
 	p.read, p.write = fds[0], fds[1]
-	if _, err := unix.FcntlInt(uintptr(p.read), unix.F_SETPIPE_SZ, 4096); err != nil {
+	if _, err := unix.FcntlInt(uintptr(p.read), unix.F_SETPIPE_SZ, os.Getpagesize()); err != nil {
 		p.close()
 		return err
 	}

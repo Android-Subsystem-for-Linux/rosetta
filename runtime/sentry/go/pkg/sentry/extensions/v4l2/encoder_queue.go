@@ -79,20 +79,20 @@ func (e *encoderFD) freeCaptureSlotsLocked(ctx context.Context) {
 func (e *encoderFD) allocOutputSlotsLocked(count, memory uint32) error {
 	var totalAligned, uvMmapOff uint64
 	if e.outFourCC == pixFmtNV12M {
-		yAligned, ok := hostdev.PageRoundUp(uint64(e.outStrideY) * uint64(e.outHeight))
+		yAligned, ok := hostdev.HostPageRoundUp(uint64(e.outStrideY) * uint64(e.outHeight))
 		if !ok {
 			return linuxerr.EINVAL
 		}
 		uvSize := uint64(e.outStrideUV) * ((uint64(e.outHeight) + 1) / 2)
 		var ok2 bool
-		totalAligned, ok2 = hostdev.PageRoundUp(yAligned + uvSize)
+		totalAligned, ok2 = hostdev.HostPageRoundUp(yAligned + uvSize)
 		if !ok2 {
 			return linuxerr.EINVAL
 		}
 		uvMmapOff = yAligned
 	} else {
 		var ok bool
-		totalAligned, ok = hostdev.PageRoundUp(uint64(max(e.outSizeImage, calcFrameSize(e.outFourCC, e.outWidth, e.outHeight))))
+		totalAligned, ok = hostdev.HostPageRoundUp(uint64(max(e.outSizeImage, calcFrameSize(e.outFourCC, e.outWidth, e.outHeight))))
 		if !ok {
 			return linuxerr.EINVAL
 		}
@@ -120,7 +120,7 @@ func (e *encoderFD) allocOutputSlotsLocked(count, memory uint32) error {
 }
 
 func (e *encoderFD) allocCaptureSlotsLocked(count uint32) error {
-	aligned, ok := hostdev.PageRoundUp(uint64(max(e.capSizeImage, defaultOutBufSz)))
+	aligned, ok := hostdev.HostPageRoundUp(uint64(max(e.capSizeImage, defaultOutBufSz)))
 	if !ok {
 		return linuxerr.EINVAL
 	}

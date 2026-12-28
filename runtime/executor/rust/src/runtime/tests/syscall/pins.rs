@@ -7,8 +7,9 @@ fn message_pins_both_pages_without_relying_on_the_view_to_stay_alive() {
         let _message = fixture.message().unwrap();
     }
     let before = fixture.peer.bytes();
-    for address in [STUB, STUB + PAGE] {
+    for address in [STUB, STUB + PAGE, STUB + ALIGN, STUB + ALIGN + PAGE] {
         let errors = [
+            unsafe { fixture.space.protect(address, PAGE, libc::PROT_READ) },
             unsafe { fixture.space.protect(address, PAGE, libc::PROT_NONE) },
             unsafe { fixture.space.unmap(address, PAGE) },
             unsafe {

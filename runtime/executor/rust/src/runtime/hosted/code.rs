@@ -1,15 +1,17 @@
 mod coherence;
+mod deopt;
 
 use crate::{
     backend::{Artifact, CachedPackage, Compiler, MaterializedPackage},
     frontend::{Block, MAX_SOURCE_BYTES},
     runtime::{Admissions, Arena, Cache, Executable, JumpTables, memory::AddressSpace},
+    soft_mmu::{SoftMmuMode, SoftMmuPlan},
     source::{Isa, Source},
     target::{Target, X64FastRound},
 };
 use asl_abi_shim::{ExecutionConfig, ExecutionNanMode, ExecutionRoundMode};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io,
     sync::{
         Arc,
@@ -53,24 +55,45 @@ pub(super) struct Code {
     /// 本地址空间已编译过的 x64 扩展状态特性位图（`Frame::X64_FEATURE_YMM` | `Frame::X64_FEATURE_X87`）。
     /// 只在发布含对应指令的 x64 产物时单调置位，仅在整窗归还复用时清零。
     x64_features: Arc<AtomicU32>,
+    /// 16 KiB 宿主子页虚拟化是否启用；决定常驻探针与瞬态单步的编译模式。
+    subpage_mode: bool,
+    /// 已升级为局部 Soft-MMU 的热 Mixed 故障 guest PC 集合；整体回收保留，整窗归还清空。
+    deopt_pcs: BTreeSet<u64>,
+    /// 尚未达到去优化阈值（`DEOPT_THRESHOLD`）的 Mixed 故障 PC 命中计数。
+    mixed_hits: HashMap<u64, u32>,
 }
 
 impl Code {
     /// 每个 Hosted 实例的 L1 代码区预算；满额后整体回收并按需从 L2 持久缓存回填。
     pub(super) const ARENA_BYTES: usize = 24 * 1024 * 1024;
 
+    #[cfg(test)]
     pub(super) fn new(
         target: Target,
         arena_bytes: usize,
         cache_directory: Option<std::path::PathBuf>,
     ) -> io::Result<Self> {
+        Self::new_with_subpage(target, arena_bytes, cache_directory, false)
+    }
+
+    pub(super) fn new_with_subpage(
+        target: Target,
+        arena_bytes: usize,
+        cache_directory: Option<std::path::PathBuf>,
+        subpage_mode: bool,
+    ) -> io::Result<Self> {
         let tables = Arc::new(JumpTables::new()?);
         let mut arena = Arena::linked(arena_bytes, Arc::clone(&tables))?;
         // 仅供 process_vm_readv 的首字节真实故障冷回退：LDR W0,[X0]。
-        // 使用同一执行端的精确恢复，不临时替换 handler 或跨 Rust 栈跳转。
+        // 16 KiB 子页模式下按 `SingleStep` 编译以经平坦 PTE 访问别名槽。
         let source = Source::new(Isa::A64, 0, 0xb940_0000u32.to_le_bytes().as_slice())
             .expect("one A64 load");
-        let fetch = Compiler::compile(source, target).map_err(io::Error::other)?;
+        let fetch_mode = if subpage_mode {
+            SoftMmuMode::SingleStep
+        } else {
+            SoftMmuMode::Direct
+        };
+        let fetch = Compiler::compile_with(source, target, fetch_mode).map_err(io::Error::other)?;
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture(&fetch);
         let fetch = arena.publish_unlinked(&fetch)?;
@@ -95,6 +118,9 @@ impl Code {
             revision: 0,
             arena_epoch: 0,
             x64_features: Arc::new(AtomicU32::new(0)),
+            subpage_mode,
+            deopt_pcs: BTreeSet::new(),
+            mixed_hits: HashMap::new(),
         })
     }
 
@@ -139,6 +165,7 @@ impl Code {
     /// 会被执行的 Executable 句柄。
     pub(super) unsafe fn flush(&mut self) -> io::Result<()> {
         self.clear_entries();
+        self.mixed_hits.clear();
         // 跳转表随之清空；新代码覆盖旧地址，每个执行线程重新入场时先执行 ISB。
         // SAFETY: 沿用 `flush` 前提：已排空全部执行者，且所有旧入口已从目录移除。
         unsafe { self.arena.rewind(self.reusable) }?;
@@ -166,6 +193,8 @@ impl Code {
             false
         };
         self.rewritten.clear();
+        self.deopt_pcs.clear();
+        self.mixed_hits.clear();
         self.x64_features.store(0, Ordering::Release);
         Ok(flushed)
     }
@@ -280,9 +309,12 @@ impl Code {
     }
 
     /// 持久缓存只有 attach 编译条件这一组；非默认 Box64 选项下的 x64 产物、折叠了
-    /// guest 数据的产物与改写过的页上的产物不进缓存。
+    /// guest 数据的产物、含去优化 Soft-MMU PC 的产物与改写过的页上的产物不进缓存。
     pub(super) fn persistent(&self, source: &Source, target: Target) -> bool {
-        target == self.target && !self.rewritten_source(source) && source.reads().is_empty()
+        target == self.target
+            && !self.rewritten_source(source)
+            && source.reads().is_empty()
+            && self.soft_mmu_plan(source).is_none()
     }
 
     /// 同一入口已有的产物：来源相同时复用；来源已变的须先在写许可下撤销。
@@ -380,7 +412,12 @@ impl Code {
     /// 下一次排空，使代码区登记表中的产物始终存活。
     pub(super) fn publish_transient(&mut self, source: Source) -> io::Result<Arc<Executable>> {
         let target = self.target_for(source.isa());
-        let artifact = Compiler::compile(source, target).map_err(io::Error::other)?;
+        let mode = if self.subpage_mode {
+            SoftMmuMode::SingleStep
+        } else {
+            SoftMmuMode::Direct
+        };
+        let artifact = Compiler::compile_with(source, target, mode).map_err(io::Error::other)?;
         let executable = self.arena.publish(&artifact)?;
         let features = u32::from(executable.x64_features());
         if features != 0 {
@@ -420,6 +457,13 @@ impl Prepared {
             PreparedBody::Cached(package) => &package.source,
         }
     }
+
+    pub(super) fn needs_atomic_sync(&self) -> bool {
+        match &self.body {
+            PreparedBody::Compiled { artifact, .. } => artifact.needs_atomic_sync(),
+            PreparedBody::Cached(_) => false,
+        }
+    }
 }
 
 impl Translator {
@@ -439,11 +483,22 @@ impl Translator {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn translate(
         &self,
         block: Block,
         target: Target,
         persistent: bool,
+    ) -> io::Result<Prepared> {
+        self.translate_with_mode(block, target, persistent, SoftMmuMode::Direct)
+    }
+
+    pub(super) fn translate_with_mode(
+        &self,
+        block: Block,
+        target: Target,
+        persistent: bool,
+        mode: SoftMmuMode<'_>,
     ) -> io::Result<Prepared> {
         let source = block.source();
         if source.end() - source.start() > MAX_SOURCE_BYTES as u64 {
@@ -453,6 +508,7 @@ impl Translator {
             ));
         }
         let persistent = persistent
+            && mode.is_direct()
             && Cache::holds(block.instructions().len())
             && source.execution_entry().is_none()
             && source.reads().is_empty();
@@ -472,7 +528,8 @@ impl Translator {
                 body: PreparedBody::Cached(package),
             });
         }
-        let artifact = Compiler::compile_block(block, target).map_err(io::Error::other)?;
+        let artifact =
+            Compiler::compile_block_with(block, target, mode).map_err(io::Error::other)?;
         let recovery = artifact.encode_recovery().map_err(io::Error::other)?;
         Ok(Prepared {
             body: PreparedBody::Compiled {

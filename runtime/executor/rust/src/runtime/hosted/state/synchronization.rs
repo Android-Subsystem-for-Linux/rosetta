@@ -37,13 +37,16 @@ impl State {
     /// 不暂停，仍在旧产物中的线程按 x86 交叉修改规则无需立即看到。
     pub(super) fn code_write(&self, fault: &Fault) -> io::Result<Option<u64>> {
         const DATA_ABORT: u64 = 0x24;
+        const CACHE_MAINTENANCE: u64 = 1 << 8;
         const WRITE_NOT_READ: u64 = 1 << 6;
         // DFSC 0b0011xx：权限故障；首次触页的转换故障仍由 Sentry 建立映射。
+        // 排除 ESR.CM=1（DC CIVAC 等缓存维护指令），避免误解除代码或折叠数据写监视。
         const PERMISSION: u64 = 0x0c;
         let write = fault.native_pc.is_some()
             && fault.signal() == libc::SIGSEGV
             && fault.syndrome.is_some_and(|esr| {
                 esr >> 26 & 0x3f == DATA_ABORT
+                    && esr & CACHE_MAINTENANCE == 0
                     && esr & WRITE_NOT_READ != 0
                     && esr & 0x3c == PERMISSION
             });
@@ -51,6 +54,22 @@ impl State {
             return Ok(None);
         }
         self.code_write_page(fault.address())
+    }
+
+    /// 识别 `DC CIVAC` 等写权限缓存维护指令在受监视页上触发的权限故障（`ESR.CM = 1, WnR = 1`）。
+    pub(super) fn is_cache_maintenance_write(fault: &Fault) -> bool {
+        const DATA_ABORT: u64 = 0x24;
+        const CACHE_MAINTENANCE: u64 = 1 << 8;
+        const WRITE_NOT_READ: u64 = 1 << 6;
+        const PERMISSION: u64 = 0x0c;
+        fault.native_pc.is_some()
+            && fault.signal() == libc::SIGSEGV
+            && fault.syndrome.is_some_and(|esr| {
+                esr >> 26 & 0x3f == DATA_ABORT
+                    && esr & CACHE_MAINTENANCE != 0
+                    && esr & WRITE_NOT_READ != 0
+                    && esr & 0x3c == PERMISSION
+            })
     }
 
     /// 原生 store 与 bridge 恢复都可能写入同一个受监视页。

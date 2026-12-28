@@ -23,23 +23,24 @@ impl State {
             number == libc::SYS_munmap && args[0] == 0 && args[1] >= space.capacity()?;
         let enabling_x64 = self.enabling_x64(&space, number, args);
         if enabling_x64 {
-            crate::runtime::atomic_sync::enable_x64();
+            crate::runtime::atomic_sync::enable();
         }
-        // 替换、解除或改变已有 guest 代码的编辑须在执行者排空后生效，与内核
-        // 完成 TLB 失效后才返回的语义一致。首次映射执行映像前同样须暂停并排空
+        // 替换、解除或改变已有 guest 代码的编辑，以及 16 KiB 宿主上可能降级同宿主页旁观子页或
+        // 回收/淘汰 AliasPool 槽的编辑，须在执行者排空后生效。首次映射执行映像前同样须暂停并排空
         // 跳过 atomic_sync 入场的纯 A64 线程，再发布映射。暂停须先于 AS 锁。
-        let pause = if full_guest_unmap || enabling_x64 || space.edit_affects_code(args[0], args[1])
-        {
-            drop(space);
-            let pause = self.control.suspend(|| self.notify())?;
-            space = self.space.lock().expect("hosted address space poisoned");
-            Some(pause)
-        } else {
-            None
-        };
-        // SAFETY: 代码相关编辑在暂停下执行并随后撤下相交产物的原生准入；其余编辑
-        // 不触及任何已准入产物的来源页。Unusable 由下方停止本地址空间的执行。
-        let result = unsafe { space.apply_mapping_syscall(number, args) };
+        let pause =
+            if full_guest_unmap || enabling_x64 || space.edit_requires_pre_suspend(number, args) {
+                drop(space);
+                let pause = self.control.suspend(|| self.notify())?;
+                space = self.space.lock().expect("hosted address space poisoned");
+                Some(pause)
+            } else {
+                None
+            };
+        // SAFETY: 代码与 16 KiB 非均匀/旁观降级相关编辑均在暂停下执行并随后撤下相交产物的原生准入；
+        // Unusable 由下方停止本地址空间的执行。
+        let result =
+            unsafe { space.apply_mapping_syscall_with_suspend(number, args, pause.is_some()) };
         let flushed_for_idle = self.sync_code_after_edit(
             &mut space,
             range.clone(),
@@ -80,7 +81,7 @@ impl State {
         if number != libc::SYS_mmap {
             return false;
         }
-        if crate::runtime::atomic_sync::is_x64_enabled() && space.execution_config().is_some() {
+        if crate::runtime::atomic_sync::is_enabled() && space.execution_config().is_some() {
             return false;
         }
         let Ok(flags) = i32::try_from(args[3]) else {

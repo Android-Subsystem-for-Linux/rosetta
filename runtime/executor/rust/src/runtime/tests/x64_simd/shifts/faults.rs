@@ -15,7 +15,9 @@ fn read_faults_keep_live_destination_and_flags_then_retry_fresh_count() {
             let mut fixture = Fixture::new(CAPACITY);
             let code = fixture.code(PC, &case.program());
             if matches!(protection, FaultPage::ReadOnly) {
-                let guard = Guard::new(&mut fixture.memory, SLOT as usize, protection);
+                let page = fixture.memory.page_size();
+                let guard =
+                    Guard::new(&mut fixture.memory, SLOT as usize & !(page - 1), protection);
                 let mut snapshot = case.snapshot(&mut fixture, u64::MAX);
                 guard.arm(&mut fixture.memory);
                 let mut actual = snapshot.trace[0].clone();
@@ -67,16 +69,18 @@ fn memory_count_requires_alignment_before_reading_and_stops_at_the_operand_end()
             let mut expected = actual.clone();
             expected.exit = ExitKind::X64GeneralProtection.encode(case.bytes().len() as u8);
             let memory = fixture.bytes();
+            let page = fixture.memory.page_size();
+            let guard_page = SLOT as usize & !(page - 1);
             fixture
                 .memory
-                .protect(SLOT as usize, 4096, libc::PROT_NONE)
+                .protect(guard_page, page, libc::PROT_NONE)
                 .unwrap();
             let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
                 panic!("unaligned count must raise #GP");
             };
             fixture
                 .memory
-                .protect(SLOT as usize, 4096, libc::PROT_READ | libc::PROT_WRITE)
+                .protect(guard_page, page, libc::PROT_READ | libc::PROT_WRITE)
                 .unwrap();
             assert_eq!(
                 (fault.signal(), fault.code()),
@@ -85,14 +89,17 @@ fn memory_count_requires_alignment_before_reading_and_stops_at_the_operand_end()
             assert_eq!(actual, expected, "{case:?} offset={offset}");
             assert_eq!(fixture.bytes(), memory);
         }
+        let page = fixture.memory.page_size();
+        let guard_page = 0x8000usize;
+        let tail = (guard_page - 16) as u64;
         let mut actual = case.input(&mut fixture, 1, u64::MAX);
-        actual.gpr[3] = 0x5ff0;
-        fixture.write(0x5ff0, 1);
-        fixture.write(0x5ff8, u64::MAX);
+        actual.gpr[3] = tail;
+        fixture.write(tail, 1);
+        fixture.write(tail + 8, u64::MAX);
         let expected = case.result(&actual, 1);
         fixture
             .memory
-            .protect(0x6000, 4096, libc::PROT_NONE)
+            .protect(guard_page, page, libc::PROT_NONE)
             .unwrap();
         assert_eq!(
             fixture.execute(&code, &mut actual),

@@ -19,9 +19,8 @@ fn maintenance_finds_backing_offsets_and_reads_rw_without_admitting_execution() 
         }
         .unwrap();
     }
-    let base = space.window_base().unwrap();
-    Fixture::store(base + 4 * PAGE + 64, 0xc7); // COW: same inode, different contents
-    Fixture::store(base + 64, 0xb3);
+    Fixture::store(space.guest_host_va(4 * PAGE + 64), 0xc7); // COW: same inode, different contents
+    Fixture::store(space.guest_host_va(64), 0xb3);
     assert_eq!(space.read_source_bytes(64, 1).unwrap(), [0xb3]);
     assert_eq!(
         space.read_code(64, 1).unwrap_err().raw_os_error(),
@@ -45,7 +44,7 @@ fn maintenance_finds_backing_offsets_and_reads_rw_without_admitting_execution() 
             5 * PAGE + 64..5 * PAGE + 128,
         ]
     );
-    unsafe { space.protect(2 * PAGE, PAGE, RW) }.unwrap();
+    unsafe { space.protect(2 * PAGE, PAGE, libc::PROT_READ) }.unwrap();
     assert_eq!(space.read_source_bytes(2 * PAGE + 64, 1).unwrap(), [0xb3]);
     assert_eq!(
         space
@@ -76,7 +75,12 @@ fn code_aliases_spans_gaps_multiple_mappings_and_deduplicates() {
             files: vec![file_b],
         })
         .unwrap();
-    let mut space = AddressSpace::new(9 * PAGE as usize, STUB..STUB + 2 * PAGE, table).unwrap();
+    let mut space = AddressSpace::new(
+        12 * PAGE as usize,
+        STUB..STUB + 2 * Fixture::host_page(),
+        table,
+    )
+    .unwrap();
     // [0..PAGE) 保持未映射；[PAGE..2*PAGE) 与 [2*PAGE..3*PAGE) 均映射 file_a 偏移 0（RW）；
     // [3*PAGE..4*PAGE) 映射 file_b 偏移 0（RW）；[6*PAGE..7*PAGE) 为 file_a RX 别名；
     // [8*PAGE..9*PAGE) 为 file_b RX 别名。

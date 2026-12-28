@@ -73,7 +73,8 @@ fn packet_pipe_drain_consumes_one_packet_without_claiming_to_empty_it() {
     }
     let _mask = Mask::block();
     let pipe = Pipe::new(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_DIRECT);
-    pipe.resize(8192);
+    // O_DIRECT 数据包模式每个数据包占 1 个宿主页槽位，连续写 2 包至少需要 2 个宿主页。
+    pipe.resize((2 * rustix::param::page_size()) as i32);
     let receiver = ThreadReceiver::bind(pipe.read).unwrap();
     Pipe::write(&pipe.write, &[1]);
     Pipe::write(&pipe.write, &[2]);

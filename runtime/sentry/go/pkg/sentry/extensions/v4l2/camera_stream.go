@@ -30,7 +30,7 @@ func (c *cameraFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostarc
 	}
 	c.freeSlotsLocked(ctx)
 	if count > 0 {
-		aligned, ok := hostdev.PageRoundUp(uint64(max(c.sizeImage, calcFrameSize(c.fourcc, c.width, c.height))))
+		aligned, ok := hostdev.HostPageRoundUp(uint64(max(c.sizeImage, calcFrameSize(c.fourcc, c.width, c.height))))
 		if !ok {
 			return linuxerr.EINVAL
 		}

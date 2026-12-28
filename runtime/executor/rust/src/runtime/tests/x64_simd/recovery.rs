@@ -276,7 +276,8 @@ impl Probe {
         if self.aligned {
             SLOT
         } else {
-            0x6000 - self.width as u64 + 1
+            let page = rustix::param::page_size() as u64;
+            SLOT.next_multiple_of(page) - self.width as u64 + 1
         }
     }
 

@@ -26,7 +26,8 @@ fn queue_rejects_geometry_permissions_sources_holes_and_backing_aliases() {
                 )
             }),
             2 => {
-                fixture.remap(Q_LOGICAL, PAGE, 0, libc::PROT_READ, libc::MAP_SHARED);
+                let host_page = fixture.space.lock().unwrap().host_page_size();
+                fixture.remap(Q_LOGICAL, host_page, 0, libc::PROT_READ, libc::MAP_SHARED);
                 Fixture::invalid(fixture.queue());
             }
             3 => {
@@ -42,14 +43,10 @@ fn queue_rejects_geometry_permissions_sources_holes_and_backing_aliases() {
                 });
             }
             4 => {
-                unsafe {
-                    fixture
-                        .space
-                        .lock()
-                        .unwrap()
-                        .unmap(CTX_LOGICAL + CTX_BYTES - PAGE, PAGE)
-                }
-                .unwrap();
+                let mut space = fixture.space.lock().unwrap();
+                let host_page = space.host_page_size();
+                unsafe { space.unmap(CTX_LOGICAL + CTX_BYTES - host_page, host_page) }.unwrap();
+                drop(space);
                 Fixture::invalid(fixture.queue());
             }
             5 => {
@@ -73,9 +70,10 @@ fn queue_rejects_geometry_permissions_sources_holes_and_backing_aliases() {
                     )
                 });
                 // 第二段不在 stub，不能让第一段被提前 pin。
+                let host_page = fixture.space.lock().unwrap().host_page_size();
                 fixture.remap(
                     Q_LOGICAL,
-                    PAGE,
+                    host_page,
                     0,
                     libc::PROT_READ | libc::PROT_WRITE,
                     libc::MAP_SHARED,

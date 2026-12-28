@@ -22,6 +22,15 @@ impl Location {
                     value
                 })
             }
+            Self::DisplacedSp(delta) => {
+                if frame.isa() != Isa::A64 {
+                    return Err(RecoveryError::Operation);
+                }
+                Ok(native
+                    .sp
+                    .wrapping_sub(frame.window_base)
+                    .wrapping_add_signed(delta))
+            }
             Self::VectorLane { vector, lane } => native
                 .q
                 .get(usize::from(vector))

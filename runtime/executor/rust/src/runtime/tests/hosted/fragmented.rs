@@ -25,8 +25,8 @@ fn exclusive_region_crosses_an_unmapped_hole_and_keeps_running_after_data_mappin
     fixture.map(target, PAGE, RX, 11, 0, false);
     assert_eq!(
         fixture.request(libc::SYS_mprotect, [2 * PAGE, PAGE, RX as u64, 0, 0, 0]),
-        -i64::from(libc::ENOMEM),
-        "the intermediate guest page must really be unmapped"
+        0,
+        "ProtectIfMapped silently skips unmapped holes"
     );
     let mut input = Fixture::frame(entry);
     input.gpr[0] = DATA;

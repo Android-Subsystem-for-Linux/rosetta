@@ -281,7 +281,10 @@ def test_run_wine_skip_graphics_missing_image_and_failure(
         skip_graphics=True,
         timeout_sec=60.0,
     )
-    assert skip_docker.created_labels == {"dev.asl.audio": "true"}
+    assert skip_docker.created_labels == {
+        "dev.asl.audio": "true",
+        "dev.asl.graphics": "false",
+    }
     assert "ASL_WINE_SKIP_GRAPHICS=1" in skip_docker.created_env
 
     missing_docker = _FakeDocker(exists=False)

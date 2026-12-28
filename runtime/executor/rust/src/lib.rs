@@ -8,6 +8,7 @@ pub mod frontend;
 pub(crate) mod helpers;
 pub mod ir;
 pub mod recovery;
+pub(crate) mod soft_mmu;
 pub mod source;
 pub mod state;
 pub mod target;

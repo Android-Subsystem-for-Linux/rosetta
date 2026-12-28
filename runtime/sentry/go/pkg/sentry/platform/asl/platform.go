@@ -56,8 +56,11 @@ func New(opts platform.Options, host *hostedhost.Host, nativeThreads int) (*Plat
 	if err := hostarch.CheckHostPageSize(); err != nil {
 		return nil, err
 	}
-	if hostarch.PageSize != uintptr(hosted.PageSize) {
-		return nil, fmt.Errorf("asl: host page size %d does not match protocol page size %d", hostarch.PageSize, hosted.PageSize)
+	if hostarch.PageSize != uintptr(hosted.GuestPageSize) {
+		return nil, fmt.Errorf("asl: guest page size %d does not match protocol guest page size %d", hostarch.PageSize, hosted.GuestPageSize)
+	}
+	if hostarch.HostPageSize != 4096 && hostarch.HostPageSize != 16384 {
+		return nil, fmt.Errorf("asl: unsupported host page size %d (supported: 4096, 16384)", hostarch.HostPageSize)
 	}
 
 	// Must configure VA width before any arch.Context64 is constructed.

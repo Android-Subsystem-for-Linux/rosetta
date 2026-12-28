@@ -28,6 +28,7 @@ def _run_interop(
             files=[PushFile(remote="peer", local=peer), PushFile(remote="probe", local=driver)],
             lib_config="android_release",
             android_libs=(
+                "//bazel/toolchains/ndk:libc++_shared_so",
                 "//bindings/mimalloc:libmimalloc_so",
                 "//bindings/zstd:libzstd_so",
             ),

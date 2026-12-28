@@ -109,7 +109,7 @@ impl Memory {
     pub(super) fn new() -> Self {
         let fd = rustix::fs::memfd_create(c"shim-source-compare", rustix::fs::MemfdFlags::CLOEXEC)
             .unwrap();
-        let mut view = Reservation::new(4096).unwrap();
+        let mut view = Reservation::new(rustix::param::page_size()).unwrap();
         rustix::fs::ftruncate(&fd, view.capacity() as u64).unwrap();
         unsafe {
             view.replace(
@@ -146,7 +146,7 @@ impl Memory {
     pub(super) fn space(&self) -> AddressSpace {
         let file = rustix::io::fcntl_dupfd_cloexec(&self.fd, 0).unwrap();
         let table = Arc::new(Table::seeded(10, 1, Arc::new(file)).unwrap());
-        AddressSpace::new(6 * 4096, 1 << 47..(1 << 47) + 8192, table).unwrap()
+        AddressSpace::new(8 * 4096, 1 << 47..(1 << 47) + 4 * 4096, table).unwrap()
     }
     pub(super) fn map(&self, space: &mut AddressSpace, pc: u64, shared: bool) {
         let flags = libc::MAP_FIXED
@@ -159,7 +159,7 @@ impl Memory {
             space.map([
                 pc,
                 4096,
-                (libc::PROT_READ | libc::PROT_WRITE) as u64,
+                (libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC) as u64,
                 flags as u64,
                 10,
                 0,

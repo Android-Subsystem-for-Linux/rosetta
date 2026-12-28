@@ -14,7 +14,11 @@ impl Compiler {
         wide: bool,
         address: Address,
     ) -> Result<(), CompileError> {
-        if !self.x64_memory_address_wide(instruction, address, IMAGE_BYTES)? {
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, IMAGE_BYTES)? {
+                return Ok(());
+            }
+        } else if !self.x64_memory_address_wide(instruction, address, IMAGE_BYTES)? {
             return Ok(());
         }
         self.x64_alignment(instruction, 16);
@@ -192,6 +196,61 @@ impl Compiler {
         offset: u32,
         bytes: u8,
     ) {
+        if self.is_soft_mmu(instruction.pc) {
+            dynasm!(self.code; .arch aarch64; add x16, x23, offset);
+            let fault_point = self.make_point(Pc::Guest(instruction.pc), 0, true);
+            let resume_point = self.make_point(Pc::Guest(instruction.pc), 0, false);
+            let (cross_label, done_label) = if bytes > 1 {
+                let cross = self.code.new_dynamic_label();
+                let done = self.code.new_dynamic_label();
+                let desc = crate::soft_mmu::SoftMmuCrossDesc::encode_normal(
+                    crate::soft_mmu::SoftMmuNormalDesc {
+                        op: crate::soft_mmu::SoftMmuOp::GprLoad,
+                        size_log2: bytes.trailing_zeros() as u8,
+                        ext: crate::soft_mmu::SoftMmuExt::Zero64,
+                        wb_is_pre: false,
+                        wb_wrap32: false,
+                        target0: crate::soft_mmu::TargetSlot::SoftMmuVal0,
+                        target1: crate::soft_mmu::TargetSlot::None,
+                        wb_target: crate::soft_mmu::TargetSlot::None,
+                        wb_delta: 0,
+                    },
+                );
+                self.queue_soft_mmu_cross(crate::backend::memory::SoftMmuCrossStub {
+                    label: cross,
+                    fault_point,
+                    resume_point,
+                    resume_label: done,
+                    desc,
+                    slow_brk: crate::soft_mmu::SOFT_MMU_BRK_SLOW_READ,
+                    prepare: crate::backend::memory::CrossPrepare::None,
+                    reload_x16: true,
+                });
+                (Some(cross), Some(done))
+            } else {
+                (None, None)
+            };
+            self.emit_soft_mmu_translate(
+                bytes,
+                crate::backend::memory::SoftMmuAccess::Read,
+                cross_label,
+                fault_point,
+                false,
+            );
+            self.restore_point(fault_point);
+            match bytes {
+                1 => dynasm!(self.code; .arch aarch64; ldrb w16, [x16]),
+                2 => dynasm!(self.code; .arch aarch64; ldrh w16, [x16]),
+                4 => dynasm!(self.code; .arch aarch64; ldr w16, [x16]),
+                8 => dynasm!(self.code; .arch aarch64; ldr x16, [x16]),
+                _ => unreachable!("FX scalar width"),
+            }
+            self.restore_point(resume_point);
+            if let Some(done) = done_label {
+                self.code.dynamic_label(done);
+            }
+            return;
+        }
         dynasm!(self.code; .arch aarch64; add x17, x23, offset);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         match bytes {
@@ -210,6 +269,18 @@ impl Compiler {
         offset: u32,
         destination: u8,
     ) {
+        if self.is_soft_mmu(instruction.pc) {
+            dynasm!(self.code; .arch aarch64; add x16, x23, offset);
+            self.x64_soft_mmu_simd_load_ea(
+                instruction,
+                SimdWidth::Quad,
+                destination,
+                0,
+                Pc::Guest(instruction.pc),
+                0,
+            );
+            return;
+        }
         dynasm!(self.code; .arch aarch64; add x17, x23, offset);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         self.code
@@ -223,6 +294,20 @@ impl Compiler {
         offset: u32,
         bytes: u8,
     ) {
+        if self.is_soft_mmu(instruction.pc) {
+            let width = match bytes {
+                1 => Width::Byte,
+                2 => Width::Half,
+                4 => Width::Word,
+                8 => Width::Double,
+                _ => unreachable!("FX scalar width"),
+            };
+            // x25 在全部 FX/XSAVE/FP 保存路径空闲；结束后还原 x16 以保留调用方（如 fx_save_x87）的值。
+            dynasm!(self.code; .arch aarch64; mov x25, x16; add x16, x23, offset);
+            self.x64_soft_mmu_store_ea(instruction, width, 25, 0, Pc::Guest(instruction.pc), 0);
+            dynasm!(self.code; .arch aarch64; mov x16, x25);
+            return;
+        }
         dynasm!(self.code; .arch aarch64; add x17, x23, offset);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         match bytes {
@@ -236,6 +321,18 @@ impl Compiler {
     }
 
     pub(in crate::backend) fn fx_store_vector(&mut self, instruction: &Instruction, offset: u32) {
+        if self.is_soft_mmu(instruction.pc) {
+            dynasm!(self.code; .arch aarch64; add x16, x23, offset);
+            self.x64_soft_mmu_simd_store_ea(
+                instruction,
+                SimdWidth::Quad,
+                16,
+                0,
+                Pc::Guest(instruction.pc),
+                0,
+            );
+            return;
+        }
         dynasm!(self.code; .arch aarch64; add x17, x23, offset);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         dynasm!(self.code; .arch aarch64; str q16, [x17]);

@@ -14,7 +14,7 @@ const TARGET: [u32; 9] = [
     0xd503_201f,
     SVC,
 ];
-const FLAGS: u64 = 0x1e000;
+const FLAGS: u64 = 0x1_c000;
 
 pub(super) struct Program {
     pub caller: Arc<Executable>,
@@ -62,10 +62,11 @@ impl Program {
     pub fn new(fixture: &mut Fixture, mode: Mode) -> Self {
         let mut input = fixture.input(CALLER);
         if mode == Mode::Late {
+            let host_page = fixture.space.host_page_size();
             unsafe {
                 fixture.space.map([
                     FLAGS,
-                    PAGE,
+                    host_page,
                     (libc::PROT_READ | libc::PROT_WRITE) as u64,
                     (libc::MAP_FIXED | libc::MAP_SHARED) as u64,
                     7,

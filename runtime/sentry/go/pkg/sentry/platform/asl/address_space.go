@@ -45,8 +45,9 @@ func corruptedSharedMemoryErr(msg string) *platform.ContextError {
 	}
 }
 
-// AddressSpace implements platform.AddressSpace, platform.ProcessNameObserver,
-// and platform.ProcessPriorityObserver backed by a single hosted shim executor
+// AddressSpace implements platform.AddressSpace,
+// platform.ProtectIfMappedAddressSpace, platform.ProcessNameObserver, and
+// platform.ProcessPriorityObserver backed by a single hosted shim executor
 // process.
 type AddressSpace struct {
 	platform.NoAddressSpaceIO
@@ -110,6 +111,8 @@ type AddressSpace struct {
 	priorityWake   chan struct{}
 }
 
+var _ platform.ProtectIfMappedAddressSpace = (*AddressSpace)(nil)
+
 func (as *AddressSpace) initRefs() {
 	as.refs.Store(1)
 }
@@ -165,8 +168,10 @@ func newAddressSpace(p *Platform) (result *AddressSpace, resultErr error) {
 	}()
 
 	fr, err := as.memoryFile.Allocate(hosted.ProtocolBytes, pgalloc.AllocOpts{
-		Kind: usage.System,
-		Dir:  pgalloc.TopDown,
+		Kind:  usage.System,
+		Dir:   pgalloc.TopDown,
+		Align: hosted.ProtocolAlign,
+		Phase: 0,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("allocate protocol region: %w", err)
@@ -565,6 +570,24 @@ func (as *AddressSpace) Unmap(addr hostarch.Addr, length uint64) {
 	as.mappingMu.Unlock()
 	if err != nil && !errors.Is(err, errDeadSubprocess) {
 		panic(fmt.Sprintf("asl: munmap(%#x, %#x) failed: %v", addr, length, err))
+	}
+}
+
+// ProtectIfMapped implements platform.ProtectIfMappedAddressSpace.
+func (as *AddressSpace) ProtectIfMapped(ar hostarch.AddrRange, at hostarch.AccessType) {
+	if as.dead.Load() || ar.Length() == 0 {
+		return
+	}
+	as.mappingMu.Lock()
+	err := as.mappingCallLocked(
+		unix.SYS_MPROTECT,
+		arch.SyscallArgument{Value: uintptr(ar.Start)},
+		arch.SyscallArgument{Value: uintptr(ar.Length())},
+		arch.SyscallArgument{Value: uintptr(at.Prot())},
+	)
+	as.mappingMu.Unlock()
+	if err != nil && !errors.Is(err, errDeadSubprocess) {
+		panic(fmt.Sprintf("asl: mprotect(%#x, %#x, %#x) failed: %v", ar.Start, ar.Length(), at.Prot(), err))
 	}
 }
 

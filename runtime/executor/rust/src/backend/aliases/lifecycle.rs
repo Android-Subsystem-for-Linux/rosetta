@@ -14,7 +14,8 @@ impl Compiler {
 
     pub(in crate::backend) fn enter_aliases(&mut self, pc: u64) -> Result<(), CompileError> {
         let values = self.aliases.values.clone();
-        let mut vectors = self.aliases.temporary.map_or(0, |index| 1 << index);
+        let mut vectors =
+            self.aliases.saved_vectors | self.aliases.temporary.map_or(0, |index| 1 << index);
         for (_, place) in &values {
             if let Place::Lane { vector, .. } = place {
                 vectors |= 1 << vector;

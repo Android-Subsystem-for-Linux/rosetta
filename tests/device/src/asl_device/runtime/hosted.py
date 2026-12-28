@@ -117,6 +117,7 @@ def _unpack_hosted(
         ws.push_android_libs(
             ctx,
             "android_release",
+            "//bazel/toolchains/ndk:libc++_shared_so",
             "//bindings/mimalloc:libmimalloc_so",
             "//bindings/zstd:libzstd_so",
         )

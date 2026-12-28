@@ -14,11 +14,12 @@ pub(in crate::runtime) mod wake;
 pub use info::{Fault, SignalInfo};
 
 use super::{Executable, asm};
-use crate::state::Frame;
+use crate::{source::Isa, state::Frame};
 use std::{
     cell::{Cell, UnsafeCell},
     io,
     marker::PhantomData,
+    ops::Range,
     ptr::NonNull,
     rc::Rc,
     sync::{
@@ -26,6 +27,76 @@ use std::{
         atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, Ordering},
     },
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::runtime) enum SoftMmuTrapKind {
+    SlowRead,
+    SlowWrite,
+    OobRead,
+    OobWrite,
+    CacheRead,
+    CacheWrite,
+}
+
+impl SoftMmuTrapKind {
+    #[inline]
+    pub(in crate::runtime) fn is_write(self) -> bool {
+        matches!(self, Self::SlowWrite | Self::OobWrite | Self::CacheWrite)
+    }
+
+    #[inline]
+    pub(in crate::runtime) fn is_cache(self) -> bool {
+        matches!(self, Self::CacheRead | Self::CacheWrite)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::runtime) enum NativeOutcome {
+    Stop(super::Stop),
+    /// Arena 产物内的同步故障，附带精确产物归属以支持 16 KiB 宿主跨链去优化。
+    NativeFault {
+        fault: Fault,
+        block_id: u64,
+        block_entry: u64,
+        block_isa: Isa,
+        has_a64_exclusive: bool,
+        has_soft_mmu: bool,
+    },
+    SoftMmuTrap {
+        kind: SoftMmuTrapKind,
+        guest_ea: u64,
+    },
+    AliasRetry,
+    AliasBusRetry,
+}
+
+impl NativeOutcome {
+    pub(in crate::runtime) fn into_stop(self) -> Option<super::Stop> {
+        match self {
+            Self::Stop(stop) => Some(stop),
+            Self::NativeFault { fault, .. } => Some(super::Stop::Fault(fault)),
+            Self::SoftMmuTrap { .. } | Self::AliasRetry | Self::AliasBusRetry => None,
+        }
+    }
+}
+
+pub(in crate::runtime) enum ActiveOwner {
+    Arena(*const super::arena::Mapping),
+    Single(*const super::scratch::ScratchExecutable),
+}
+
+#[derive(Clone, Copy)]
+enum PendingExecutable {
+    Arena(*const Executable),
+    Single(*const super::scratch::ScratchExecutable),
+}
+
+impl PendingExecutable {
+    #[inline]
+    fn is_single_step(self) -> bool {
+        matches!(self, Self::Single(_))
+    }
+}
 
 struct Slot {
     active: AtomicPtr<Active>,
@@ -38,7 +109,7 @@ struct Slot {
 }
 
 struct PendingRecovery {
-    executable: *const Executable,
+    executable: PendingExecutable,
     offset: u32,
     native: crate::recovery::NativeState,
     kind: RecoveryKind,
@@ -55,9 +126,11 @@ enum RecoveryKind {
 }
 
 struct Active {
-    /// 本次调用的代码区；handler 按实际 PC 找回所在产物，生成码跨产物
+    /// 本次调用的代码区或线程私有单步暂存页；handler 按实际 PC 找回所在产物，生成码跨产物
     /// 衔接时不记录当前产物。
-    mapping: *const super::arena::Mapping,
+    owner: ActiveOwner,
+    /// 16 KiB 子页模式下的别名池地址区间，用于识别别名槽竞态 `SIGSEGV` 与文件截断 `SIGBUS`。
+    alias_pool: Option<Range<u64>>,
     /// 本次调用经 DIT 入场；同一 Code 的产物共用 Target。
     dit: bool,
     frame: *mut Frame,

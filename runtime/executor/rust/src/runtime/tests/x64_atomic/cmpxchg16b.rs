@@ -243,13 +243,16 @@ fn readonly_destinations_never_partially_commit_even_on_compare_failure() {
     let bytes = encoding(true);
     for lse in [false, true] {
         let code = fixture.publish(Fixture::artifact(PC, &bytes, Fixture::x64_target(lse)));
-        for slot in [SLOT, 0x7000 - 16] {
+        let page_size = fixture.memory.page_size();
+        let base = (SLOT as usize).next_multiple_of(page_size) as u64;
+        let next = base + page_size as u64;
+        for slot in [base, next - 16] {
             for success in [false, true] {
                 fixture.assert_memory_fault_and_retry(
                     &code,
                     FaultCase::write(
                         slot as usize,
-                        slot as usize & !0xfff,
+                        slot as usize & !(page_size - 1),
                         16,
                         "cmpxchg16b-store",
                     ),

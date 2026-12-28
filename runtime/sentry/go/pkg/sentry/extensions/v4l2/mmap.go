@@ -34,7 +34,7 @@ var (
 )
 
 func newMmapObject(inodeID, size uint64, backing *hostdev.FDBacking) (*mmapObject, error) {
-	aligned, ok := hostdev.PageRoundUp(size)
+	aligned, ok := hostdev.HostPageRoundUp(size)
 	if !ok {
 		return nil, linuxerr.EINVAL
 	}
@@ -51,7 +51,7 @@ func newMmapObject(inodeID, size uint64, backing *hostdev.FDBacking) (*mmapObjec
 }
 
 func allocMemfdMmapObject(name string, inodeID, size uint64) (*mmapObject, error) {
-	aligned, ok := hostdev.PageRoundUp(size)
+	aligned, ok := hostdev.HostPageRoundUp(size)
 	if !ok {
 		return nil, linuxerr.EINVAL
 	}

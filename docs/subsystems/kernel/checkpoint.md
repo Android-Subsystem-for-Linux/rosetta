@@ -88,7 +88,7 @@ devtools runsc statefile --get asl.logical-capacity ./checkpoint.img
 | 系统与用户 CA 根证书 | 镜像头 `asl.ca-certs` 必须与恢复 spec 的 `dev.asl.ca-certs` 一致；不一致或启用时缺少有效宿主机 PEM 在内核加载前直接报错 |
 | 虚拟 TPM 2.0 | 含 TPM 设备的镜像恢复时目标容器必须启用 `dev.asl.tpm=true`（允许匿名或具名目标槽位）；不含 TPM 设备的镜像不能在启用 `dev.asl.tpm=true` 的容器上恢复。快照密文绑定当前设备的 AndroidKeyStore 密钥 `asl.tpm.checkpoint.v1`，跨设备恢复会验签失败 |
 | 构建版本 | 镜像按类型字段表编码，只能由同一构建恢复；字段变化时 restore 报 `contains different fields` |
-| 页大小 | gVisor 只支持 4 KiB 页的保存与恢复，与本项目的运行条件相同 |
+| 页大小 | 客体虚拟页恒为 4 KiB，与宿主页大小（4 KiB / 16 KiB）解耦；同一构建的 checkpoint 镜像在 4 KiB 与 16 KiB 宿主页内核间互通（保存前经 `MemoryFile.StartEvictions` 排空相位重对齐缓存，恢复时 `pgalloc` 自动对账 `subreleased16k`） |
 | 容器 ID | 内核内部沿用保存时的 ID（任务归属、cgroup 路径、stdio 恢复键），Supervisor 侧的容器 ID 可以不同 |
 | iptables | 恢复初始网络命名空间时重建 gVisor 默认规则。调用方重新应用自定义规则，连接跟踪从空表开始 |
 

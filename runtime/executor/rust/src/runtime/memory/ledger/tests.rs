@@ -18,6 +18,7 @@ impl Fixture {
             protection: 3,
             protocol: false,
             flags: 0x12,
+            private_dirty: false,
             resource: None,
         }
     }

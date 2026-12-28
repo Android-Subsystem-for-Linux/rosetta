@@ -198,7 +198,9 @@ pub fn is_current_thread(handle: *mut c_void) -> bool {
     handle.is_null() || handle as isize == crate::abi::CURRENT_THREAD
 }
 
-/// 分配 1 页读写内存（`zero_bits` 控制 32 位地址上界，失败返回 NTSTATUS）。
+/// 分配 16 KiB 读写内存（`zero_bits` 控制 32 位地址上界，失败返回 NTSTATUS）。
+///
+/// 按 16 KiB 提交以匹配 16 KiB 宿主内核物理页粒度，避免 Wine 仿真器热结构退化为 Mixed 页。
 ///
 /// # Safety
 ///
@@ -207,7 +209,7 @@ pub fn is_current_thread(handle: *mut c_void) -> bool {
 pub unsafe fn alloc_rw_page(zero_bits: u64) -> Result<*mut c_void, i32> {
     use crate::abi::{CURRENT_PROCESS, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, STATUS_NO_MEMORY};
     let mut base: *mut c_void = core::ptr::null_mut();
-    let mut size: u64 = 4096;
+    let mut size: u64 = 16384;
     // SAFETY: 参数为有效栈槽；`NtAllocateVirtualMemory` 由 `ntdll.dll` 导入。
     let st = unsafe {
         crate::ffi::NtAllocateVirtualMemory(
@@ -248,18 +250,18 @@ pub unsafe fn free_page(mut base: *mut c_void) {
     }
 }
 
-/// 分配 1 页桩代码、按 `(offset, bytes)` 写入后切换为 `PAGE_EXECUTE_READ` 并刷新指令缓存。
+/// 分配 16 KiB 桩代码页、按 `(offset, bytes)` 写入后切换为 `PAGE_EXECUTE_READ` 并刷新指令缓存。
 ///
 /// # Safety
 ///
-/// 调用方保证全部 `(offset, bytes)` 不越出 4 KiB 页范围，且运行在 Windows/Wine 进程内。
+/// 调用方保证全部 `(offset, bytes)` 不越出 16 KiB 页范围，且运行在 Windows/Wine 进程内。
 #[cfg(target_os = "windows")]
 pub unsafe fn alloc_rx_stub_page(
     zero_bits: u64,
     writes: &[(usize, &[u8])],
 ) -> Result<*mut c_void, i32> {
     use crate::abi::{CURRENT_PROCESS, PAGE_EXECUTE_READ};
-    // SAFETY: 写入位于刚分配的 4 KiB 读写页内；任一阶段失败自动释放防泄漏。
+    // SAFETY: 写入位于刚分配的 16 KiB 读写页内；任一阶段失败自动释放防泄漏。
     unsafe {
         let mut base = alloc_rw_page(zero_bits)?;
         for &(offset, bytes) in writes {
@@ -269,7 +271,7 @@ pub unsafe fn alloc_rx_stub_page(
                 bytes.len(),
             );
         }
-        let mut size: u64 = 4096;
+        let mut size: u64 = 16384;
         let mut old_prot = 0u32;
         let st = crate::ffi::NtProtectVirtualMemory(
             CURRENT_PROCESS as *mut c_void,

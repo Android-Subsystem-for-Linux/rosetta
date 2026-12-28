@@ -121,7 +121,9 @@ fn shuffle_reads_the_full_operand_and_keeps_prefix_on_real_memory_faults() {
                 let mut fixture = Fixture::new(CAPACITY);
                 let code = fixture.code(PC, &case.program());
                 if matches!(protection, FaultPage::ReadOnly) {
-                    let guard = Guard::new(&mut fixture.memory, SLOT as usize, protection);
+                    let page = fixture.memory.page_size();
+                    let guard =
+                        Guard::new(&mut fixture.memory, SLOT as usize & !(page - 1), protection);
                     let mut snapshot = case.snapshot(&mut fixture);
                     guard.arm(&mut fixture.memory);
                     let mut actual = snapshot.trace[0].clone();

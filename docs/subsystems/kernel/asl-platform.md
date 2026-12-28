@@ -11,7 +11,7 @@
 ```mermaid
 flowchart TB
     S["Sentry（platform/asl）"]
-    W["单一连续共享协议区（0x80B000）<br/>MappingRequest/Reply · DispatchQueue · ContextSlot[4096]"]
+    W["单一连续共享协议区（0x814000，16 KiB 对齐）<br/>MappingRequest/Reply · DispatchQueue · ContextSlot[4096]"]
     E["executor Employee（runtime/executor/rust）"]
     T["a64-exec-* 原生执行线程"]
     S <-->|"亲和门铃 · 无锁票号队列 · 双页映射通道"| W
@@ -23,16 +23,21 @@ flowchart TB
 
 ## 共享内存布局（`contracts/abi/go/hosted`）
 
-协议结构体与常量唯一定义在 `contracts/abi/go/hosted/wire.go`，由 `//tools/hosted-abi` 在编译期生成 Rust 常量与字段偏移表注入 `shim`，两侧零手写镜像结构。
+协议结构体与常量唯一定义在 `contracts/abi/go/hosted/wire.go`，由 `//tools/hosted-abi` 在编译期生成 Rust 常量与字段偏移表注入 `shim`，两侧零手写镜像结构。客体虚拟页恒为 `GuestPageSize = 4096`，协议区按 `ProtocolAlign = 16384` 分段，使 4 KiB 与 16 KiB 宿主页内核共用同一静态 ABI。
 
 | 区间 | 偏移 | 大小 | 权限（Sentry / Executor） | 职责 |
 |---|---|---|---|---|
-| `MappingRequest` | `0x0000` | 4 KiB | RW / RO | 映射控制请求（`ReqSeq`、`Sysno`、`Args[6]`）；只读映射杜绝执行端篡改 |
-| `MappingReply` | `0x1000` | 4 KiB | RW / RW | 映射控制回复（`AckSeq` 含 `MappingSentryWaiting`/`MappingDeadBit`、`Ret`） |
-| `DispatchQueue` | `0x2000` | 36 KiB | RW / RW | 4 条独立 64 B 缓存行（`Tail`/`FastPathDisabled`、`Head`、`SleepingThreads`、`WakeSeq`）+ `Ring[4096]` 无锁票号环 |
-| `ContextSlot[4096]` | `0xB000` | 8 MiB | RW / RW | 每 Context 2048 B（64 B 缓存行分组）：Line 0 门铃与快返载荷、Lines 1..5 通用寄存器与 TLS、Lines 6..8 故障信号载荷、Lines 9..17+ 528 B `FPState` |
+| `MappingRequest` | `0x0000` | 16 KiB | RW / RO | 映射控制请求（`ReqSeq`、`Sysno`、`Args[6]`）；独立 16 KiB 只读段杜绝执行端篡改 |
+| `MappingReply` | `0x4000` | 16 KiB | RW / RW | 映射控制回复（`AckSeq` 含 `MappingSentryWaiting`/`MappingDeadBit`、`Ret`） |
+| `DispatchQueue` | `0x8000` | 36 KiB（步进至 `0x14000`） | RW / RW | 4 条独立 64 B 缓存行（`Tail`/`FastPathDisabled`、`Head`、`SleepingThreads`、`WakeSeq`）+ `Ring[4096]` 无锁票号环 |
+| `ContextSlot[4096]` | `0x14000` | 8 MiB | RW / RW | 每 Context 2048 B（64 B 缓存行分组）：Line 0 门铃与快返载荷、Lines 1..5 通用寄存器与 TLS、Lines 6..8 故障信号载荷、Lines 9..17+ 528 B `FPState` |
 
-整个协议区总计 `0x80B000` 字节，由 `IExecutor.attach` 借用单份 `memoryFile` 在逻辑高位 `StubStart`（`1 << 47`）一次性映射到 `StubEnd`（`StubStart + 0x80B000`）；后续新建线程直接复用该共享协议区，无需逐线程额外映射共享栈页。
+整个协议区总计 `ProtocolBytes = 0x814000` 字节，在 `MemoryFile` 中以 `Align: ProtocolAlign, Phase: 0` 分配，由 `IExecutor.attach` 借用单份 `memoryFile` 在逻辑高位 `StubStart`（`1 << 47`）一次性映射到 `StubEnd`（`StubStart + 0x814000`）；后续新建线程直接复用该共享协议区，无需逐线程额外映射共享栈页。
+
+### 4 KiB / 16 KiB 宿主页双兼容与 `ProtectIfMapped`
+
+- **双轨页校验**：`asl.New` 校验客体 `hostarch.PageSize == hosted.GuestPageSize`（4 KiB）且宿主页 `hostarch.HostPageSize` 为 `4096` 或 `16384`。
+- **双轨权限变更**：`AddressSpace` 实现 gVisor 可选接口 `platform.ProtectIfMappedAddressSpace`：对纯降权（`oldPerms.SupersetOf(newPerms)` 且 `newPerms.Any()`，如 `mprotect` `RW→R`/`RWX→RX` 及 `fork` CoW 降权）经 `MappingChannel` 发送 `SYS_MPROTECT`，跳过未映射空洞并在执行端保留逻辑 `PROT_EXEC`；降至 `PROT_NONE` 走 `Unmap`；提权及 `RW↔RX` 混合变更由 `mm.MProtect` 走 `mapASLocked`（`MapFile`），避免对只读 `MAP_PRIVATE` 映射调用 `SYS_mprotect` 破坏共享一致性。
 
 ## 亲和门铃状态机与脱绑协议
 

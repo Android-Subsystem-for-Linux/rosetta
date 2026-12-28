@@ -37,17 +37,31 @@ impl Compiler {
         let native = match source {
             Operand::Value(value) => self.read(value, 23)?,
             Operand::Memory(address) => {
-                if !self.x64_memory_address(instruction, address, bytes)? {
-                    return Ok(());
+                if self.is_soft_mmu(instruction.pc) {
+                    if !self.x64_guest_address(instruction, address, u16::from(bytes))? {
+                        return Ok(());
+                    }
+                    self.x64_soft_mmu_load_ea(
+                        instruction,
+                        width,
+                        23,
+                        0,
+                        Pc::Guest(instruction.pc),
+                        0,
+                    );
+                } else {
+                    if !self.x64_memory_address(instruction, address, bytes)? {
+                        return Ok(());
+                    }
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                    match width {
+                        Width::Byte => dynasm!(self.code; .arch aarch64; ldrb w23, [x16]),
+                        Width::Half => dynasm!(self.code; .arch aarch64; ldrh w23, [x16]),
+                        Width::Word => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
+                        Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
+                    }
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                 }
-                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                match width {
-                    Width::Byte => dynasm!(self.code; .arch aarch64; ldrb w23, [x16]),
-                    Width::Half => dynasm!(self.code; .arch aarch64; ldrh w23, [x16]),
-                    Width::Word => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
-                }
-                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                 23
             }
         };

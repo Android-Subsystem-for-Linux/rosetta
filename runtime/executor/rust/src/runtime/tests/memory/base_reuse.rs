@@ -127,7 +127,7 @@ fn reused_x16_access_executes_and_recovers_exact_fault_and_base_rewrite() {
             .count(),
         1
     );
-    let mut arena = Arena::new(4096).unwrap();
+    let mut arena = Arena::new(page).unwrap();
     let executable = arena.publish(&artifact).unwrap();
     let mut thread = ExecutionThread::new().unwrap();
     let mut frame = initial();

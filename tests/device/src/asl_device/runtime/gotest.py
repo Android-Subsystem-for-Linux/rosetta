@@ -7,7 +7,12 @@ import os
 
 from devtools_common.subprocess_util import shell_quote
 
-from ..core.bazel import bazel_build_outputs, bazel_query, run_bazel_test_logged
+from ..core.bazel import (
+    bazel_build_outputs,
+    bazel_filter_compatible,
+    bazel_query,
+    run_bazel_test_logged,
+)
 from ..core.context import DeviceContext, check_exit_code
 from ..core.workspace import DeviceWorkspace
 
@@ -48,7 +53,14 @@ def _run_one_go_test(
         argv = [f"./{name}", "-test.count=1"]
         if run_filter:
             argv.extend(["-test.run", run_filter])
-        argv = ["env", f"TMPDIR={ws.dir}", "timeout", "600", *argv]
+        argv = [
+            "env",
+            f"TMPDIR={ws.dir}",
+            f"LD_LIBRARY_PATH={ws.dir}",
+            "timeout",
+            "600",
+            *argv,
+        ]
         if as_root:
             argv = ["su", "0", *argv]
         log_path = os.path.join(ctx.report, f"{name}.log")
@@ -64,12 +76,16 @@ def _run_one_go_test(
 
 
 def run_go_tests(ctx: DeviceContext, *, run_filter: str, as_root: bool) -> None:
-    targets = bazel_query(ctx, "kind(go_test, //framework/... + //runtime/...)")
+    candidates = bazel_query(ctx, "kind(go_test, //framework/... + //runtime/...)")
+    targets = bazel_filter_compatible(ctx, "android_debug", candidates)
     if not targets:
-        raise RuntimeError("no go_test targets found under //framework/... or //runtime/...")
+        raise RuntimeError(
+            "no Android-compatible go_test targets found under //framework/... or //runtime/..."
+        )
     outputs, _ = bazel_build_outputs(ctx, "android_debug", *targets)
     failed = 0
     with DeviceWorkspace.open(ctx) as ws:
+        ws.push_android_libs(ctx, "android_debug", "//bazel/toolchains/ndk:libc++_shared_so")
         for target in targets:
             files = outputs.get(target, [])
             if not files:

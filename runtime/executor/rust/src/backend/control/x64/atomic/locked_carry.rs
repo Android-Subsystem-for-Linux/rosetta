@@ -18,7 +18,11 @@ impl Compiler {
         if right_value != 24 {
             dynasm!(self.code; .arch aarch64; mov x24, X(right_value));
         }
-        if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, u16::from(width.bits() / 8))? {
+                return Ok(());
+            }
+        } else if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
             return Ok(());
         }
         dynasm!(self.code; .arch aarch64; mov x23, x16);
@@ -40,11 +44,12 @@ impl Compiler {
                 this.x64_locked_carry_aligned(op, kind, atomic_kind);
                 Ok(())
             },
-            |this| {
+            |this, cross_4k| {
                 this.x64_atomic_unaligned_fallback(
                     op,
                     atomic_kind,
                     26,
+                    cross_4k,
                     |this| this.x64_locked_carry_value(kind, width),
                     |this| {
                         this.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);

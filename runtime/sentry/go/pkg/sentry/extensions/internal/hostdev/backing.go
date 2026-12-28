@@ -42,9 +42,9 @@ func NewFDBacking(fd int, size uint64, isDmaBuf bool) *FDBacking {
 	return b
 }
 
-// CreateMemfdBacking allocates a page-aligned, size-sealed host memfd of at least size bytes.
+// CreateMemfdBacking allocates a host-page-aligned, size-sealed host memfd of at least size bytes.
 func CreateMemfdBacking(name string, size uint64) (*FDBacking, error) {
-	aligned, ok := PageRoundUp(size)
+	aligned, ok := HostPageRoundUp(size)
 	if !ok {
 		return nil, linuxerr.EINVAL
 	}
@@ -90,7 +90,7 @@ func (b *FDBacking) MapInternal(fr memmap.FileRange, _ hostarch.AccessType) (saf
 		return safemem.BlockSeq{}, linuxerr.EIO
 	}
 	if b.bytes == nil {
-		aligned, ok := PageRoundUp(b.size)
+		aligned, ok := HostPageRoundUp(b.size)
 		if !ok {
 			return safemem.BlockSeq{}, linuxerr.ENOMEM
 		}

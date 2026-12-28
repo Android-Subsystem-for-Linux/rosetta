@@ -85,12 +85,14 @@ fn b1_fault_recovery_preserves_live_xmm_modified_earlier_in_block() {
     before.q[17] = dwords([50, 60, 70, 80]);
     let live_xmm0 = dwords([6, 8, 10, 12]);
 
-    // 1. 块内先改写 xmm0，随后 256 位 vmovdqu [rbx], ymm0 在高半部 [0x6000] 跨页故障：
+    // 1. 块内先改写 xmm0，随后 256 位 vmovdqu [rbx], ymm0 在高半部 [guard_page] 跨页故障：
     //    恢复后的 xmm0 必须是活值 live_xmm0，而非块入口的陈旧 Frame.q[0]。
-    before.gpr[3] = 0x5ff0;
+    let page = fixture.memory.page_size();
+    let guard_page = 0x8000usize;
+    before.gpr[3] = (guard_page - 16) as u64;
     fixture
         .memory
-        .protect(0x6000, 4096, libc::PROT_NONE)
+        .protect(guard_page, page, libc::PROT_NONE)
         .unwrap();
     let vstore_fault = [
         0xc5, 0xf9, 0xfe, 0xc1, // vpaddd xmm0, xmm0, xmm1
@@ -108,10 +110,10 @@ fn b1_fault_recovery_preserves_live_xmm_modified_earlier_in_block() {
         "256-bit store fault clobbered live xmm0"
     );
 
-    // 2. 块内先改写 xmm2，随后 128 位 vmaskmovps xmm2, xmm1, [rbx] 在 lane 1 (0x6000) 故障：
+    // 2. 块内先改写 xmm2，随后 128 位 vmaskmovps xmm2, xmm1, [rbx] 在 lane 1 (guard_page) 故障：
     //    恢复后的 xmm2 必须是活值，不得被陈旧 Frame.q[2] 覆盖。
     let mut mask_before = before.clone();
-    mask_before.gpr[3] = 0x5ffc; // lane 0 在 0x5ffc 合法，lane 1 在 0x6000 故障
+    mask_before.gpr[3] = (guard_page - 4) as u64; // lane 0 合法，lane 1 在 guard_page 故障
     mask_before.q[1] = dwords([0x8000_0000; 4]);
     mask_before.q[2] = dwords([1, 2, 3, 4]);
     let mask_fault = [
@@ -125,7 +127,7 @@ fn b1_fault_recovery_preserves_live_xmm_modified_earlier_in_block() {
     };
     fixture
         .memory
-        .protect(0x6000, 4096, libc::PROT_READ | libc::PROT_WRITE)
+        .protect(guard_page, page, libc::PROT_READ | libc::PROT_WRITE)
         .unwrap();
     assert_eq!(fault.signal(), libc::SIGSEGV);
     assert_eq!(actual.pc, PC + 4);
@@ -374,13 +376,16 @@ fn b11_shufpd_permil_memory_vtest_and_256bit_shared_count_shifts() {
         &expected,
     );
 
-    // 页尾 16B 内存计数：vpslld ymm2, ymm1, [0x5ff0]（[0x6000] 为 PROT_NONE，验证只读 16B 且上下半部共用）。
-    fixture.write_bytes(0x5ff0, &qwords([4, 0]));
+    // 页尾 16B 内存计数：vpslld ymm2, ymm1, [guard_page-16]（[guard_page] 为 PROT_NONE，验证只读 16B 且上下半部共用）。
+    let page = fixture.memory.page_size();
+    let guard_page = 0x8000usize;
+    let tail = guard_page - 16;
+    fixture.write_bytes(tail, &qwords([4, 0]));
     fixture
         .memory
-        .protect(0x6000, 4096, libc::PROT_NONE)
+        .protect(guard_page, page, libc::PROT_NONE)
         .unwrap();
-    shift_before.gpr[3] = 0x5ff0;
+    shift_before.gpr[3] = tail as u64;
     let mut expected = finish(&shift_before, 4);
     expected.q[2] = dwords([0x0000_0100, 0x0000_0200, 0x0000_0300, 0x0000_0400]);
     expected.q[18] = dwords([0x0000_1000, 0x0000_2000, 0x0000_3000, 0x0000_4000]);
@@ -392,7 +397,7 @@ fn b11_shufpd_permil_memory_vtest_and_256bit_shared_count_shifts() {
     );
     fixture
         .memory
-        .protect(0x6000, 4096, libc::PROT_READ | libc::PROT_WRITE)
+        .protect(guard_page, page, libc::PROT_READ | libc::PROT_WRITE)
         .unwrap();
 }
 
@@ -401,15 +406,18 @@ fn p2_precise_256bit_fp_does_not_commit_pass0_mxcsr_before_pass1_fault() {
     let mut fixture = Fixture::new(CAPACITY);
     let precise = Fixture::precise_round().with_x64_fast_nan(false);
 
-    // 1. 精确 256 位 vaddps ymm2, ymm1, [0x5ff0]：pass 0 产生已屏蔽 PE（1.0 + 2^-24），
-    //    pass 1 在 [0x6000] 缺页故障 -> Frame.mxcsr 必须保持原值（不得提前写入 pass 0 标志）。
-    fixture.write_bytes(0x5ff0, &dwords([1e-10f32.to_bits(), 0, 0, 0]));
+    // 1. 精确 256 位 vaddps ymm2, ymm1, [guard_page-16]：pass 0 产生已屏蔽 PE（1.0 + 2^-24），
+    //    pass 1 在 [guard_page] 缺页故障 -> Frame.mxcsr 必须保持原值（不得提前写入 pass 0 标志）。
+    let page = fixture.memory.page_size();
+    let guard_page = 0x8000usize;
+    let tail = guard_page - 16;
+    fixture.write_bytes(tail, &dwords([1e-10f32.to_bits(), 0, 0, 0]));
     fixture
         .memory
-        .protect(0x6000, 4096, libc::PROT_NONE)
+        .protect(guard_page, page, libc::PROT_NONE)
         .unwrap();
     let mut before = state(&fixture);
-    before.gpr[3] = 0x5ff0;
+    before.gpr[3] = tail as u64;
     before.q[1] = dwords([1.0f32.to_bits(), 0, 0, 0]);
     before.mxcsr = 0x1f80;
     let code = fixture.publish(Fixture::artifact(PC, &[0xc5, 0xf4, 0x58, 0x13], precise));
@@ -419,7 +427,7 @@ fn p2_precise_256bit_fp_does_not_commit_pass0_mxcsr_before_pass1_fault() {
     };
     fixture
         .memory
-        .protect(0x6000, 4096, libc::PROT_READ | libc::PROT_WRITE)
+        .protect(guard_page, page, libc::PROT_READ | libc::PROT_WRITE)
         .unwrap();
     assert_eq!(fault.signal(), libc::SIGSEGV);
     assert_eq!(

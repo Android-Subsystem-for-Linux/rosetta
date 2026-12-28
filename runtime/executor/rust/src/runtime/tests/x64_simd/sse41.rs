@@ -239,11 +239,13 @@ fn widening_sign_zero_and_page_end_memory_width_are_exact() {
         let bytes = encoding(Some(0x66), opcode, 3, 3, true, false);
         let code = fixture.code(PC, &bytes);
         let count = usize::from(16 * u16::from(from.bits()) / u16::from(to.bits()));
-        let slot = 0x6000 - count;
+        let page = fixture.memory.page_size();
+        let guard_page = 0x8000usize;
+        let slot = guard_page - count;
         fixture.write_bytes(slot, &input[..count]);
         fixture
             .memory
-            .protect(0x6000, 4096, libc::PROT_NONE)
+            .protect(guard_page, page, libc::PROT_NONE)
             .unwrap();
         let mut before = state(&fixture);
         before.gpr[3] = slot as u64;

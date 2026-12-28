@@ -156,8 +156,11 @@ fn readonly_and_cross_page_reads_complete_without_a_write_probe() {
     for width in [2, 4, 8] {
         let bytes = encoding(BitTestKind::Test, width, true, false);
         let code = fixture.code(PC, &bytes);
-        for slot in [SLOT as usize, 0x7000 - width + 1] {
-            for protected in [0x6000usize, 0x7000] {
+        let page_size = fixture.memory.page_size();
+        let base = (SLOT as usize).next_multiple_of(page_size);
+        let next = base + page_size;
+        for slot in [base, next - width + 1] {
+            for protected in [base, next] {
                 let guard = Guard::new(&mut fixture.memory, protected, FaultPage::ReadOnly);
                 let mut before = fixture.state(PC, STACK);
                 before.gpr[2] = 0;

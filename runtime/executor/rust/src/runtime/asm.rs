@@ -24,10 +24,14 @@ concat!(
     include_str!("asm/entry.S"),
     "\n",
     include_str!("asm/helper.S"),
+    "\n",
+    include_str!("asm/soft_mmu.S"),
 ),
 host_sp = const Frame::HOST_SP, entry = const Frame::ENTRY, fpcr = const Frame::FPCR, fpsr = const Frame::FPSR, flags = const Frame::FLAGS, q = const Frame::Q, isa = const Frame::ISA, deferred = const Frame::DEFERRED, window_base = const Frame::WINDOW_BASE,
 sp = const Frame::SP, control = const Frame::CONTROL, pending = const Frame::PENDING,
 interwork = const Frame::INTERWORK, helper_table = const Frame::HELPER_TABLE, exit_code = const Frame::EXIT_CODE,
+soft_mmu_ea = const Frame::SOFT_MMU_EA,
+soft_mmu_brk_abort = const crate::soft_mmu::SOFT_MMU_BRK_ABORT,
 );
 core::arch::global_asm!(include_str!("asm/source.S"));
 core::arch::global_asm!(
@@ -49,6 +53,7 @@ x87_status = const Frame::X87_STATUS, x87_selectors = const Frame::X87_SELECTORS
 x87_ip = const Frame::X87_IP, x87 = const Frame::X87, mxcsr = const Frame::MXCSR,
 call = const Frame::EXECUTION_CALL,
 native_code_bitmap = const Frame::NATIVE_CODE_BITMAP,
+page_table = const Frame::PAGE_TABLE,
 view_segments = const core::mem::offset_of!(ExecutionStateView, segments),
 view_floating = const core::mem::offset_of!(ExecutionStateView, floating_point),
 view_flags = const Frame::EXECUTION_CALL + core::mem::offset_of!(ExecutionStateView, flags) as u32,
@@ -133,6 +138,9 @@ const _: () = assert!(core::mem::offset_of!(ExecutionStateView, doorbell) == 32)
 const _: () = assert!(core::mem::size_of::<ExecutionRegisters>() <= 4096);
 const _: () = assert!(core::mem::size_of::<ExecutionSegments>() == 32);
 const _: () = assert!(core::mem::offset_of!(ExecutionSegments, selectors) == 16);
+const _: () = assert!(crate::soft_mmu::PTE_EFF_R == 1);
+const _: () = assert!(crate::soft_mmu::PTE_EFF_W == (1 << 1));
+const _: () = assert!(crate::soft_mmu::PTE_DELTA_MASK == !0xfff);
 const _: () = assert!(core::mem::offset_of!(ExecutionFloatingPoint, mxcsr) == 12);
 const _: () = assert!(asl_abi_shim::EXECUTION_ISA_X64 == 1);
 const _: () = assert!(asl_abi_shim::EXECUTION_ISA_X86 == 2);
@@ -196,6 +204,8 @@ unsafe extern "C" {
     fn shim_source_copy(destination: *mut u8, source: *const u8, length: usize) -> u64;
     fn shim_guest_write(destination: *mut u8, source: *const u8, length: usize) -> u64;
     fn shim_source_load_u32_acquire(source: *const u32, destination: *mut u32) -> u64;
+    fn shim_probe_write_u8(address: *mut u8) -> u64;
+    fn shim_dc_civac(address: *const u8) -> u64;
     fn shim_source_load16();
     fn shim_source_load8();
     fn shim_source_load4();
@@ -205,6 +215,9 @@ unsafe extern "C" {
     fn shim_guest_write16();
     fn shim_guest_write1();
     fn shim_source_load_u32_acquire4();
+    fn shim_probe_write_u8_guarded();
+    fn shim_probe_write_u8_guarded_end();
+    fn shim_dc_civac_insn();
     fn shim_copy_fault();
     fn shim_source_probe4();
     fn shim_source_unreadable();
@@ -267,6 +280,42 @@ pub(super) unsafe fn source_load_u32_acquire(source: u64) -> Result<u32, u64> {
     // SAFETY: Caller guarantees 4-byte alignment, live guest window, and synchronous fault handler.
     let fault = unsafe { shim_source_load_u32_acquire(source as *const u32, &mut value) };
     if fault == 0 { Ok(value) } else { Err(fault) }
+}
+
+/// 无竞态写权限预探针（`ldxrb`/`stxrb`）：返回 `Ok(())` 或内核报告的故障宿主地址。
+///
+/// # Safety
+/// 同 `source_matches`：已安装同步信号处置且地址属于活 guest 窗口或驻留别名槽。
+#[inline]
+pub(super) unsafe fn probe_write_u8(address: u64) -> Result<(), u64> {
+    // SAFETY: 遵循调用方的窗口与信号处置前提。
+    let fault = unsafe { shim_probe_write_u8(address as *mut u8) };
+    if fault == 0 { Ok(()) } else { Err(fault) }
+}
+
+/// 对可写宿主别名地址执行受信号保护的 `DC CIVAC`。
+///
+/// # Safety
+/// 同 `source_matches`：已安装同步信号处置且地址属于活 guest 窗口或驻留可写别名槽。
+#[inline]
+pub(super) unsafe fn dc_civac(address: u64) -> Result<(), u64> {
+    // SAFETY: 遵循调用方的窗口与信号处置前提。
+    let fault = unsafe { shim_dc_civac(address as *const u8) };
+    if fault == 0 { Ok(()) } else { Err(fault) }
+}
+
+pub(super) fn soft_mmu_trampoline() -> u64 {
+    unsafe extern "C" {
+        fn shim_soft_mmu_trampoline();
+    }
+    shim_soft_mmu_trampoline as *const () as u64
+}
+
+pub(super) fn soft_mmu_abort_brk() -> u64 {
+    unsafe extern "C" {
+        fn shim_soft_mmu_abort_brk();
+    }
+    shim_soft_mmu_abort_brk as *const () as u64
 }
 
 /// Same signal and lifetime contract as source_matches; reads exactly four bytes.

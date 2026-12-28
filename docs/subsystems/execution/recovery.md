@@ -27,7 +27,7 @@ flowchart TB
 | SIMD / 向量与多状态提交 | `SIMD`、`DIV`、`x87`、`FXRSTOR` 与 256 位 VEX 在提交架构状态前（含读访存之后）遇异步通知一律按原指令 PC 重启；涉及多状态提交（向量/GPR/RFLAGS + `MXCSR`）时，仅在全部结果于临时寄存器算完后登记零数学纯提交记录（`FpResult`、`ToInteger`、`FlagsAndStatus`），避免留下半提交状态 |
 | 冷路径 Rust Helper | x87、`PCMP*STR*`、标量 SHA、128÷64 长除法、`PDEP`/`PEXT` 与 `CPUID` 经专用跳板执行，guest 访存全部留在 Arena，异步通知受窗口保护，详见[冷路径 Rust Helper 跳板与信号中止](#冷路径-rust-helper-跳板与信号中止) |
 | 常数直接写目的 | 立即数 `MOV`、`ADR`/`ADRP` 与区域内 `BL` 的 `LR` 以多条 `MOVZ`/`MOVK` 直写目的；序列开头登记“已完成且目的为该常数”（guest PC 常数随产物重定位），中途打断直接提交完整常数并推进 PC |
-| A64 `SP` | 未另行覆盖时等于硬件 `SP` 减窗口基址 `B` |
+| A64 `SP` | 未另行覆盖时等于硬件 `SP` 减窗口基址 `B`；Soft-MMU 前/后索引写回使用 `Location::DisplacedSp(delta)` 或位移绑定，绝不引用 `Location::GuestAddress(16)` |
 | 真实同步故障 | 保留宿主 `siginfo` 与 `ESR`，仅换算故障地址；A64 load 的 `UNKNOWN` 目的按架构规则处理 |
 | 软件异常 | 按已实现的 guest 规则生成，不伪造 `ESR` 或宿主 PC |
 
@@ -40,6 +40,18 @@ flowchart TB
 - **访存留在 Arena**：所有客体读写在 Arena 生成码内完成。例如 `FSTP`/`FISTP`/`FISTTP` 先写入 guest 内存并确认不故障，随后才提交弹栈与状态字。
 - **位置无关跳板**：调用点发射 `ADR x16, =>ret; MOV w26, #id; LDR x17, [x28, #HELPERS]; BR x17`（不改写 `x18`/`x29`/`x30`），使 L2 持久缓存 `SHC3` 保持位置无关。`shim_helper_trampoline` 保存 `x0–x15`、`x19–x26`、`x29`/`x30`（`x27`/`x28` 由 AAPCS64 callee-save 保持）、`q0–q16`、`NZCV` 与 `FPCR`/`FPSR`，切回宿主 `x18` 与 `FPCR` 后调用纯 Rust Helper。
 - **异步信号中止窗口**：异步通知落入 Helper 内部时仅置粘滞 `slot.pending`，不中断纯 Rust 计算。Helper 返回至登记在 `asm::bridge_abort` 的 `shim_helper_window` 检查该标记（通知恰落入窗口时由信号处理器直接重定向），若非零则跳往 `shim_helper_abort`，写回精确 Arena 续点并按续点恢复表离场。
+
+### 16 KiB Soft-MMU 陷阱、单步暂存页与 AliasPool 恢复
+
+在 16 KiB 宿主子页虚拟化模式下，恢复层额外处理四类信号与执行上下文，全程不维护多对一 `alias_va -> guest_va` 反表：
+
+- **专用冷退场 `BRK` 陷阱**：`.Lslow`/`.Lslow_oob` 发射 1 字 `BRK #0x7000..#0x7005`（依次对应 `SlowRead`、`SlowWrite`、`OobRead`、`OobWrite`、`CacheRead`、`CacheWrite`），并附带 `StatePoint { memory: true }` 与 `x16 = guest_ea`。`signal/recovery.rs` 仅在 `signal == SIGTRAP && point.memory == true` 时将其解码为 `NativeOutcome::SoftMmuTrap` 回 Rust 懒建槽、补齐权限或合成精确数据中止，不与 guest 自身 `BRK` 混淆。
+- **跨 4 KiB 跳板异步中止**：`shim_soft_mmu_trampoline` 在还原全部 guest 寄存器与 `NZCV` 后进入 `shim_soft_mmu_window` 检查待处理通知；命中时跳往 `shim_soft_mmu_abort` 将最终续点（`.Lret + 0` 未提交故障点或 `.Lret + 4` 已提交续点）置入 `x16` 并执行 `BRK #0x7007`，信号处理器按 `active.owner(native.gpr[16])` 精确恢复对应点。
+- **每线程 16 KiB 单步暂存页（`SingleStepScratch`）**：冷混合页故障与截断文件精确地址重演使用每线程独立双映射 16 KiB 可执行页（`ActiveOwner::Single`，支持 `atomic_resume` 与完整闭合 A64 独占区），不消耗 24 MiB L1 Arena。单步产物以 `SoftMmuMode::SingleStep` 编译，无条件保存 `Frame.soft_mmu_ea`。
+- **`AliasPool` 故障无反表恢复与 `ESR.CM` 区分**：因 `AliasKey` 按物理底层去重，多个客体 VA 可共享同一别名槽，反表无解。当硬件故障地址落入 `AliasPool` 区间时：
+  - `SIGSEGV`（仅来自并发淘汰/隔离队列竞态）：不交付 Sentry，返回 `NativeOutcome::AliasRetry` 回恢复后的 `Frame.pc` 重查平坦 PTE；
+  - `SIGBUS`（极冷截断文件 EOF）：返回 `NativeOutcome::AliasBusRetry`，通过 `SingleStepScratch` 重演该指令并以 `Frame.soft_mmu_ea` 交付比特精确的 `si_addr`。
+  - ARMv8 对全部缓存维护中止（含只读 `IC IVAU`/`DC CVAU`）均同时置位 `ESR.CM`（bit 8）与 `ESR.WnR`（bit 6）：`code_write()` 强制校验 `ESR.CM == 0` 防止误解代码写监视；落在可写监视页上的 `DC CIVAC` 经可写别名执行 `shim_dc_civac` 而不解除监视。
 
 ## x64 的延迟标志
 

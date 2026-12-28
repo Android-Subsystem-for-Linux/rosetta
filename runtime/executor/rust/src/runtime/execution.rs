@@ -1,8 +1,13 @@
 //! 单线程原生执行边界：活动登记、现场与冷退出由同一个执行者负责。
-use super::{Executable, Fault, JumpTables, Wake, signal};
-use crate::{ir::ExitKind, state::Frame};
+use super::{
+    Executable, Fault, JumpTables, Wake,
+    scratch::{ScratchExecutable, SingleStepScratch},
+    signal::{self, ActiveOwner, NativeOutcome},
+};
+use crate::{backend::Artifact, ir::ExitKind, state::Frame};
 use std::{
     io,
+    ops::Range,
     os::fd::OwnedFd,
     sync::{Arc, atomic::Ordering},
 };
@@ -19,8 +24,17 @@ pub(super) const X64_SOFTWARE_GP_ESR: u64 = (0x24 << 26) | (1 << 25) | 0xf;
 
 pub struct ExecutionThread {
     registration: signal::Registration,
+    scratch: Option<SingleStepScratch>,
     seen_mapping: usize,
     seen_code_epoch: u64,
+}
+
+enum ExecutionTarget<'a> {
+    Arena {
+        executable: &'a Executable,
+        tables: Option<&'a JumpTables>,
+    },
+    Single(&'a ScratchExecutable),
 }
 
 impl ExecutionThread {
@@ -47,6 +61,7 @@ impl ExecutionThread {
         );
         Ok(Self {
             registration: signal::Registration::new()?,
+            scratch: None,
             seen_mapping: 0,
             seen_code_epoch: 0,
         })
@@ -83,7 +98,11 @@ impl ExecutionThread {
         window_base: u64,
     ) -> io::Result<Stop> {
         // SAFETY: 沿用调用方保证的 `run` 前提；独立入口强制同步 ISB。
-        unsafe { self.execute_with(executable, frame, window_base, None, true) }
+        let outcome =
+            unsafe { self.execute_hosted(executable, frame, window_base, None, None, true) }?;
+        outcome
+            .into_stop()
+            .ok_or_else(|| io::Error::other("unexpected soft-mmu outcome on direct run"))
     }
 
     pub(super) unsafe fn execute(
@@ -94,18 +113,85 @@ impl ExecutionThread {
         tables: Option<&JumpTables>,
     ) -> io::Result<Stop> {
         // SAFETY: 沿用调用方保证的 `execute` 前提；按 `Mapping::code_epoch` 按需同步 ISB。
-        unsafe { self.execute_with(executable, frame, window_base, tables, false) }
+        let outcome =
+            unsafe { self.execute_hosted(executable, frame, window_base, tables, None, false) }?;
+        outcome
+            .into_stop()
+            .ok_or_else(|| io::Error::other("unexpected soft-mmu outcome on direct execute"))
     }
 
-    unsafe fn execute_with(
+    /// Hosted 内部入口：完整返回 `NativeOutcome`（含 Soft-MMU 慢路径 `BRK`、别名槽重试与块归属）。
+    ///
+    /// # Safety
+    /// 与 [`Self::run`] 相同，且 `alias_pool` 须与当前地址空间的 `AliasPool` 区间一致。
+    pub(in crate::runtime) unsafe fn execute_hosted(
         &mut self,
         executable: &Executable,
         frame: &mut Frame,
         window_base: u64,
         tables: Option<&JumpTables>,
+        alias_pool: Option<Range<u64>>,
         force_isb: bool,
-    ) -> io::Result<Stop> {
-        if frame.isa() != executable.isa() {
+    ) -> io::Result<NativeOutcome> {
+        Self::prepare_entry(frame, executable.isa(), executable.entry(), window_base)?;
+        // SAFETY: `executable.offset` 位于 `mapping.execute` 已发布区间内。
+        let address = unsafe {
+            executable
+                .mapping
+                .execute
+                .as_ptr()
+                .cast::<u8>()
+                .add(executable.offset)
+        };
+        // SAFETY: 与外层调用相同的产物/窗口活期，所有后续入口均来自该已发布产物。
+        unsafe {
+            self.execute_native(
+                ExecutionTarget::Arena { executable, tables },
+                frame,
+                address as u64,
+                alias_pool,
+                force_isb,
+            )
+        }
+    }
+
+    /// 在本线程私有 16 KiB 双映射暂存页上执行单个 `SoftMmuMode::SingleStep` 产物。
+    ///
+    /// # Safety
+    /// 与 [`Self::execute_hosted`] 相同；调用期间 `frame.page_table` 须指向存活 `SubpageTable`。
+    pub(in crate::runtime) unsafe fn run_single_step(
+        &mut self,
+        artifact: &Artifact,
+        frame: &mut Frame,
+        window_base: u64,
+        alias_pool: Option<Range<u64>>,
+    ) -> io::Result<NativeOutcome> {
+        let scratch = match self.scratch.as_mut() {
+            Some(scratch) => scratch,
+            None => self.scratch.insert(SingleStepScratch::new()?),
+        };
+        let executable = scratch.publish(artifact)?;
+        Self::prepare_entry(frame, executable.isa(), executable.entry(), window_base)?;
+        let address = executable.code_address();
+        // SAFETY: `executable` 活期覆盖本次原生调用，且其代码已由 `SingleStepScratch::publish` 刷新缓存。
+        unsafe {
+            self.execute_native(
+                ExecutionTarget::Single(&executable),
+                frame,
+                address,
+                alias_pool,
+                true,
+            )
+        }
+    }
+
+    fn prepare_entry(
+        frame: &mut Frame,
+        isa: crate::source::Isa,
+        entry: u64,
+        window_base: u64,
+    ) -> io::Result<()> {
+        if frame.isa() != isa {
             return Err(io::Error::other("frame ISA differs from artifact"));
         }
         // 当前 SIMD Q pair 最宽为 32 字节。平移必须保留天然对齐及
@@ -120,73 +206,102 @@ impl ExecutionThread {
             frame.resolve_noop_flags().map_err(io::Error::other)?;
         }
         frame.window_base = window_base;
-        frame.pc = executable.entry();
-        // SAFETY: `executable.offset` 位于 `mapping.execute` 已发布区间内。
-        let address = unsafe {
-            executable
-                .mapping
-                .execute
-                .as_ptr()
-                .cast::<u8>()
-                .add(executable.offset)
-        };
-        // SAFETY: 与外层run相同的产物/窗口活期，所有后续入口均来自该已发布产物。
-        unsafe { self.execute_native(executable, frame, address as u64, tables, force_isb) }
+        frame.pc = entry;
+        Ok(())
+    }
+
+    fn clear_transient_frame(frame: &mut Frame) {
+        frame.host_sp = 0;
+        frame.entry = 0;
+        frame.control = 0;
+        frame.pending = 0;
+        frame.tables = [0; crate::source::Isa::COUNT];
+        frame.lookup = [0; crate::source::Isa::COUNT];
+        frame.lookup_scratch = [0; 2];
+        frame.return_cache = 0;
+        frame.interwork = 0;
+        frame.helpers = [0; 2];
+        frame.page_table = 0;
+        frame.soft_mmu_trampoline = 0;
     }
 
     unsafe fn execute_native(
         &mut self,
-        executable: &Executable,
+        target: ExecutionTarget<'_>,
         frame: &mut Frame,
         base: u64,
-        tables: Option<&JumpTables>,
+        alias_pool: Option<Range<u64>>,
         force_isb: bool,
-    ) -> io::Result<Stop> {
+    ) -> io::Result<NativeOutcome> {
         let original_exit = frame.exit;
+        let page_table = frame.page_table;
         let mut address = base;
         let mut exclusive = None;
         loop {
-            let mapping_id = Arc::as_ptr(&executable.mapping) as usize;
-            let current_epoch = executable.mapping.code_epoch.load(Ordering::Acquire);
-            let need_isb = force_isb
-                || self.seen_mapping != mapping_id
-                || self.seen_code_epoch != current_epoch;
-            if need_isb {
-                self.seen_mapping = mapping_id;
-                self.seen_code_epoch = current_epoch;
-            }
-            // SAFETY: 外层调用保留同一产物、Frame和窗口；备用入口由该产物生成。
+            frame.page_table = page_table;
+            let (owner, compile_target, tables, need_isb) = match target {
+                ExecutionTarget::Arena { executable, tables } => {
+                    let mapping_id = Arc::as_ptr(&executable.mapping) as usize;
+                    let current_epoch = executable.mapping.code_epoch.load(Ordering::Acquire);
+                    let need_isb = force_isb
+                        || self.seen_mapping != mapping_id
+                        || self.seen_code_epoch != current_epoch;
+                    if need_isb {
+                        self.seen_mapping = mapping_id;
+                        self.seen_code_epoch = current_epoch;
+                    }
+                    (
+                        ActiveOwner::Arena(Arc::as_ptr(&executable.mapping)),
+                        executable.target(),
+                        tables,
+                        need_isb,
+                    )
+                }
+                ExecutionTarget::Single(scratch) => (
+                    ActiveOwner::Single(scratch as *const ScratchExecutable),
+                    scratch.target(),
+                    None,
+                    true,
+                ),
+            };
+            // SAFETY: 外层调用保留同一产物、Frame 和窗口；备用入口由该产物生成。
             let result = unsafe {
-                self.registration.execute(
-                    executable,
+                self.registration.execute_raw(
+                    owner,
+                    compile_target,
                     frame,
                     address,
                     exclusive.is_some(),
                     tables,
+                    alias_pool.clone(),
                     need_isb,
                 )
             };
-            frame.host_sp = 0;
-            frame.entry = 0;
-            frame.control = 0;
-            frame.pending = 0;
-            frame.tables = [0; crate::source::Isa::COUNT];
-            frame.lookup = [0; crate::source::Isa::COUNT];
-            frame.lookup_scratch = [0; 2];
-            frame.return_cache = 0;
-            frame.interwork = 0;
-            frame.helpers = [0; 2];
             let exit_code = std::mem::take(&mut frame.exit_code);
-            if let Some(stop) = result? {
+            let outcome = match result {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    Self::clear_transient_frame(frame);
+                    return Err(error);
+                }
+            };
+            if let Some(outcome) = outcome {
+                Self::clear_transient_frame(frame);
                 if matches!(
                     ExitKind::decode(frame.exit),
                     Ok((ExitKind::AtomicBegin | ExitKind::AtomicComplete, _))
                 ) {
                     frame.exit = original_exit;
                 }
-                return Ok(stop);
+                return Ok(outcome);
             }
-            let (kind, _) = ExitKind::decode(frame.exit).map_err(io::Error::other)?;
+            let (kind, _) = match ExitKind::decode(frame.exit) {
+                Ok(decoded) => decoded,
+                Err(error) => {
+                    Self::clear_transient_frame(frame);
+                    return Err(io::Error::other(error));
+                }
+            };
             match kind {
                 ExitKind::AtomicBegin => {
                     assert!(
@@ -201,24 +316,35 @@ impl ExecutionThread {
                     frame.exit = original_exit;
                     drop(exclusive.take());
                 }
-                _ => return Self::boundary(frame, kind),
+                _ => {
+                    Self::clear_transient_frame(frame);
+                    return Self::boundary(frame, kind).map(NativeOutcome::Stop);
+                }
             }
-            // 原子出口可能来自跳转表衔接到的另一产物；按出口的宿主地址找回它。
-            // SAFETY: 出口产物由 Code 持有到本次调用的执行许可结束之后。
-            let owner = unsafe { executable.mapping.owner(exit_code) }.map(|(owner, _)| owner);
-            let offset = owner
-                .and_then(|owner| {
-                    owner
-                        .atomic_resume(frame.pc)
-                        .map(|offset| owner.code_address() + u64::from(offset))
-                })
-                .ok_or_else(|| {
-                    io::Error::other(format!(
-                        "missing atomic continuation: pc={:#x} exit_code={exit_code:#x}",
-                        frame.pc
-                    ))
-                })?;
-            address = offset;
+            let next_address = match target {
+                ExecutionTarget::Arena { executable, .. } => {
+                    // 原子出口可能来自跳转表衔接到的另一产物；按出口的宿主地址找回它。
+                    // SAFETY: 出口产物由 Code 持有到本次调用的执行许可结束之后。
+                    let owner =
+                        unsafe { executable.mapping.owner(exit_code) }.map(|(owner, _)| owner);
+                    owner.and_then(|owner| {
+                        owner
+                            .atomic_resume(frame.pc)
+                            .map(|offset| owner.code_address() + u64::from(offset))
+                    })
+                }
+                ExecutionTarget::Single(scratch) => scratch
+                    .atomic_resume(frame.pc)
+                    .map(|offset| scratch.code_address() + u64::from(offset)),
+            };
+            let Some(next) = next_address else {
+                Self::clear_transient_frame(frame);
+                return Err(io::Error::other(format!(
+                    "missing atomic continuation: pc={:#x} exit_code={exit_code:#x}",
+                    frame.pc
+                )));
+            };
+            address = next;
         }
     }
 

@@ -16,11 +16,25 @@ impl Compiler {
             Operand::Value(value) => self.read(value, 23)?,
             Operand::Memory(address) => {
                 let bytes = width.bits() / 8;
-                if !self.x64_memory_address(instruction, address, bytes)? {
-                    return Ok(());
+                if self.is_soft_mmu(instruction.pc) {
+                    if !self.x64_guest_address(instruction, address, u16::from(bytes))? {
+                        return Ok(());
+                    }
+                    self.x64_soft_mmu_load_ea(
+                        instruction,
+                        width,
+                        23,
+                        0,
+                        Pc::Guest(instruction.pc),
+                        0,
+                    );
+                } else {
+                    if !self.x64_memory_address(instruction, address, bytes)? {
+                        return Ok(());
+                    }
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                    self.emit_load(width, 23, 16);
                 }
-                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                self.emit_load(width, 23, 16);
                 23
             }
         };

@@ -1,5 +1,6 @@
 use shim::{
     backend::Compiler,
+    bootstrap::Bootstrap,
     runtime::{
         Arena, Executable,
         files::{FileResource, Table},
@@ -15,7 +16,8 @@ use std::{
     sync::Arc,
 };
 
-pub(super) const STUB: u64 = 1 << 47;
+const PROTOCOL_ALIGN: u64 = Bootstrap::PROTOCOL_ALIGN;
+pub(super) const STUB: u64 = Bootstrap::STUB_START;
 pub(super) const PC: u64 = 0x10000;
 
 pub(super) struct Layout {
@@ -53,13 +55,13 @@ impl Layout {
                 file_size,
             ]
             .iter()
-            .any(|n| !n.is_multiple_of(4096))
+            .any(|n| !n.is_multiple_of(PROTOCOL_ALIGN))
             || queue != 0
             || queue_length == 0
             || context_length == 0
             || queue.checked_add(queue_length) != Some(contexts)
             || contexts.checked_add(context_length) != Some(code)
-            || code.checked_add(4096) != Some(file_size)
+            || code.checked_add(PROTOCOL_ALIGN) != Some(file_size)
         {
             return Err(invalid());
         }
@@ -81,7 +83,12 @@ impl Layout {
         let mut space = AddressSpace::new(0x20000, STUB..end, table)?;
         for (address, length, protection, offset) in [
             (STUB, self.file_size, libc::PROT_READ | libc::PROT_WRITE, 0),
-            (PC, 4096, libc::PROT_READ | libc::PROT_EXEC, self.code),
+            (
+                PC,
+                PROTOCOL_ALIGN,
+                libc::PROT_READ | libc::PROT_EXEC,
+                self.code,
+            ),
         ] {
             unsafe {
                 space.map([

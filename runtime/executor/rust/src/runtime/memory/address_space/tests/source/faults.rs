@@ -77,9 +77,10 @@ fn truncated_backing_preserves_the_valid_prefix_and_reports_first_byte_fault() {
         Some(libc::EFAULT)
     );
     // 首字节故障也来自真实宿主页：不修改 ledger，不把内核 EFAULT 伪造成 guest SIGBUS。
-    let base = space.window_base().unwrap();
+    let host_page = Fixture::host_page() as usize;
+    let host_base = (space.guest_host_va(0) as usize) & !(host_page - 1);
     assert_eq!(
-        unsafe { libc::mprotect(base as *mut _, PAGE as usize, libc::PROT_NONE) },
+        unsafe { libc::mprotect(host_base as *mut _, host_page, libc::PROT_NONE) },
         0
     );
     assert_eq!(
@@ -87,7 +88,7 @@ fn truncated_backing_preserves_the_valid_prefix_and_reports_first_byte_fault() {
         Some(libc::EFAULT)
     );
     assert_eq!(
-        unsafe { libc::mprotect(base as *mut _, PAGE as usize, libc::PROT_READ) },
+        unsafe { libc::mprotect(host_base as *mut _, host_page, libc::PROT_READ) },
         0
     );
     assert_eq!(space.read_code(0, 1).unwrap(), vec![1]);

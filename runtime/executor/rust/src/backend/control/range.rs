@@ -27,7 +27,7 @@ impl BranchLayout {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum ConditionalBranch {
+pub(in crate::backend) enum ConditionalBranch {
     Flags(u8),
     Zero {
         register: u8,
@@ -111,7 +111,7 @@ impl ConditionalBranch {
 }
 
 impl Compiler {
-    pub(super) fn conditional_branch(
+    pub(in crate::backend) fn conditional_branch(
         &mut self,
         condition: ConditionalBranch,
         target: DynamicLabel,

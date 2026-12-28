@@ -201,7 +201,7 @@ fn warm_as_compares_actual_private_cow_and_external_shared_alias() {
     let original = pattern(0, 16);
     let mut private = original.clone();
     private[0] ^= 0x5a;
-    unsafe { ((space.window_base().unwrap() + 0x1000) as *mut u8).write_volatile(private[0]) };
+    unsafe { space.write_guest_bytes(0x1000, &[private[0]]) };
     for pc in [0x1000, 0x3000] {
         unsafe { space.protect(pc, 4096, libc::PROT_READ | libc::PROT_EXEC) }.unwrap();
     }
@@ -222,6 +222,7 @@ fn warm_as_compares_actual_private_cow_and_external_shared_alias() {
     unsafe { space.protect(0x3000, 4096, libc::PROT_READ) }.unwrap();
     assert!(!unsafe { space.matches_code(0x3000, &external) });
     assert!(!unsafe { space.code_readable(0x3000) });
+    memory.map(&mut space, 0x3000, true);
     unsafe { space.protect(0x3000, 4096, libc::PROT_READ | libc::PROT_EXEC) }.unwrap();
     rustix::fs::ftruncate(&memory.fd, 0).unwrap();
     assert!(!errno_checked(|| unsafe {

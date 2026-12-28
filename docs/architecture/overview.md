@@ -133,9 +133,9 @@ guest 的系统调用、缺页与信号由 Sentry 处理；`shim` 内部代码�
 
 | 限制 | 影响 |
 |---|---|
-| 仅支持 4 KiB 宿主页设备 | 16 KiB 页内核设备暂不可运行（产物 `.so` 均已满足 16 KB ELF 段对齐） |
+| 宿主页大小支持 | 支持 4 KiB 与 16 KiB 宿主页内核（容器客体虚拟页恒为 4 KiB；16 KiB 宿主经混合子页 4 KiB 虚拟化透明兼容，64 KiB 等其他宿主页暂不支持） |
 | 不做 TTY 降级 | 宿主拒绝的终端 ioctl 原样返回错误 |
-| 地址窗口 312 GiB | 不支持 48 TiB 处的 `MAP_FIXED`；窗口上限受宿主连续 VA 空洞制约；`io_uring` 与 `nftables` 保持关闭 |
+| 地址窗口 312 GiB | 宿主预留 320 GiB（含窗口上下各 4 GiB `PROT_NONE` 守卫），不支持 48 TiB 处的 `MAP_FIXED`；窗口上限受宿主连续 VA 空洞制约；`io_uring` 与 `nftables` 保持关闭 |
 | 安全模型 | 所有 Employee 共用应用 UID；native 代码被攻破后不提供跨容器或 App 数据隔离，见[安全模型](security.md) |
 | 网络 | DNS 经 `android_res_nsend` 透传全部 `IN` 类记录；`sandbox`/`bridge` 不转发远端 ICMP 错误且无组播/mDNS 与原始套接字，端口发布默认绑 `127.0.0.1`；`host` 模式不可 checkpoint 且无 `<1024` 特权端口，见[容器网络](../subsystems/kernel/network.md#限制) |
 | Checkpoint 范围 | 开启 `graphics`/`codec`/`camera`/`bluetooth`/`usb`/`inference`/`fonts`、`--network host` 或多容器沙箱均不支持 checkpoint；`tpm` 支持热快照且绑定本机 KeyStore，见[契约与限制](../subsystems/kernel/checkpoint.md#契约与限制) |

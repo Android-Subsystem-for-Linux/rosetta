@@ -72,14 +72,46 @@ impl Compiler {
         width: Width,
         preserve: u32,
     ) -> Result<(), CompileError> {
+        let done = self.code.new_dynamic_label();
+        let mask = if width == Width::Double { 63 } else { 31 };
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, u16::from(width.bits() / 8))? {
+                return Ok(());
+            }
+            dynasm!(self.code; .arch aarch64; mov x23, x16);
+            // 用 w24 承载移位计数、x25 承载读入值，避让 Soft-MMU 占用的 x16/x17。
+            let count = self.read(count, 24)?;
+            dynasm!(self.code; .arch aarch64; and w24, W(count), mask; mov x16, x23);
+            self.x64_soft_mmu_load_ea(
+                instruction,
+                width,
+                25,
+                preserve,
+                Pc::Guest(instruction.pc),
+                preserve,
+            );
+            self.zero_condition(24, false, false, done);
+            dynasm!(self.code; .arch aarch64; mov w20, w24; mov x19, x25);
+            self.x64_shift_value(kind, width);
+            dynasm!(self.code; .arch aarch64; mov x16, x23);
+            self.x64_soft_mmu_store_ea(
+                instruction,
+                width,
+                21,
+                preserve,
+                Pc::Guest(instruction.next_pc()),
+                0,
+            );
+            self.code.dynamic_label(done);
+            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+            return Ok(());
+        }
         if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
             return Ok(());
         }
         dynasm!(self.code; .arch aarch64; mov x23, x16);
-        let done = self.code.new_dynamic_label();
         // x16 在零计数分支前承载计数，不能提前覆盖 x20 的旧延迟记录。
         let count = self.read(count, 16)?;
-        let mask = if width == Width::Double { 63 } else { 31 };
         dynasm!(self.code; .arch aarch64; and w16, W(count), mask);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
         self.emit_load(width, 17, 23);

@@ -189,7 +189,7 @@ flowchart TB
 | **`split_inference_neuropilot`**（联发科 NeuroPilot，仅 Split/AAB） | 2 | `libonnxruntime_providers_neuropilot.so` 与 `libneuron_op_capability.so`（官方 `onnxruntime-ep-neuropilot` v0.4.0 预编译双 `.so`） |
 | **`split_devtools`**（开发者工具） | 0 | 纯 Kotlin（`DevToolsProvider` / `grpc-okhttp`）、独立分包 `res/`（包 ID `0x80`）与 `assets/host/devtools` Fat APE |
 
-`debuggable` 会影响 Android 运行时和 Employee 出生成本。报告性能时须注明 APK 变体与实际 dexopt 状态，当前已测范围见[性能结果](../results/shim.md#覆盖缺口)。16 KB ELF 对齐不表示支持 16 KB 宿主页，运行页大小限制见[运行指南](../guide/running.md#需要什么)。
+`debuggable` 会影响 Android 运行时和 Employee 出生成本。报告性能时须注明 APK 变体与实际 dexopt 状态，当前已测范围见[性能结果](../results/shim.md#覆盖缺口)。宿主页大小支持范围（4 KiB / 16 KiB 双兼容，客体固定 4 KiB）见[运行指南](../guide/running.md#需要什么)。
 
 ## 零落盘生成物
 

@@ -293,7 +293,7 @@ func (c *drmFD) importPooledExternalDmaBuf(
 	}
 
 	size := pbuf.ExternalSize()
-	aligned, ok := hostdev.PageRoundUp(size)
+	aligned, ok := hostdev.HostPageRoundUp(size)
 	if !ok {
 		return linuxerr.EINVAL
 	}

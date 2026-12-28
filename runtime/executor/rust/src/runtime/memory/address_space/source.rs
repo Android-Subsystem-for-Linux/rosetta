@@ -1,4 +1,8 @@
+mod chunk;
+
 use super::*;
+use crate::soft_mmu::PTE_ALIAS_RESIDENT;
+use chunk::SourceChunk;
 
 impl AddressSpace {
     pub(in crate::runtime) fn is_execution_mapping(&self, pc: u64) -> io::Result<bool> {
@@ -27,17 +31,11 @@ impl AddressSpace {
         let Some(byte_addr) = bitmap.checked_add(pc >> 15).filter(|&addr| addr < capacity) else {
             return Ok(false);
         };
-        let Ok((host_addr, 1)) = self.source_range(byte_addr, 1, libc::PROT_READ) else {
+        let mut byte = [0u8; 1];
+        let Ok(1) = self.read_source_into(byte_addr, &mut byte, libc::PROT_READ, true) else {
             return Ok(false);
         };
-        let mut byte = [std::mem::MaybeUninit::<u8>::uninit(); 1];
-        // SAFETY: `source_range` 保证 `host_addr` 位于存活 guest 窗口内。
-        let Ok(1) = (unsafe { self.read_range_uninit(host_addr, &mut byte, true) }) else {
-            return Ok(false);
-        };
-        // SAFETY: 上行已返回 `Ok(1)`，`byte[0]` 已初始化。
-        let value = unsafe { byte[0].assume_init() };
-        Ok(((value >> ((pc >> 12) & 7)) & 1) != 0)
+        Ok(((byte[0] >> ((pc >> 12) & 7)) & 1) != 0)
     }
 
     /// 检查 `[start, start + len)` 覆盖的任意 4 KiB 页是否在 `native_code_bitmap` 置位。
@@ -152,7 +150,7 @@ impl AddressSpace {
         Ok(ranges)
     }
 
-    /// 从当前 guest 投影读取一次有界源码快照，不读取 backing FD 或建立别名。
+    /// 从当前 guest 投影读取一次有界源码快照，不建立新别名。
     ///
     /// 起点须有 guest EXEC 权限；后续缺口和权限边界终止有效前缀。宿主没有
     /// READ 权限的合法 X-only 起点返回 Unsupported，不能当成 guest 无执行权限。
@@ -168,17 +166,7 @@ impl AddressSpace {
         start: u64,
         dst: &mut [u8],
     ) -> io::Result<usize> {
-        let (address, length) =
-            self.source_range(start, dst.len(), libc::PROT_READ | libc::PROT_EXEC)?;
-        // SAFETY: `dst[..length]` 为已初始化可写切片，转成 `MaybeUninit<u8>` 写入完全安全。
-        let uninit = unsafe {
-            std::slice::from_raw_parts_mut(
-                dst.as_mut_ptr().cast::<std::mem::MaybeUninit<u8>>(),
-                length,
-            )
-        };
-        // SAFETY: `source_range` 保证了 `address..address + length` 位于活 guest 窗口内。
-        unsafe { self.read_range_uninit(address, uninit, true) }
+        self.read_source_into(start, dst, libc::PROT_READ | libc::PROT_EXEC, true)
     }
 
     /// 冷 cache 维护允许合法 RW 阶段核对字节，不能把暂时无 EXEC 当作变化。
@@ -197,14 +185,8 @@ impl AddressSpace {
     /// 调用期间持有映射的执行许可/编辑排他权。源码本身可以被外部写入或
     /// 截断：精确 source-load PC 将读取故障正常返回，随后沿冷路径重建。
     pub(in crate::runtime) unsafe fn matches_code(&self, start: u64, expected: &[u8]) -> bool {
-        let Ok((address, length)) =
-            self.source_range(start, expected.len(), libc::PROT_READ | libc::PROT_EXEC)
-        else {
-            return false;
-        };
-        length == expected.len()
-            // SAFETY: 沿用 `matches_code` 前提，`address..address + length` 在活 guest 窗口内。
-            && unsafe { crate::runtime::asm::source_matches(address, expected) }
+        // SAFETY: 沿用 `matches_code` 前提。
+        unsafe { self.matches_range(start, expected, libc::PROT_READ | libc::PROT_EXEC) }
     }
 
     /// 与 matches_code 相同，用于折叠的 guest 数据：只要求可读。
@@ -212,13 +194,64 @@ impl AddressSpace {
     /// # Safety
     /// 与 matches_code 相同。
     pub(in crate::runtime) unsafe fn matches_data(&self, start: u64, expected: &[u8]) -> bool {
-        let Ok((address, length)) = self.source_range(start, expected.len(), libc::PROT_READ)
-        else {
+        // SAFETY: 沿用 `matches_data` 前提。
+        unsafe { self.matches_range(start, expected, libc::PROT_READ) }
+    }
+
+    unsafe fn matches_range(&self, start: u64, expected: &[u8], required: i32) -> bool {
+        if self.subpage.is_none() {
+            let Ok((address, length)) = self.source_range(start, expected.len(), required) else {
+                return false;
+            };
+            return length == expected.len()
+                // SAFETY: `address..address + length` 在活 guest 窗口内，调用方已放行同步信号。
+                && unsafe { crate::runtime::asm::source_matches(address, expected) };
+        }
+        let Ok(length) = self.source_length(start, expected.len(), required) else {
             return false;
         };
-        length == expected.len()
-            // SAFETY: 沿用 `matches_code` 前提，`address..address + length` 在活 guest 窗口内。
-            && unsafe { crate::runtime::asm::source_matches(address, expected) }
+        if length != expected.len() {
+            return false;
+        }
+        let mut matched = true;
+        let mut offset = 0usize;
+        let ok = self.for_each_source_chunk(start, length, required, |chunk| {
+            let len = match chunk {
+                SourceChunk::Host { address, len } => {
+                    // SAFETY: 沿用 `matches_range` 前提，`address..address + len` 位于驻留宿主页。
+                    if !unsafe {
+                        crate::runtime::asm::source_matches(
+                            address,
+                            &expected[offset..offset + len],
+                        )
+                    } {
+                        matched = false;
+                        return Ok(false);
+                    }
+                    len
+                }
+                SourceChunk::Backing {
+                    resource,
+                    offset: file_off,
+                    len,
+                } => {
+                    let mut buf = [0u8; Self::PAGE_SIZE as usize];
+                    let slice = &mut buf[..len];
+                    let Ok(n) = Self::pread_page_tail(resource, file_off, slice) else {
+                        matched = false;
+                        return Ok(false);
+                    };
+                    if n != len || slice != &expected[offset..offset + len] {
+                        matched = false;
+                        return Ok(false);
+                    }
+                    len
+                }
+            };
+            offset += len;
+            Ok(true)
+        });
+        ok.is_ok() && matched && offset == expected.len()
     }
 
     /// 与 matches_code 相同的信号/同步前提；完整读取四字节后才算可取。
@@ -226,11 +259,56 @@ impl AddressSpace {
     /// # Safety
     /// 已安装信号处置、放行同步 SIGSEGV/SIGBUS，并保持映射的执行或编辑权。
     pub(in crate::runtime) unsafe fn code_readable(&self, pc: u64) -> bool {
-        let Ok((address, 4)) = self.source_range(pc, 4, libc::PROT_READ | libc::PROT_EXEC) else {
+        if self.subpage.is_none() {
+            let Ok((address, 4)) = self.source_range(pc, 4, libc::PROT_READ | libc::PROT_EXEC)
+            else {
+                return false;
+            };
+            // SAFETY: 沿用 `code_readable` 前提，`address..address + 4` 在活 guest 窗口内。
+            return unsafe { crate::runtime::asm::source_readable(address) };
+        }
+        let Ok(4) = self.source_length(pc, 4, libc::PROT_READ | libc::PROT_EXEC) else {
             return false;
         };
-        // SAFETY: 沿用 `code_readable` 前提，`address..address + 4` 在活 guest 窗口内。
-        unsafe { crate::runtime::asm::source_readable(address) }
+        let mut ok_all = true;
+        let mut checked = 0usize;
+        let res = self.for_each_source_chunk(pc, 4, libc::PROT_READ | libc::PROT_EXEC, |chunk| {
+            match chunk {
+                SourceChunk::Host { address, len } => {
+                    let readable = if len == 4 {
+                        // SAFETY: 沿用 `code_readable` 前提。
+                        unsafe { crate::runtime::asm::source_readable(address) }
+                    } else {
+                        let mut tmp = [0u8; 4];
+                        // SAFETY: 沿用 `code_readable` 前提。
+                        unsafe { crate::runtime::asm::source_copy(&mut tmp[..len], address) }
+                            .is_ok()
+                    };
+                    if !readable {
+                        ok_all = false;
+                        return Ok(false);
+                    }
+                    checked += len;
+                }
+                SourceChunk::Backing {
+                    resource,
+                    offset: file_off,
+                    len,
+                } => {
+                    let mut tmp = [0u8; 4];
+                    if Self::pread_page_tail(resource, file_off, &mut tmp[..len])
+                        .ok()
+                        .is_none_or(|n| n != len)
+                    {
+                        ok_all = false;
+                        return Ok(false);
+                    }
+                    checked += len;
+                }
+            }
+            Ok(true)
+        });
+        res.is_ok() && ok_all && checked == 4
     }
 
     /// 比对 guest 源码字节是否与 `expected` 完全一致（只要求可读）。
@@ -258,11 +336,7 @@ impl AddressSpace {
             // 映射在调用期间由调用方持有的 AS 锁或执行许可保持有效。
             unsafe { self.matches_data(start, expected) }
         } else {
-            self.source_range(start, expected.len(), libc::PROT_READ)
-                .and_then(|(address, length)| {
-                    // SAFETY: `source_range` 保证了 `address..address + length` 位于活 guest 窗口内。
-                    unsafe { self.read_range_vec(address, length, false) }
-                })
+            self.read_source_with_fixup(start, expected.len(), libc::PROT_READ, false)
                 .is_ok_and(|bytes| bytes.as_slice() == expected)
         }
     }
@@ -287,19 +361,13 @@ impl AddressSpace {
             // 映射在调用期间由调用方持有的 AS 锁或执行许可保持有效。
             unsafe { self.code_readable(pc) }
         } else {
-            self.source_range(pc, 4, libc::PROT_READ | libc::PROT_EXEC)
-                .ok()
-                .filter(|&(_, length)| length == 4)
-                .is_some_and(|(address, _)| {
-                    let mut bytes = [std::mem::MaybeUninit::<u8>::uninit(); 4];
-                    // SAFETY: `source_range` 保证了 `address..address + 4` 位于活 guest 窗口内。
-                    unsafe { self.read_range_uninit(address, &mut bytes, false) }
-                        .is_ok_and(|copied| copied == 4)
-                })
+            let mut bytes = [0u8; 4];
+            self.read_source_into(pc, &mut bytes, libc::PROT_READ | libc::PROT_EXEC, false)
+                .is_ok_and(|copied| copied == 4)
         }
     }
 
-    fn source_range(&self, start: u64, maximum: usize, required: i32) -> io::Result<(u64, usize)> {
+    fn source_length(&self, start: u64, maximum: usize, required: i32) -> io::Result<usize> {
         let (guest, ledger) = self.live_parts()?;
         if maximum == 0 {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
@@ -333,73 +401,93 @@ impl AddressSpace {
             }
             end = entry.end.min(limit);
         }
-        let length = (end - start) as usize;
+        Ok((end - start) as usize)
+    }
+
+    fn source_range(&self, start: u64, maximum: usize, required: i32) -> io::Result<(u64, usize)> {
+        let length = self.source_length(start, maximum, required)?;
+        let guest = self.guest.as_ref().expect("live guest");
         Ok((guest.base() + start, length))
     }
 
     fn read_source(&self, start: u64, maximum: usize, required: i32) -> io::Result<Vec<u8>> {
-        let (address, length) = self.source_range(start, maximum, required)?;
-        // SAFETY: `source_range` 保证了 `address..address + length` 位于活 guest 窗口内。
-        unsafe { self.read_range_vec(address, length, true) }
+        self.read_source_with_fixup(start, maximum, required, true)
     }
 
-    /// 分配恰好 `length` 字节缓冲并读入 `address..address + length`。
-    ///
-    /// # Safety
-    /// `address..address + length` 必须来自 `source_range` 且在调用期间位于活 guest 窗口内。
-    unsafe fn read_range_vec(
+    fn read_source_with_fixup(
         &self,
-        address: u64,
-        length: usize,
+        start: u64,
+        maximum: usize,
+        required: i32,
         try_fixup: bool,
     ) -> io::Result<Vec<u8>> {
-        let mut bytes = Vec::<u8>::with_capacity(length);
-        // SAFETY: 遵循本方法的调用方前提。
-        let copied = unsafe {
-            self.read_range_uninit(
-                address,
-                &mut bytes.spare_capacity_mut()[..length],
-                try_fixup,
-            )?
-        };
-        // SAFETY: `read_range_uninit` 保证返回的 `copied <= length` 字节均已初始化。
-        unsafe { bytes.set_len(copied) };
+        if self.subpage.is_none() {
+            let (address, length) = self.source_range(start, maximum, required)?;
+            // SAFETY: `source_range` 保证了 `address..address + length` 位于活 guest 窗口内。
+            return unsafe { self.read_range_vec(address, length, try_fixup) };
+        }
+        let length = self.source_length(start, maximum, required)?;
+        let mut bytes = vec![0u8; length];
+        let copied = self.read_source_into(start, &mut bytes, required, try_fixup)?;
+        bytes.truncate(copied);
         Ok(bytes)
     }
 
-    /// 将活 guest 窗口内 `address..address + dst.len()` 读取到 `dst`，返回实际写入的字节数。
-    ///
-    /// # Safety
-    /// `address..address + dst.len()` 必须来自 `source_range` 且在调用期间位于活 guest 窗口内。
-    unsafe fn read_range_uninit(
+    fn read_source_into(
         &self,
-        address: u64,
-        dst: &mut [std::mem::MaybeUninit<u8>],
+        start: u64,
+        dst: &mut [u8],
+        required: i32,
         try_fixup: bool,
     ) -> io::Result<usize> {
-        if try_fixup && crate::runtime::signal::Registration::has_source_fixup() {
-            // SAFETY: has_source_fixup 已验证活跃信号处置与同步 SIGSEGV/SIGBUS 放行，
-            // 调用方已保证 `address..address + dst.len()` 位于活 guest 窗口内，
-            // `source_copy_uninit` 仅写入 `dst` 并在信号故障时精确返回 Err。
-            if unsafe { crate::runtime::asm::source_copy_uninit(dst, address) }.is_ok() {
-                return Ok(dst.len());
+        if self.subpage.is_none() {
+            let (address, length) = self.source_range(start, dst.len(), required)?;
+            // SAFETY: `dst[..length]` 为已初始化可写切片，转成 `MaybeUninit<u8>` 写入完全安全。
+            let uninit = unsafe {
+                std::slice::from_raw_parts_mut(
+                    dst.as_mut_ptr().cast::<std::mem::MaybeUninit<u8>>(),
+                    length,
+                )
+            };
+            // SAFETY: `source_range` 保证了 `address..address + length` 位于活 guest 窗口内。
+            return unsafe { self.read_range_uninit(address, uninit, try_fixup) };
+        }
+        let length = self.source_length(start, dst.len(), required)?;
+        let mut copied = 0usize;
+        self.for_each_source_chunk(start, length, required, |chunk| match chunk {
+            SourceChunk::Host { address, len } => {
+                // SAFETY: `dst[copied..copied + len]` 为已初始化可写切片。
+                let uninit = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        dst[copied..copied + len]
+                            .as_mut_ptr()
+                            .cast::<std::mem::MaybeUninit<u8>>(),
+                        len,
+                    )
+                };
+                // SAFETY: `address..address + len` 位于存活宿主窗口或驻留别名槽内。
+                match unsafe { self.read_range_uninit(address, uninit, try_fixup) } {
+                    Ok(n) => {
+                        copied += n;
+                        Ok(n == len)
+                    }
+                    Err(error) if copied == 0 => Err(error),
+                    Err(_) => Ok(false),
+                }
             }
-        }
-        let local = libc::iovec {
-            iov_base: dst.as_mut_ptr().cast(),
-            iov_len: dst.len(),
-        };
-        let remote = libc::iovec {
-            iov_base: address as *mut libc::c_void,
-            iov_len: dst.len(),
-        };
-        // 唯一远端是当前进程；内核读取实际页，包括 Private COW 和 EOF 尾页，
-        // 并把读取故障作为 errno/短读返回，不在 Rust 中解引用可能故障的源码。
-        // SAFETY: `local` 指向 `dst` 的有效可写缓冲，`self.pid` 为当前进程。
-        let copied = unsafe { libc::process_vm_readv(self.pid, &local, 1, &remote, 1, 0) };
-        if copied < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(copied as usize)
+            SourceChunk::Backing {
+                resource,
+                offset: file_off,
+                len,
+            } => match Self::pread_page_tail(resource, file_off, &mut dst[copied..copied + len]) {
+                Ok(n) => {
+                    copied += n;
+                    Ok(n == len)
+                }
+                Err(error) if copied == 0 => Err(error),
+                Err(_) => Ok(false),
+            },
+        })?;
+        Ok(copied)
     }
 }

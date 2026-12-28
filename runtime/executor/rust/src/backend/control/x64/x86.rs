@@ -1,4 +1,6 @@
 //! x86 家族补充指令（CLC/STC/CMC、LAHF/SAHF、LOOP*、PUSHAD/POPAD、ENTER、XLAT、BCD、ARPL 与段寄存器操作）。
+mod stack;
+
 use super::*;
 use crate::helpers::HelperId;
 
@@ -165,174 +167,6 @@ impl Compiler {
         Ok(())
     }
 
-    fn x86_push_all(
-        &mut self,
-        instruction: &Instruction,
-        width: Width,
-    ) -> Result<(), CompileError> {
-        if self.isa != Isa::X86 || !matches!(width, Width::Half | Width::Word) {
-            return Err(CompileError::Unsupported("x86 PUSHA/PUSHAD mode or width"));
-        }
-        let step = width.bits() / 8;
-        let total = step * 8;
-        dynasm!(self.code; .arch aarch64; sub w16, w4, u32::from(total); add x16, x27, x16);
-        self.x64_write_probe(instruction, total, true);
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        // 压栈顺序 EAX, ECX, EDX, EBX, old_ESP, EBP, ESI, EDI；[new_ESP + k*step] 对应 Gpr(7 - k)。
-        for slot in 0..8u32 {
-            let reg = (7 - slot) as u8;
-            let offset = slot * u32::from(step);
-            if width == Width::Word {
-                dynasm!(self.code; .arch aarch64; str W(reg), [x16, offset]);
-            } else {
-                dynasm!(self.code; .arch aarch64; strh W(reg), [x16, offset]);
-            }
-        }
-        dynasm!(self.code; .arch aarch64; sub w4, w4, u32::from(total));
-        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
-        Ok(())
-    }
-
-    fn x86_pop_all(&mut self, instruction: &Instruction, width: Width) -> Result<(), CompileError> {
-        if self.isa != Isa::X86 || !matches!(width, Width::Half | Width::Word) {
-            return Err(CompileError::Unsupported("x86 POPA/POPAD mode or width"));
-        }
-        const SLOTS: [(u32, u8, u8); 7] = [
-            (0, 7, 17), // EDI
-            (1, 6, 23), // ESI
-            (2, 5, 24), // EBP
-            (4, 3, 25), // EBX (slot 3 = ESP skipped)
-            (5, 2, 26), // EDX
-            (6, 1, 29), // ECX
-            (7, 0, 30), // EAX
-        ];
-        let step = width.bits() / 8;
-        let total = step * 8;
-        self.x64_stack_top();
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        for (slot, _, scratch) in SLOTS {
-            let offset = slot * u32::from(step);
-            if width == Width::Word {
-                dynasm!(self.code; .arch aarch64; ldr W(scratch), [x16, offset]);
-            } else {
-                dynasm!(self.code; .arch aarch64; ldrh W(scratch), [x16, offset]);
-            }
-        }
-        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-        let bindings = SLOTS
-            .into_iter()
-            .map(|(_, gpr, scratch)| Binding {
-                register: Register::Gpr(gpr),
-                location: if width == Width::Half {
-                    Location::Partial {
-                        hardware: scratch,
-                        original: gpr,
-                        shift: 0,
-                        width: Width::Half,
-                    }
-                } else {
-                    Location::Hardware(scratch)
-                },
-            })
-            .collect();
-        let next_pc = instruction.next_pc_for(self.isa);
-        let layout = self.layout(Layout {
-            bindings,
-            ..Layout::default()
-        });
-        dynasm!(self.code; .arch aarch64; add w4, w4, u32::from(total));
-        self.checkpoint(Pc::Guest(next_pc), layout, false);
-        for (_, gpr, scratch) in SLOTS {
-            self.write(Register::Gpr(gpr), scratch, width)?;
-        }
-        self.checkpoint(Pc::Guest(next_pc), 0, false);
-        Ok(())
-    }
-
-    fn x86_sub_ptr(&mut self, dst: u8, src: u8, imm: u32) {
-        if self.isa == Isa::X86 {
-            dynasm!(self.code; .arch aarch64; sub WSP(dst), WSP(src), imm);
-        } else {
-            dynasm!(self.code; .arch aarch64; sub XSP(dst), XSP(src), imm);
-        }
-    }
-
-    fn x86_enter(
-        &mut self,
-        instruction: &Instruction,
-        frame_size: u16,
-        nesting: u8,
-        width: Width,
-    ) -> Result<(), CompileError> {
-        let step = u32::from(self.x64_stack_bytes(instruction, width)?);
-        let nesting = nesting & 31;
-        self.x86_sub_ptr(23, 4, step);
-        dynasm!(self.code; .arch aarch64; add x16, x27, x23);
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        self.emit_store(width, 5, 16);
-        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-        dynasm!(self.code; .arch aarch64; mov x24, x23);
-        if nesting > 0 {
-            if nesting > 1 {
-                let copy = self.code.new_dynamic_label();
-                dynasm!(self.code; .arch aarch64; mov x25, x5; mov x26, u64::from(nesting - 1); =>copy);
-                self.x86_sub_ptr(25, 25, step);
-                dynasm!(self.code; .arch aarch64; add x16, x27, x25);
-                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                self.emit_load(width, 17, 16);
-                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-                self.x86_sub_ptr(24, 24, step);
-                dynasm!(self.code; .arch aarch64; add x16, x27, x24);
-                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                self.emit_store(width, 17, 16);
-                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-                dynasm!(self.code; .arch aarch64; sub x26, x26, 1; cbnz x26, =>copy);
-            }
-            self.x86_sub_ptr(24, 24, step);
-            dynasm!(self.code; .arch aarch64; add x16, x27, x24);
-            self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-            self.emit_store(width, 23, 16);
-            self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-        }
-        if frame_size != 0 {
-            self.constant(17, u64::from(frame_size));
-            if self.isa == Isa::X86 {
-                dynasm!(self.code; .arch aarch64; sub w24, w24, w17);
-            } else {
-                dynasm!(self.code; .arch aarch64; sub x24, x24, x17);
-            }
-        }
-        let next_pc = instruction.next_pc_for(self.isa);
-        let bp_loc = if width == Width::Half {
-            Location::Partial {
-                hardware: 23,
-                original: 5,
-                shift: 0,
-                width: Width::Half,
-            }
-        } else {
-            Location::Hardware(23)
-        };
-        let layout = self.layout(Layout {
-            bindings: vec![
-                Binding {
-                    register: Register::Gpr(5),
-                    location: bp_loc,
-                },
-                Binding {
-                    register: Register::Gpr(4),
-                    location: Location::Hardware(24),
-                },
-            ],
-            ..Layout::default()
-        });
-        self.checkpoint(Pc::Guest(next_pc), layout, false);
-        self.write(Register::Gpr(5), 23, width)?;
-        dynasm!(self.code; .arch aarch64; mov x4, x24);
-        self.checkpoint(Pc::Guest(next_pc), 0, false);
-        Ok(())
-    }
-
     fn x86_xlat(
         &mut self,
         instruction: &Instruction,
@@ -353,11 +187,23 @@ impl Compiler {
                 dynasm!(self.code; .arch aarch64; add x16, x16, X(tls));
             }
         }
-        dynasm!(self.code; .arch aarch64; add x16, x27, x16);
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        dynasm!(self.code; .arch aarch64; ldrb w17, [x16]);
-        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-        dynasm!(self.code; .arch aarch64; bfi x0, x17, 0, 8);
+        if self.is_soft_mmu(instruction.pc) {
+            self.x64_soft_mmu_load_ea(
+                instruction,
+                Width::Byte,
+                23,
+                0,
+                Pc::Guest(instruction.pc),
+                0,
+            );
+            dynasm!(self.code; .arch aarch64; bfi x0, x23, 0, 8);
+        } else {
+            dynasm!(self.code; .arch aarch64; add x16, x27, x16);
+            self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+            dynasm!(self.code; .arch aarch64; ldrb w17, [x16]);
+            self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+            dynasm!(self.code; .arch aarch64; bfi x0, x17, 0, 8);
+        }
         self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         Ok(())
     }
@@ -421,22 +267,50 @@ impl Compiler {
                 self.checkpoint(Pc::Guest(next_pc), 0, false);
             }
             Operand::Memory(address) => {
-                if !self.x64_memory_address(instruction, address, 2)? {
-                    return Ok(());
+                let soft_mmu = self.is_soft_mmu(instruction.pc);
+                if soft_mmu {
+                    if !self.x64_guest_address(instruction, address, 2)? {
+                        return Ok(());
+                    }
+                    dynasm!(self.code; .arch aarch64; mov x23, x16);
+                    self.x64_soft_mmu_load_ea(
+                        instruction,
+                        Width::Half,
+                        24,
+                        preserve,
+                        Pc::Guest(instruction.pc),
+                        preserve,
+                    );
+                } else {
+                    if !self.x64_memory_address(instruction, address, 2)? {
+                        return Ok(());
+                    }
+                    dynasm!(self.code; .arch aarch64; mov x23, x16);
+                    self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+                    dynasm!(self.code; .arch aarch64; ldrh w24, [x23]);
+                    self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                 }
-                dynasm!(self.code; .arch aarch64; mov x23, x16);
-                self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                dynasm!(self.code; .arch aarch64; ldrh w24, [x23]);
-                self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                 let no_adjust = self.code.new_dynamic_label();
                 let done = self.code.new_dynamic_label();
                 dynasm!(self.code; .arch aarch64; and w16, w24, 3; cmp w16, w25; b.hs =>no_adjust);
                 // 预写 ZF=1（由 preserve 兜底），使 strh 成为内存与标志的单一原子提交点。
                 dynasm!(self.code; .arch aarch64; and w24, w24, 0xffff_fffc; orr w24, w24, w25; mov x17, 1);
                 self.x86_patch_zf(17);
-                self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                dynasm!(self.code; .arch aarch64; strh w24, [x23]);
-                self.checkpoint(Pc::Guest(next_pc), 0, false);
+                if soft_mmu {
+                    dynasm!(self.code; .arch aarch64; mov x16, x23);
+                    self.x64_soft_mmu_store_ea(
+                        instruction,
+                        Width::Half,
+                        24,
+                        preserve,
+                        Pc::Guest(next_pc),
+                        0,
+                    );
+                } else {
+                    self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+                    dynasm!(self.code; .arch aarch64; strh w24, [x23]);
+                    self.checkpoint(Pc::Guest(next_pc), 0, false);
+                }
                 dynasm!(self.code; .arch aarch64; b =>done; =>no_adjust);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                 dynasm!(self.code; .arch aarch64; mov x17, xzr);
@@ -478,17 +352,31 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         Self::check_segment(segment, false)?;
         let offset = Frame::SEG_SELECTORS + u32::from(segment) * 2;
-        dynasm!(self.code; .arch aarch64; ldrh w17, [x28, offset]);
+        dynasm!(self.code; .arch aarch64; ldrh w23, [x28, offset]);
         match destination {
             Operand::Value(Value::Register(reg)) => {
-                self.write(reg, 17, width)?;
+                self.write(reg, 23, width)?;
             }
             Operand::Memory(address) => {
-                if !self.x64_memory_address(instruction, address, 2)? {
-                    return Ok(());
+                if self.is_soft_mmu(instruction.pc) {
+                    if !self.x64_guest_address(instruction, address, 2)? {
+                        return Ok(());
+                    }
+                    self.x64_soft_mmu_store_ea(
+                        instruction,
+                        Width::Half,
+                        23,
+                        0,
+                        Pc::Guest(instruction.next_pc_for(self.isa)),
+                        0,
+                    );
+                } else {
+                    if !self.x64_memory_address(instruction, address, 2)? {
+                        return Ok(());
+                    }
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                    dynasm!(self.code; .arch aarch64; strh w23, [x16]);
                 }
-                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                dynasm!(self.code; .arch aarch64; strh w17, [x16]);
             }
             _ => return Err(CompileError::Register),
         }
@@ -505,8 +393,8 @@ impl Compiler {
         Self::check_segment(segment, false)?;
         let bytes = self.x64_stack_bytes(instruction, width)?;
         let offset = Frame::SEG_SELECTORS + u32::from(segment) * 2;
-        dynasm!(self.code; .arch aarch64; ldrh w17, [x28, offset]);
-        self.x64_stack_push(instruction, bytes, 17);
+        dynasm!(self.code; .arch aarch64; ldrh w23, [x28, offset]);
+        self.x64_stack_push(instruction, bytes, 23);
         Ok(())
     }
 
@@ -523,12 +411,26 @@ impl Compiler {
                 dynasm!(self.code; .arch aarch64; and w23, W(reg), 0xffff);
             }
             Operand::Memory(address) => {
-                if !self.x64_memory_address(instruction, address, 2)? {
-                    return Ok(());
+                if self.is_soft_mmu(instruction.pc) {
+                    if !self.x64_guest_address(instruction, address, 2)? {
+                        return Ok(());
+                    }
+                    self.x64_soft_mmu_load_ea(
+                        instruction,
+                        Width::Half,
+                        23,
+                        0,
+                        Pc::Guest(instruction.pc),
+                        0,
+                    );
+                } else {
+                    if !self.x64_memory_address(instruction, address, 2)? {
+                        return Ok(());
+                    }
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                    dynasm!(self.code; .arch aarch64; ldrh w23, [x16]);
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                 }
-                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                dynasm!(self.code; .arch aarch64; ldrh w23, [x16]);
-                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
             }
         }
         self.x86_emit_segment_exit(instruction, segment, 0);
@@ -543,7 +445,11 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         Self::check_segment(segment, true)?;
         let bytes = self.x64_stack_bytes(instruction, width)?;
-        self.x64_stack_top();
+        if self.is_soft_mmu(instruction.pc) {
+            self.x64_guest_stack_top();
+        } else {
+            self.x64_stack_top();
+        }
         self.x64_stack_read(instruction, bytes);
         dynasm!(self.code; .arch aarch64; and w23, w23, 0xffff);
         self.x86_emit_segment_exit(instruction, segment, bytes);

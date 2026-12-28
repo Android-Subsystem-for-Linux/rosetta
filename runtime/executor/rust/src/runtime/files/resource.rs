@@ -1,7 +1,17 @@
 use rustix::fs::OFlags;
-use std::{io, os::fd::OwnedFd, sync::Arc};
+use std::{
+    io,
+    os::fd::OwnedFd,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+static NEXT_RESOURCE_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct FileResource {
+    id: u64,
     file: Arc<OwnedFd>,
     /// 内容别名使用 dev/inode；同一 inode 的不同打开描述仍是不同资源。
     identity: (u64, u64),
@@ -31,11 +41,17 @@ impl FileResource {
             }
         };
         Ok(Self {
+            id: NEXT_RESOURCE_ID.fetch_add(1, Ordering::Relaxed),
             file,
             identity: (stat.st_dev as u64, stat.st_ino as u64),
             access_mode: flags & (OFlags::ACCMODE | OFlags::PATH),
             execution,
         })
+    }
+
+    /// 进程内单调唯一的打开描述编号，避免 FD 复用或同 inode 不同打开模式混用 AliasKey。
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     pub fn execution(&self) -> Option<&super::ExecutionImage> {

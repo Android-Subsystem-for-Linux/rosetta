@@ -13,7 +13,11 @@ impl Compiler {
         address: Address,
     ) -> Result<(), CompileError> {
         self.xsave_mask()?;
-        if !self.x64_memory_address_wide(instruction, address, IMAGE_BYTES)? {
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, IMAGE_BYTES)? {
+                return Ok(());
+            }
+        } else if !self.x64_memory_address_wide(instruction, address, IMAGE_BYTES)? {
             return Ok(());
         }
         self.x64_alignment(instruction, 64);

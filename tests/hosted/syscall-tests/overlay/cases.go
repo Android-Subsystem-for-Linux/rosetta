@@ -9,6 +9,7 @@ import (
 	"os"
 	"sync/atomic"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/contracts/abi/go/hosted"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 )
@@ -44,21 +45,28 @@ func shimProbeCalls(ch *mappingChannel, dead *atomic.Bool) error {
 	if errno != 0 {
 		return fmt.Errorf("native membarrier query: %w", errno)
 	}
+	const (
+		align      = uintptr(hosted.ProtocolAlign)
+		dataOffset = uintptr(2 * hosted.ProtocolAlign)
+	)
 	calls := []call{
-		{"anonymous mmap", unix.SYS_MMAP, 0x1000, 0, []uintptr{0x1000, 8192, unix.PROT_READ | unix.PROT_WRITE, unix.MAP_PRIVATE | unix.MAP_ANONYMOUS | unix.MAP_FIXED, ^uintptr(0), 0}},
-		{"anonymous protect read", unix.SYS_MPROTECT, 0, 0, []uintptr{0x1000, 8192, unix.PROT_READ}},
-		{"anonymous protect write", unix.SYS_MPROTECT, 0, 0, []uintptr{0x1000, 8192, unix.PROT_READ | unix.PROT_WRITE}},
-		{"anonymous unmap", unix.SYS_MUNMAP, 0, 0, []uintptr{0x1000, 8192}},
-		{"shared mmap", unix.SYS_MMAP, 0x4000, 0, []uintptr{0x4000, 8192, unix.PROT_READ | unix.PROT_WRITE, unix.MAP_SHARED | unix.MAP_FIXED, 10, 8192}},
-		{"shared protect read", unix.SYS_MPROTECT, 0, 0, []uintptr{0x4000, 4096, unix.PROT_READ}},
-		{"shared protect write", unix.SYS_MPROTECT, 0, 0, []uintptr{0x4000, 4096, unix.PROT_READ | unix.PROT_WRITE}},
-		{"shared partial unmap", unix.SYS_MUNMAP, 0, 0, []uintptr{0x5000, 4096}},
-		{"unregistered source fd", unix.SYS_MMAP, 0, unix.EBADF, []uintptr{0x8000, 4096, unix.PROT_READ, unix.MAP_SHARED | unix.MAP_FIXED, 999, 8192}},
+		{"anonymous mmap", unix.SYS_MMAP, align, 0, []uintptr{align, 2 * align, unix.PROT_READ | unix.PROT_WRITE, unix.MAP_PRIVATE | unix.MAP_ANONYMOUS | unix.MAP_FIXED, ^uintptr(0), 0}},
+		{"anonymous protect read", unix.SYS_MPROTECT, 0, 0, []uintptr{align, 2 * align, unix.PROT_READ}},
+		{"anonymous protect upgrade rejected", unix.SYS_MPROTECT, 0, unix.EACCES, []uintptr{align, 2 * align, unix.PROT_READ | unix.PROT_WRITE}},
+		{"anonymous protect none rejected", unix.SYS_MPROTECT, 0, unix.EINVAL, []uintptr{align, 2 * align, unix.PROT_NONE}},
+		{"anonymous unmap", unix.SYS_MUNMAP, 0, 0, []uintptr{align, 2 * align}},
+		{"shared mmap", unix.SYS_MMAP, align, 0, []uintptr{align, 2 * align, unix.PROT_READ | unix.PROT_WRITE, unix.MAP_SHARED | unix.MAP_FIXED, 10, dataOffset}},
+		{"shared protect read", unix.SYS_MPROTECT, 0, 0, []uintptr{align, align, unix.PROT_READ}},
+		{"shared protect upgrade rejected", unix.SYS_MPROTECT, 0, unix.EACCES, []uintptr{align, align, unix.PROT_READ | unix.PROT_WRITE}},
+		{"shared protect none rejected", unix.SYS_MPROTECT, 0, unix.EINVAL, []uintptr{align, align, unix.PROT_NONE}},
+		{"shared remap write", unix.SYS_MMAP, align, 0, []uintptr{align, align, unix.PROT_READ | unix.PROT_WRITE, unix.MAP_SHARED | unix.MAP_FIXED, 10, dataOffset}},
+		{"shared partial unmap", unix.SYS_MUNMAP, 0, 0, []uintptr{2 * align, align}},
+		{"unregistered source fd", unix.SYS_MMAP, 0, unix.EBADF, []uintptr{2 * align, align, unix.PROT_READ, unix.MAP_SHARED | unix.MAP_FIXED, 999, dataOffset}},
 		{"unsupported syscall", ^uintptr(0), 0, unix.ENOSYS, nil},
 		{"membarrier query", unix.SYS_MEMBARRIER, membarrier, 0, nil},
 		{"membarrier invalid flags", unix.SYS_MEMBARRIER, 0, unix.EINVAL, []uintptr{0, 1}},
-		{"protect unmapped", unix.SYS_MPROTECT, 0, unix.ENOMEM, []uintptr{0x8000, 4096, unix.PROT_READ}},
-		{"unmap unmapped", unix.SYS_MUNMAP, 0, 0, []uintptr{0x8000, 4096}},
+		{"protect unmapped skips holes", unix.SYS_MPROTECT, 0, 0, []uintptr{2 * align, align, unix.PROT_READ}},
+		{"unmap unmapped", unix.SYS_MUNMAP, 0, 0, []uintptr{2 * align, align}},
 	}
 	for _, call := range calls {
 		if err := shimProbeCall(ch, dead, call.name, call.number, call.want, call.errno, call.args...); err != nil {

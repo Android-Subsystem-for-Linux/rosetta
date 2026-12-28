@@ -87,9 +87,10 @@ fn ret_uses_its_real_reserved_or_modified_target_and_compares_all_64_bits() {
 
 #[test]
 fn a_real_stack_write_changes_lr_without_a_private_return_prediction() {
-    let mut window = Reservation::new(4096).unwrap();
+    let page = rustix::param::page_size();
+    let mut window = Reservation::new(page).unwrap();
     window
-        .protect(0, 4096, libc::PROT_READ | libc::PROT_WRITE)
+        .protect(0, page, libc::PROT_READ | libc::PROT_WRITE)
         .unwrap();
     let mut arena = Arena::new(65536).unwrap();
     let pc = 0x1234_5678_9abc_0000;

@@ -28,7 +28,7 @@ flowchart TB
 
 ## 取码、L1 Arena 与 L2 持久缓存
 
-冷取码先核对逻辑 `EXEC` 权限，再用同 PID `process_vm_readv` 读取当前 guest 投影的有界字节，保留私有 COW 与 EOF 尾页。首个字真实不可读时，由同一执行线程运行引擎预编译的 `LDR W0, [X0]` 探针，以真实 `SIGSEGV`/`SIGBUS` 作为取指故障证据；无映射或无 `EXEC` 权限产生软件取指异常（虚拟 IABT）。
+冷取码先核对逻辑 `EXEC` 权限，再用同 PID `process_vm_readv`（16 KiB 宿主按 4 KiB 子页切块并遵守 4 KiB EOF 边界，对已驱逐的只读/共享别名槽直接回退 `pread`）读取当前 guest 投影的有界字节，保留私有 COW 与 EOF 尾页。首个字真实不可读时，由同一执行线程运行引擎预编译的 `LDR W0, [X0]` 探针（16 KiB 宿主以 `SoftMmuMode::SingleStep` 编译），以真实 `SIGSEGV`/`SIGBUS` 作为取指故障证据；无映射或无 `EXEC` 权限产生软件取指异常（虚拟 IABT）。
 
 汇编叶函数 `runtime/executor/rust/src/runtime/asm/source.S` 登记两类同步故障修正点：
 
@@ -41,7 +41,7 @@ flowchart TB
 | 复用键与准入 | `Code.entries` 以 `(入口 PC, ISA)` 为键，A64、x64 与 x86 产物各自独立索引并持有所有权；未准入产物逐段核对 `READ`/`EXEC` 与精确字节后再写入跳转表 |
 | 缺边 | 独占活动路径可先发布已知子图并登记待补缺边（`deferred` 边，异于 x86/x64 延迟标志），缺边可读时撤销重建；普通区域不登记缺边 |
 | L1 Arena 满额回收 | 每实例分配 24 MiB 双映射代码区追加发布。满额时取得写许可、排空执行线程并按 `arena_epoch` 合并同代请求，清空索引与目录后退回分配点至取码探针之后 |
-| 物理页归还与闲置回收 | 满额或整窗 `munmap` 回收时对未用代码页执行 `fallocate(FALLOC_FL_PUNCH_HOLE \| FALLOC_FL_KEEP_SIZE)`，对未用 owner 与 4 KiB 页 rank 目录执行 `MADV_DONTNEED`，并唤醒执行线程清空冷恢复 LRU 与执行 `mi_collect(true)`；整窗 `munmap` 另解除全部历史跳转表叶并清除改写页历史 |
+| 物理页归还与闲置回收 | 满额或整窗 `munmap` 回收时对未用代码页执行 `fallocate(FALLOC_FL_PUNCH_HOLE \| FALLOC_FL_KEEP_SIZE)`，对未用 owner 与 4 KiB 页 rank 目录执行 `MADV_DONTNEED`，并唤醒执行线程清空冷恢复 LRU 与执行 `mi_collect(true)`；整窗 `munmap` 另解除全部历史跳转表叶、清除改写页与 `deopt_pcs` 历史，并在 16 KiB 宿主对 624 MiB 平坦 PTE 表执行 `MADV_DONTNEED`（纯 Uniform 跳过）并单次重置 `AliasPool` |
 
 ### 持久缓存的文件
 
@@ -69,7 +69,7 @@ flowchart TB
 - **预扫描快路径**：`Cache::start` 同步 `MAP_SHARED` 映射活跃两代文件，耗时低于 0.1 ms，不阻塞 `attach`。冷入口跳过可折叠前缀（A64 `ADRP x16`、x64 `INT3`/`JMP/CALL [m64]`/`ENDBR64`、x86 `JMP/CALL [m32]`/`ENDBR32`）后在栈上读 16 B 前缀计算 `fast_key` 并无锁探测 `.table`。进程内仅短持 `reader` `RwLock` 拷出匹配块便释锁，避免与 `AddressSpace` 锁反序。流式核对 128 位精确键 `Cache::key` 命中即跳过整页取码与反汇编，经 5 项校验并原地重定位直通 L1；未命中或含 `deferred` 边回退完整 `Block::scan`。
 - **后台写盘与短块阈值**：至少 3 条 guest 指令（`MIN_INSTRUCTIONS = 3`）的产物经容量 256 的有界非阻塞队列交由后台线程，每次批量拉取至多 32 条在锁外压缩，再单次目录 `flock` 追加 `.data` 并按序 Release 发布 `data_tail` 与槽位 `key_lo`。
 - **淘汰、轮换与崩溃恢复**：总预算 256 MiB / 524,288 包，每代占一半（128 MiB / 262,144 包，装载率 ≤ 50%）。单桶 64 次线性探测满（`BucketFull`）时跳过本次写入，不触发轮换；仅当本代字节数或包数达到上限（`GenerationFull`）时才开新一代并推进 `meta.current_gen`。读者按 `current_gen != mapped_gen` 惰性重映射，连续 64 次冷未命中后 `stat` `meta` inode 感知外部清空；上一代命中包按原始磁盘压缩字节零解压前移至当前代。每代独立校验 `data_tail <= file_len` 杜绝轮换 ABA 与 `SIGBUS`；写者持锁后核对 `lock`/`meta` 的 `(st_dev, st_ino)` 与 `nlink > 0`，目录被平台清理时自动重建。
-- **兼容身份、重定位与豁免**：编译器指纹（含离线训练字典 `//runtime/executor/rust:shim_cache_dict`）与完整 `Target` 共同决定 group。流式 `Cache::key` 覆盖 `isa`、`entry & 0xfff`、各段相对 `entry` 偏移与字节及 `deferred` 相对偏移；4096 B 对齐跨页重定位平移入口、原子续点、常数出口槽与指令相对数据，位置无关恢复表无需重定位，普通绝对数据地址仍要求精确 PC。JIT 改写页、执行映像入口、含 `Source.reads()` 折叠数据的产物以及非默认浮点选项（`FASTNAN`/`FASTROUND`）不查也不写持久缓存；目录不可用时记一条告警并继续本地编译。
+- **兼容身份、重定位与豁免**：编译器指纹（含离线训练字典 `//runtime/executor/rust:shim_cache_dict`）与完整 `Target` 共同决定 group。流式 `Cache::key` 覆盖 `isa`、`entry & 0xfff`、各段相对 `entry` 偏移与字节及 `deferred` 相对偏移；4096 B 对齐跨页重定位平移入口、原子续点、常数出口槽与指令相对数据，位置无关恢复表无需重定位，普通绝对数据地址仍要求精确 PC。`CachedPackage` / `MaterializedPackage` 同步保留 `has_a64_exclusive` 标志（零解码物化至 L1 后仍可在 16 KiB 混合页故障时立即触发整区去优化）。JIT 改写页、执行映像入口、含 `Source.reads()` 折叠数据的产物、非默认浮点选项（`FASTNAN`/`FASTROUND`）以及含局部 Soft-MMU 的去优化产物（`Artifact::has_soft_mmu` 或 `deopt_pcs` 命中）均不查也不写持久缓存；目录不可用时记一条告警并继续本地编译。
 
 实测冷启收益见[图形与桌面性能](../../results/graphics-and-desktop.md)与[执行端实测](../../results/shim.md)。
 
@@ -125,7 +125,8 @@ flowchart TB
 
 shim 通过 `Isa::watches_code_writes` 对 32 位 `Isa::X86` 与 64 位 `Isa::X64` 同步启用页写保护检测自修改代码：
 
-- **监视与写故障截获**：x86/x64 产物来源所在的可写可执行页去掉宿主写权限（准入前先去写再核对字节，映射编辑后重新去写）。执行线程数据中止（WnR 权限故障 `DFSC 0b0011xx`）落在监视页上时由 shim 直接截获而不交 Sentry：恢复写权限、撤下该页准入、推进 `revision` 并重试原 store。
+- **监视与写故障截获**：x86/x64 产物来源所在的可写可执行页去掉宿主写权限（准入前先去写再核对字节，映射编辑后重新去写）。在 16 KiB 宿主上，写监视统一通过 4 态 `reconcile_host_page` 在 4 KiB 子页粒度管理：同源 M1 页中监视代码子页保持 `PTE = 0`（主窗 `PROT_READ`），相邻未监视可写数据子页仍由 `AliasPool` 承担写操作，避免 16 KiB 假共享误触发 SMC 写故障风暴；需射杀共享别名 TLB 时经 `Entry::WatchSuspend` 在 `RunControl::suspend()` 内完成监视。执行线程数据中止（WnR 权限故障 `DFSC 0b0011xx` 且 `ESR.CM == 0`）落在监视页上时由 shim 直接截获而不交 Sentry：恢复写权限、撤下该页准入、推进 `revision` 并重试原 store。
+- **16 KiB 混合页延迟去优化阈值**：非独占产物遇到混合子页故障时先经线程私有 16 KiB `SingleStepScratch` 单步执行；同一客体 PC 累计命中达到 `DEOPT_THRESHOLD = 24`（A64 独占区为 `1`）后才登记入 `Code.deopt_pcs` 并撤销重编为带块首 Fast/Slow 分流与 A64 块级 `SP` 缓存（同块 `[sp, #off]` 经 `collect_block_sp_access_pcs` 一次批量登记）的局部 Soft-MMU 产物，防止启动期偶发混合页访问污染 `libc`/`ntdll` 共享函数。
 - **单指令重试**：若入口在被写页或目录产物依赖该页，只按当前字节译这一条执行一次（不进目录、不入持久缓存），下一条查表未命中回 Rust 按新字节重编，同产物自修改立即可见。shim 无解释器，频繁写入当前执行页每轮付出一次写故障、两次 `mprotect` 与一次编译。
 
 ### 折叠的 guest 数据

@@ -1,7 +1,7 @@
 use super::*;
 
 fn source_cases(width: usize) -> Vec<Case> {
-    let slot = 0x3180;
+    let slot = 0x4180;
     let mut push = Case::push_memory(width);
     push.registers = vec![(1, slot)];
     let mut pop = Case::pop_register(width, 5);
@@ -31,7 +31,7 @@ fn source_load_faults_keep_original_rsp_destination_flags_and_allow_retry() {
                 let address = case.read_address(&probe_before).unwrap() as usize;
                 fixture.assert_memory_fault_and_retry(
                     &code,
-                    FaultCase::load_at(address, 0x3000, case.width, kind, &case.name),
+                    FaultCase::load_at(address, 0x4000, case.width, kind, &case.name),
                     |fixture| prepare(fixture, &case, DATA),
                     |fixture, before| retry_state(fixture, &case, before),
                 );
@@ -46,7 +46,7 @@ fn readonly_sources_do_not_require_write_permission() {
     for width in [2, 8] {
         for case in source_cases(width) {
             let code = compile(&mut fixture, &case, false);
-            let guard = Guard::new(&mut fixture.memory, 0x3000, FaultPage::ReadOnly);
+            let guard = Guard::new(&mut fixture.memory, 0x4000, FaultPage::ReadOnly);
             let (mut state, memory) = prepare(&mut fixture, &case, DATA);
             let (expected, mut expected_memory) = case.expected(&state, &memory);
             guard.arm(&mut fixture.memory);

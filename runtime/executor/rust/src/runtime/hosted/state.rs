@@ -50,8 +50,12 @@ pub(super) struct State {
     instruction_line: u64,
     /// guest 窗口的起点；窗口在地址空间存续期间不移动。
     window_base: u64,
-    /// guest 窗口的字节数，入场前写入 Frame，供 interwork 限定公开执行状态的访问。
+    /// guest 窗口的字节数，入场前写入 Frame，供 interwork 与 Soft-MMU 校验边界。
     window_size: u64,
+    /// 16 KiB 子页模式平坦 4 KiB PTE 表基址；4 KiB 宿主为 0。
+    page_table_base: u64,
+    /// 16 KiB 子页模式别名池虚拟地址区间；4 KiB 宿主为 `None`。
+    alias_pool_range: Option<std::ops::Range<u64>>,
     // 只用于唤醒；生命周期强引用归 Executor 的实际线程句柄。
     pub wakes: Mutex<Vec<Weak<Wake>>>,
     /// 当前目标宿主 nice，初值为 `config.base_nice()`，新建 `a64-exec-*` 线程时直接继承。
@@ -69,8 +73,16 @@ impl State {
     ) -> io::Result<Self> {
         let window_base = space.window_base()?;
         let window_size = space.capacity()?;
+        let page_table_base = space.page_table_base();
+        let alias_pool_range = space.alias_pool_range();
+        let subpage_mode = space.is_subpage_mode();
+        if subpage_mode {
+            // 16 KiB 宿主上 A64/x64 原子软同步均可能触发 `AtomicBegin`，启动前即全局启用读槽同步。
+            crate::runtime::atomic_sync::enable();
+        }
         let watched_count = space.watched_count();
-        let code = Code::new(target, Code::ARENA_BYTES, cache_directory)?;
+        let code =
+            Code::new_with_subpage(target, Code::ARENA_BYTES, cache_directory, subpage_mode)?;
         let x64_features = code.x64_features();
         let sentry_writes = (0..MAX_SENTRY_WRITE_SLOTS)
             .map(|_| [AtomicU64::new(0), AtomicU64::new(0)])
@@ -99,6 +111,8 @@ impl State {
             instruction_line: Self::cache_geometry()?,
             window_base,
             window_size,
+            page_table_base,
+            alias_pool_range,
             wakes: Mutex::new(Vec::new()),
             current_nice: AtomicI32::new(initial_nice),
         })

@@ -50,15 +50,18 @@ fn readonly_and_cross_page_writes_never_partially_commit() {
             for width in [2, 4, 8] {
                 let bytes = encoding(kind, width, true, true);
                 let code = fixture.publish(Fixture::artifact(PC, &bytes, Fixture::x64_target(lse)));
-                let mut positions = vec![(0x6180usize, false)];
+                let page_size = fixture.memory.page_size();
+                let base = 0x6000usize.next_multiple_of(page_size);
+                let next = base + page_size;
+                let mut positions = vec![(base + 0x180, false)];
                 for prefix in 1..width {
-                    positions.extend([(0x7000 - prefix, false), (0x7000 - prefix, true)]);
+                    positions.extend([(next - prefix, false), (next - prefix, true)]);
                 }
                 for (slot, protect_last) in positions {
                     for bit_offset in [-65, -1, 0, 1, 63, 65] {
                         let (address, bit) = memory_location(slot, bit_offset, width);
-                        let first = address & !0xfff;
-                        let last = (address + width - 1) & !0xfff;
+                        let first = address & !(page_size - 1);
+                        let last = (address + width - 1) & !(page_size - 1);
                         let protected = if protect_last { last } else { first };
                         fixture.assert_memory_fault_and_retry(
                             &code,

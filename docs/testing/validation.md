@@ -20,7 +20,7 @@ flowchart TB
 | 项目 | 要求 |
 |---|---|
 | 输入 | 固定 release 的全部原版 arm64 ELF（见 [tests/upstream](../../tests/upstream/README.md)），不修改 ELF、子项或循环次数。 |
-| 设备 | API 36、4 KiB 页；arm64 / API 29 另做兼容验证。 |
+| 设备 | API 36，4 KiB 与 16 KiB 宿主页内核；arm64 / API 29 另做 4 KiB 兼容验证。 |
 | 参数 | Jobs2，按上游目标/分片时限与隔离声明完整执行，见[超时口径](upstream-tests.md#超时口径)。 |
 | 结果 | 通过数不低于历史下限 **229 项**；经 `//tests/device -- upstream-compare --reference-run ...` 逐 target、shard、GTest body 核对零回退且无覆盖缺口，详见[上游测试接入](upstream-tests.md)。 |
 | 绑定 | `freeze.json` 记录 APK、测试 APK、`devtools` CLI、ELF 指纹、dexopt 状态与设备环境。 |
@@ -99,7 +99,7 @@ decorfs 的协议见[存储布局、并发、Scrub 与实现](../subsystems/deco
 
 ## 限制
 
-不做 72 小时稳定性验证；未支持的宿主页大小与 TTY 降级不在验收范围内，遇到时如实报告；x64 单独建立验收集合，不转记 ARM64 成绩。
+不做 72 小时稳定性验证；不支持的宿主页大小（如 64 KiB）与 TTY 降级不在验收范围内，遇到时如实报告；x64 单独建立验收集合，不转记 ARM64 成绩。
 
 | 已知未定位问题 | 现象 |
 |---|---|

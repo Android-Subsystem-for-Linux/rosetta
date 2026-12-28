@@ -49,6 +49,9 @@ pub struct Artifact {
     pub(super) guest_pc_relocations: Vec<GuestPcRelocation>,
     pub(super) exit_slots: Vec<ExitSlot>,
     pub(super) x64_features: u8,
+    pub(super) has_soft_mmu: bool,
+    pub(super) has_a64_exclusive: bool,
+    pub(super) needs_atomic_sync: bool,
 }
 
 impl Artifact {
@@ -76,6 +79,9 @@ impl Artifact {
             guest_pc_relocations: self.guest_pc_relocations.clone(),
             exit_slots: self.exit_slots.clone(),
             x64_features: self.x64_features,
+            has_soft_mmu: self.has_soft_mmu,
+            has_a64_exclusive: self.has_a64_exclusive,
+            needs_atomic_sync: self.needs_atomic_sync,
         }
     }
 
@@ -203,5 +209,17 @@ impl Artifact {
 
     pub fn x64_features(&self) -> u8 {
         self.x64_features
+    }
+
+    pub fn has_soft_mmu(&self) -> bool {
+        self.has_soft_mmu
+    }
+
+    pub fn has_a64_exclusive(&self) -> bool {
+        self.has_a64_exclusive
+    }
+
+    pub fn needs_atomic_sync(&self) -> bool {
+        self.needs_atomic_sync
     }
 }

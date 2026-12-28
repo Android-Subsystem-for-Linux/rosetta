@@ -26,10 +26,13 @@ fn real_page_faults_keep_original_state_and_retry_reads_current_memory() {
                         lane: Lane::low(2),
                         lse,
                     };
-                    let mut positions = vec![(SLOT, SLOT), (SLOT + 1, SLOT)];
+                    let page_size = rustix::param::page_size() as u64;
+                    let base = SLOT.next_multiple_of(page_size);
+                    let next = base + page_size;
+                    let mut positions = vec![(base, base), (base + 1, base)];
                     if bits != 8 {
-                        let slot = 0x7000 - u64::from(bits / 8) + 1;
-                        positions.extend([(slot, 0x6000), (slot, 0x7000)]);
+                        let slot = next - u64::from(bits / 8) + 1;
+                        positions.extend([(slot, base), (slot, next)]);
                     }
                     let bytes = case.bytes();
                     let mut fixture = Fixture::new(CAPACITY);

@@ -44,6 +44,6 @@ impl Peer {
 
     fn context(&self, id: u32, offset: usize) -> *mut u8 {
         assert!(id < COUNT && offset < STRIDE as usize);
-        (self.base + Q_BYTES + u64::from(id) * STRIDE + offset as u64) as *mut u8
+        (self.base + Q_STRIDE + u64::from(id) * STRIDE + offset as u64) as *mut u8
     }
 }

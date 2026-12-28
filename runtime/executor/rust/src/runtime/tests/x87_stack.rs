@@ -521,9 +521,10 @@ fn memory_store_faults_preserve_x87_stack_and_status_for_retry() {
     ] {
         let mut fixture = Fixture::new(CAPACITY);
         let code = fixture.code(PC, bytes);
+        let page_size = fixture.memory.page_size();
         fixture.assert_memory_fault_and_retry(
             &code,
-            FaultCase::write(SLOT as usize, SLOT as usize, 8, name),
+            FaultCase::write(SLOT as usize, SLOT as usize & !(page_size - 1), 8, name),
             |fixture| {
                 let mut before = input(fixture);
                 set_slot(&mut before, 0, 0xc000_0000_0000_0000, 0x3fff, 0);

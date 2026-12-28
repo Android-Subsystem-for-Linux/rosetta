@@ -9,15 +9,22 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
+	"gvisor.dev/gvisor/pkg/hostarch"
 )
 
 const (
-	urbPageSize         = 4096
-	urbPoolBucketSmall  = 4 * 1024
 	urbPoolBucketMedium = 16 * 1024
 	urbPoolBucketLarge  = 64 * 1024
 	urbPoolMaxPerBucket = 8
 )
+
+func urbPageSize() uint64 {
+	return uint64(hostarch.HostPageSize)
+}
+
+func urbSmallBucket() int {
+	return max(4*1024, int(hostarch.HostPageSize))
+}
 
 // urbBlock is an off-heap anonymous mmap region holding one Linux LP64
 // struct usbdevfs_urb (+ optional iso_frame_desc[]) followed by the aligned
@@ -64,15 +71,16 @@ func newURBPool(maxInFlight int64) *urbPool {
 }
 
 func bucketIndex(size int) (int, int) {
+	small := urbSmallBucket()
 	switch {
-	case size <= urbPoolBucketSmall:
-		return 0, urbPoolBucketSmall
+	case size <= small:
+		return 0, small
 	case size <= urbPoolBucketMedium:
 		return 1, urbPoolBucketMedium
 	case size <= urbPoolBucketLarge:
 		return 2, urbPoolBucketLarge
 	default:
-		return -1, int(hostdev.AlignUp(uint64(size), urbPageSize))
+		return -1, int(hostdev.AlignUp(uint64(size), urbPageSize()))
 	}
 }
 

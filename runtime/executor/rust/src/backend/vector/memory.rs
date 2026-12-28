@@ -53,22 +53,45 @@ impl Compiler {
         let Some(access) = self.vector_access(instruction, address, probe_bytes, aligned)? else {
             return Ok(());
         };
+        let soft_mmu = self.is_soft_mmu(instruction.pc);
         match direction {
             // 整寄存器写入（S/D 形式清零其余位）：与全宽 GPR load 相同直接写目的，故障
             // 后整条重做时被完整覆盖；128 位 VEX 随即通过 clear_vectors 清高半部。
             // 256 位 VEX 与 MMX 经 v16 中转再提交。
             MemoryDirection::Load if !self.vector_state.wide && self.mmx_pc.is_none() => {
-                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                self.code.push_u32(access.word(width, true, register));
+                if soft_mmu {
+                    self.x64_soft_mmu_simd_load_ea(
+                        instruction,
+                        width,
+                        register,
+                        0,
+                        Pc::Guest(instruction.next_pc()),
+                        0,
+                    );
+                } else {
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                    self.code.push_u32(access.word(width, true, register));
+                }
             }
             MemoryDirection::Load => {
                 self.vector_load(instruction, width, access);
                 self.vector_move(register, 16, SimdWidth::Quad)?;
             }
             MemoryDirection::Store => {
-                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                self.code.push_u32(access.word(width, false, register));
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                if soft_mmu {
+                    self.x64_soft_mmu_simd_store_ea(
+                        instruction,
+                        width,
+                        register,
+                        0,
+                        Pc::Guest(instruction.next_pc()),
+                        0,
+                    );
+                } else {
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                    self.code.push_u32(access.word(width, false, register));
+                    self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                }
             }
         }
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
@@ -105,10 +128,21 @@ impl Compiler {
             MemoryDirection::Store => {
                 self.code
                     .push_u32(0x5e08_0410 | (u32::from(high) << 20) | (u32::from(register) << 5));
-                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                self.code
-                    .push_u32(access.word(SimdWidth::Double, false, 16));
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                if self.is_soft_mmu(instruction.pc) {
+                    self.x64_soft_mmu_simd_store_ea(
+                        instruction,
+                        SimdWidth::Double,
+                        16,
+                        0,
+                        Pc::Guest(instruction.next_pc()),
+                        0,
+                    );
+                } else {
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                    self.code
+                        .push_u32(access.word(SimdWidth::Double, false, 16));
+                    self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                }
             }
         }
         Ok(())
@@ -133,7 +167,11 @@ impl Compiler {
         } else if self.vector_state.wide && bytes == 16 && self.vector_state.memory_offset == 16 {
             bytes = 32;
         }
-        if !self.x64_memory_address(instruction, address, bytes)? {
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, u16::from(bytes))? {
+                return Ok(false);
+            }
+        } else if !self.x64_memory_address(instruction, address, bytes)? {
             return Ok(false);
         }
         if aligned {
@@ -163,7 +201,11 @@ impl Compiler {
         bytes: u8,
         aligned: bool,
     ) -> Result<Option<VectorAccess>, CompileError> {
-        if aligned || self.mmx_pc.is_some() || self.vector_state.wide {
+        if self.is_soft_mmu(instruction.pc)
+            || aligned
+            || self.mmx_pc.is_some()
+            || self.vector_state.wide
+        {
             return Ok(self
                 .vector_address(instruction, address, bytes, aligned)?
                 .then_some(VectorAccess::MAPPED));
@@ -185,12 +227,16 @@ impl Compiler {
         width: SimdWidth,
         access: VectorAccess,
     ) {
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         let width = if self.mmx_pc.is_some() {
             SimdWidth::Double
         } else {
             width
         };
+        if self.is_soft_mmu(instruction.pc) {
+            self.x64_soft_mmu_simd_load_ea(instruction, width, 16, 0, Pc::Guest(instruction.pc), 0);
+            return;
+        }
+        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         self.code.push_u32(access.word(width, true, 16));
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
     }

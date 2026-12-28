@@ -190,7 +190,7 @@ impl Registration {
     unsafe fn interrupt_active(
         active: &Active,
         raw: &mut libc::ucontext_t,
-        owner: Option<(&Executable, u32)>,
+        owner: Option<(PendingExecutable, u32)>,
     ) {
         let mut context = SignalContext::new(raw);
         if let Some((executable, offset)) = owner {

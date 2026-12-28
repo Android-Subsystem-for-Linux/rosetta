@@ -31,15 +31,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PAGE: u64 = PAGE_SIZE;
+const PAGE: u64 = GUEST_PAGE_SIZE;
 const STRIDE: u64 = CONTEXT_SLOT_STRIDE;
 const COUNT: u32 = MAX_CONTEXT_SLOTS;
 const Q_BYTES: u64 = DISPATCH_QUEUE_BYTES;
+const Q_STRIDE: u64 = DISPATCH_QUEUE_BYTES.next_multiple_of(PROTOCOL_ALIGN);
 const CTX_BYTES: u64 = CONTEXT_SLOTS_BYTES;
-const TOTAL: u64 = Q_BYTES + CTX_BYTES;
+const TOTAL: u64 = Q_STRIDE + CTX_BYTES;
 const STUB: u64 = STUB_START;
 const Q_LOGICAL: u64 = STUB;
-const CTX_LOGICAL: u64 = STUB + Q_BYTES;
+const CTX_LOGICAL: u64 = STUB + Q_STRIDE;
 
 #[cfg(target_os = "android")]
 const FPCR_OFFSET: usize = std::mem::offset_of!(ndk_sys::fpsimd_context, fpcr)

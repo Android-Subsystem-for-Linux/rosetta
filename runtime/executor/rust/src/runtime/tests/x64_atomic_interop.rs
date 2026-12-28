@@ -171,7 +171,8 @@ fn wide_atomic_faults_keep_the_original_operand_address_and_state() {
             FaultPage::EndOfFile,
         ] {
             let slot = scenario.slot();
-            let guard = Guard::new(&mut fixture.memory, slot as usize & !0xfff, page);
+            let page_size = fixture.memory.page_size();
+            let guard = Guard::new(&mut fixture.memory, slot as usize & !(page_size - 1), page);
             fixture.write(slot, 0);
             let before = scenario.state(&fixture);
             let mut memory = fixture.bytes();

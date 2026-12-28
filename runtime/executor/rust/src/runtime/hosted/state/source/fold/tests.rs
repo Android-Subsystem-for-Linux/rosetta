@@ -25,22 +25,17 @@ fn write_guest(space: &mut AddressSpace, address: u64, bytes: &[u8]) {
         }
     }
     // SAFETY: 测试独占已映射且解除写监视的可写 guest 页。
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            bytes.as_ptr(),
-            (space.window_base().unwrap() + address) as *mut u8,
-            bytes.len(),
-        );
-    }
+    unsafe { space.write_guest_bytes(address, bytes) };
 }
 
 fn setup_space() -> (crate::runtime::ExecutionThread, AddressSpace, Target) {
     let thread = crate::runtime::ExecutionThread::new().unwrap();
     let cache_bytes = (size_of::<ExecutionBridgeCache>() as u64).next_multiple_of(PAGE);
-    let capacity = (CACHE + cache_bytes + PAGE) as usize;
+    let host_page = rustix::param::page_size();
+    let capacity = ((CACHE + cache_bytes + PAGE) as usize).next_multiple_of(host_page);
     let mut space = AddressSpace::new(
         capacity,
-        1 << 47..(1 << 47) + 2 * PAGE,
+        1 << 47..(1 << 47) + 4 * PAGE,
         Arc::new(Table::default()),
     )
     .unwrap();
@@ -174,13 +169,16 @@ fn x64_plt_classic_and_cet_pierce_to_bridge_and_invalidate_on_edits() {
     // SAFETY: 测试独占地址空间，尚无执行者。
     unsafe { space.protect(STUB, PAGE, libc::PROT_READ) }.unwrap();
     assert!(!is_runnable(&control, &space, &executable));
-    // SAFETY: 同上。
+    // SAFETY: 同上；权限升级须经 map 替换。
     unsafe {
-        space.protect(
+        space.map([
             STUB,
             PAGE,
-            libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
-        )
+            (libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC) as u64,
+            (libc::MAP_FIXED | libc::MAP_PRIVATE | libc::MAP_ANONYMOUS) as u64,
+            0,
+            0,
+        ])
     }
     .unwrap();
     write_guest(&mut space, STUB, &[0x90, 0xc3]);

@@ -12,16 +12,18 @@ fn aligned_moves_and_legacy_arithmetic_fault_before_any_unaligned_memory_access(
             let mut expected = actual.clone();
             expected.exit = ExitKind::X64GeneralProtection.encode(probe.bytes.len() as u8);
             let memory = fixture.bytes();
+            let page = fixture.memory.page_size();
+            let guard_page = SLOT as usize & !(page - 1);
             fixture
                 .memory
-                .protect(SLOT as usize, 4096, libc::PROT_NONE)
+                .protect(guard_page, page, libc::PROT_NONE)
                 .unwrap();
             let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
                 panic!("alignment #GP");
             };
             fixture
                 .memory
-                .protect(SLOT as usize, 4096, libc::PROT_READ | libc::PROT_WRITE)
+                .protect(guard_page, page, libc::PROT_READ | libc::PROT_WRITE)
                 .unwrap();
             assert_eq!(
                 (fault.signal(), fault.code()),

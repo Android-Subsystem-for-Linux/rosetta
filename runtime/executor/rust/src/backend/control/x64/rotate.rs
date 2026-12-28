@@ -141,29 +141,64 @@ impl Compiler {
         self.x64_rotate_count_value(kind, count, width)?;
         // 先用旧记录捕获标志，内存值只在确认活动旋转后进入 x19。
         self.x64_rotate_capture(kind)?;
-        if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
-            return Ok(());
-        }
-        dynasm!(self.code; .arch aarch64; mov x23, x16);
         let done = self.code.new_dynamic_label();
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        self.emit_load(width, 17, 23);
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        // 零计数仍已完成地址检查和真实读取，但 x19 必须保留旧记录。
-        self.zero_condition(25, false, false, done);
-        if matches!(kind, RotateKind::CarryLeft | RotateKind::CarryRight) {
-            self.zero_condition(24, false, false, done);
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, u16::from(width.bits() / 8))? {
+                return Ok(());
+            }
+            dynasm!(self.code; .arch aarch64; mov x23, x16);
+            // Soft-MMU 模式下影子关闭，x29 空闲，用以避让 x16/x17。
+            self.x64_soft_mmu_load_ea(
+                instruction,
+                width,
+                29,
+                preserve,
+                Pc::Guest(instruction.pc),
+                preserve,
+            );
+            // 零计数仍已完成地址检查和真实读取，但 x19 必须保留旧记录。
+            self.zero_condition(25, false, false, done);
+            if matches!(kind, RotateKind::CarryLeft | RotateKind::CarryRight) {
+                self.zero_condition(24, false, false, done);
+            }
+            dynasm!(self.code; .arch aarch64; mov x19, x29);
+            self.x64_rotate_pack(kind, width);
+            self.x64_rotate_value(kind, width);
+            self.known_plain_rotate = matches!(kind, RotateKind::Left | RotateKind::Right);
+            self.known_flags = None;
+            dynasm!(self.code; .arch aarch64; mov x16, x23);
+            self.x64_soft_mmu_store_ea(
+                instruction,
+                width,
+                21,
+                preserve,
+                Pc::Guest(instruction.next_pc()),
+                0,
+            );
+        } else {
+            if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
+                return Ok(());
+            }
+            dynasm!(self.code; .arch aarch64; mov x23, x16);
+            self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+            self.emit_load(width, 17, 23);
+            self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
+            // 零计数仍已完成地址检查和真实读取，但 x19 必须保留旧记录。
+            self.zero_condition(25, false, false, done);
+            if matches!(kind, RotateKind::CarryLeft | RotateKind::CarryRight) {
+                self.zero_condition(24, false, false, done);
+            }
+            dynasm!(self.code; .arch aarch64; mov x19, x17);
+            self.x64_rotate_pack(kind, width);
+            self.x64_rotate_value(kind, width);
+            self.known_plain_rotate = matches!(kind, RotateKind::Left | RotateKind::Right);
+            self.known_flags = None;
+            dynasm!(self.code; .arch aarch64; mov x16, x23);
+            self.x64_write_probe(instruction, width.bits() / 8, true);
+            self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+            self.emit_store(width, 21, 23);
+            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         }
-        dynasm!(self.code; .arch aarch64; mov x19, x17);
-        self.x64_rotate_pack(kind, width);
-        self.x64_rotate_value(kind, width);
-        self.known_plain_rotate = matches!(kind, RotateKind::Left | RotateKind::Right);
-        self.known_flags = None;
-        dynasm!(self.code; .arch aarch64; mov x16, x23);
-        self.x64_write_probe(instruction, width.bits() / 8, true);
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        self.emit_store(width, 21, 23);
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         self.code.dynamic_label(done);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())

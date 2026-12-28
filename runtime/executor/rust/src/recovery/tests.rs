@@ -452,3 +452,34 @@ fn complete_mmx_sets_architectural_ffff_exponent_bytes() {
     expected_slot[8..10].copy_from_slice(&0xffff_u16.to_le_bytes());
     assert_eq!(recovered.x87[3], expected_slot);
 }
+
+#[test]
+fn displaced_sp_recovers_a64_guest_sp_and_rejects_x86_family() {
+    let mut fixture = Fixture::new(Isa::A64);
+    fixture.saved.window_base = 0x0001_0000_0000;
+    fixture.native.sp = fixture.saved.window_base + 0x4000;
+    for delta in [-64_i64, 0, 128] {
+        let layout = Layout {
+            bindings: vec![Binding {
+                register: Register::Sp,
+                location: Location::DisplacedSp(delta),
+            }],
+            ..Layout::default()
+        };
+        let mut expected = fixture.expected(0);
+        expected.sp = 0x4000_u64.wrapping_add_signed(delta);
+        assert_eq!(fixture.recover(&layout).unwrap(), expected);
+    }
+
+    for isa in [Isa::X64, Isa::X86] {
+        let fixture = Fixture::new(isa);
+        let layout = Layout {
+            bindings: vec![Binding {
+                register: Register::Sp,
+                location: Location::DisplacedSp(-16),
+            }],
+            ..Layout::default()
+        };
+        assert_eq!(fixture.recover(&layout), Err(RecoveryError::Operation));
+    }
+}

@@ -34,7 +34,7 @@ impl Fixture {
         );
         rustix::fs::ftruncate(&file, capacity as u64).unwrap();
         let files = Arc::new(Table::seeded(7, 1, Arc::clone(&file)).unwrap());
-        let mut space = AddressSpace::new(capacity, 1 << 47..(1 << 47) + 2 * PAGE, files).unwrap();
+        let mut space = AddressSpace::new(capacity, 1 << 47..(1 << 47) + 4 * PAGE, files).unwrap();
         assert_eq!(
             // SAFETY: 新夹具独占窗口，文件覆盖全部范围，尚无执行者或借用视图。
             unsafe {

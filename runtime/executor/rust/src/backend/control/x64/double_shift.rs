@@ -41,23 +41,52 @@ impl Compiler {
                 if source != 25 {
                     dynasm!(self.code; .arch aarch64; mov x25, X(source));
                 }
-                if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
-                    return Ok(());
-                }
-                dynasm!(self.code; .arch aarch64; mov x23, x16);
                 let done = self.code.new_dynamic_label();
-                self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                self.emit_load(width, 17, 23);
-                self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-                self.zero_condition(24, false, false, done);
-                dynasm!(self.code; .arch aarch64; mov x19, x17);
-                self.x64_double_shift_value(kind, width);
-                self.known_flags = None;
-                dynasm!(self.code; .arch aarch64; mov x16, x23);
-                self.x64_write_probe(instruction, width.bits() / 8, true);
-                self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                self.emit_store(width, 21, 23);
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                if self.is_soft_mmu(instruction.pc) {
+                    if !self.x64_guest_address(instruction, address, u16::from(width.bits() / 8))? {
+                        return Ok(());
+                    }
+                    dynasm!(self.code; .arch aarch64; mov x23, x16);
+                    // 避让 Soft-MMU 占用的 x17，读入空闲的 x26。
+                    self.x64_soft_mmu_load_ea(
+                        instruction,
+                        width,
+                        26,
+                        preserve,
+                        Pc::Guest(instruction.pc),
+                        preserve,
+                    );
+                    self.zero_condition(24, false, false, done);
+                    dynasm!(self.code; .arch aarch64; mov x19, x26);
+                    self.x64_double_shift_value(kind, width);
+                    self.known_flags = None;
+                    dynasm!(self.code; .arch aarch64; mov x16, x23);
+                    self.x64_soft_mmu_store_ea(
+                        instruction,
+                        width,
+                        21,
+                        preserve,
+                        Pc::Guest(instruction.next_pc()),
+                        0,
+                    );
+                } else {
+                    if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
+                        return Ok(());
+                    }
+                    dynasm!(self.code; .arch aarch64; mov x23, x16);
+                    self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+                    self.emit_load(width, 17, 23);
+                    self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
+                    self.zero_condition(24, false, false, done);
+                    dynasm!(self.code; .arch aarch64; mov x19, x17);
+                    self.x64_double_shift_value(kind, width);
+                    self.known_flags = None;
+                    dynasm!(self.code; .arch aarch64; mov x16, x23);
+                    self.x64_write_probe(instruction, width.bits() / 8, true);
+                    self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+                    self.emit_store(width, 21, 23);
+                    self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                }
                 self.code.dynamic_label(done);
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
             }

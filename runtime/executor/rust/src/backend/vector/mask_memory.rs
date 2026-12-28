@@ -52,15 +52,31 @@ impl Compiler {
                 }
                 MemoryDirection::Store => {
                     self.vector_insert(16, 0, register, lane, size);
-                    self.x64_write_probe(instruction, width.bits() / 8, false);
-                    self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                    let word = if width == Width::Word {
-                        0xbd00_0200
+                    if self.is_soft_mmu(instruction.pc) {
+                        let simd_width = if width == Width::Word {
+                            SimdWidth::Word
+                        } else {
+                            SimdWidth::Double
+                        };
+                        self.x64_soft_mmu_simd_store_ea(
+                            instruction,
+                            simd_width,
+                            16,
+                            0,
+                            Pc::Guest(instruction.pc),
+                            0,
+                        );
                     } else {
-                        0xfd00_0200
-                    };
-                    self.code.push_u32(word | 16);
-                    self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+                        self.x64_write_probe(instruction, width.bits() / 8, false);
+                        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                        let word = if width == Width::Word {
+                            0xbd00_0200
+                        } else {
+                            0xfd00_0200
+                        };
+                        self.code.push_u32(word | 16);
+                        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+                    }
                 }
             }
             self.code.dynamic_label(skip);

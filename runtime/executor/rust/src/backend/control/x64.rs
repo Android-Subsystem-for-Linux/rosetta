@@ -133,6 +133,70 @@ impl Compiler {
             }
         };
         let bytes = if x86 { 4u32 } else { 8u32 };
+        if self.is_soft_mmu(instruction.pc) {
+            // x23 可能承载目标寄存器，返回地址存入 x24（避让 Soft-MMU 占用的 x16/x17）。
+            self.guest_constant(24, instruction.next_pc_for(self.isa));
+            if x86 {
+                dynasm!(self.code; .arch aarch64; sub w16, w4, bytes);
+            } else {
+                dynasm!(self.code; .arch aarch64; sub x16, x4, bytes);
+            }
+            let fault_point = self.make_point(Pc::Guest(instruction.pc), 0, true);
+            let done_point = self.make_point(target.point(), 0, false);
+            let cross = self.code.new_dynamic_label();
+            let done = self.code.new_dynamic_label();
+            let desc = crate::soft_mmu::SoftMmuCrossDesc::encode_normal(
+                crate::soft_mmu::SoftMmuNormalDesc {
+                    op: crate::soft_mmu::SoftMmuOp::GprStore,
+                    size_log2: bytes.trailing_zeros() as u8,
+                    ext: crate::soft_mmu::SoftMmuExt::Zero64,
+                    wb_is_pre: true,
+                    wb_wrap32: x86,
+                    target0: crate::soft_mmu::TargetSlot::HwGpr(24),
+                    target1: crate::soft_mmu::TargetSlot::None,
+                    wb_target: crate::soft_mmu::TargetSlot::HwGpr(4),
+                    wb_delta: 0,
+                },
+            );
+            self.queue_soft_mmu_cross(crate::backend::memory::SoftMmuCrossStub {
+                label: cross,
+                fault_point,
+                resume_point: done_point,
+                resume_label: done,
+                desc,
+                slow_brk: crate::soft_mmu::SOFT_MMU_BRK_SLOW_WRITE,
+                prepare: crate::backend::memory::CrossPrepare::None,
+                reload_x16: false,
+            });
+            self.emit_soft_mmu_translate(
+                bytes as u8,
+                crate::backend::memory::SoftMmuAccess::Write,
+                Some(cross),
+                fault_point,
+                false,
+            );
+            self.x64_sub_sp(bytes);
+            let layout = self.layout(Layout {
+                bindings: vec![Binding {
+                    register: Register::Gpr(4),
+                    location: Location::Displaced {
+                        hardware: 4,
+                        delta: i64::from(bytes),
+                    },
+                }],
+                ..Layout::default()
+            });
+            self.checkpoint(Pc::Guest(instruction.pc), layout, true);
+            if x86 {
+                dynasm!(self.code; .arch aarch64; str w24, [x16]);
+            } else {
+                dynasm!(self.code; .arch aarch64; str x24, [x16]);
+            }
+            self.code.dynamic_label(done);
+            self.restore_point(done_point);
+            self.exit_saved(ExitKind::Call, instruction.length, target, None);
+            return Ok(());
+        }
         self.guest_constant(17, instruction.next_pc_for(self.isa));
         self.x64_sub_sp(bytes);
         let layout = self.layout(Layout {
@@ -217,13 +281,25 @@ impl Compiler {
             return Err(CompileError::Unsupported("x64 RET in non-x86 source"));
         }
         let x86 = self.isa == Isa::X86;
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        if x86 {
-            dynasm!(self.code; .arch aarch64; ldr w23, [x27, x4]);
+        if self.is_soft_mmu(instruction.pc) {
+            self.x64_guest_stack_top();
+            self.x64_soft_mmu_load_ea(
+                instruction,
+                if x86 { Width::Word } else { Width::Double },
+                23,
+                0,
+                Pc::Guest(instruction.pc),
+                0,
+            );
         } else {
-            dynasm!(self.code; .arch aarch64; ldr x23, [x27, x4]);
+            self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+            if x86 {
+                dynasm!(self.code; .arch aarch64; ldr w23, [x27, x4]);
+            } else {
+                dynasm!(self.code; .arch aarch64; ldr x23, [x27, x4]);
+            }
+            self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         }
-        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         let fault = self.x64_fault_label(instruction, ExitKind::X64GeneralProtection);
         self.exit_saved(
             ExitKind::Return,
@@ -245,7 +321,7 @@ impl Compiler {
         })
     }
 
-    fn emit_load(&mut self, width: Width, dst: u8, base: u8) {
+    pub(in crate::backend) fn emit_load(&mut self, width: Width, dst: u8, base: u8) {
         match width {
             Width::Byte => dynasm!(self.code; .arch aarch64; ldrb W(dst), [X(base)]),
             Width::Half => dynasm!(self.code; .arch aarch64; ldrh W(dst), [X(base)]),
@@ -254,7 +330,7 @@ impl Compiler {
         }
     }
 
-    fn emit_store(&mut self, width: Width, src: u8, base: u8) {
+    pub(in crate::backend) fn emit_store(&mut self, width: Width, src: u8, base: u8) {
         match width {
             Width::Byte => dynasm!(self.code; .arch aarch64; strb W(src), [X(base)]),
             Width::Half => dynasm!(self.code; .arch aarch64; strh W(src), [X(base)]),

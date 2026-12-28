@@ -102,6 +102,14 @@ pub(in crate::runtime) fn source_read_fixup(pc: u64) -> Option<AccessFixup> {
             shim_source_load_u32_acquire4 as *const () as u64,
             shim_source_load_u32_acquire4 as *const () as u64,
         ),
+        (
+            shim_probe_write_u8_guarded as *const () as u64,
+            (shim_probe_write_u8_guarded_end as *const () as u64).saturating_sub(4),
+        ),
+        (
+            shim_dc_civac_insn as *const () as u64,
+            shim_dc_civac_insn as *const () as u64,
+        ),
     ] {
         if (start..=end).contains(&pc) {
             return Some(AccessFixup::CopyFault(shim_copy_fault as *const () as u64));
@@ -145,6 +153,9 @@ pub(in crate::runtime) fn bridge_abort(pc: u64) -> Option<u64> {
         fn shim_helper_window();
         fn shim_helper_window_end();
         fn shim_helper_abort();
+        fn shim_soft_mmu_window();
+        fn shim_soft_mmu_window_end();
+        fn shim_soft_mmu_abort();
     }
     [
         (
@@ -181,6 +192,11 @@ pub(in crate::runtime) fn bridge_abort(pc: u64) -> Option<u64> {
             shim_helper_window as *const () as u64,
             shim_helper_window_end as *const () as u64,
             shim_helper_abort as *const () as u64,
+        ),
+        (
+            shim_soft_mmu_window as *const () as u64,
+            shim_soft_mmu_window_end as *const () as u64,
+            shim_soft_mmu_abort as *const () as u64,
         ),
     ]
     .into_iter()

@@ -179,7 +179,7 @@ impl Code {
 
     /// 来源或延迟边与 range 相交的产物。entry 可处在来源中间；按同一跨度预算
     /// 查两侧，不扫描整表或另建页表。
-    fn overlapping(
+    pub(super) fn overlapping(
         entries: &BTreeMap<(u64, Isa), Arc<Executable>>,
         range: Range<u64>,
     ) -> impl Iterator<Item = (&(u64, Isa), &Arc<Executable>)> {

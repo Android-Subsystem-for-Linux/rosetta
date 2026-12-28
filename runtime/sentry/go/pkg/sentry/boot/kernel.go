@@ -178,7 +178,9 @@ func newMemoryFile() (*pgalloc.MemoryFile, error) {
 		return nil, err
 	}
 	file := os.NewFile(uintptr(fd), "asl-sentry-memory")
-	memory, err := pgalloc.NewMemoryFile(file, pgalloc.MemoryFileOpts{})
+	memory, err := pgalloc.NewMemoryFile(file, pgalloc.MemoryFileOpts{
+		DelayedEviction: pgalloc.DelayedEvictionManual,
+	})
 	if err != nil {
 		_ = file.Close()
 		return nil, err

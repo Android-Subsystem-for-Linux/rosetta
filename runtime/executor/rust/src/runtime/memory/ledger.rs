@@ -17,6 +17,9 @@ pub(super) struct Entry {
     pub protection: i32,
     pub protocol: bool,
     pub flags: i32,
+    /// `MAP_PRIVATE` 匿名映射或曾以可写方式建立的 `MAP_PRIVATE` 文件映射：
+    /// 即使后续降权为只读也保留私有 CoW 脏页语义，在 16 KiB M2 中须使用不可淘汰的固定私有槽。
+    pub private_dirty: bool,
     pub resource: Option<Arc<FileResource>>,
 }
 
@@ -27,6 +30,7 @@ impl Entry {
             && self.protection == right.protection
             && self.protocol == right.protocol
             && self.flags == right.flags
+            && self.private_dirty == right.private_dirty
             && match (&self.resource, &right.resource) {
                 (Some(left), Some(right)) => Arc::ptr_eq(left, right),
                 (None, None) => true,

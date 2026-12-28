@@ -53,8 +53,8 @@ impl<'a> Service<'a> {
                 let ordinary = Request::guest_map();
                 assert_eq!((number, args), (ordinary.number, ordinary.arguments));
                 assert_eq!(value, GUEST as i64);
-                let host = self.space.host_address(GUEST, PAGE).unwrap();
-                unsafe { (host as *mut u8).write_bytes(GUEST_BYTE, PAGE as usize) };
+                let host = self.space.host_address(GUEST, ALIGN).unwrap();
+                unsafe { (host as *mut u8).write_bytes(GUEST_BYTE, ALIGN as usize) };
                 Snapshot::take(self.space);
                 self.mapped += 1;
                 Ok(value)

@@ -4,6 +4,7 @@ use crate::{
     runtime::{
         Stop,
         gate::{AccessFault, Gate},
+        memory::AliasResolution,
         protocol::Context,
         signal::Fault as ExecutionFault,
     },
@@ -17,6 +18,12 @@ use std::collections::HashMap;
 const WRITEBACK_COOKIE_TAG: u64 = 0xfffd_0000_0000_0000;
 const WRITEBACK_COOKIE_MASK: u64 = 0xffff_0000_0000_0000;
 const WRITEBACK_REGISTER: usize = 16;
+
+enum GateRetry {
+    Retry,
+    NeedsEviction,
+    Fault(ExecutionFault),
+}
 
 #[derive(Default)]
 pub(super) struct Writebacks {
@@ -56,14 +63,31 @@ impl Writebacks {
 }
 
 impl State {
+    fn prepare_gate_frame(&self, frame: &mut Frame) {
+        frame.window_base = self.window_base;
+        frame.window_size = self.window_size;
+        frame.page_table = self.page_table_base;
+    }
+
+    /// 在已退还 `ExecutionPermit` 且未持有任何内部锁的前提下暂停全部执行者并淘汰冷别名槽。
+    pub(super) fn evict_alias_pool_suspended(&self) -> io::Result<()> {
+        let pause = self.control.suspend(|| self.notify())?;
+        let mut space = self.space.lock().expect("hosted address space poisoned");
+        let _ = space.evict_alias_pool_cold().map_err(io::Error::other)?;
+        drop(space);
+        pause.resume()
+    }
+
     pub(super) fn execution_transition(
         &self,
-        frame: &mut Frame,
+        context: &mut Context<'_, '_>,
         kind: ExitKind,
     ) -> io::Result<Option<ExecutionFault>> {
-        // SAFETY: Hosted 只在已安装信号处置的执行线程上处理出口；Frame 窗口来自
+        self.prepare_gate_frame(context.frame_mut());
+        // SAFETY: Hosted 只在已安装信号处置的执行线程上处理出口；Frame 窗口与 PTE 表来自
         // 本 State 的地址空间。
         let result = unsafe {
+            let frame = context.frame_mut();
             match kind {
                 ExitKind::ExecutionEnter => Gate::enter(frame),
                 ExitKind::ExecutionReturn => Gate::bridge_return(frame),
@@ -79,10 +103,15 @@ impl State {
             let Some(access) = Self::access(&error) else {
                 return Err(error);
             };
-            if access.write && self.code_write_page(access.address)?.is_some() {
-                return Ok(None);
-            }
-            return self.execution_access_fault(access).map(Some);
+            return match self.resolve_gate_fault(access)? {
+                GateRetry::Retry => Ok(None),
+                GateRetry::NeedsEviction => {
+                    context.drop_permit();
+                    self.evict_alias_pool_suspended()?;
+                    Ok(None)
+                }
+                GateRetry::Fault(fault) => Ok(Some(fault)),
+            };
         }
         Ok(None)
     }
@@ -109,13 +138,14 @@ impl State {
     }
 
     /// 高频 x64 SYSCALL 直通前的 L1 预写：把当前 x64 状态落盘到公开视图，并将 304 B
-    /// `ExecutionCall` 写入 A64 栈 `sp_rec`。监视页写故障原地解除并重试；真实缺页或栈界
-    /// 异常返回 `Ok(None)`，由调用方无副作用回退到常规 `ExecutionExit::Syscall`。
+    /// `ExecutionCall` 写入 A64 栈 `sp_rec`。监视页写故障与 16 KiB 被淘汰别名槽原地恢复重试；
+    /// 真实缺页或栈界异常返回 `Ok(None)`，由调用方无副作用回退到常规 `ExecutionExit::Syscall`。
     pub(super) fn prepare_x64_direct_syscall(
         &self,
-        frame: &Frame,
+        context: &mut Context<'_, '_>,
     ) -> io::Result<Option<(u64, u64)>> {
-        let Some(sp_rec) = frame
+        let Some(sp_rec) = context
+            .frame()
             .execution
             .resume
             .sp
@@ -124,54 +154,92 @@ impl State {
             return Ok(None);
         };
         let sp_rec = sp_rec & !15;
+        let mut retries = 0u32;
         loop {
+            self.prepare_gate_frame(context.frame_mut());
             // SAFETY: 与 execution_transition 相同。
-            match unsafe { Gate::export_view(frame) } {
+            match unsafe { Gate::export_view(context.frame()) } {
                 Ok(()) => break,
                 Err(error) if error.kind() == io::ErrorKind::InvalidInput => return Ok(None),
                 Err(error) => {
                     let Some(access) = Self::access(&error) else {
                         return Err(error);
                     };
-                    if self.code_write_page(access.address)?.is_none() {
+                    if retries >= 8 {
                         return Ok(None);
+                    }
+                    retries += 1;
+                    match self.resolve_gate_fault(access)? {
+                        GateRetry::Retry => continue,
+                        GateRetry::NeedsEviction => {
+                            context.drop_permit();
+                            self.evict_alias_pool_suspended()?;
+                        }
+                        GateRetry::Fault(_) => return Ok(None),
                     }
                 }
             }
         }
+        retries = 0;
         loop {
+            self.prepare_gate_frame(context.frame_mut());
             // SAFETY: 与 execution_transition 相同。
-            match unsafe { Gate::write_stack_call(frame, sp_rec) } {
+            match unsafe { Gate::write_stack_call(context.frame(), sp_rec) } {
                 Ok(()) => break,
                 Err(error) if error.kind() == io::ErrorKind::InvalidInput => return Ok(None),
                 Err(error) => {
                     let Some(access) = Self::access(&error) else {
                         return Err(error);
                     };
-                    if self.code_write_page(access.address)?.is_none() {
+                    if retries >= 8 {
                         return Ok(None);
+                    }
+                    retries += 1;
+                    match self.resolve_gate_fault(access)? {
+                        GateRetry::Retry => continue,
+                        GateRetry::NeedsEviction => {
+                            context.drop_permit();
+                            self.evict_alias_pool_suspended()?;
+                        }
+                        GateRetry::Fault(_) => return Ok(None),
                     }
                 }
             }
         }
-        Ok(Some((sp_rec, frame.execution.syscall_resume_address())))
+        Ok(Some((
+            sp_rec,
+            context.frame().execution.syscall_resume_address(),
+        )))
     }
 
     /// Context 交回 Sentry 前调用：Sentry 只保留 A64 架构现场。
-    /// 监视页写故障原地解除并重试；真实未映射/不可写栈页转为 guest `SIGSEGV`，不终止执行线程。
-    pub(super) fn execution_park(&self, frame: &mut Frame) -> io::Result<Option<ExecutionFault>> {
+    /// 监视页写故障与 16 KiB 被淘汰别名槽原地恢复重试；真实未映射/不可写栈页转为 guest `SIGSEGV`，不终止执行线程。
+    pub(super) fn execution_park(
+        &self,
+        context: &mut Context<'_, '_>,
+    ) -> io::Result<Option<ExecutionFault>> {
+        let mut retries = 0u32;
         loop {
+            self.prepare_gate_frame(context.frame_mut());
             // SAFETY: 与 execution_transition 相同。
-            let Err(error) = (unsafe { Gate::park(frame) }) else {
+            let Err(error) = (unsafe { Gate::park(context.frame_mut()) }) else {
                 return Ok(None);
             };
             let Some(access) = Self::access(&error) else {
                 return Err(error);
             };
-            if access.write && self.code_write_page(access.address)?.is_some() {
-                continue;
+            if retries >= 8 {
+                return self.execution_access_fault(access).map(Some);
             }
-            return self.execution_access_fault(access).map(Some);
+            retries += 1;
+            match self.resolve_gate_fault(access)? {
+                GateRetry::Retry => continue,
+                GateRetry::NeedsEviction => {
+                    context.drop_permit();
+                    self.evict_alias_pool_suspended()?;
+                }
+                GateRetry::Fault(fault) => return Ok(Some(fault)),
+            }
         }
     }
 
@@ -198,7 +266,16 @@ impl State {
         event: ExecutionEvent,
         completion: Option<ExecutionFault>,
     ) -> io::Result<Option<Context<'a, 'q>>> {
-        if let Some(fault) = self.export_execution(context.frame_mut(), event)? {
+        let export = loop {
+            match self.export_execution(context.frame_mut(), event)? {
+                Ok(fault) => break fault,
+                Err(()) => {
+                    context.drop_permit();
+                    self.evict_alias_pool_suspended()?;
+                }
+            }
+        };
+        if let Some(fault) = export {
             let writeback = Writeback {
                 frame: Box::new(context.frame().clone()),
                 event,
@@ -229,7 +306,16 @@ impl State {
         let Some(mut writeback) = writeback else {
             return Ok(Some(context));
         };
-        if let Some(fault) = self.export_execution(&mut writeback.frame, writeback.event)? {
+        let export = loop {
+            match self.export_execution(&mut writeback.frame, writeback.event)? {
+                Ok(fault) => break fault,
+                Err(()) => {
+                    context.drop_permit();
+                    self.evict_alias_pool_suspended()?;
+                }
+            }
+        };
+        if let Some(fault) = export {
             // Sentry 已将无法建立映射的故障交付给真实 handler 时，调用方的 RW
             // 视图契约已失效。继续交付同一页会在执行 handler 前重复故障。
             if context.frame().pc != writeback.frame.execution.resume.pc
@@ -278,23 +364,67 @@ impl State {
         }
     }
 
+    /// 返回 `Ok(None)` 表示写回成功，`Ok(Some(fault))` 表示客体访存故障，`Err(())` 表示需要退还许可后淘汰别名槽。
     fn export_execution(
         &self,
         frame: &mut Frame,
         event: ExecutionEvent,
-    ) -> io::Result<Option<ExecutionFault>> {
+    ) -> io::Result<Result<Option<ExecutionFault>, ()>> {
+        let mut retries = 0u32;
         loop {
-            // SAFETY: Hosted 的执行线程已安装信号处置；窗口随同一地址空间存活。
+            self.prepare_gate_frame(frame);
+            // SAFETY: Hosted 的执行线程已安装信号处置；窗口与 PTE 表随同一地址空间存活。
             let Err(error) = (unsafe { Gate::leave(frame, event) }) else {
-                return Ok(None);
+                return Ok(Ok(None));
             };
             let Some(access) = Self::access(&error) else {
                 return Err(error);
             };
-            if self.code_write_page(access.address)?.is_none() {
-                return self.execution_access_fault(access).map(Some);
+            if retries >= 8 {
+                return self.execution_access_fault(access).map(Some).map(Ok);
+            }
+            retries += 1;
+            match self.resolve_gate_fault(access)? {
+                GateRetry::Retry => continue,
+                GateRetry::NeedsEviction => return Ok(Err(())),
+                GateRetry::Fault(fault) => return Ok(Ok(Some(fault))),
             }
         }
+    }
+
+    fn resolve_gate_fault(&self, access: &AccessFault) -> io::Result<GateRetry> {
+        if access.write && self.code_write_page(access.address)?.is_some() {
+            return Ok(GateRetry::Retry);
+        }
+        if self.page_table_base != 0 {
+            let resolution = {
+                let mut space = self.space.lock().expect("hosted address space poisoned");
+                let res = space
+                    .ensure_alias_resident(access.address, access.write, false, false)
+                    .map_err(io::Error::other)?;
+                if matches!(res, AliasResolution::Resident(_))
+                    && space.backing_eof_bus(access.address)
+                {
+                    return Ok(GateRetry::Fault(ExecutionFault::software(
+                        libc::SIGBUS,
+                        libc::BUS_ADRERR,
+                        access.address,
+                    )));
+                }
+                res
+            };
+            match resolution {
+                AliasResolution::WatchedWrite(_) => {
+                    if self.code_write_page(access.address)?.is_some() {
+                        return Ok(GateRetry::Retry);
+                    }
+                }
+                AliasResolution::Resident(_) => return Ok(GateRetry::Retry),
+                AliasResolution::NeedsEviction => return Ok(GateRetry::NeedsEviction),
+                AliasResolution::Unmapped | AliasResolution::PermissionDenied => {}
+            }
+        }
+        self.execution_access_fault(access).map(GateRetry::Fault)
     }
 
     fn access(error: &io::Error) -> Option<&AccessFault> {

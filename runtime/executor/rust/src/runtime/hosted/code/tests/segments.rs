@@ -9,8 +9,8 @@ const RET: u32 = 0xd65f_03c0;
 
 pub(super) fn space(pages: &[u64]) -> AddressSpace {
     let mut space = AddressSpace::new(
-        6 * PAGE as usize,
-        1 << 47..(1 << 47) + 2 * PAGE,
+        8 * PAGE as usize,
+        1 << 47..(1 << 47) + 4 * PAGE,
         Arc::new(Table::default()),
     )
     .unwrap();
@@ -36,14 +36,8 @@ fn map(space: &mut AddressSpace, page: u64) {
 
 pub(super) fn words(space: &AddressSpace, pc: u64, words: &[u32]) {
     let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-    // 调用方已经在这些 guest 页建立真实可写映射，不跨映射编辑保留引用。
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            bytes.as_ptr(),
-            (space.window_base().unwrap() + pc) as *mut u8,
-            bytes.len(),
-        );
-    }
+    // SAFETY: 调用方已经在这些 guest 页建立真实可写映射，不跨映射编辑保留引用。
+    unsafe { space.write_guest_bytes(pc, &bytes) };
 }
 
 #[test]

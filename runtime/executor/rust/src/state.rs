@@ -115,6 +115,16 @@ pub struct Frame {
     pub seg_selectors: [u16; 8],
     /// `ExecutionConfig.native_code_bitmap` 的 guest 地址；0 表示禁用原生代码位图检测。
     pub(crate) native_code_bitmap: u64,
+    /// 16 KiB 宿主上的 624 MiB 平坦 4 KiB PTE 基址（每 4 KiB guest 页 1 个 `AtomicU64`）；
+    /// 4 KiB 宿主恒为 0。入场写入、离场清零。
+    pub(crate) page_table: u64,
+    /// 跨 4 KiB 边界慢路径全寄存器保存/恢复跳板地址（`shim_soft_mmu_trampoline`）；
+    /// 4 KiB 宿主恒为 0。入场写入、离场清零。
+    pub(crate) soft_mmu_trampoline: u64,
+    /// `SingleStep` 访存指令前写入的原始 guest EA，供 `AliasPool` `SIGBUS` 无损恢复 `si_addr`。
+    pub(crate) soft_mmu_ea: u64,
+    /// 跨 4 KiB 慢路径与信号单步复用的 16 字节临时数据缓冲。
+    pub(crate) soft_mmu_val: [u64; 2],
 }
 
 impl Frame {
@@ -176,6 +186,10 @@ impl Frame {
             helpers: [0; 2],
             seg_selectors: [0; 8],
             native_code_bitmap: 0,
+            page_table: 0,
+            soft_mmu_trampoline: 0,
+            soft_mmu_ea: 0,
+            soft_mmu_val: [0; 2],
         }
     }
 
@@ -196,6 +210,8 @@ impl Frame {
         self.allowed_isa = 0;
         self.seg_selectors = [0; 8];
         self.native_code_bitmap = 0;
+        self.soft_mmu_ea = 0;
+        self.soft_mmu_val = [0; 2];
     }
 
     pub fn isa(&self) -> Isa {
@@ -275,11 +291,15 @@ impl Frame {
     pub const HELPER_TABLE: u32 = Self::HELPERS + 8;
     pub const SEG_SELECTORS: u32 = core::mem::offset_of!(Self, seg_selectors) as u32;
     pub const NATIVE_CODE_BITMAP: u32 = core::mem::offset_of!(Self, native_code_bitmap) as u32;
+    pub const PAGE_TABLE: u32 = core::mem::offset_of!(Self, page_table) as u32;
+    pub const SOFT_MMU_TRAMPOLINE: u32 = core::mem::offset_of!(Self, soft_mmu_trampoline) as u32;
+    pub const SOFT_MMU_EA: u32 = core::mem::offset_of!(Self, soft_mmu_ea) as u32;
+    pub const SOFT_MMU_VAL: u32 = core::mem::offset_of!(Self, soft_mmu_val) as u32;
     /// 2 的幂：生成码用 TBNZ 检查已满，不改写 guest NZCV。
     pub const IC_LINES: usize = 16;
 }
 
-const _: () = assert!(core::mem::size_of::<Frame>() == 1712);
+const _: () = assert!(core::mem::size_of::<Frame>() == 1744);
 const _: () = assert!(Frame::IC_LINES.is_power_of_two());
 // 生成码以 LDR/STR 的 12 位缩放立即数或 ADD 12 位无符号立即数直接寻址这些字段。
 const _: () = assert!((Frame::IC_LINES_OFFSET as usize + Frame::IC_LINES * 8) < 4096 * 8);
@@ -297,3 +317,11 @@ const _: () = assert!(Frame::HELPERS.is_multiple_of(8));
 const _: () = assert!(Frame::SEG_SELECTORS.is_multiple_of(8));
 const _: () = assert!(Frame::NATIVE_CODE_BITMAP.is_multiple_of(8));
 const _: () = assert!((Frame::NATIVE_CODE_BITMAP as usize + 8) < 4096 * 8);
+const _: () = assert!(Frame::PAGE_TABLE.is_multiple_of(8));
+const _: () = assert!((Frame::PAGE_TABLE as usize + 8) < 4096 * 8);
+const _: () = assert!(Frame::SOFT_MMU_TRAMPOLINE.is_multiple_of(8));
+const _: () = assert!((Frame::SOFT_MMU_TRAMPOLINE as usize + 8) < 4096 * 8);
+const _: () = assert!(Frame::SOFT_MMU_EA.is_multiple_of(8));
+const _: () = assert!((Frame::SOFT_MMU_EA as usize + 8) < 4096 * 8);
+const _: () = assert!(Frame::SOFT_MMU_VAL.is_multiple_of(8));
+const _: () = assert!((Frame::SOFT_MMU_VAL as usize + 16) < 4096 * 8);

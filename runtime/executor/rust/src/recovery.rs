@@ -47,6 +47,8 @@ pub enum Location {
         hardware: u8,
         delta: i64,
     },
+    /// A64 原生硬件 SP 已按常数推进（或尚未推进），恢复值为 `(native.sp - window_base) + delta`。
+    DisplacedSp(i64),
     /// 虚拟寄存器驻留在原生 Q 的 64 位 lane；读取目标的原始小端字节。
     VectorLane {
         vector: u8,

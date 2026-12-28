@@ -205,7 +205,7 @@ func TestHostFontsZeroCopyMMapLifecycleAndEmptyFile(t *testing.T) {
 
 	// Shared writable mapping must be rejected.
 	badOpts := memmap.MMapOpts{
-		Length:   hostarch.PageSize,
+		Length:   uint64(hostarch.PageSize),
 		Offset:   0,
 		Perms:    hostarch.ReadWrite,
 		MaxPerms: hostarch.ReadWrite,
@@ -257,7 +257,7 @@ func TestHostFontsZeroCopyMMapLifecycleAndEmptyFile(t *testing.T) {
 	if _, err := opts.Mappable.Translate(ctx, req, req, hostarch.Write); err == nil {
 		t.Fatal("expected write Translate error")
 	}
-	beyond := memmap.MappableRange{Start: pgend, End: pgend + hostarch.PageSize}
+	beyond := memmap.MappableRange{Start: pgend, End: pgend + uint64(hostarch.PageSize)}
 	if _, err := opts.Mappable.Translate(ctx, beyond, beyond, hostarch.Read); err == nil {
 		t.Fatal("expected EOF Translate error beyond file size")
 	}
@@ -294,11 +294,12 @@ func TestHostFontsZeroCopyMMapLifecycleAndEmptyFile(t *testing.T) {
 	defer emptyFD.DecRef(ctx)
 	emptyBacking := emptyFD.Impl().(*fontFD).backing
 	var busErr *memmap.BusError
-	if _, err := emptyBacking.Translate(ctx, memmap.MappableRange{Start: 0, End: hostarch.PageSize}, memmap.MappableRange{Start: 0, End: hostarch.PageSize}, hostarch.Read); !errors.As(err, &busErr) || !errors.Is(busErr.Err, io.EOF) {
+	pageSize := uint64(hostarch.PageSize)
+	if _, err := emptyBacking.Translate(ctx, memmap.MappableRange{Start: 0, End: pageSize}, memmap.MappableRange{Start: 0, End: pageSize}, hostarch.Read); !errors.As(err, &busErr) || !errors.Is(busErr.Err, io.EOF) {
 		t.Fatalf("Translate empty file err=%v, want BusError{io.EOF}", err)
 	}
 	busErr = nil
-	if _, err := emptyBacking.MapInternal(memmap.FileRange{Start: 0, End: hostarch.PageSize}, hostarch.Read); !errors.As(err, &busErr) || !errors.Is(busErr.Err, io.EOF) {
+	if _, err := emptyBacking.MapInternal(memmap.FileRange{Start: 0, End: pageSize}, hostarch.Read); !errors.As(err, &busErr) || !errors.Is(busErr.Err, io.EOF) {
 		t.Fatalf("MapInternal empty file err=%v, want BusError{io.EOF}", err)
 	}
 }

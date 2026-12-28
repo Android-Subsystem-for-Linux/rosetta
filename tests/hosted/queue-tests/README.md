@@ -19,7 +19,7 @@ bazel run --config=local //tests/device -- queue --serial SERIAL --rounds 64 --e
 |---|---|
 | 共享文件 | 继承的 FD 3 为唯一 memfd，Go 与 Rust 各自映射，VA 无需相同 |
 | CLI | Go 传十进制 `--queue-offset`、`--queue-length`、`--context-offset`、`--context-length`、`--code-offset`、`--file-size` |
-| 文件布局 | `DispatchQueue` 起点为 0（`DispatchQueueBytes = 36 KiB`），其后为 `ContextSlot[4096]`（`ContextSlotsBytes = 8 MiB`），最后为一页 guest 代码 |
+| 文件布局 | `DispatchQueue` 起点为 0，按 `ProtocolAlign`（16 KiB）向上步进至 `0xC000`（覆盖 `DispatchQueueBytes = 36 KiB`）；其后 `0xC000` 起为 `ContextSlot[4096]`（`ContextSlotsBytes = 8 MiB`）；`0x80C000` 起为 16 KiB guest 代码区，文件总长 `0x810000` |
 | stub 逻辑地址 | queue/slots 为 `(1<<47)+文件偏移`，Rust 经独立地址空间的 stub 投影访问 |
 | guest 代码 | 文件代码页映射到 guest `0x10000`，SP=`0x14000`，TLS=`0x18000+(round%16)*8` |
 | 执行身份 | 线程 ID 固定为 7；每轮核对 `OwnerTID`/`LastOwnerTID`、`DoneTicks`、全部 GPR/SP/PC/PSTATE/TLS/FPState、故障 `SignalInfo`/`SigError` 与源页完整性 |

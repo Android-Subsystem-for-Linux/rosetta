@@ -36,7 +36,7 @@ fn dispatch_failure_keeps_the_reply_uncompleted_and_preserves_the_owner() {
         assert_eq!(peer.result().load(Ordering::Acquire), SENTINEL);
         assert_eq!(peer.req_seq().load(Ordering::Acquire), 1);
         assert!(fixture.space.mapping(STUB).unwrap().is_some());
-        assert!(fixture.space.mapping(STUB + PAGE).unwrap().is_some());
+        assert!(fixture.space.mapping(STUB + ALIGN).unwrap().is_some());
     }
     drop(fixture);
     Fixture::complete();

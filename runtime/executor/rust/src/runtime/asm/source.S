@@ -210,3 +210,42 @@ shim_source_load_u32_acquire4:
     mov w0, #0
     ret
 .size shim_source_load_u32_acquire, .-shim_source_load_u32_acquire
+
+// C ABI: x0 = host address to pre-probe for write permission without losing concurrent stores.
+// Uses ldxrb/stxrb so concurrent writers never observe a stale byte writeback.
+// Return 0 on success or the faulting host address from siginfo on SEGV/BUS.
+.p2align 4
+.global shim_probe_write_u8
+.hidden shim_probe_write_u8
+.type shim_probe_write_u8, %function
+shim_probe_write_u8:
+    hint #34
+.global shim_probe_write_u8_guarded
+.hidden shim_probe_write_u8_guarded
+shim_probe_write_u8_guarded:
+1:
+    ldxrb w1, [x0]
+    stxrb w2, w1, [x0]
+.global shim_probe_write_u8_guarded_end
+.hidden shim_probe_write_u8_guarded_end
+shim_probe_write_u8_guarded_end:
+    cbnz w2, 1b
+    mov w0, #0
+    ret
+.size shim_probe_write_u8, .-shim_probe_write_u8
+
+// C ABI: x0 = writable host VA for DC CIVAC (guarded against SEGV/BUS).
+// Returns 0 on success or the faulting host address from siginfo.
+.p2align 4
+.global shim_dc_civac
+.hidden shim_dc_civac
+.type shim_dc_civac, %function
+shim_dc_civac:
+    hint #34
+.global shim_dc_civac_insn
+.hidden shim_dc_civac_insn
+shim_dc_civac_insn:
+    dc civac, x0
+    mov w0, #0
+    ret
+.size shim_dc_civac, .-shim_dc_civac

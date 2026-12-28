@@ -184,8 +184,8 @@ flowchart TB
 
 | 对象 | 创建 / 传递 | 生命周期 |
 |---|---|---|
-| asl 共享协议区 | 在共享 `pgalloc.MemoryFile`（`"asl-memory"`，普通可增长 memfd，不加 seal）中为每个 `AddressSpace` 分配 `ProtocolBytes`（`0x80B000`），连同 `ProtocolFileOffset` 经 `IExecutor.attach` 一次交付 executor | 引用归零并完成[空闲 executor 复用池](../process/lifecycle.md#空闲-executor-复用池)中的原 executor 死亡确认后归还区间 |
-| guest/tmpfs `MemoryFile` | 普通 memfd，原 pgalloc；通过[映射文件协议与闲置缓存](../ipc/executor-channel.md#映射文件协议与闲置缓存)按需批量交付，稳定映射复用 | 扩容、打洞、清零与复用沿上游，不启用 `DiskBackedFile` |
+| asl 共享协议区 | 在共享 `pgalloc.MemoryFile`（`"asl-memory"`，普通可增长 memfd，不加 seal）中为每个 `AddressSpace` 以 `Align: ProtocolAlign`（16 KiB）分配 `ProtocolBytes`（`0x814000`），连同 `ProtocolFileOffset` 经 `IExecutor.attach` 一次交付 executor | 引用归零并完成[空闲 executor 复用池](../process/lifecycle.md#空闲-executor-复用池)中的原 executor 死亡确认后归还区间 |
+| guest/tmpfs `MemoryFile` | 普通 memfd，原 pgalloc（配 `DelayedEvictionManual` 与面向 EROFS / `F_SEAL_WRITE\|F_SEAL_SHRINK` memfd 的 48 MiB LRU 共享不可变相位重对齐缓存）；通过[映射文件协议与闲置缓存](../ipc/executor-channel.md#映射文件协议与闲置缓存)按需批量交付，稳定映射复用 | 扩容、16 KiB 宿主页 `subreleased16k` 归并打洞、清零与复用沿 pgalloc 机制，不启用 `DiskBackedFile`；checkpoint 保存前经 `StartEvictions` 排空相位重对齐缓存 |
 | sentry 内部 `MemoryFile` | 普通 memfd | 原本地生命周期 |
 | JIT code arena | executor 自有普通 memfd / 原 W^X 管理 | 翻译代码发布与执行引用由原机制管理 |
 | [共享内存字节通道](../ipc/binder.md#共享内存字节通道sharedreadablechannel--sharedwritablechannel) | Sentry 创建固定大小的 memfd，随流的控制 FD 一次交付 Android 消费方 | 一次输出一个环，结束或取消后随 FD 和映射释放 |

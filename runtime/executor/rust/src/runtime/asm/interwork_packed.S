@@ -225,6 +225,16 @@ adds x16, x24, x23, lsr #15
 b.cs shim_interwork_native_check_miss
 cmp x16, x25
 b.hs shim_interwork_native_check_miss
+// 16 KiB 子页模式：若 Frame.page_table != 0，经平坦 4 KiB PTE 翻译位图字节地址；
+// 未映射或已淘汰槽退回 miss，由 Rust `State::entry` 经 `is_native_code` 精确裁决。
+ldr x26, [x28, #{page_table}]
+cbz x26, shim_native_check_guarded
+lsr x17, x16, #12
+ldr x17, [x26, x17, lsl #3]
+cbz x17, shim_native_check_guarded
+tbz x17, #0, shim_interwork_native_check_miss
+bic x17, x17, #0xfff
+add x16, x16, x17
 .global shim_native_check_guarded
 .hidden shim_native_check_guarded
 shim_native_check_guarded:

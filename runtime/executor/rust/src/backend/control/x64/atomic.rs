@@ -28,13 +28,28 @@ impl Compiler {
         &mut self,
         op: AtomicOp<'_>,
         mut emit_aligned: impl FnMut(&mut Self) -> Result<(), CompileError>,
-        mut emit_unaligned: impl FnMut(&mut Self) -> Result<(), CompileError>,
+        mut emit_unaligned: impl FnMut(&mut Self, bool) -> Result<(), CompileError>,
     ) -> Result<(), CompileError> {
         self.x64_atomic_fence(op.locked);
+        let bytes = op.width.bits() / 8;
+        let soft_mmu = self.is_soft_mmu(op.instruction.pc);
+        let cross_4k = (soft_mmu && bytes > 1).then(|| self.code.new_dynamic_label());
+        if soft_mmu {
+            let fault_point = self.make_point(Pc::Guest(op.instruction.pc), op.preserve, true);
+            dynasm!(self.code; .arch aarch64; mov x16, x23);
+            self.emit_soft_mmu_translate(
+                bytes,
+                crate::backend::memory::SoftMmuAccess::Write,
+                cross_4k,
+                fault_point,
+                false,
+            );
+            dynasm!(self.code; .arch aarch64; mov x23, x16);
+        }
         let unaligned = self.code.new_dynamic_label();
         let finish = self.code.new_dynamic_label();
         if op.width != Width::Byte {
-            let mask = u64::from(op.width.bits() / 8 - 1);
+            let mask = u64::from(bytes - 1);
             dynasm!(self.code; .arch aarch64; and x17, x23, mask);
             self.zero_condition(17, true, true, unaligned);
         }
@@ -42,7 +57,12 @@ impl Compiler {
         if op.width != Width::Byte {
             dynasm!(self.code; .arch aarch64; b =>finish; =>unaligned);
             self.checkpoint(Pc::Guest(op.instruction.pc), op.preserve, false);
-            emit_unaligned(self)?;
+            emit_unaligned(self, false)?;
+            if let Some(cross) = cross_4k {
+                dynasm!(self.code; .arch aarch64; b =>finish; =>cross);
+                self.checkpoint(Pc::Guest(op.instruction.pc), op.preserve, false);
+                emit_unaligned(self, true)?;
+            }
             self.code.dynamic_label(finish);
         }
         Ok(())
@@ -53,9 +73,46 @@ impl Compiler {
         op: AtomicOp<'_>,
         kind: X64AtomicKind,
         store_reg: u8,
+        cross_4k: bool,
         mut compute: impl FnMut(&mut Self),
         mut post_store: impl FnMut(&mut Self) -> Result<(), CompileError>,
     ) -> Result<(), CompileError> {
+        if cross_4k {
+            // 跨 4 KiB 原子操作：x23 为原始 guest_ea，经 AtomicBegin 串行化后走 Soft-MMU 读写。
+            self.x64_atomic_begin_exclusive(op.instruction, op.preserve)?;
+            dynasm!(self.code; .arch aarch64; dmb ish; mov x16, x23);
+            self.x64_soft_mmu_load_ea(
+                op.instruction,
+                op.width,
+                25,
+                op.preserve,
+                Pc::Guest(op.instruction.pc),
+                op.preserve,
+            );
+            dynasm!(self.code; .arch aarch64; dmb ish);
+            compute(self);
+            let completion_layout = self.layout(Layout {
+                complete_atomic: Some(Box::new(X64AtomicCompletion {
+                    pc: op.instruction.pc,
+                    next_pc: op.instruction.next_pc_for(self.isa),
+                    kind,
+                    outcome: X64AtomicOutcome::Always,
+                    width: op.width,
+                })),
+                ..Layout::default()
+            });
+            dynasm!(self.code; .arch aarch64; mov x16, x23);
+            self.x64_soft_mmu_store_ea(
+                op.instruction,
+                op.width,
+                store_reg,
+                op.preserve,
+                Pc::Guest(op.instruction.next_pc()),
+                completion_layout,
+            );
+            self.x64_atomic_fence(op.locked);
+            return post_store(self);
+        }
         let fallback = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
         self.x64_wide_rmw(op.instruction, op.width, op.locked, fallback)?;

@@ -46,9 +46,21 @@ impl Compiler {
         let Some(preserve) = self.memory_binary_load(instruction, address, other, width)? else {
             return Ok(());
         };
-        let size = width.bits().trailing_zeros() - 3;
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         self.x64_binary(kind, None, 19, 20, width)?;
+        if self.is_soft_mmu(instruction.pc) {
+            dynasm!(self.code; .arch aarch64; mov x16, x23);
+            self.x64_soft_mmu_store_ea(
+                instruction,
+                width,
+                21,
+                preserve,
+                Pc::Guest(instruction.next_pc()),
+                0,
+            );
+            return Ok(());
+        }
+        let size = width.bits().trailing_zeros() - 3;
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
         self.code
             .push_u32(0x3900_0000 | (size << 30) | (23 << 5) | 21);
@@ -141,6 +153,29 @@ impl Compiler {
         width: Width,
     ) -> Result<(), CompileError> {
         let other = self.read(other, 25)?;
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, u16::from(width.bits() / 8))? {
+                return Ok(());
+            }
+            dynasm!(self.code; .arch aarch64; mov x23, x16);
+            self.x64_soft_mmu_load_ea(instruction, width, 24, 0, Pc::Guest(instruction.pc), 0);
+            self.code.push_u32(
+                Self::x64_binary_opcode(kind, width == Width::Double)
+                    | (u32::from(other) << 16)
+                    | (24 << 5)
+                    | 24,
+            );
+            dynasm!(self.code; .arch aarch64; mov x16, x23);
+            self.x64_soft_mmu_store_ea(
+                instruction,
+                width,
+                24,
+                0,
+                Pc::Guest(instruction.next_pc()),
+                0,
+            );
+            return Ok(());
+        }
         if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
             return Ok(());
         }
@@ -166,8 +201,8 @@ impl Compiler {
         Ok(())
     }
 
-    /// 读改写：成功后 x23 为映射地址，x19 为读出的左值、x20 为右值。x19/x20 在读取之前
-    /// 已改写，未提交的恢复点从 Frame.deferred 取原记录。
+    /// 读改写：成功后 x23 为映射地址（Soft-MMU 下为 guest_ea），x19 为读出的左值、x20 为右值。
+    /// x19/x20 在读取之前已改写，未提交的恢复点从 Frame.deferred 取原记录。
     fn memory_binary_load(
         &mut self,
         instruction: &Instruction,
@@ -183,6 +218,21 @@ impl Compiler {
         let other = self.read(other, 20)?;
         if other != 20 {
             dynasm!(self.code; .arch aarch64; mov x20, X(other));
+        }
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, u16::from(width.bits() / 8))? {
+                return Ok(None);
+            }
+            dynasm!(self.code; .arch aarch64; mov x23, x16);
+            self.x64_soft_mmu_load_ea(
+                instruction,
+                width,
+                19,
+                preserve,
+                Pc::Guest(instruction.pc),
+                preserve,
+            );
+            return Ok(Some(preserve));
         }
         if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
             return Ok(None);

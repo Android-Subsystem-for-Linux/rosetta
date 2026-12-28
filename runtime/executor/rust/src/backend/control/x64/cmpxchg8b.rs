@@ -14,7 +14,11 @@ impl Compiler {
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         self.x64_cmpxchg8b_pair(Register::Gpr(0), Register::Gpr(2), 26)?;
         self.x64_cmpxchg8b_pair(Register::Gpr(3), Register::Gpr(1), 24)?;
-        if !self.x64_memory_address(instruction, address, 8)? {
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, 8)? {
+                return Ok(());
+            }
+        } else if !self.x64_memory_address(instruction, address, 8)? {
             return Ok(());
         }
         dynasm!(self.code; .arch aarch64; mov x23, x16);
@@ -29,11 +33,12 @@ impl Compiler {
         self.x64_atomic_dispatch(
             op,
             |this| this.x64_cmpxchg8b_aligned(op, kind),
-            |this| {
+            |this, cross_4k| {
                 this.x64_atomic_unaligned_fallback(
                     op,
                     kind,
                     24,
+                    cross_4k,
                     |this| dynasm!(this.code; .arch aarch64; cmp x26, x25; csel x24, x24, x25, eq),
                     |this| this.x64_cmpxchg8b_finish(instruction, X64AtomicOutcome::Always),
                 )

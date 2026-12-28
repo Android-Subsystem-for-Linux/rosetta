@@ -8,9 +8,10 @@ use std::{
 };
 
 const _: () = {
-    assert!(PAGE_SIZE == 4096);
-    assert!(MAPPING_REQUEST_SIZE <= PAGE_SIZE as usize);
-    assert!(MAPPING_REPLY_SIZE <= PAGE_SIZE as usize);
+    assert!(GUEST_PAGE_SIZE == 4096);
+    assert!(PROTOCOL_ALIGN == 16384);
+    assert!(MAPPING_REQUEST_SIZE <= PROTOCOL_ALIGN as usize);
+    assert!(MAPPING_REPLY_SIZE <= PROTOCOL_ALIGN as usize);
     assert!(MAPPING_REQUEST_REQ_SEQ_SIZE == mem::size_of::<AtomicU32>());
     assert!(MAPPING_REQUEST_REQ_SEQ_ALIGN == mem::align_of::<AtomicU32>());
     assert!(MAPPING_REQUEST_SYSNO_SIZE == mem::size_of::<u64>());
@@ -38,7 +39,8 @@ impl MappingChannel {
         Self { request, reply }
     }
 
-    /// 独立映射 2 页（Page 0 RO + Page 1 RW）并固定到地址空间退役；供单测与独立设备 peer 使用。
+    /// 独立映射 2 个协议槽（Slot 0 RO + Slot 1 RW，各 `PROTOCOL_ALIGN` = 16 KiB）并固定到地址空间退役；
+    /// 供单测与独立设备 peer 使用。
     ///
     /// # Safety
     /// 调用方保证本视图及其使用者先于 `space` 销毁，且来源文件在存续期间不缩短。
@@ -49,15 +51,18 @@ impl MappingChannel {
         offset: u64,
     ) -> io::Result<Self> {
         let invalid = || io::Error::from_raw_os_error(libc::EINVAL);
-        let reply_addr = address.checked_add(PAGE_SIZE).ok_or_else(invalid)?;
-        let end = reply_addr.checked_add(PAGE_SIZE).ok_or_else(invalid)?;
-        let reply_offset = offset.checked_add(PAGE_SIZE).ok_or_else(invalid)?;
+        if !address.is_multiple_of(PROTOCOL_ALIGN) || !offset.is_multiple_of(PROTOCOL_ALIGN) {
+            return Err(invalid());
+        }
+        let reply_addr = address.checked_add(PROTOCOL_ALIGN).ok_or_else(invalid)?;
+        let end = reply_addr.checked_add(PROTOCOL_ALIGN).ok_or_else(invalid)?;
+        let reply_offset = offset.checked_add(PROTOCOL_ALIGN).ok_or_else(invalid)?;
         let mut map_page = |start: u64, prot: i32, off: u64| -> io::Result<NonNull<u8>> {
             // SAFETY: 映射先于任何视图访问；失败时调用方放弃整个地址空间。
             unsafe {
                 space.map([
                     start,
-                    PAGE_SIZE,
+                    PROTOCOL_ALIGN,
                     prot as u64,
                     (libc::MAP_FIXED | libc::MAP_SHARED) as u64,
                     file,
@@ -65,7 +70,7 @@ impl MappingChannel {
                 ])
             }
             .map_err(io::Error::other)?;
-            NonNull::new(space.host_address(start, PAGE_SIZE)? as *mut u8).ok_or_else(invalid)
+            NonNull::new(space.host_address(start, PROTOCOL_ALIGN)? as *mut u8).ok_or_else(invalid)
         };
         let channel = Self {
             request: map_page(address, libc::PROT_READ, offset)?,

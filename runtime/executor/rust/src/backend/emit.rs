@@ -421,7 +421,10 @@ impl Compiler {
                 release,
             } => self.exclusive_store_pair(instruction, status, sources, base, width, release)?,
             Operation::ClearExclusive { option } => {
-                self.code.push_u32(0xd503_305f | (u32::from(option) << 8))
+                self.code.push_u32(0xd503_305f | (u32::from(option) << 8));
+                if self.a64_exclusive_soft_mmu() == super::memory::A64ExclusiveSoftMmu::AtomicSync {
+                    self.store64(31, crate::state::Frame::SOFT_MMU_VAL + 8);
+                }
             }
             Operation::Cache { kind, address } => self.cache(instruction, kind, address)?,
             Operation::Barrier { kind, option } => self.barrier(instruction, kind, option)?,

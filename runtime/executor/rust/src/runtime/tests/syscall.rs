@@ -17,6 +17,7 @@ use std::{
     time::Duration,
 };
 
-const PAGE: u64 = 4096;
-const STUB: u64 = 1 << 47;
+const PAGE: u64 = abi::GUEST_PAGE_SIZE;
+const ALIGN: u64 = abi::PROTOCOL_ALIGN;
+const STUB: u64 = abi::STUB_START;
 const SENTINEL: u64 = 0x73ca_14b9_8080_c6d2;

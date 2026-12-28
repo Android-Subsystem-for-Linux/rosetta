@@ -23,7 +23,7 @@ fn real_memory_faults_preserve_the_instruction_pc_and_old_stack_pointer() {
 }
 
 fn fault(fixture: &mut Fixture, stage: FaultStage) {
-    let target_slot = 0x2000;
+    let target_slot = 0xc000;
     let target = 0x4321;
     let returning = matches!(stage, FaultStage::ReturnRead);
     let bytes: &[u8] = if returning {

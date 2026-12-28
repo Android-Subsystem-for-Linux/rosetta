@@ -20,33 +20,55 @@ pub enum FixedError {
     NativeUpdate(#[source] io::Error),
 }
 
-/// 由调用方明确指定容量的宿主地址区间，两端各保留一个真实宿主页的保护带。
+/// 由调用方明确指定容量的宿主地址区间，两端保留 `PROT_NONE` 保护带（默认各一个真实宿主页）。
 /// 不产生 Rust 内存引用；访问其中的字节仍由原生执行者承担同步及有效性责任。
 /// 所有偏移与长度由调用方保证为预留内的整页区间。
 pub struct Reservation {
     mapping: Mapping,
     capacity: usize,
     page_size: usize,
+    lower_guard: usize,
 }
 
 impl Reservation {
-    /// `capacity` 是宿主页的整数倍。
+    /// `capacity` 是宿主页的整数倍，两端各保留一个真实宿主页的 `PROT_NONE` 保护带。
     pub fn new(capacity: usize) -> io::Result<Self> {
         let page_size = rustix::param::page_size();
+        Self::new_guarded(capacity, page_size, page_size)
+    }
+
+    /// `capacity`、`lower_guard` 与 `upper_guard` 均为真实宿主页的非零整数倍；
+    /// 用于大窗口在 `window_base` 下方/上方建立宽 `PROT_NONE` 保护带（单 VMA、零 RSS），
+    /// 防止直接模式负偏移或越界访存穿透到邻近宿主映射。
+    pub fn new_guarded(
+        capacity: usize,
+        lower_guard: usize,
+        upper_guard: usize,
+    ) -> io::Result<Self> {
+        let page_size = rustix::param::page_size();
+        if lower_guard == 0
+            || upper_guard == 0
+            || !lower_guard.is_multiple_of(page_size)
+            || !upper_guard.is_multiple_of(page_size)
+        {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
         let total = capacity
-            .checked_add(2 * page_size)
+            .checked_add(lower_guard)
+            .and_then(|value| value.checked_add(upper_guard))
             .ok_or_else(|| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
         let mapping = Mapping::anonymous(total, ProtFlags::empty())?;
         Ok(Self {
             mapping,
             capacity,
             page_size,
+            lower_guard,
         })
     }
 
     pub fn base(&self) -> u64 {
         // 成功的 mmap 保证整个 total 地址区间有效；不使用要求 isize 长度的 ptr.add。
-        (self.mapping.as_ptr().addr() + self.page_size) as u64
+        (self.mapping.as_ptr().addr() + self.lower_guard) as u64
     }
 
     pub fn capacity(&self) -> usize {

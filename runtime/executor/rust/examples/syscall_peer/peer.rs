@@ -1,9 +1,12 @@
 //! 独立设备互通端：FD 3 由 Go 测试驱动显式交付，不进入产品协议。
-use shim::runtime::{
-    RunControl,
-    files::Table,
-    memory::{AddressSpace, MappingError},
-    protocol::MappingChannel,
+use shim::{
+    bootstrap::Bootstrap,
+    runtime::{
+        RunControl,
+        files::Table,
+        memory::{AddressSpace, MappingError},
+        protocol::MappingChannel,
+    },
 };
 use std::{
     io::{self, Read, Write},
@@ -13,14 +16,15 @@ use std::{
     time::Duration,
 };
 
-const PAGE: u64 = 4096;
-const STUB: u64 = 1 << 47;
+const GUEST_PAGE: u64 = Bootstrap::GUEST_PAGE_SIZE;
+const PROTOCOL_ALIGN: u64 = Bootstrap::PROTOCOL_ALIGN;
+const STUB: u64 = Bootstrap::STUB_START;
 
 pub(super) fn run() -> io::Result<()> {
     // 仅此专用测试进程约定继承 FD 3。父进程保留自己的 FD 与共享视图。
     let file = Arc::new(unsafe { OwnedFd::from_raw_fd(3) });
     let table = Arc::new(Table::seeded(10, 1, file)?);
-    let mut space = AddressSpace::new(65536, STUB..STUB + 2 * PAGE, table)?;
+    let mut space = AddressSpace::new(65536, STUB..STUB + 2 * PROTOCOL_ALIGN, table)?;
     let channel = unsafe { MappingChannel::new(&mut space, STUB, 10, 0) }?;
     let stop = RunControl::default();
     thread::scope(|scope| -> io::Result<()> {
@@ -58,8 +62,8 @@ pub(super) fn run() -> io::Result<()> {
         Ok(())
     })?;
     // 与 Go 同一 memfd 的双向完整页验证；不以仅返回 mmap 地址证明映射生效。
-    let address = space.host_address(0x4000, PAGE)?;
-    for index in 0..PAGE {
+    let address = space.host_address(0x4000, GUEST_PAGE)?;
+    for index in 0..GUEST_PAGE {
         let actual = unsafe { (address as *const u8).add(index as usize).read_volatile() };
         if actual != (index.wrapping_mul(37).wrapping_add(11) & 255) as u8 {
             return Err(io::Error::other("shared input pattern differs"));

@@ -28,15 +28,18 @@ fn check(case: Case, fault: FaultPage) {
     let bytes = case.bytes();
     let code = fixture.code(PC, &bytes);
     let base = case.prepare(&mut fixture, 3).0.tls[case.segment as usize] as usize;
+    let guard_page = 0x1_0000usize;
+    let fault_rsi = (guard_page - base) as u64;
+    let start_rsi = fault_rsi - 16;
     let value = if case.segment == Tls::Fs { DATA } else { !DATA };
     let label = format!("{case:?} {fault:?}");
     let (_, before, mut actual, mut memory) = fixture.run_guarded_fault(
         &code,
-        FaultCase::load(base + 0x1000, 1, fault, &label),
+        FaultCase::load(guard_page, 1, fault, &label),
         |fixture| {
             let (mut before, mut memory) = case.prepare(fixture, 3);
-            before.gpr[6] = (before.gpr[6] & !0xffff_ffff) | 0xff0;
-            for offset in [base + 0xff0, base + 0xff8, base + 0x1000] {
+            before.gpr[6] = (before.gpr[6] & !0xffff_ffff) | start_rsi;
+            for offset in [guard_page - 16, guard_page - 8, guard_page] {
                 memory[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
             }
             if case.kind == Kind::Move {
@@ -48,7 +51,7 @@ fn check(case: Case, fault: FaultPage) {
     );
     let mut expected = before;
     expected.gpr[1] = 1;
-    expected.gpr[6] = 0x1000;
+    expected.gpr[6] = fault_rsi;
     if case.kind == Kind::Load {
         expected.gpr[0] = value;
     } else {
@@ -61,14 +64,14 @@ fn check(case: Case, fault: FaultPage) {
     }
     assert_eq!(actual, expected, "{label}");
     assert_eq!(fixture.bytes(), memory);
-    fixture.write(base as u64 + 0x1000, value);
-    memory[base + 0x1000..base + 0x1008].copy_from_slice(&value.to_le_bytes());
+    fixture.write(guard_page as u64, value);
+    memory[guard_page..guard_page + 8].copy_from_slice(&value.to_le_bytes());
     assert_eq!(
         fixture.execute(&code, &mut actual),
         Stop::Boundary(ExitKind::Fallthrough)
     );
     expected.gpr[1] = 0;
-    expected.gpr[6] = 0x1008;
+    expected.gpr[6] = fault_rsi + 8;
     if case.kind != Kind::Load {
         expected.gpr[7] = DST + 24;
     }

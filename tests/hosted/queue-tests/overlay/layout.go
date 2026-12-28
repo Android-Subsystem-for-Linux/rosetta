@@ -30,7 +30,7 @@ type shimQueueFixture struct {
 }
 
 func shimQueueNew(reuse, event string) (*shimQueueFixture, error) {
-	const page = int(hosted.PageSize)
+	const align = int(hosted.ProtocolAlign)
 	f := &shimQueueFixture{
 		event: event,
 		reuse: reuse,
@@ -45,7 +45,7 @@ func shimQueueNew(reuse, event string) (*shimQueueFixture, error) {
 	default:
 		return nil, fmt.Errorf("event must be syscall, read, write, or interrupt")
 	}
-	f.queueLength = int(hosted.DispatchQueueBytes)
+	f.queueLength = (int(hosted.DispatchQueueBytes) + align - 1) &^ (align - 1)
 	f.contextOffset = f.queueLength
 	f.contextLength = int(hosted.ContextSlotsBytes)
 	f.codeOffset = f.contextOffset + f.contextLength
@@ -55,11 +55,11 @@ func shimQueueNew(reuse, event string) (*shimQueueFixture, error) {
 		return nil, err
 	}
 	f.file = os.NewFile(uintptr(fd), "shim-queue-peer")
-	if err := f.file.Truncate(int64(f.codeOffset + page)); err != nil {
+	if err := f.file.Truncate(int64(f.codeOffset + align)); err != nil {
 		_ = f.file.Close()
 		return nil, err
 	}
-	f.data, err = unix.Mmap(fd, 0, f.codeOffset+page, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	f.data, err = unix.Mmap(fd, 0, f.codeOffset+align, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
 		_ = f.file.Close()
 		return nil, err

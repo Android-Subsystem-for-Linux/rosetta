@@ -29,8 +29,8 @@ flowchart TB
 
 | `ExecutorBootstrap` 字段 | 类型 | 含义 |
 |---|---|---|
-| `minimum_capacity` | `uint64` | 已承诺的最小 guest 窗口容量 |
-| `protocol_file_offset` | `uint64` | 单一连续协议区（`ProtocolBytes = 0x80B000`）在引导 `memoryFile` 中的偏移 |
+| `minimum_capacity` | `uint64` | 已承诺的最小 guest 窗口容量（须按 `ProtocolAlign` / 宿主页对齐） |
+| `protocol_file_offset` | `uint64` | 单一连续协议区（`ProtocolBytes = 0x814000`）在引导 `memoryFile` 中的偏移（须按 `ProtocolAlign = 16 KiB` 对齐） |
 | `memory_file_id` | `int32` | Sentry 的引导 MemoryFile FD 数字，作为源关联键 |
 | `memory_descriptor_id` | `uint64` | 本次引导资源编号（建立序号 0 的引导关联） |
 | `deep_sleep_ticks` | `uint64` | 执行端亲和自旋深睡阈值（单核为 0） |
@@ -251,4 +251,4 @@ sequenceDiagram
 | 强制终止 | `attach` 交付读端，执行端绑定自身进程（`F_OWNER_PID`） | `SIGKILL`，终结整个 executor 进程 | 执行端对象回收时释放读端（`stop` 不提前关闭）；Sentry 地址空间回收时释放写端 |
 
 - **身份与所有权**：绑定发生在目标线程/进程自身，无“先取 PID/TID 再绑定”窗口；终止端点不随辅助线程退出，确保执行线程卡死时仍可强制终结进程。启动失败不发布 TID，不回退数字 `tgkill`。地址空间最终退役先关闭终止端点，再经[对应 Employee Binder 死亡确认](../process/lifecycle.md#最终退役)完成回收；空闲借出与归还保留全部端点。
-- **合并与错误处理**：pipe 容量交付前设为 4096 字节（按页取整），接收线程登记时一次性分配同容量缓冲；`SIGCHLD` handler 做一次非阻塞 `read`（`EINTR` 重试）排空 pipe 后置 pending 标记，不分配内存。写端 `EAGAIN` 按已合并成功处理，`EPIPE` 映射为上游 `ESRCH`；关闭 `SIGKILL` pipe 写端经 `POLL_HUP` 触发 `SIGKILL`，仅用于最终退役或失败路径。Sentry 用读写锁保护写入与关闭，防止并发关闭后 FD 编号复用误写。
+- **合并与错误处理**：pipe 容量交付前设为 `os.Getpagesize()`（按宿主页取整，4 KiB 或 16 KiB），接收线程登记时一次性分配同容量缓冲；`SIGCHLD` handler 做一次非阻塞 `read`（`EINTR` 重试）排空 pipe 后置 pending 标记，不分配内存。写端 `EAGAIN` 按已合并成功处理，`EPIPE` 映射为上游 `ESRCH`；关闭 `SIGKILL` pipe 写端经 `POLL_HUP` 触发 `SIGKILL`，仅用于最终退役或失败路径。Sentry 用读写锁保护写入与关闭，防止并发关闭后 FD 编号复用误写。

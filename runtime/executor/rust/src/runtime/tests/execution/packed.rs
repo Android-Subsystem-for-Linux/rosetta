@@ -40,158 +40,9 @@ const NATIVE_TARGET: u64 = 0x1_2000;
 const EXPECTED_SUB_RAX: u64 = 0x10u64.wrapping_sub(0x22);
 const EXPECTED_SUB_RFLAGS: u64 = 0x297;
 
-struct PackedFixture {
-    space: AddressSpace,
-    tables: Arc<JumpTables>,
-    arena: Arena,
-    published: Vec<Arc<Executable>>,
-    thread: ExecutionThread,
-}
+mod fixture;
 
-impl PackedFixture {
-    fn new() -> Self {
-        let mut space = AddressSpace::new(
-            CAPACITY,
-            (1 << 47)..(1 << 47) + 2 * PAGE,
-            Arc::new(Table::default()),
-        )
-        .unwrap();
-        let rw = (libc::PROT_READ | libc::PROT_WRITE) as u64;
-        let anon = (libc::MAP_FIXED | libc::MAP_PRIVATE | libc::MAP_ANONYMOUS) as u64;
-        // SAFETY: 夹具独占本地址空间，尚无运行中执行者。
-        unsafe {
-            space.map([STATE, PAGE, rw, anon, 0, 0]).unwrap();
-        }
-        let tables = Arc::new(JumpTables::new().unwrap());
-        let arena = Arena::linked(256 * 1024, Arc::clone(&tables)).unwrap();
-        let thread = ExecutionThread::new().unwrap();
-        let mut fixture = Self {
-            space,
-            tables,
-            arena,
-            published: Vec::new(),
-            thread,
-        };
-        fixture.write(REGISTERS, ExecutionRegisters::default().as_bytes());
-        fixture.write(SEGMENTS, ExecutionSegments::default().as_bytes());
-        fixture.write(FLOATING, ExecutionFloatingPoint::default().as_bytes());
-        fixture.write(DOORBELL, &0u32.to_le_bytes());
-        fixture.write(MXCSR_SLOT, &0xdf80u32.to_le_bytes());
-        fixture.write(VIEW, Self::default_view().as_bytes());
-        fixture.publish(Source::new(Isa::A64, LAST, &0xd420_0000u32.to_le_bytes()[..]).unwrap());
-        fixture
-    }
-
-    fn default_view() -> ExecutionStateView {
-        ExecutionStateView {
-            registers: REGISTERS,
-            segments: SEGMENTS,
-            floating_point: FLOATING,
-            flags: EXECUTION_VIEW_ZERO_YMM | EXECUTION_VIEW_ZERO_X87,
-            doorbell: DOORBELL,
-        }
-    }
-
-    fn map_native_bitmap(&mut self) {
-        let rw = (libc::PROT_READ | libc::PROT_WRITE) as u64;
-        let anon = (libc::MAP_FIXED | libc::MAP_PRIVATE | libc::MAP_ANONYMOUS) as u64;
-        // SAFETY: 夹具独占窗口。
-        unsafe { self.space.map([BITMAP, PAGE, rw, anon, 0, 0]) }.unwrap();
-        let byte_off = NATIVE_TARGET >> 15;
-        let bit = 1u8 << ((NATIVE_TARGET >> 12) & 7);
-        self.write(BITMAP + byte_off, &[bit]);
-    }
-
-    fn base(&self) -> u64 {
-        self.space.window_base().unwrap()
-    }
-
-    fn write(&self, addr: u64, bytes: &[u8]) {
-        // SAFETY: 调用方确保 `addr..addr+bytes.len()` 位于已映射可写 guest 页内。
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                (self.base() + addr) as *mut u8,
-                bytes.len(),
-            );
-        }
-    }
-
-    fn read<T: FromBytes>(&self, addr: u64) -> T {
-        let mut bytes = vec![0u8; size_of::<T>()];
-        // SAFETY: 调用方确保 `addr..addr+size_of::<T>()` 位于已映射可读 guest 页内。
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                (self.base() + addr) as *const u8,
-                bytes.as_mut_ptr(),
-                bytes.len(),
-            );
-        }
-        T::read_from_bytes(&bytes).unwrap()
-    }
-
-    fn publish(&mut self, source: Source) -> Arc<Executable> {
-        let artifact = Compiler::compile(source, target()).unwrap();
-        let code = self.arena.publish(&artifact).unwrap();
-        if code.native_entry() != 0 {
-            self.arena
-                .admit(code.isa(), code.entry(), code.native_entry())
-                .unwrap();
-        }
-        self.published.push(Arc::clone(&code));
-        code
-    }
-
-    fn publish_entry(&mut self, offset: usize) -> Arc<Executable> {
-        let config = ExecutionConfig {
-            isa: EXECUTION_ISA_X64,
-            native_code_bitmap: BITMAP,
-            ..ExecutionConfig::default()
-        };
-        let binding = ExecutionBinding::at(IMAGE, offset as u64, &config).unwrap();
-        self.publish(Source::for_execution_entry(IMAGE + offset as u64, binding).unwrap())
-    }
-
-    fn publish_x64(&mut self, pc: u64, bytes: &[u8]) -> Arc<Executable> {
-        self.publish(Source::new(Isa::X64, pc, bytes).unwrap())
-    }
-
-    fn execute(&mut self, entry: &Executable, state: &mut Frame) -> Stop {
-        let base = self.base();
-        // SAFETY: 夹具独占窗口、产物与跳转表。
-        unsafe {
-            self.thread
-                .execute(entry, state, base, Some(&self.tables))
-                .unwrap()
-        }
-    }
-
-    fn packed_caller(&self, pc: u64, features: &AtomicU32) -> Frame {
-        let mut state = frame(Isa::A64);
-        state.pc = IMAGE + EXECUTION_ENTER_PACKED as u64;
-        state.sp = STATE + 0x900;
-        state.gpr[0] = 0x10;
-        state.gpr[1] = NATIVE_TARGET;
-        state.gpr[2] = 0x22;
-        state.gpr[7] = MXCSR_SLOT;
-        state.gpr[11] = 0xbbbb_bbbb;
-        state.gpr[14] = 0x1414_1414;
-        state.gpr[15] = 0x1515_1515;
-        state.gpr[18] = 0x1818_1818;
-        state.gpr[20] = pc;
-        state.gpr[21] = 0x202;
-        state.gpr[22] = VIEW;
-        state.gpr[27] = 0x2727_2727;
-        state.gpr[28] = 0x2828_2828;
-        state.gpr[30] = LAST;
-        state.q[0] = [0x33; 16];
-        state.q[15] = [0x77; 16];
-        state.window_size = CAPACITY as u64;
-        state.x64_features = std::ptr::from_ref(features) as u64;
-        state.native_code_bitmap = BITMAP;
-        state
-    }
-}
+use fixture::PackedFixture;
 
 #[test]
 fn packed_native_target_sparse_bitmap_flags_mxcsr_and_vex_zero_ymm() {
@@ -352,7 +203,8 @@ fn packed_write_fault_unpacked_native_target_and_rare_flags_fallback() {
 
     // 1. 只读 STATE 触发 shim_interwork_leave_native_guarded 故障 -> Boundary(ExecutionNativeTarget)。
     // SAFETY: 夹具独占 STATE 页。
-    unsafe { fixture.space.protect(STATE, PAGE, libc::PROT_READ) }.unwrap();
+    let host_page = fixture.space.host_page_size();
+    unsafe { fixture.space.protect(STATE, host_page, libc::PROT_READ) }.unwrap();
     let mut faulted = fixture.packed_caller(CALLEE, &features);
     assert_eq!(
         fixture.execute(&packed, &mut faulted),
@@ -368,13 +220,7 @@ fn packed_write_fault_unpacked_native_target_and_rare_flags_fallback() {
     };
     // SAFETY: 线程已安装信号处置并持有窗口。
     assert!(unsafe { Gate::leave(&mut faulted, event) }.is_err());
-    // SAFETY: 恢复 STATE 写权限。
-    unsafe {
-        fixture
-            .space
-            .protect(STATE, PAGE, libc::PROT_READ | libc::PROT_WRITE)
-    }
-    .unwrap();
+    fixture.restore_state_writable();
     // SAFETY: 同上。
     unsafe { Gate::leave(&mut faulted, event) }.unwrap();
     assert_eq!(
@@ -474,7 +320,8 @@ fn doorbell_retry_across_packed_normal_call_readonly_and_syscall_resume() {
 
     // 2. .Lpacked_doorbell_retry 写故障：保留完整调用方寄存器与原始 NZCV 退回 _slow。
     // SAFETY: 夹具独占 STATE 页。
-    unsafe { fixture.space.protect(STATE, PAGE, libc::PROT_READ) }.unwrap();
+    let host_page = fixture.space.host_page_size();
+    unsafe { fixture.space.protect(STATE, host_page, libc::PROT_READ) }.unwrap();
     let mut ro = fixture.packed_caller(CALLEE, &features);
     ro.gpr[0] = 0x9999;
     ro.flags = 0xa000_0000;
@@ -502,13 +349,7 @@ fn doorbell_retry_across_packed_normal_call_readonly_and_syscall_resume() {
             0xa000_0000
         )
     );
-    // SAFETY: 恢复 STATE 写权限。
-    unsafe {
-        fixture
-            .space
-            .protect(STATE, PAGE, libc::PROT_READ | libc::PROT_WRITE)
-    }
-    .unwrap();
+    fixture.restore_state_writable();
 
     // 3. Gate::enter_packed 冷路径、常规 EXECUTION_ENTER 与 EXECUTION_CALL 门铃早退。
     let mut cold = fixture.packed_caller(CALLEE, &features);

@@ -14,10 +14,9 @@ fn x64_page_tail_fetch_keeps_real_bytes_at_unmapped_nonexecute_and_eof_edges() {
     for kind in [Edge::Unmapped, Edge::Nonexecute, Edge::EndOfFile] {
         for bytes in [&[0x90][..], &[0x48, 0xb8, 1]] {
             let mut space = Fixture::x64_edge(kind);
-            let base = space.window_base().unwrap();
             let entry = PAGE - bytes.len() as u64;
             for (offset, byte) in bytes.iter().enumerate() {
-                Fixture::store(base + entry + offset as u64, *byte);
+                Fixture::store(space.guest_host_va(entry + offset as u64), *byte);
             }
             // SAFETY: 没有执行者，映射已建立；只把已写入的第一页改为guest RX。
             unsafe { space.protect(0, PAGE, RX) }.unwrap();
@@ -42,11 +41,10 @@ fn x64_instruction_crosses_two_actual_executable_pages_at_each_split() {
     let bytes = [0x48, 0xb8, 1, 2, 3, 4, 5, 6, 7, 8];
     for prefix in 1..bytes.len() {
         let mut space = Fixture::empty();
-        Fixture::anonymous(&mut space, 0, 2 * PAGE, RW);
-        let base = space.window_base().unwrap();
+        Fixture::anonymous(&mut space, 0, 2 * PAGE, RW | libc::PROT_EXEC);
         let entry = PAGE - prefix as u64;
         for (offset, byte) in bytes.iter().enumerate() {
-            Fixture::store(base + entry + offset as u64, *byte);
+            Fixture::store(space.guest_host_va(entry + offset as u64), *byte);
         }
         // SAFETY: 没有执行者，完整两页映射已写入，改变guest权限后由标准read_code取快照。
         unsafe { space.protect(0, 2 * PAGE, RX) }.unwrap();
@@ -96,7 +94,7 @@ impl Fixture {
             return space;
         }
         let mut space = Self::empty();
-        Self::anonymous(&mut space, 0, PAGE, RW);
+        Self::anonymous(&mut space, 0, PAGE, RW | libc::PROT_EXEC);
         if matches!(kind, Edge::Nonexecute) {
             Self::anonymous(&mut space, PAGE, PAGE, libc::PROT_READ);
         }

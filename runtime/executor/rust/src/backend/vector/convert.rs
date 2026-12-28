@@ -21,16 +21,30 @@ impl Compiler {
         let native = match source {
             Operand::Value(value) => self.read(value, 25)?,
             Operand::Memory(address) => {
-                if !self.x64_memory_address(instruction, address, from.bits() / 8)? {
-                    return Ok(());
-                }
-                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                if from == Width::Word {
-                    dynasm!(self.code; .arch aarch64; ldr w25, [x16]);
+                if self.is_soft_mmu(instruction.pc) {
+                    if !self.x64_guest_address(instruction, address, u16::from(from.bits() / 8))? {
+                        return Ok(());
+                    }
+                    self.x64_soft_mmu_load_ea(
+                        instruction,
+                        from,
+                        25,
+                        0,
+                        Pc::Guest(instruction.pc),
+                        0,
+                    );
                 } else {
-                    dynasm!(self.code; .arch aarch64; ldr x25, [x16]);
+                    if !self.x64_memory_address(instruction, address, from.bits() / 8)? {
+                        return Ok(());
+                    }
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                    if from == Width::Word {
+                        dynasm!(self.code; .arch aarch64; ldr w25, [x16]);
+                    } else {
+                        dynasm!(self.code; .arch aarch64; ldr x25, [x16]);
+                    }
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                 }
-                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                 25
             }
         };

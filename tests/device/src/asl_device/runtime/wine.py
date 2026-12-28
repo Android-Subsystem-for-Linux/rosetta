@@ -157,11 +157,12 @@ def run_wine(
             "or an absolute host file path"
         )
     exes = _build_guest_exes(ctx)
-    labels: dict[str, str] = {"dev.asl.audio": "true"}
-    if not skip_graphics:
-        labels["dev.asl.graphics"] = "true"
-        if vulkan_driver:
-            labels["dev.asl.graphics.vulkan-driver"] = vulkan_driver
+    labels: dict[str, str] = {
+        "dev.asl.audio": "true",
+        "dev.asl.graphics": "false" if skip_graphics else "true",
+    }
+    if not skip_graphics and vulkan_driver:
+        labels["dev.asl.graphics.vulkan-driver"] = vulkan_driver
     env = [
         f"ASL_WINE_DXVK={dxvk}",
         f"ASL_WINE_VKD3D={vkd3d}",

@@ -10,8 +10,8 @@
 - 每项设计说明职责、生命周期、正确性及性能依据，并对照成熟 DBT 与旧遗产的实际机制、生成代码和完整运行成本。
 - 新实现与实验放在 `runtime/executor/rust/`、`guest/xta64/` 或独立验证目录；不恢复旧 a64shim 的模块、接入代码或架构候选。
 - 优先构建和验证 arm64。shim 的 x86/x64 前端直接译码 i386/x86_64 并生成 A64，不依赖 Box64 的 dynarec；原版 Box64 只作功能与性能对照，不能冒充 shim 的 x86/x64 能力。
-- DBT 不做逐访存安全检查（对标 Box64）；窗口保护带只用于把 guest 越界访存报告为 SIGSEGV。
-- 保留仅限同 PID 的 `process_vm_readv` 源码读取故障回退。
+- Direct / Uniform 热路径不做逐访存安全检查（对标 Box64），由地址窗口两端 4 GiB `PROT_NONE` 保护带把 guest 越界访存报告为 SIGSEGV；16 KiB 宿主混合子页 Soft-MMU 路径在索引平坦 4 KiB PTE 表前执行无 `NZCV` 副作用的动态 `WINDOW_SIZE` 边界校验。
+- 保留仅限同 PID 的 `process_vm_readv` 源码读取故障回退（16 KiB 宿主按 4 KiB 切块并在驱逐别名槽上回退 `pread`）。
 - 同级仓库 `../a64dbt` 只作只读参考，正确性须独立核对。
 
 ## 运行能力与依赖

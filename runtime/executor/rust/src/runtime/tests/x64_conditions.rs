@@ -64,17 +64,17 @@ fn cmov_memory_faults_for_both_condition_values_and_preserves_destination() {
             for condition_flags in [0, 0x40] {
                 fixture.assert_memory_fault_and_retry(
                     &code,
-                    FaultCase::load(0x3000, width, kind, "cmov-load"),
+                    FaultCase::load(0x4000, width, kind, "cmov-load"),
                     |fixture| {
                         let mut before = fixture.state(PC, STACK);
                         before.flags = condition_flags;
                         before.gpr[0] = DATA;
-                        before.gpr[1] = 0x3000;
-                        fixture.write(0x3000, SOURCE);
+                        before.gpr[1] = 0x4000;
+                        fixture.write(0x4000, SOURCE);
                         (before, fixture.bytes())
                     },
                     |fixture, before| {
-                        fixture.write(0x3000, SOURCE);
+                        fixture.write(0x4000, SOURCE);
                         let mut expected = before.clone();
                         let value = if condition_flags == 0 { DATA } else { SOURCE };
                         write_width(&mut expected, 0, value, width);
@@ -97,20 +97,20 @@ fn setcc_memory_write_faults_preserve_old_memory_and_allow_retry() {
     ] {
         fixture.assert_memory_fault_and_retry(
             &code,
-            FaultCase::write_page(0x3000, 0x3000, 1, kind, "setcc-store"),
+            FaultCase::write_page(0x4000, 0x4000, 1, kind, "setcc-store"),
             |fixture| {
                 let mut before = fixture.state(PC, STACK);
                 before.flags = 0x40;
                 before.gpr[0] = DATA;
-                before.gpr[1] = 0x3000;
+                before.gpr[1] = 0x4000;
                 let mut memory = fixture.bytes();
-                memory[0x3000] = 0xa5;
+                memory[0x4000] = 0xa5;
                 fixture.write_bytes(0, &memory);
                 (before, memory)
             },
             |fixture, before| {
                 let mut memory = fixture.bytes();
-                memory[0x3000] = 1;
+                memory[0x4000] = 1;
                 (finish(before.clone(), 3), memory)
             },
         );

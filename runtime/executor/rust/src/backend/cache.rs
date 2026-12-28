@@ -1,7 +1,7 @@
 //! 地址型 cache 指令保持真实访问效果。IC IVAU 只记入 Frame，到完成它的 DSB
 //! 才一次交给运行时撤销；ISB 仍是交付运行时的同步边界。
 
-use super::{CompileError, Compiler};
+use super::{CompileError, Compiler, memory::SoftMmuAccess};
 use crate::{ir::*, recovery::Pc, source::Isa, state::Frame};
 use dynasm::dynasm;
 use dynasmrt::{DynasmApi, DynasmLabelApi};
@@ -17,7 +17,6 @@ impl Compiler {
             return Err(CompileError::Register);
         }
         let native = self.read(Value::Register(address), 16)?;
-        dynasm!(self.code; .arch aarch64; add x16, x27, X(native));
         let word = match kind {
             CacheOp::CleanToPou => 0xd50b_7b20,
             CacheOp::CleanToPoc => 0xd50b_7a20,
@@ -25,7 +24,25 @@ impl Compiler {
             CacheOp::Zero => 0xd50b_7420,
             CacheOp::InvalidateInstruction => 0xd50b_7520,
         };
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        let soft_mmu = self.is_soft_mmu(instruction.pc);
+        if soft_mmu {
+            if native != 16 {
+                dynasm!(self.code; .arch aarch64; mov x16, X(native));
+            }
+            let access = match kind {
+                CacheOp::CleanToPou | CacheOp::CleanToPoc | CacheOp::InvalidateInstruction => {
+                    SoftMmuAccess::CacheRead
+                }
+                CacheOp::CleanInvalidateToPoc => SoftMmuAccess::CacheWrite,
+                CacheOp::Zero => SoftMmuAccess::Write,
+            };
+            let fault_point = self.make_point(Pc::Guest(instruction.pc), 0, true);
+            self.emit_soft_mmu_translate(1, access, None, fault_point, false);
+            self.restore_point(fault_point);
+        } else {
+            dynasm!(self.code; .arch aarch64; add x16, x27, X(native));
+            self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        }
         self.code.push_u32(word | 16);
         if kind != CacheOp::InvalidateInstruction {
             self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
@@ -33,13 +50,19 @@ impl Compiler {
         }
         // 记录完成前被打断时重试原 IC；重复记录同一行无害。
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-        self.record_invalidation(instruction)?;
+        self.record_invalidation(instruction, address, soft_mmu)?;
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
     }
 
-    /// x16 是刚维护的宿主地址。暂存区满时退场取空后重试本条 IC。
-    fn record_invalidation(&mut self, instruction: &Instruction) -> Result<(), CompileError> {
+    /// 暂存区满时退场取空后重试本条 IC。Soft-MMU 模式下必须重读原始 guest EA
+    /// （绝不对可能来自 `AliasPool` 的 `x16` 做 `sub x16, x16, x27`）。
+    fn record_invalidation(
+        &mut self,
+        instruction: &Instruction,
+        address: Register,
+        soft_mmu: bool,
+    ) -> Result<(), CompileError> {
         let count = Frame::IC_COUNT;
         let lines = Frame::IC_LINES_OFFSET;
         let full_bit = Frame::IC_LINES.trailing_zeros();
@@ -47,10 +70,17 @@ impl Compiler {
         let done = self.code.new_dynamic_label();
         dynasm!(self.code; .arch aarch64;
             ldr x17, [x28, count];
-            tbnz x17, full_bit, =>full;
-            sub x16, x16, x27;
+            tbnz x17, full_bit, =>full
+        );
+        let guest_ea = if soft_mmu {
+            self.read(Value::Register(address), 16)?
+        } else {
+            dynasm!(self.code; .arch aarch64; sub x16, x16, x27);
+            16
+        };
+        dynasm!(self.code; .arch aarch64;
             add x17, x28, x17, lsl 3;
-            str x16, [x17, lines];
+            str X(guest_ea), [x17, lines];
             ldr x16, [x28, count];
             add x16, x16, 1;
             str x16, [x28, count];

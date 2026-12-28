@@ -1,4 +1,5 @@
 //! 真正访存与成功后的结果/写回提交；每个中间点都能无重读地恢复。
+mod soft_mmu;
 
 use super::{Access, CompileError, Compiler, MemoryOperand};
 use crate::{
@@ -37,6 +38,18 @@ impl Compiler {
             (Width::Byte, LoadExtension::Sign(Width::Half)) => (3, Width::Half),
             _ => return Err(CompileError::Unsupported("load extension")),
         };
+        if self.is_soft_mmu(instruction.pc) {
+            return self.load_soft_mmu(
+                instruction,
+                destination,
+                address,
+                width,
+                extension,
+                ordering,
+                opc,
+                destination_width,
+            );
+        }
         let operand = self.mapped_address(
             address,
             width.bits() / 8,
@@ -197,6 +210,9 @@ impl Compiler {
         width: Width,
         ordering: Ordering,
     ) -> Result<(), CompileError> {
+        if self.is_soft_mmu(instruction.pc) {
+            return self.store_soft_mmu(instruction, source, address, width, ordering);
+        }
         let operand = self.mapped_address(
             address,
             width.bits() / 8,
@@ -240,6 +256,10 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         if hint >= 32 {
             return Err(CompileError::Unsupported("prefetch hint"));
+        }
+        // Soft-MMU 模式下忽略非故障 PRFM/PRFUM 提示，避免无意义查表开销与误触发。
+        if self.is_soft_mmu(instruction.pc) {
+            return Ok(());
         }
         let operand = self.mapped_address(
             MemoryAddress::Offset(address),

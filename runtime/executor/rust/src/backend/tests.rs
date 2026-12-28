@@ -3,6 +3,8 @@ mod d5_fusion;
 mod d5_vector;
 mod helper_trampoline;
 mod interwork_features;
+mod soft_mmu;
+mod soft_mmu_fast_path;
 
 use super::*;
 use crate::{
