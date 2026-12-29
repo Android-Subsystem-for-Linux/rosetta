@@ -322,14 +322,12 @@ name = "asl-foundation-jni"
 version = "0.1.0"
 dependencies = [
  "asl-foundation",
- "asl-zstd",
  "erofs-rs",
  "goblin",
  "libc",
  "prost",
  "rust-build-support",
  "rustix",
- "tar",
  "tempfile",
  "thiserror 2.0.21",
  "uniffi",

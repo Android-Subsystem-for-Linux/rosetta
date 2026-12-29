@@ -19,10 +19,6 @@
 -keep interface com.github.asl.foundation.split.ServiceOverride { *; }
 -keep class * implements com.github.asl.foundation.split.ServiceOverride { public <init>(); }
 
-# Keep ZstdBundle SPI contract and provider zero-arg constructors for ApkServiceLoader.
--keep interface com.github.asl.foundation.io.ZstdBundle { *; }
--keep class * implements com.github.asl.foundation.io.ZstdBundle { public <init>(); }
-
 # Keep RuntimePermission SPI contract and provider zero-arg constructors for ApkServiceLoader.
 -keep interface com.github.asl.foundation.os.RuntimePermission { *; }
 -keep class * implements com.github.asl.foundation.os.RuntimePermission { public <init>(); }

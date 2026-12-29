@@ -47,7 +47,7 @@ flowchart TB
 
 ### 动态分包与缺装语义
 
-- **11 模块按需分发**：`base` + 10 个可选 Split（`graphics`、`audio`、`codec`、`camera`、`bluetooth`、`tpm`、`inference`、`inference_qnn`、`inference_neuropilot`、`devtools`）。含专有厂商运行库的 `split_inference_{qnn,neuropilot}` 适用 [AGPL-3.0 §7 链接例外](../../LICENSE-EXCEPTION)，仅随 Split/AAB 下发，不进入单体 APK。
+- **14 模块按需分发**：`base` + 13 个可选 Split（`graphics`、3 个独立 Vulkan 驱动分包 `graphics_{turnip,panvk,radv}`、`audio`、`codec`、`camera`、`bluetooth`、`tpm`、`inference`、`inference_qnn`、`inference_neuropilot`、`devtools`）。3 个独立 Vulkan 驱动分包与含专有厂商运行库的 `split_inference_{qnn,neuropilot}`（适用 [AGPL-3.0 §7 链接例外](../../LICENSE-EXCEPTION)）仅随 Split/AAB 按需下发，不进入单体 APK。
 - **缺装快速失败**：请求未安装 Split 的 `dev.asl.*` 能力或显示入口时直接抛出 `FeatureNotInstalledException`；未装 `split_devtools` 时基础容器与仪表盘不受影响。
 - **进程命名与 SPI 扩展**：`engine`/`sentry`/`executor` 的宿主 Linux 显示名分别设为 `dockerd`、`runsc-sandbox` 与 guest leader `comm`（回池切为 `swapper`）。SPI 与启动策略细节见[服务、进程树与管理链](../subsystems/process/architecture.md)。
 

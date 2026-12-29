@@ -213,13 +213,13 @@ object AssetSlices {
         return target
     }
 
-    internal fun reclaimStaging(cacheRoot: File) {
+    private fun reclaimStaging(cacheRoot: File) {
         if (cacheRoot.exists()) {
             cacheRoot.deleteRecursively()
         }
     }
 
-    internal fun pruneStaleChildren(rootDir: File, keepName: String) {
+    private fun pruneStaleChildren(rootDir: File, keepName: String) {
         val entries = rootDir.listFiles() ?: return
         for (entry in entries) {
             if (entry.name != keepName) {
@@ -228,7 +228,7 @@ object AssetSlices {
         }
     }
 
-    internal fun validateSegment(value: String, field: String) {
+    private fun validateSegment(value: String, field: String) {
         require(
             value.isNotEmpty() &&
                 value != "." &&

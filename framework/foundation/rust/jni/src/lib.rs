@@ -9,7 +9,6 @@ pub mod erofs;
 mod fd_slice;
 pub mod uds;
 mod wake;
-pub mod zstd_tar;
 
 uniffi::setup_scaffolding!();
 
@@ -29,4 +28,3 @@ pub use uds::{
     NativePeerCredentials, NativeUnixAddress, NativeUnixNamespace, NativeUnixServerSocket,
     NativeUnixSocket, UnixSocketError,
 };
-pub use zstd_tar::{ZstdTarError, extract_zstd_tar_from_fd};

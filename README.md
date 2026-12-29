@@ -158,7 +158,7 @@ See also [shim.md](docs/results/shim.md) (syscalls, library calls, PMU) and [acc
 
 - **Why DBT & AMS Services (immune to Phantom Process Killer)** — Android 10+ blocks `execve()` in writable app data directories (SELinux W^X) and Android 12+ kills unmanaged `fork()` children past 32. Rosetta eliminates both at the root: workers run in a 512-slot AMS-managed `Service` pool (`:employee0..511`), and Rust `shim` translates `arm64`, Linux `x86`/`x86_64`, and Wine ARM64EC/WoW64 binaries in memory to A64 over a `platform/asl` shared-memory doorbell — with zero host `execve()`.
 - **User-space Linux kernel (`Sentry`)** — Each container runs its own gVisor `Sentry` with in-process `decorfs` v2 storage, zero-relay `usbdevfs` passthrough, and 16 KiB EROFS guest payloads under `/mnt/asl/`. On 16 KiB Android kernels, [sub-page virtualization](docs/subsystems/execution/subpage-virtualization.md) keeps standard 4 KiB Linux and Wine binaries working transparently.
-- **Modular process tree & dynamic splits** — A single `:supervisor` process orchestrates **10 SPI-pluggable Employee roles** (`engine`, `sentry`, `executor`, `graphics`, `audio`, `codec`, `camera`, `bluetooth`, `tpm`, `inference`) across **11 App Bundle modules** (`base` + 10 optional splits including `split_devtools` and vendor NPU splits), connected via `@BinderService`, `gobind`, `UniFFI`, NDK Binder, and brokerless P2P D-Bus. See [overview.md](docs/architecture/overview.md) and [modules.md](docs/architecture/modules.md).
+- **Modular process tree & dynamic splits** — A single `:supervisor` process orchestrates **10 SPI-pluggable Employee roles** (`engine`, `sentry`, `executor`, `graphics`, `audio`, `codec`, `camera`, `bluetooth`, `tpm`, `inference`) across **14 App Bundle modules** (`base` + 13 optional splits including `split_devtools`, 3 optional Vulkan driver splits, and vendor NPU splits), connected via `@BinderService`, `gobind`, `UniFFI`, NDK Binder, and brokerless P2P D-Bus. See [overview.md](docs/architecture/overview.md) and [modules.md](docs/architecture/modules.md).
 
 [![Rosetta architecture: SupervisorService orchestrating core execution (engine, sentry, executor) over platform/asl shared memory and on-demand hardware virtualization splits](docs/assets/architecture.svg)](docs/assets/architecture.svg)
 
@@ -184,7 +184,7 @@ All host virtualization extensions are **disabled by default** and enabled decla
 Rosetta builds all 6 languages, guest EROFS images, and APK/AAB bundles under a single **Bazel 9 (Bzlmod + BuildBuddy RBE)** graph. Open the repository root directly in **Android Studio** via the thin Gradle IDE bridge (`settings.gradle.kts` + `tools/gradle-bridge/`), which delegates builds 100% to Bazel.
 
 ```sh
-# Build monolithic APKs, modular Split APKs, and 11-module Android App Bundles (.aab)
+# Build monolithic APKs, modular Split APKs, and 14-module Android App Bundles (.aab)
 bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_release_splits //app:rosetta_release_aab
 
 # Run the unified quality gate (all languages, linters, Qodana K2, ELF/APK/DAG audits)

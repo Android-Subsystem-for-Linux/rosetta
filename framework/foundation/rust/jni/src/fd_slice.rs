@@ -1,10 +1,6 @@
-//! Shared FD duplication, bounded `pread` slice reader, and borrowed FD `write_all` used by
-//! `erofs` and `zstd_tar`.
+//! Shared FD duplication, exact `pread`, and borrowed FD `write_all` used by `erofs`.
 
-use std::{
-    io::{self, Read},
-    os::fd::{AsFd, BorrowedFd, OwnedFd},
-};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use rustix::io::{Errno, fcntl_dupfd_cloexec, pread, write};
 
@@ -85,49 +81,4 @@ pub(crate) fn write_all_borrowed_fd(raw_fd: i32, mut data: &[u8]) -> Result<(), 
         }
     }
     Ok(())
-}
-
-/// Bounded `std::io::Read` view backed by `pread` over `[pos .. end)` of an owned descriptor.
-pub(crate) struct FdSliceReader {
-    fd: OwnedFd,
-    pos: u64,
-    end: u64,
-}
-
-impl FdSliceReader {
-    pub(crate) fn new(fd: OwnedFd, start_offset: u64, end_offset: u64) -> Self {
-        Self {
-            fd,
-            pos: start_offset,
-            end: end_offset,
-        }
-    }
-}
-
-impl Read for FdSliceReader {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let remaining = self.end.saturating_sub(self.pos);
-        if remaining == 0 || buf.is_empty() {
-            return Ok(0);
-        }
-        let limit = usize::try_from(remaining)
-            .unwrap_or(usize::MAX)
-            .min(buf.len());
-        loop {
-            match pread(self.fd.as_fd(), &mut buf[..limit], self.pos) {
-                Ok(0) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        format!("unexpected EOF reading source fd at offset {}", self.pos),
-                    ));
-                }
-                Ok(n) => {
-                    self.pos += n as u64;
-                    return Ok(n);
-                }
-                Err(Errno::INTR) => continue,
-                Err(err) => return Err(io::Error::from_raw_os_error(err.raw_os_error())),
-            }
-        }
-    }
 }

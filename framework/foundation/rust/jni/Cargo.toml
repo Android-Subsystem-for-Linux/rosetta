@@ -11,16 +11,16 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 asl-foundation = { workspace = true }
-asl-zstd = { workspace = true }
 erofs-rs = { version = "0.3.0", default-features = false, features = ["std"] }
 goblin = { version = "0.8", default-features = false, features = ["elf64", "std"] }
 libc = "0.2"
 prost = "=0.14.6"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "process", "time"] }
-tar = { version = "0.4", default-features = false }
-tempfile = "3"
 thiserror = "2"
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [build-dependencies]
 rust-build-support = { workspace = true, features = ["prost"] }

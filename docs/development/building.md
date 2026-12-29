@@ -8,7 +8,7 @@
 flowchart TB
     C["1. 契约单源 · contracts/（Proto · AIDL · Parcel · D-Bus · ABI）"] --> N["2. 核心与扩展原生库 · runtime/*/go|rust（libasl.*.so）"]
     C --> G["3. 客体载荷与前端 · guest/（EROFS · Wine PE）· app/webui · devtools Fat APE"]
-    N & G --> K["4. Android 框架与打包 · KSP2/Hilt/512 槽清单 → D8/R8 → APK / 10 Split / 11 模块 AAB"]
+    N & G --> K["4. Android 框架与打包 · KSP2/Hilt/512 槽清单 → D8/R8 → APK / 13 Split / 14 模块 AAB"]
 ```
 
 各目录职责与依赖 DAG 见[仓库布局与模块职责](../architecture/modules.md)。
@@ -58,7 +58,7 @@ GitHub Actions CI 配置 `BUILDBUDDY_API_KEY` 后自动启用 RBE，未配置时
 ## 常用命令
 
 ```sh
-# 构建 Debug / Release 单体 APK、base + 10 Split APK 与 11 模块 App Bundle (.aab)
+# 构建 Debug / Release 单体 APK、base + 13 Split APK 与 14 模块 App Bundle (.aab)
 bazel build //app:rosetta_debug //app:rosetta_debug_splits //app:rosetta_debug_aab
 bazel build //app:rosetta_release //app:rosetta_release_splits //app:rosetta_release_aab
 bazel build //app:rosetta_android_test //app/benchmark:benchmark_apk
@@ -94,7 +94,7 @@ bazel run --config=local //tests/device -- baseline-profile --serial <序列号>
 | Debug / Release 单包 APK | `bazel-bin/app/outputs/apk/{debug,release}/rosetta-{debug,release}.apk` | `build/outputs/apk/{debug,release}/rosetta-{debug,release}.apk` |
 | Debug / Release Split APKs | `bazel-bin/app/outputs/apk/{debug,release}/splits/rosetta-{debug,release}-{base,split-*}.apk` | — |
 | AndroidTest APK | `bazel-bin/app/outputs/apk/androidTest/debug/rosetta-androidTest.apk` | `build/outputs/apk/androidTest/debug/rosetta-androidTest.apk` |
-| Debug / Release AAB（11 模块） | `bazel-bin/app/outputs/bundle/{debug,release}/rosetta-{debug,release}.aab` | `build/outputs/bundle/{debug,release}/rosetta-{debug,release}.aab` |
+| Debug / Release AAB（14 模块） | `bazel-bin/app/outputs/bundle/{debug,release}/rosetta-{debug,release}.aab` | `build/outputs/bundle/{debug,release}/rosetta-{debug,release}.aab` |
 | Benchmark APK | `bazel-bin/app/benchmark/outputs/apk/release/benchmark-release.apk` | — |
 | 宿主 CLI（Fat APE） | `bazel-bin/devtools/python/cli/devtools` | — |
 
@@ -120,7 +120,7 @@ bazel run --config=local //tests/device -- baseline-profile --serial <序列号>
 | `libgfxstream_backend.so` | `opt` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 | 其余第三方 C/C++ `.so` | `fastbuild` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 
-### `lib/arm64-v8a/` 原生库清单（单体包 45 个 / 含厂商分包共 58 个）
+### `lib/arm64-v8a/` 原生库清单（单体包 48 个 / 含可选分包共 65 个）
 
 全部 `.so` 按 Android ARM64 API 29 构建并通过 16 KiB `PT_LOAD` 对齐、零 `DF_STATIC_TLS` 与 API 29 符号审计，规则见[二进制与 APK/AAB 审计](quality.md#二进制apkaab-与依赖审计)；4 KiB / 16 KiB 宿主页运行机制见[子页虚拟化](../subsystems/execution/subpage-virtualization.md)。
 
@@ -128,13 +128,16 @@ bazel run --config=local //tests/device -- baseline-profile --serial <序列号>
 |---|---:|---|
 | **`base`** | 12 + 3 | 仓库/NDK：`libasl.sentry.so`、`libasl.executor.so`、`libasl.engine.so`、`libasl.webui.so`、`libasl.foundation.jni.so`、`libc++_shared.so`、`libmimalloc.so`、`libzstd.so`、`libyuv.so`、`libsqliteJni.so`、`libasl.erofs.core.so`、`libasl.erofs.fonts.so`；AAR JNI：`libjnidispatch.so`、`libandroidx.graphics.path.so`、`libdatastore_shared_counter.so` |
 | **`split_graphics`** | 8 | `libasl.graphics.so`、`libasl.graphics.client.so`、`libgfxstream_backend.so`、`libadrenotools.so`、`libhook_impl.so`、`liblinkernsbypass.so`、`libmain_hook.so`、`libasl.erofs.features.graphics.so`（另含独立 `res/`，包 ID `0x81`） |
+| **`split_graphics_turnip`**（仅 Split/AAB） | 1 | `libvulkan_freedreno.so`（Adreno 6xx/7xx/8xx，零落盘 `apk!/lib/arm64-v8a/` 直映） |
+| **`split_graphics_panvk`**（仅 Split/AAB） | 2 | `libvulkan_panfrost.so`、`libvulkan_panfrost_bifrost.so`（Arm Mali PanVK，零落盘 `apk!/lib/arm64-v8a/` 直映） |
+| **`split_graphics_radv`**（仅 Split/AAB） | 1 | `libvulkan_radeon.so`（Samsung Exynos Xclipse，零落盘 `apk!/lib/arm64-v8a/` 直映） |
 | **`split_audio`** | 9 | `libasl.audio.so`、`liboboe.so`、`libpulse.so`、`libpulsecommon-17.0.so`、`libpulsecore-17.0.so`、`libprotocol-native.so`、`libsndfile.so`、`libspeexdsp.so`、`libasl.erofs.features.audio.so` |
 | **`split_codec`** | 2 | `libasl.codec.so`、`libasl.erofs.features.codec.so` |
 | **`split_camera`** | 1 + 2 | 仓库：`libasl.camera.so`；CameraX AAR：`libimage_processing_util_jni.so`、`libsurface_util_jni.so` |
 | **`split_bluetooth`** | 2 | `libasl.bluetooth.so`、`libbluez_shared.so` |
 | **`split_tpm`** | 3 | `libasl.tpm.so`、`libtpms.so`、`libcrypto.so` |
-| **`split_inference`** | 2 + 1 | 仓库：`libasl.inference.so`、`libasl.erofs.features.inference.so`；Maven ORT：`libonnxruntime.so` |
-| **`split_inference_qnn`**（仅 Split/AAB） | 11 | `libonnxruntime_providers_qnn.so`、`libQnn{Htp,HtpPrepare,System}.so` 与 7 个 `libQnnHtpV{68,69,73,75,79,81,85}Stub.so`；附 `assets/inference/qnn/skel.tar.zst` |
+| **`split_inference`** | 2 + 4 | 仓库：`libasl.inference.so`、`libasl.erofs.features.inference.so`；Maven AAR：`libonnxruntime.so`、`libbytehook.so`、`libshadowhook.so`、`libshadowhook_nothing.so` |
+| **`split_inference_qnn`**（仅 Split/AAB） | 11 | `libonnxruntime_providers_qnn.so`、`libQnn{Htp,HtpPrepare,System}.so` 与 7 个 `libQnnHtpV{68,69,73,75,79,81,85}Stub.so`；附 `assets/inference/qnn/skel.tar.zst`（经 ByteHook + `memfd` 零落盘流式解压） |
 | **`split_inference_neuropilot`**（仅 Split/AAB） | 2 | `libonnxruntime_providers_neuropilot.so`、`libneuron_op_capability.so` |
 | **`split_devtools`** | 0 | 纯 Kotlin（`DevToolsProvider`）、独立 `res/`（包 ID `0x80`）与 `assets/host/devtools` Fat APE |
 

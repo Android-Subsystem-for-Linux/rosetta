@@ -38,16 +38,17 @@
 | `@pulseaudio` | `17.0` | 纯 Bazel 编为 4 个独立 `.so`（`libpulse`/`pulsecommon`/`pulsecore`/`protocol-native`），禁用 NLS 与动态模块 |
 | `@libsndfile` / `@speexdsp` | `1.2.2` / `1.2.1` | 独立 `libsndfile.so` 与 `libspeexdsp.so` 供 PulseAudio 复用 |
 | `@mimalloc` | `3.7.2` | `MI_SHARED_LIB` + `-ftls-model=local-dynamic` 产独立 `libmimalloc.so`，作 `libasl.executor.so` 全局分配器 |
-| `@zstd` | `1.6.0` | 独立 `libzstd.so`（供 `SHC3` 字典压缩与 `.tar.zst` 流式解包）及宿主 `zstd_dictbuilder`/`zstd_cli` |
+| `@zstd` | `1.6.0` | 独立 `libzstd.so`（供 `SHC3` 字典压缩与 `runtime/inference/rust` 按需流式解压 `skel.tar.zst` 至 `memfd`）及宿主 `zstd_dictbuilder`/`zstd_cli` |
 | `@libyuv` | `1994`（`21e4fed9`） | ARM64 NEON/SVE2 独立 `libyuv.so`，供显示、编解码与摄像头完成像素转换与缩放 |
-| `@liblinkernsbypass` / `@libadrenotools` | `aa397589` / `8fae8ce2` | 独立 `liblinkernsbypass.so`、`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`；惰性 `dlopen`，仅自定义 Vulkan 驱动时加载 |
-| `@turnip_driver` | `v1.3.1`（Mesa `26.3.0-devel`） | MIT `faux123/turnip-faux123-driver`（Adreno 6xx/7xx/8xx，API 30+），压为 `turnip.tar.zst` 随 `split_graphics` 按需解压 |
-| `@panvk_kbase_driver` / `@panvk_bifrost_driver` | `v27.0.0` / `v1.0.004`（Mesa `27.0.0-devel`） | MIT Mesa PanVK（Arm Mali `mali_kbase` v6–v14 与 Bifrost JM，API 29+），合包为 `panvk.tar.zst` 随 `split_graphics` 按需解压 |
-| `@radv_xclipse_driver` | `v1.9.5`（Mesa `27.0.0-devel`） | MIT `JimVulkan/radv-xclipse`（Samsung Exynos Xclipse `sgpu`，ELF 实际 API 30+），压为 `radv.tar.zst` 并附 `NOTICE` 随 `split_graphics` 分发 |
+| `@liblinkernsbypass` / `@libadrenotools` | `aa397589` / `8fae8ce2` | 独立 `liblinkernsbypass.so`、`libadrenotools.so`、`libhook_impl.so`、`libmain_hook.so`（附 `bazel/patches/libadrenotools_apk_zip_path.patch` 支持 `apk!/lib/arm64-v8a/` 直映）；惰性 `dlopen`，仅自定义 Vulkan 驱动时加载 |
+| `@turnip_driver` | `v1.3.1`（Mesa `26.3.0-devel`） | MIT `faux123/turnip-faux123-driver`（Adreno 6xx/7xx/8xx，API 30+），`libvulkan_freedreno.so` 归属独立可选 `split_graphics_turnip`（零落盘直映） |
+| `@panvk_kbase_driver` / `@panvk_bifrost_driver` | `v27.0.0` / `v1.0.004`（Mesa `27.0.0-devel`） | MIT Mesa PanVK（Arm Mali `mali_kbase` v6–v14 与 Bifrost JM，API 29+），`libvulkan_panfrost.so` 与 `libvulkan_panfrost_bifrost.so` 归属独立可选 `split_graphics_panvk`（零落盘直映） |
+| `@radv_xclipse_driver` | `v1.9.5`（Mesa `27.0.0-devel`） | MIT `JimVulkan/radv-xclipse`（Samsung Exynos Xclipse `sgpu`，ELF 实际 API 30+），重命名为 `libvulkan_radeon.so` 并附 `NOTICE` 归属独立可选 `split_graphics_radv`（零落盘直映） |
 | `@openssl` / `@libtpms` | `4.1.1.bcr.2` / `v0.10.3` | 独立 `libcrypto.so`（BCR 预生成 ARMv8 汇编）与 `libtpms.so`（TPM 2.0），专供 `split_tpm` |
 | `@libdrm` | `2.4.134` | 唯一客体共享库 `libdrm.so.2`，供 Mesa/Zink、gfxstream 客体库与 `libva-drm.so.2` 链接 |
+| `com.bytedance:bytehook` / `com.bytedance.android:shadowhook` | `1.1.2` / `2.0.1` | Maven Central 官方 AAR（零源码编译），经 `android_maven` + `aar_jni_libs` 提供 `ByteHook.init()`、Prefab `bytehook.h` 与 3 份审计 `.so`（`libbytehook.so`、`libshadowhook.so`、`libshadowhook_nothing.so`），MIT 许可，打入 `split_inference` |
 | `@onnxruntime_android_aar` / `@triton_common` | `1.32.0` / `82f8bc7e` | MIT `libonnxruntime.so` 与 Triton KServe v2 `.proto`，打入 `split_inference` |
-| `@onnxruntime_android_qnn_aar` / `@qnn_runtime_aar` | `2.9.0` / `2.53.0` | 高通 ORT QNN EP 与 HTP 运行库（11 个 `.so` + `skel.tar.zst`），仅打入 `split_inference_qnn`（适用 [§7 例外](../../LICENSE-EXCEPTION)） |
+| `@onnxruntime_android_qnn_aar` / `@qnn_runtime_aar` | `2.9.0` / `2.53.0` | 高通 ORT QNN EP 与 HTP 运行库（11 个 `.so` + `skel.tar.zst` 经 ByteHook + `memfd` 零落盘流式解压），仅打入 `split_inference_qnn`（适用 [§7 例外](../../LICENSE-EXCEPTION)） |
 | `@onnxruntime_ep_neuropilot` | `v0.4.0` | 官方联发科 NeuroPilot EP 双 `.so`，仅打入 `split_inference_neuropilot`（适用 [§7 例外](../../LICENSE-EXCEPTION)） |
 
 ### 2. 运行库、字体与客体载荷

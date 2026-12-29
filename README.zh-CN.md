@@ -158,7 +158,7 @@ Split APK 按需安装、完整能力标签与底层 `devtools runsc` 用法见[
 
 - **DBT + AMS Service 进程池（免幻影进程查杀）** — Android 10+ 禁止从应用可写目录执行 `execve()`，Android 12+ 查杀超过 32 个的无托管 `fork()` 子进程。Rosetta 让全部工作端运行在 512 槽位 AMS 托管 `Service` 进程池（`:employee0..511`）中，由 Rust `shim` 经 `platform/asl` 共享协议区在内存内单层翻译 `arm64`、Linux `x86`/`x86_64` 与 Wine ARM64EC/WoW64，零宿主 `execve()`。
 - **用户态 Linux 内核（`Sentry`）** — 每容器运行独立 gVisor `Sentry`，承载同进程 `decorfs` v2、零中转 `usbdevfs` 直通与 `/mnt/asl/` 16 KiB EROFS 载荷。在 16 KiB 内核设备上，[子页虚拟化](docs/subsystems/execution/subpage-virtualization.md)透明兼容现有 4 KiB Linux 与 Wine 程序。
-- **模块化进程树与 11 模块动态分包** — 单一 `:supervisor` 编排 **10 类 SPI 角色**（`engine`、`sentry`、`executor`、`graphics`、`audio`、`codec`、`camera`、`bluetooth`、`tpm`、`inference`）与 **11 个 App Bundle 模块**（`base` + 10 个可选 Split，含 `split_devtools` 与厂商 NPU 分包），跨语言以 `@BinderService`、`gobind`、`UniFFI`、NDK Binder 与无 Broker P2P D-Bus 协作。详见[总体架构](docs/architecture/overview.md)与[模块职责](docs/architecture/modules.md)。
+- **模块化进程树与 14 模块动态分包** — 单一 `:supervisor` 编排 **10 类 SPI 角色**（`engine`、`sentry`、`executor`、`graphics`、`audio`、`codec`、`camera`、`bluetooth`、`tpm`、`inference`）与 **14 个 App Bundle 模块**（`base` + 13 个可选 Split，含 `split_devtools`、3 个独立 Vulkan 驱动分包与厂商 NPU 分包），跨语言以 `@BinderService`、`gobind`、`UniFFI`、NDK Binder 与无 Broker P2P D-Bus 协作。详见[总体架构](docs/architecture/overview.md)与[模块职责](docs/architecture/modules.md)。
 
 [![Rosetta 系统架构：SupervisorService 编排核心执行进程树（engine、sentry、executor）经 platform/asl 共享内存协作，并按需拉起硬件虚拟化动态分包](docs/assets/architecture-zh.svg)](docs/assets/architecture-zh.svg)
 
@@ -184,7 +184,7 @@ Split APK 按需安装、完整能力标签与底层 `devtools runsc` 用法见[
 全仓采用单一 **Bazel 9（Bzlmod + BuildBuddy RBE）** 统一构建全部 6 种语言、客体 EROFS 镜像与 APK/AAB。直接用 **Android Studio** 打开仓库根目录即可经薄 Gradle IDE 桥接壳（`settings.gradle.kts` + `tools/gradle-bridge/`）同步并 100% 委托 Bazel 出包。
 
 ```sh
-# 构建单体 APK、模块化 Split APK 与 11 模块 Android App Bundle (.aab)
+# 构建单体 APK、模块化 Split APK 与 14 模块 Android App Bundle (.aab)
 bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_release_splits //app:rosetta_release_aab
 
 # 运行全仓库唯一质量门（全语言单测、Lint、Qodana K2、ELF/APK 审计与目录 DAG 门禁）

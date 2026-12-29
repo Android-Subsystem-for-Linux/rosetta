@@ -36,7 +36,7 @@ DEVICE_SERIAL=<设备序列号>
 
 ```sh
 bazel run --config=local //tests/device -- install --serial "$DEVICE_SERIAL"
-# 可选：按需仅装 base + 指定分包（graphics,audio,codec,camera,bluetooth,tpm,inference,inference_qnn,inference_neuropilot,devtools）
+# 可选：按需仅装 base + 指定分包（graphics,graphics_turnip,graphics_panvk,graphics_radv,audio,codec,camera,bluetooth,tpm,inference,inference_qnn,inference_neuropilot,devtools）
 # bazel run --config=local //tests/device -- install --splits --features=graphics,audio --serial "$DEVICE_SERIAL"
 adb -s "$DEVICE_SERIAL" shell am start -n com.github.asl.rosetta/.MainShellActivity
 ```
@@ -73,7 +73,7 @@ chmod +x devtools.new && ./devtools.new runsc --version
 | 标签 | 允许值 | 容器内暴露能力与前置条件 | 专题文档 |
 |---|---|---|---|
 | `dev.asl.graphics` | `true` / `false` | 暴露虚拟 DRM/KMS（`/dev/dri/card0`）、`/dev/input/event0..3` 与全屏显示入口，需装 `split_graphics`；默认联动 `codec` 与 `fonts`（显式设 `false` 可关） | [图形架构](../subsystems/graphics/architecture.md) · [原生桌面](../subsystems/graphics/desktop.md) |
-| `dev.asl.graphics.vulkan-driver` | `system` · `builtin:<id>` · `custom:<hex16>` · 宿主 `.so` 路径 | 配合 `dev.asl.graphics=true` 选择宿主 Vulkan 驱动（内置 `builtin:{turnip,panvk,panvk-bifrost,radv-xclipse}`；Turnip / RADV Xclipse 需 API 30+，PanVK 需 API 29+）；无效或不满足 API 下限时报错，不静默回退 | [客体渲染栈](../subsystems/graphics/rendering.md) |
+| `dev.asl.graphics.vulkan-driver` | `system` · `builtin:<id>` · `custom:<hex16>` · 宿主 `.so` 路径 | 配合 `dev.asl.graphics=true` 选择宿主 Vulkan 驱动（内置 `builtin:{turnip,panvk,panvk-bifrost,radv-xclipse}` 需安装对应的可选驱动分包 `graphics_{turnip,panvk,radv}`；Turnip / RADV Xclipse 需 API 30+，PanVK 需 API 29+）；未装对应分包、无效或不满足 API 下限时报错，不静默回退 | [客体渲染栈](../subsystems/graphics/rendering.md) |
 | `dev.asl.audio` | `true` / `false` | 挂载 `/mnt/asl/run/pulse/native` 并注入 `PULSE_SERVER`；输出 `asl_output` 开箱可用，麦克风 `asl_input` 需 `RECORD_AUDIO` | [音频系统](../subsystems/media/audio.md) |
 | `dev.asl.codec` | `true` / `false` | 按宿主硬件能力暴露 `/dev/video32` 解码与 `/dev/video33` 编码；支持无头单独开启，配合 `graphics` 自动注入 VA-API 变量 | [硬件编解码](../subsystems/media/codec.md) |
 | `dev.asl.camera` | `true` / `false` | 暴露 `/dev/video0..N` V4L2 Capture；零开镜列举，`STREAMON` 时校验 `CAMERA` 权限并点亮系统绿点 | [摄像头](../subsystems/media/camera.md) |

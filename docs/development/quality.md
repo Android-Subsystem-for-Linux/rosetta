@@ -36,7 +36,7 @@ flowchart TB
 | `pe_audit` | `//bazel/rules:pe_audit.bzl`（NDK `llvm-readobj`）审计 `asl.xtajit64.dll`（ARM64EC、CHPE v2、20 项导出、仅 `ntdll.dll`）与 `asl.xtajit.dll`（ARM64、23 项导出、仅 `ntdll.dll`/`wow64.dll`） |
 | `bluez_license_audit_test` | 校验 `libbluez_shared.so` 仅含上游 BlueZ `LGPL-2.1-or-later` 源码，禁止任何 GPL-2.0+ 路径或头文件 |
 | `guest_elf_audit` | 审计 `guest/{graphics,codec,xta64}`：GLIBC ≤ 2.38、零 `DF_STATIC_TLS`/`DT_RUNPATH`、合规 `DT_RPATH`、Zink `NT_GNU_BUILD_ID` 与零 `libc++.so.1` |
-| `//app:rosetta_*_audit_test` · `//tests/split-smoke:*` | 审计单体 APK、`base` + 10 Split APK 与 11 模块 AAB（`bundletool validate` + `build-apks`）：16 KiB `zipalign`、v3 签名、16 KiB ELF64 `PT_NOTE` EROFS `.so`（零 `assets/**/*.erofs` 残留）、`ZIP_STORED` 固件包与 `ZIP_DEFLATED` WebUI 资产、512 槽位与聚合 FGS 清单、Split 零重复 DEX、`assets/asl-services/` SPI 隔离，以及 `forbidden_monolithic_entries`（专有厂商分包不进单体 APK） |
+| `//app:rosetta_*_audit_test` · `//tests/split-smoke:*` | 审计单体 APK、`base` + 13 Split APK 与 14 模块 AAB（`bundletool validate` + `build-apks`）：16 KiB `zipalign`、v3 签名、16 KiB ELF64 `PT_NOTE` EROFS `.so`（零 `assets/**/*.erofs` 残留）、`ZIP_STORED` 固件包与 `ZIP_DEFLATED` WebUI 资产、512 槽位与聚合 FGS 清单、Split 零重复 DEX、`assets/asl-services/` SPI 隔离，以及 `forbidden_monolithic_entries`（可选驱动与专有厂商分包不进单体 APK） |
 | `//bazel/lint:no_duplicate_deps` | 外部依赖单一来源、唯一宿主 CPython、`cosmo-python` 纯 Python wheel 闭包、`Cargo.lock` 禁 `protoc-bin-vendored`/`buf`/`cmake` 与 `android_versions.bzl` ↔ `MODULE.bazel` 零漂移 |
 | `//bazel/lint:repo_layout_test` | 12 顶层目录、二级标准语言目录、Kotlin `src/*/kotlin/`、`docs/` 零构建文件与 `对应代码：` 存活、`AGENTS.md` ↔ `CLAUDE.md` 双射与顶层依赖无环 DAG |
 

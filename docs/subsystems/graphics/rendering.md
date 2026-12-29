@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [显示与图形总体架构](architecture.md) · [原生桌面与输入法接入](desktop.md) · [第三方依赖](../../development/third-party.md) · [真机性能](../../results/graphics-and-desktop.md)
 
-> 对应代码：`guest/graphics/` · `runtime/graphics/rust/server/` · `runtime/graphics/assets/` · `bindings/adrenotools/`
+> 对应代码：`guest/graphics/` · `runtime/graphics/rust/server/` · `runtime/graphics/kotlin/driver-api/` · `runtime/graphics/kotlin/drivers/` · `runtime/graphics/assets/` · `bindings/adrenotools/`
 
 **客体图形包 `/mnt/asl/opt/graphics/` 通过标准 Linux SONAME 提供完整的硬件加速渲染栈，覆盖硬件 Vulkan 1.1–1.4、桌面 OpenGL 双后端（默认 MobileGlues GL 4.0 / 按需 Mesa 27.0-devel Zink GL 4.6）、OpenGL ES 3.2/3.1/2.0/1.1、EGL 1.5、GBM 以及 Box64/Box32 x86/x64 隔离桥接。** 容器接入契约、分层呈现与显式同步见[显示与图形总体架构](architecture.md#容器接入与接口契约)。
 
@@ -62,18 +62,18 @@ flowchart LR
 
 宿主 `probe::probe_hardware_vulkan()`（`runtime/graphics/rust/server/src/probe/vulkan.rs`）启动时基于 `ash` 探测硬件 GPU 并拒绝 `VK_PHYSICAL_DEVICE_TYPE_CPU` 与软件驱动：
 
-1. **驱动解析与隔离加载**：默认 `system` 直接调用 `ash::Entry::load()`（零加载 `libadrenotools.so`）。若 `dev.asl.graphics.vulkan-driver` 为 `builtin:{id}`、`custom:{hex16}` 或宿主 `.so` 绝对路径，由 `VulkanDriverStore.resolveForLaunch` 解析（内置驱动按需经 `ZstdBundles.ensureReady` 解包并校验 `deviceApiLevel >= minApi`，详见[数据目录布局](../../architecture/storage-layout.md)），经 `//bindings/adrenotools` 打开隔离 `libvulkan.so` 句柄并绑定 `ash` 与 `asl_gfxstream_set_vulkan_loader()`，同时核对 `/proc/self/maps` 中的 `(dev_major, dev_minor, ino)` 杜绝静默回落系统驱动；失败直接报错。
+1. **驱动解析与隔离加载**：默认 `system` 直接调用 `ash::Entry::load()`（零加载 `libadrenotools.so`）。若 `dev.asl.graphics.vulkan-driver` 为 `builtin:{id}`、`custom:{hex16}` 或宿主 `.so` 绝对路径，由 `VulkanDriverStore.resolveForLaunch` 解析（内置驱动经 `VulkanDriverSplitProvider` SPI 确认对应可选分包已安装并校验 `deviceApiLevel >= minApi`，优先使用 `nativeLibraryDir`，否则返回 `$splitApkPath!/lib/arm64-v8a/<lib>` 零落盘直映路径，未装分包直接报错），经打补丁的 `//bindings/adrenotools`（`libadrenotools_apk_zip_path.patch` + Rust `zip` crate 解析 `ZIP_STORED` 条目区间）打开隔离 `libvulkan.so` 句柄并绑定 `ash` 与 `asl_gfxstream_set_vulkan_loader()`，同时核对 `/proc/self/maps` 中的 `(dev_major, dev_minor, ino)` 以及 APK 条目映射偏移区间杜绝静默回落系统驱动；失败直接报错。
 2. **硬件准入与零拷贝路径**：要求设备类型为 `INTEGRATED_GPU` 或 `DISCRETE_GPU`、API ≥ **1.1**、具备 `VK_QUEUE_GRAPHICS_BIT`，且至少支持一种零拷贝外部内存（优先 Android AHB 5 项扩展，缺失时探测 Linux `DmaBuf` 扩展，零非零拷贝回退）。在 Android 10–12 加载 1.3+ 注入 ICD 时，`3rdparty/gfxstream` 保留物理设备 `apiVersion` 并在 `pApplicationInfo == nullptr` 时合成 1.1+ 实例版本信息。通过后以 `ANDROID_EMU_VK_SELECT_GPU` 固定设备索引，开启 `RENDERER_FLAG_USE_VK | RENDERER_FLAG_USE_EXTERNAL_BLOB` 并暴露 `CAPSET_GFXSTREAM_VULKAN`（3）与 `HOST_CAP_VULKAN`。
 3. **客体 ICD 与宿主后端契约**：客体 `libasl.graphics.vulkan.so`（`3rdparty/mesa`）落实硬件能力硬校验、显式同步零拷贝 Wayland WSI（`WSI_WL_BUFFER_NATIVE` + `wp_linux_drm_syncobj_v1` + `vk_drm_syncobj`）与零拷贝 X11/XCB DRI3 WSI（开启 `HAVE_X11_DRM`，并按 `fstat` 设备主次号匹配非 PCI `virtio-gpu` 节点保持 `same_gpu = true` 直扫原生图像）、`vkFlush/InvalidateMappedMemoryRanges` 联动 `DMA_BUF_IOCTL_SYNC` 以及普通对象异步重置（`*AsyncGOOGLE`，外部 `SYNC_FD` 围栏保持同步）。宿主 `3rdparty/gfxstream` 启用 `NativeTextureDecompression = true`（ETC2/ASTC 直通）、单线程异步 `glBufferData`、非 `VIRGL_BIND_LINEAR` 惰性线性暂存分配、`GLEScontext` 析构零 `EGL mtrack` 泄漏与 Vulkan 1.1 `vkQueueSubmit2` 降级（补丁清单见[上游子模块分支](../../development/forks.md)）。
 
-`split_graphics` 内置 4 份按需解压的开源 Vulkan 驱动（完整版本、体积与许可清单见[第三方依赖](../../development/third-party.md)），未选中时零解压开销；自定义导入（`VulkanDriverStore.importFromFile`）支持 `.adpkg.zip`/`.zip`（≤ 16 文件、流式上限 128 MiB）或裸 `.so`，经 `Elf64Inspector`（`libasl.foundation.jni.so`，Rust `goblin` 0.8 `#![deny(unsafe_code)]`）强检 AArch64 `ET_DYN` ELF64、16 KiB `PT_LOAD` 对齐及 `vk_icdGetInstanceProcAddr`/`HMI` 导出：
+4 份预编译开源 Vulkan 驱动按驱动家族拆分为 3 个独立可选分包（`include_in_monolithic = False`，完整版本、体积与许可清单见[第三方依赖](../../development/third-party.md)），运行时直接从 Split APK `lib/arm64-v8a/` 16 KiB 对齐条目 mmap 加载，全程零落盘；自定义导入（`VulkanDriverStore.importFromFile`）支持 `.adpkg.zip`/`.zip`（≤ 16 文件、流式上限 128 MiB）或裸 `.so`，经 `Elf64Inspector`（`libasl.foundation.jni.so`，Rust `goblin` 0.8 `#![deny(unsafe_code)]`）强检 AArch64 `ET_DYN` ELF64、16 KiB `PT_LOAD` 对齐及 `vk_icdGetInstanceProcAddr`/`HMI` 导出：
 
-| 内置 ID | 目标 GPU 家族 | 主库与 `DT_SONAME` | 导出符号 | 真实最低 API | 资产包 |
+| 内置 ID | 目标 GPU 家族 | 主库与 `DT_SONAME` | 导出符号 | 真实最低 API | 可选分包 |
 | --- | --- | --- | --- | --- | --- |
-| `builtin:turnip` | Adreno 6xx / 7xx / 8xx | `libvulkan_freedreno.so`（同文件名） | `HMI` | API 30+（`@LIBC_R`） | `turnip.tar.zst` |
-| `builtin:panvk` | Arm Mali v6–v14 Bifrost / Valhall / CSF | `libvulkan_panfrost.so`（同文件名） | `vk_icdGetInstanceProcAddr`、`HMI` | API 29+（`LIBC_P`） | `panvk.tar.zst` |
-| `builtin:panvk-bifrost` | Arm Mali Bifrost JM G76 / G72 / G52（含 Kirin） | `libvulkan_panfrost_bifrost.so`（`libvulkan_panfrost.so`） | `vk_icdGetInstanceProcAddr`、`HMI` | API 29+（`LIBC_P`） | `panvk.tar.zst` |
-| `builtin:radv-xclipse` | Samsung Exynos Xclipse 920–960 | `vulkan.radeon.so`（`libvulkan_radeon.so`） | `vk_icdGetInstanceProcAddr`、`HMI` | API 30+（`@LIBC_R`） | `radv.tar.zst` |
+| `builtin:turnip` | Adreno 6xx / 7xx / 8xx | `libvulkan_freedreno.so`（同文件名） | `HMI` | API 30+（`@LIBC_R`） | `graphics_turnip` |
+| `builtin:panvk` | Arm Mali v6–v14 Bifrost / Valhall / CSF | `libvulkan_panfrost.so`（同文件名） | `vk_icdGetInstanceProcAddr`、`HMI` | API 29+（`LIBC_P`） | `graphics_panvk` |
+| `builtin:panvk-bifrost` | Arm Mali Bifrost JM G76 / G72 / G52（含 Kirin） | `libvulkan_panfrost_bifrost.so`（`libvulkan_panfrost.so`） | `vk_icdGetInstanceProcAddr`、`HMI` | API 29+（`LIBC_P`） | `graphics_panvk` |
+| `builtin:radv-xclipse` | Samsung Exynos Xclipse 920–960 | `libvulkan_radeon.so`（同文件名） | `vk_icdGetInstanceProcAddr`、`HMI` | API 30+（`@LIBC_R`） | `graphics_radv` |
 
 `builtin:turnip` 与 `builtin:radv-xclipse` 的真实 bionic ELF 符号下限均为 API 30（15 项 `@LIBC_R` C11 线程符号），`VulkanDriverCatalog` 与 UI 按此精确校验，阻止 API 29 触发 `dlopen` 失败并兼容 Android 12/13 设备。
 
@@ -99,6 +99,6 @@ flowchart LR
 - **全桌面 Zink 与混合模式的 HWC 直扫边界**：`wlroots` 系合成器（如 `phoc`）在全桌面启用 `ASL_GL_BACKEND=zink` 时，经 `libgbm_zink.so` 申请 `XRGB8888` 扫描输出并通过 `ColorBufferVk` 分配非 NDK 的 `HAL_PIXEL_FORMAT_BGRA_8888`（格式 `5`）AHB；`SurfaceControlPresenter` 按契约拒绝将格式 `5` 直交硬件 Overlay（规避部分 HWC R/B 通道互换）并路由至 `AslFallback`。桌面场景推荐使用混合模式：合成器运行在原生 `libasl.graphics.{egl,gbm}.so` 上直达 Tier 1 HWC `AslLayer-0`（`DEVICE`），仅对需要 OpenGL 4.1+ 或 GLX 的 3D 应用按进程设置 `ASL_GL_BACKEND=zink`。
 - **客体包与宿主库门禁**：全仓统一质量门（详见[质量门禁与审计](../../development/quality.md)与[构建指南](../../development/building.md)）对客体与宿主图形产物强制校验以下不变量：
   - **客体库（`guest/graphics/pack_bundle.py`）**：AArch64 ELF64、GLIBC 上限 ≤ `2.38`、零 `DF_STATIC_TLS`、仅用 `DT_RPATH`、准确 `DT_SONAME` 与符号隔离（`libmobileglues.so` 零 `egl*`、`libasl.graphics.egl.so` 零 `gl*`、`libasl.graphics.vulkan.so` 仅导出 `vk_icd*`）；`libEGL_emulation.so` 与 `libGLESv{1_CM,2}_emulation.so` 以 `-Wl,-Bsymbolic-functions` 链接并在门禁中禁止内部 `egl*`/`gl*` 产生可介入 `R_AARCH64_JUMP_SLOT` 重定位，运行时仅以 `RTLD_NOW | RTLD_LOCAL`（无 `RTLD_DEEPBIND`）加载以兼容 `mozjemalloc`/`PartitionAlloc` 等进程全局分配器；Zink 库零动态 C11 线程符号且 `libgallium_zink.so` 必带 `NT_GNU_BUILD_ID`。客体 VA-API 驱动独立归属 `guest/codec/` 单独审计。
-  - **宿主库与内置驱动（`android_elf_audit` + `apk_audit_test`）**：`split_graphics` 携带的 7 个宿主库与 `base` 共享的 `libyuv.so` 全部满足 16 KiB `PT_LOAD` 对齐与 API 29 符号闭包；4 份预编译开源 Vulkan 驱动同样经私有 `vendor_native_stub` 逐一通过 16 KiB 对齐、无 `DF_STATIC_TLS` 与 `HMI`/`vk_icdGetInstanceProcAddr` 导出审计。
+  - **宿主库与可选驱动分包（`android_elf_audit` + `apk_audit_test`）**：`split_graphics` 携带的 7 个宿主库与 `base` 共享的 `libyuv.so` 全部满足 16 KiB `PT_LOAD` 对齐与 API 29 符号闭包；分属 `graphics_{turnip,panvk,radv}` 的 4 份预编译开源 Vulkan 驱动同样经私有 `vendor_native_stub` 逐一通过 16 KiB 对齐、无 `DF_STATIC_TLS` 与 `HMI`/`vk_icdGetInstanceProcAddr` 导出审计，并满足 `ZIP_STORED` 16 KiB 数据偏移直映要求。
 
 图形基准与真机实测见[图形、桌面渲染与硬件解码性能](../../results/graphics-and-desktop.md)，构建与单测入口见[测试与工具索引](../../testing/overview.md)。

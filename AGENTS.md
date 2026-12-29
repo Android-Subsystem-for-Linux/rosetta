@@ -7,7 +7,7 @@
 | 文件 | 范围 |
 |---|---|
 | [framework/AGENTS.md](framework/AGENTS.md) | 跨语言基础框架：`framework/foundation/{go,kotlin,rust/{core,jni}}/`、`framework/container/{go,kotlin}/`、`framework/{binder,hilt,startup,process,gobind,grpcjsb,decorfs,netstack,dbus,media,ndk}/` |
-| [bindings/AGENTS.md](bindings/AGENTS.md) | 外部第三方原生库独立共享库封装与 Prefab 桥接（`bindings/{adrenotools,bluez,game-activity,libtpms,libyuv,mimalloc,neuropilot,oboe,onnxruntime,pulseaudio,qnn,sqlite,zstd}/`） |
+| [bindings/AGENTS.md](bindings/AGENTS.md) | 外部第三方原生库独立共享库封装与 Prefab 桥接（`bindings/{adrenotools,bhook,bluez,game-activity,libtpms,libyuv,mimalloc,neuropilot,oboe,onnxruntime,pulseaudio,qnn,sqlite,zstd}/`） |
 | [runtime/sentry/AGENTS.md](runtime/sentry/AGENTS.md) | 容器内核域：`platform/asl` 执行平台、资源、VFS 缓存与内存、Go（`runtime/sentry/go/`，`libasl.sentry.so`）与 Kotlin（`runtime/sentry/kotlin/`，`SentryService`） |
 | [runtime/executor/AGENTS.md](runtime/executor/AGENTS.md) | DBT 执行端域：Rust 执行端（`runtime/executor/rust/`，Cargo crate `shim`，`libasl.executor.so`、DBT 持久缓存）与 Kotlin（`runtime/executor/kotlin/`，`ExecutorService`） |
 | [runtime/engine/AGENTS.md](runtime/engine/AGENTS.md) | 可选容器引擎域（`runtime/engine/{go,kotlin}/`，`libasl.engine.so`、`EngineService`、`dockerd` + embedded `containerd` + BuildKit、扁平网桥与 `dev.asl.*` 能力装配） |

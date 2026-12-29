@@ -24,8 +24,7 @@
 │   └── tpm/<hex16>/tpm              # TpmService（按容器 P2P D-Bus）
 ├── tpm/{c,n}/<hex32>/               # TpmService：TEE 加密状态（c/ 匿名按容器 · n/ 具名持久）
 ├── no_backup/
-│   ├── employee-slots/<slotIndex>   # EmployeeSlotHandoff：槽位出生交接 JSON
-│   └── zstd-bundles/<id>/<ver>/     # ZstdBundles：按需解压固件与 .ready 标记
+│   └── employee-slots/<slotIndex>   # EmployeeSlotHandoff：槽位出生交接 JSON
 └── files/                           # App 层（Context.filesDir），ASL 运行时不触碰
     ├── webui-secrets.enc            # :webui（0600，TEE 加密凭据）
     ├── webui/                       # :webui：SQLite、tmp/、home/、run/ 与 .pending-restore/
@@ -45,7 +44,6 @@
 | `code_cache/inference/` | `InferenceService` | `staging/` 加载完即删；`ep_context/` 原子重命名缓存并按版本自动淘汰 | [加速推理](../subsystems/inference/overview.md) |
 | `cache/asset-fd/` | `AssetSlices`（`framework/foundation`） | 直映 16 KiB 对齐 `libasl.erofs.*.so` 时为空并自动清扫；仅回退路径按指纹原子落盘 | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 | `no_backup/employee-slots/` | `EmployeeSlotHandoff` | `:supervisor` 原子 `rename` 写入，`:employeeN` 实例化单次读取；死亡先验 ID 删除，`recover()` 清孤儿 | [服务与进程树](../subsystems/process/architecture.md) |
-| `no_backup/zstd-bundles/` | `ZstdBundles` | 进程内锁 + 文件锁原子解压并感知 APK 指纹变化；`:supervisor` 后台回收已卸载分包孤儿 | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 | `decorfs/` | `framework/decorfs`（Sentry / Engine） | `AFS2`/`AFM2` 共享 `mmap` + `attrEpoch` + 256 桶 `flock` + 两级 Scrub | [decorfs 内部](../subsystems/decorfs/internals.md) |
 | `engine/` | `EngineService` | 上游 boltdb + decorfs 解层清理；`run/ca-certificates.crt` 启动期写入一次 `0600` 快照 | [容器引擎](../subsystems/engine/overview.md#进程目录与配置) |
 | `run/{audio,bluetooth,codec,camera}/` | 对应共享单例服务 | 全局单一监听端点，多容器复用；`audio/pulse/` 保留目录 inode | 各子系统文档 |

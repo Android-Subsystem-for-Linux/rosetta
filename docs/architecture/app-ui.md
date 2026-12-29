@@ -84,7 +84,7 @@ flowchart LR
 
 ## 并发冷启动 DAG（`StartupEngine`）与恢复
 
-`RosettaApplication` 按进程路由启动任务：主进程并行预热 DataStore、空白 WebView、`:webui` 绑定与 `:supervisor`/`engine` 连接；`:supervisor` 打开 `supervisor.db` 并隔离清扫已卸载 Split 的 `ZstdBundle` 孤儿；`:webui`、`:employee*` 与测试进程零启动任务。
+`RosettaApplication` 按进程路由启动任务：主进程并行预热 DataStore、空白 WebView、`:webui` 绑定与 `:supervisor`/`engine` 连接；`:supervisor` 打开 `supervisor.db`；`:webui`、`:employee*` 与测试进程零启动任务。
 
 ```mermaid
 flowchart TB

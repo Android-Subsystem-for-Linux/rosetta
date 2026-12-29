@@ -30,15 +30,12 @@ _LINUX_OR_ANDROID = select({
 
 _COMMON_DEPS = [
     ":asl_foundation_jni_build_script",
-    "//bindings/zstd:asl_zstd",
     "//framework/foundation/rust/core:asl_foundation",
     "@crates//:erofs-rs",
     "@crates//:goblin",
     "@crates//:libc",
     "@crates//:prost",
     "@crates//:rustix",
-    "@crates//:tar",
-    "@crates//:tempfile",
     "@crates//:thiserror",
     "@crates//:uniffi",
 ]
@@ -89,9 +86,6 @@ android_elf_audit(
     name = "libasl_foundation_jni_so",
     out = "libasl.foundation.jni.so",
     elf = ":asl_foundation_jni",
-    extra_providers = [
-        "//bindings/zstd:libzstd_so",
-    ],
     target_compatible_with = _ANDROID_ARM64,
 )
 
@@ -99,14 +93,6 @@ copy_file(
     name = "asl_foundation_jni_host_so",
     src = ":asl_foundation_jni",
     out = "host/libasl.foundation.jni.so",
-    allow_symlink = True,
-    target_compatible_with = ["@platforms//os:linux"],
-)
-
-copy_file(
-    name = "asl_foundation_jni_host_zstd_so",
-    src = "@zstd//:libzstd.so",
-    out = "host/libzstd.so",
     allow_symlink = True,
     target_compatible_with = ["@platforms//os:linux"],
 )
@@ -195,15 +181,16 @@ rust_test(
         ":erofs_fixture_image",
         ":erofs_fixture_large",
         ":erofs_fixture_small",
-        "@zstd//:zstd_cli",
     ],
     env = {
         "ASL_TEST_EROFS_IMG": "$(rootpath :erofs_fixture_image)",
         "ASL_TEST_EROFS_LARGE": "$(rootpath :erofs_fixture_large)",
         "ASL_TEST_EROFS_SMALL": "$(rootpath :erofs_fixture_small)",
-        "ZSTD_CLI": "$(rootpath @zstd//:zstd_cli)",
     },
     target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "@crates//:tempfile",
+    ],
 )
 
 rust_clippy_test(

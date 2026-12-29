@@ -40,7 +40,7 @@ flowchart TB
 | **`ContainerDriver` / `StartupEngine`** | 解耦内核与可选扩展的装配 SPI / 按进程路由的声明式并发冷启动 DAG 框架 | [模块职责](../architecture/modules.md) · [App 与启动架构](../architecture/app-ui.md) |
 | **`ProcessContext`** | 进程级宿主 `Application` 与 Split 资产热刷新访问入口，避免静态缓存 `Context` | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 | **EROFS / `AssetSlices` / `ErofsArchive`** | 16 KiB 无压缩只读镜像格式 / 零 AppFuse 直映 APK 内 `.so` 封装 EROFS 的切片底座 / 纯 Rust EROFS 读取器 | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
-| **`ZstdBundles` / `SystemCleaner`** | Split 内 `.tar.zst` 固件按需原子解压回收框架 / 跨 API 29–37 统一原生句柄清理器 | [存储布局](../architecture/storage-layout.md) · [原生绑定](../subsystems/ipc/native-bindings.md) |
+| **`SystemCleaner`** | 跨 API 29–37 统一原生句柄清理器（API 33+ 委托系统 `SystemCleaner`，API 29–32 协程回收） | [原生绑定](../subsystems/ipc/native-bindings.md) |
 | **Binder / `@BinderService` / `BinderDiscovery`** | Android IPC / 协程 Binder RPC 注解与代码生成 / 同 UID 无 Broker 动态端点发现 | [Binder RPC](../subsystems/ipc/binder.md) |
 | **`gobind` / `UniFFI` / P2P D-Bus** | Kotlin ↔ Go（JNA）、Kotlin ↔ Rust（零手写 JNI）与无 `dbus-daemon` 点对点 D-Bus（支持 FD 传递）三套跨语言桥接 | [原生绑定](../subsystems/ipc/native-bindings.md) |
 | **`platform/asl` / stub / Context / Frame** | Sentry 面向 Hosted executor 的原生执行平台 / executor 高位共享协议区 / 线程交接现场与寄存器帧 | [asl 执行平台](../subsystems/kernel/asl-platform.md) · [Hosted 执行](../subsystems/execution/hosted.md) |

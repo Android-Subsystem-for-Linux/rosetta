@@ -2,7 +2,6 @@ package com.github.asl.foundation
 
 import com.github.asl.foundation.io.AssetSlicesTest
 import com.github.asl.foundation.io.HexIdsTest
-import com.github.asl.foundation.io.ZstdBundlesTest
 import com.github.asl.foundation.net.AndroidNetworkTrackerTest
 import com.github.asl.foundation.os.AndroidCaCertStoreTest
 import com.github.asl.foundation.os.DeviceSocInfoTest
@@ -26,7 +25,6 @@ import org.junit.runners.Suite
     SystemCleanerTest::class,
     DeviceSocInfoTest::class,
     HexIdsTest::class,
-    ZstdBundlesTest::class,
     AssetSlicesTest::class,
 )
 class FoundationJvmUnitSuite

@@ -118,5 +118,5 @@ sequenceDiagram
 |---|---|
 | `assets/host/devtools` | 双架构（`x86_64` + `aarch64`）Fat APE 宿主 CLI（ZIP `STORED`），归属 `split_devtools`；经 `DevToolsProvider` `/host/devtools` 拉取（`/help` 查看本地化帮助：`adb shell -T content read --uri content://com.github.asl.rosetta.devtools/help`） |
 | `lib/arm64-v8a/libasl.erofs.fonts.so` | 宿客同源字体 EROFS；宿主 Compose 经 `ErofsArchive` 直映，`:webui` 经 `/__rosetta_fonts/` 提供，客体经 `HostFontImage` SPI 挂载 |
-| 分包固实固件归档（`ZstdBundle` SPI） | 按需硬件分包（如 `split_inference_qnn` 的 `skel.tar.zst`）首次激活时原子解压至 `no_backup/zstd-bundles/`，卸载后由 `:supervisor` 回收孤儿目录 |
+| `assets/inference/qnn/skel.tar.zst` | `split_inference_qnn` 携带的 7 份 Hexagon Skel 固实归档（`ZIP_STORED`），经 `ByteHook` PLT Hook 与 `runtime/inference/rust` 按需单条目流式解压至只读密封 `memfd`，全程零落盘 |
 | `assets/webui/*` · `assets/grpcjsb/bootstrap.js` · `assets/licenses/` | 宿主原生 WebUI 静态资产、WebView gRPC 桥与开源许可证归档 |

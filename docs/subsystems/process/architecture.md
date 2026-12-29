@@ -28,7 +28,7 @@ flowchart TB
 | `SupervisorService` | `framework/process/runtime`；唯一 FGS，公开 `Supervisor` 接口与启动恢复就绪门，注入 `StartupEngine`、`EmployeeFactoryRegistry`、`EmployeeSlotHandoff`；`:supervisor` 不加载 Go 或 Rust 执行端 |
 | `EmployeeTree` | 维护进程树语义（`spawn`/`find`/`listEmployees`/`stopEmployee`）、父死级联回收、命名死亡记录、常驻退避重启与槽位压力回收；为每个 Employee 签发专属 `EmployeeHost` |
 | `EmployeeManager` | 维护共同生命周期与 512 虚拟槽位池；`bindService` 前经 `EmployeeSlotHandoff` 原子写入出生交接文件，确认死亡后先删交接文件再释放槽位 |
-| `SupervisorDatabase` / `EmployeeStore` | `framework/process/runtime`；持久化出生记录、父子关系、全局唯一名、退出码与槽位游标（Room / SQLite 引擎、事务边界与 `BOOT_COUNT` 契约见[存储布局](../../architecture/storage-layout.md)）；`:supervisor` 启动任务同时清理孤儿 `zstd-bundles` |
+| `SupervisorDatabase` / `EmployeeStore` | `framework/process/runtime`；持久化出生记录、父子关系、全局唯一名、退出码与槽位游标（Room / SQLite 引擎、事务边界与 `BOOT_COUNT` 契约见[存储布局](../../architecture/storage-layout.md)） |
 | `EmployeeServiceOverride` | `@AutoService(ServiceOverride::class)`；在 `SplitComponentFactory.instantiateService` 拦截 `EmployeeSlot0..511`，一次性认领 `EmployeeBirthStore` 并调用零参 `EmployeeFactory.createService()`；缺包、损坏或重复出生返回 `RejectedEmployeeService` 自杀 |
 | `EmployeeService` / `ManagedSessionService` | `framework/process/api` 公共基类（零参构造）；在 `onCreate()` 经 Hilt 注入 `EmployeeBirth` 与 `EmployeeFactoryRegistry`，默认 `createEndpointBinder()` 返回空令牌 `Binder()`，统一托管 `retainSelf` 保活、空闲回收、自终止与幂等死亡观察 |
 | `ProcessHiltModule` | `@InstallIn(SingletonComponent::class)` 统一提供 `@Singleton` 的 `EmployeeFactoryRegistry`、`EmployeeSlotHandoff`、`EmployeeBirthStore` 与 `EmployeeBirth` |

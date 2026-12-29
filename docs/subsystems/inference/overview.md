@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [服务、进程树与管理链](../process/architecture.md) · [P2P D-Bus 契约](../ipc/native-bindings.md) · [应用数据目录](../../architecture/storage-layout.md) · [验收结果](../../results/acceptance.md)
 
-> 对应代码：`runtime/inference/` · `guest/inference/` · `bindings/onnxruntime/` · `bindings/qnn/` · `bindings/neuropilot/` · `contracts/dbus/` · `runtime/sentry/go/pkg/sentry/extensions/internal/hostdev/shm_exporter.go` · `runtime/sentry/go/pkg/sentry/boot/inference.go` · `tests/inference/`
+> 对应代码：`runtime/inference/` · `guest/inference/` · `bindings/bhook/` · `bindings/onnxruntime/` · `bindings/qnn/` · `bindings/neuropilot/` · `contracts/dbus/` · `runtime/sentry/go/pkg/sentry/extensions/internal/hostdev/shm_exporter.go` · `runtime/sentry/go/pkg/sentry/boot/inference.go` · `tests/inference/`
 
 **ASL 为开启 `dev.asl.inference=true` 的容器提供标准 KServe v2（NVIDIA Triton）gRPC 宿主加速推理服务（归属可选 `split_inference` 及厂商 NPU 分包）。** 容器内无需定制驱动或运行时，直接使用原版 `tritonclient[grpc]` 连接 `/mnt/asl/run/inference/grpc.sock` 即可调用宿主 ONNX Runtime 1.32.0、NNAPI、XNNPACK 与厂商 NPU 扩展，并经通用 `dev.asl.Shm1` 通道通过原生 `/dev/shm` 实现零拷贝张量传输。
 
@@ -46,7 +46,7 @@ flowchart LR
 
 ## 容器接入与接口契约
 
-完整 `dev.asl.*` 标签目录见[运行指南](../../guide/running.md#容器能力开关devasl-标签)，目录清理与 `ZstdBundles` 孤儿回收机制见[应用数据目录](../../architecture/storage-layout.md)。
+完整 `dev.asl.*` 标签目录见[运行指南](../../guide/running.md#容器能力开关devasl-标签)，模型暂存与编译缓存目录布局见[应用数据目录](../../architecture/storage-layout.md)。
 
 | 维度 | 契约说明 |
 | --- | --- |
@@ -92,7 +92,7 @@ flowchart LR
 3. `config.pbtxt` 中全为 `KIND_CPU` 的 `instance_group`
 4. 默认 `auto`：已装且通过硬件探针的高优先级厂商 SPI EP → Android `NNAPI` → `CPU / XNNPACK`
 
-通用厂商插件底座由 `runtime/inference/kotlin/api`（`base.apk`、`InferenceBackendProvider`/`PreparedBackend` SPI）、`DeviceSocInfo` 与 `ZstdBundle` 共同提供，使厂商 NPU 分包保持纯 Kotlin 且零额外自研 `.so`。Rust `ep_cache.rs` 统一托管 EP 生命周期：
+通用厂商插件底座由 `runtime/inference/kotlin/api`（`base.apk`、`InferenceBackendProvider`/`PreparedBackend`/`VirtualTarZstDir` SPI）与 `DeviceSocInfo` 共同提供，使厂商 NPU 分包保持纯 Kotlin 且零额外自研 `.so`。Rust `virtual_dir.rs`（`asl_bhook` + `asl_zstd` + 只读密封 `memfd`）与 `ep_cache.rs` 分别托管零落盘固件虚拟目录与 EP 生命周期：
 
 - **统一注册与 EPContext 缓存**：按 `"<ep_name>."` 前缀绑定 `SessionBuilder::with_devices`（优先匹配 `DeviceType::NPU`，对以 CPU 内存呈现的 NeuroPilot 自动回退选取首个匹配设备）。单文件 `InMemory` 模型以 128 位 `xxh3` 原子缓存编译结果至 `{codeCacheDir}/inference/ep_context/{vendor}/{sdkVersion}/{socModel}/{key}.ctx.onnx`；含外部权重的 `StagedDir` 模型走 `commit_from_file` 并跳过该缓存。
 - **启动硬件探针**：进程启动时以含常量权重的 4 节点量化 QDQ `UINT8` `MatMul` ONNX 配合 `session.disable_cpu_ep_fallback = "1"` 验证硬件后端真实可用（同时兼容高通 HTP v68–v85 与联发科 NeuroPilot 默认选项及 `compute_light_min_nodes = 16` 门槛），防止 ORT 在 `GetCapability()` 失败时吞错静默退回未加速 CPU。
@@ -100,8 +100,8 @@ flowchart LR
 
 | 分包与单体策略 | 核心组件与加载机制 | 许可与边界 |
 | --- | --- | --- |
-| **`split_inference`**（纳入单体 APK） | `libasl.inference.so`、`libonnxruntime.so`（1.32.0）、`libasl.erofs.features.inference.so`；注册 `InferenceService` 与 `InferenceDriver` SPI | MIT + BSD-3-Clause（完整版本、体积与许可清单见[第三方依赖](../../development/third-party.md)） |
-| **`split_inference_qnn`**（仅 AAB / 独立 Split） | `QnnBackendProvider`（`priority = 100`）与 `QnnZstdBundle` SPI；11 个 16 KiB `.so`（ORT QNN EP 2.9.0 + QNN HTP 2.53.0 Stub v68–v85）+ 按需解压 `skel.tar.zst`（7 个 Hexagon Skel）至 `no_backup/zstd-bundles/qnn/2.53.0/` 并设 `ADSP_LIBRARY_PATH`；`app/base` 聚合 `libcdsprpc.so` `uses-native-library` | MIT + Qualcomm AI Stack；动态安装免重启，卸载由 `:supervisor` 自动回收孤儿目录；适用 [AGPL-3.0 §7 链接例外](../../../LICENSE-EXCEPTION) |
+| **`split_inference`**（纳入单体 APK） | `libasl.inference.so`、`libonnxruntime.so`（1.32.0）、Maven `libbytehook.so` / `libshadowhook.so` / `libshadowhook_nothing.so`、`libasl.erofs.features.inference.so`；注册 `InferenceService` 与 `InferenceDriver` SPI | MIT + BSD-3-Clause（完整版本、体积与许可清单见[第三方依赖](../../development/third-party.md)） |
+| **`split_inference_qnn`**（仅 AAB / 独立 Split） | `QnnBackendProvider`（`priority = 100`）SPI + 构建期 `QnnSkelManifest`；11 个 16 KiB `.so`（ORT QNN EP 2.9.0 + QNN HTP 2.53.0 Stub v68–v85）+ `assets/inference/qnn/skel.tar.zst`（7 个 Hexagon Skel），经 `ByteHook` 定向 PLT Hook 与 `virtual_dir.rs` 按需单条目流式解压至只读密封 `memfd`（`/__asl_qnn_skel__`，`ADSP_LIBRARY_PATH` 零落盘，随 `fclose` 即时释放内存）；`app/base` 聚合 `libcdsprpc.so` `uses-native-library` | MIT + Qualcomm AI Stack；动态安装免重启，全程零磁盘解压；适用 [AGPL-3.0 §7 链接例外](../../../LICENSE-EXCEPTION) |
 | **`split_inference_neuropilot`**（仅 AAB / 独立 Split） | `NeuroPilotBackendProvider`（`priority = 90`）SPI；官方 `onnxruntime-ep-neuropilot` v0.4.0 双 `.so`；`app/base` 聚合 `libneuronusdk_adapter.mtk.so` `uses-native-library`；缺 `TMPDIR` 时补为 `context.cacheDir`，默认 `NEURON_FLAG_USE_FP16=0`（可由请求参数传 `NEURON_FLAG_USE_FP16=1` 放宽 FP32 至 FP16） | MIT；适用 [AGPL-3.0 §7 链接例外](../../../LICENSE-EXCEPTION) |
 
 ## 能力边界与快速示例
