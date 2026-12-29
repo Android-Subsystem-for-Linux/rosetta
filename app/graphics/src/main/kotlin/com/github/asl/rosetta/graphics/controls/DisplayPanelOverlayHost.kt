@@ -10,9 +10,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,23 +21,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import com.github.asl.rosetta.graphics.DisplayUiState
-import com.github.asl.rosetta.ui.theme.RosettaTheme
+import com.github.asl.rosetta.preferences.DisplayPreferences
 
 /** Modal quick-bar and animated bottom-sheet host layered over the active Display surface. */
 internal object DisplayPanelOverlayHost {
     @Composable
     fun Content(
         state: DisplayUiState,
+        prefs: DisplayPreferences,
         zoomState: FloatState,
         safeInsets: Insets,
         actions: DisplayUiState.Actions,
     ) {
-        val tokens = RosettaTheme.tokens
         val density = LocalDensity.current
         val isQuickBar = state.activePanel == DisplayUiState.ActivePanel.QUICK_BAR
         val isSheet = state.activePanel != DisplayUiState.ActivePanel.NONE && !isQuickBar
@@ -53,16 +51,12 @@ internal object DisplayPanelOverlayHost {
         val padRight = with(density) { safeInsets.right.toDp() } + 12.dp
         val padTop = with(density) { safeInsets.top.toDp() } + 12.dp
         val padBottom = with(density) { safeInsets.bottom.toDp() } + 14.dp
+        val dismissPanel = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) }
 
         if (isQuickBar) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
-                    ),
+            DisplayBottomSheet.ScrimBackdrop(
+                onDismiss = dismissPanel,
+                color = Color.Transparent,
             )
         }
         AnimatedVisibility(
@@ -89,21 +83,13 @@ internal object DisplayPanelOverlayHost {
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(150)),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(tokens.scrim)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
-                    ),
-            )
+            DisplayBottomSheet.ScrimBackdrop(onDismiss = dismissPanel)
         }
         SheetContainer(
             visible = isSheet,
             renderedSheet = renderedSheet,
             state = state,
+            prefs = prefs,
             zoomState = zoomState,
             padLeft = padLeft,
             padTop = padTop,
@@ -118,6 +104,7 @@ internal object DisplayPanelOverlayHost {
         visible: Boolean,
         renderedSheet: DisplayUiState.ActivePanel,
         state: DisplayUiState,
+        prefs: DisplayPreferences,
         zoomState: FloatState,
         padLeft: Dp,
         padTop: Dp,
@@ -173,6 +160,7 @@ internal object DisplayPanelOverlayHost {
 
                         DisplayUiState.ActivePanel.SETTINGS -> DisplaySettingsSheet.Content(
                             state = state,
+                            prefs = prefs,
                             zoomState = zoomState,
                             actions = actions,
                         )

@@ -11,6 +11,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -47,8 +51,10 @@ internal object DisplayTabletOverlay {
     fun Content(
         tabletMode: TabletMode,
         activeArea: TabletActiveArea,
-        stylusIndicator: StylusIndicator,
+        stylusIndicatorState: State<StylusIndicator>,
         oledDimActive: Boolean,
+        minLeftPx: Int,
+        minTopPx: Int,
         modifier: Modifier = Modifier,
     ) {
         val tokens = RosettaTheme.tokens
@@ -58,9 +64,14 @@ internal object DisplayTabletOverlay {
             activeArea.active &&
             areaWidth >= MIN_AREA_PX &&
             areaHeight >= MIN_AREA_PX
-        val showHalo = stylusIndicator.inProximity
+        val inProximity by remember(stylusIndicatorState) {
+            derivedStateOf { stylusIndicatorState.value.inProximity }
+        }
+        val stylusTool by remember(stylusIndicatorState) {
+            derivedStateOf { stylusIndicatorState.value.tool }
+        }
 
-        if (!showArea && !showHalo) return
+        if (!showArea && !inProximity) return
 
         Box(modifier = modifier.fillMaxSize()) {
             Canvas(Modifier.fillMaxSize()) {
@@ -71,9 +82,10 @@ internal object DisplayTabletOverlay {
                         dimmed = oledDimActive,
                     )
                 }
-                if (showHalo) {
+                val indicator = stylusIndicatorState.value
+                if (indicator.inProximity) {
                     drawStylusHalo(
-                        indicator = stylusIndicator,
+                        indicator = indicator,
                         penColor = tokens.primary,
                         eraserColor = tokens.warning,
                         dimmed = oledDimActive,
@@ -85,7 +97,9 @@ internal object DisplayTabletOverlay {
                 TabletBadge(
                     tabletMode = tabletMode,
                     activeArea = activeArea,
-                    stylusTool = stylusIndicator.tool,
+                    stylusTool = stylusTool,
+                    minLeftPx = minLeftPx,
+                    minTopPx = minTopPx,
                 )
             }
         }
@@ -96,6 +110,8 @@ internal object DisplayTabletOverlay {
         tabletMode: TabletMode,
         activeArea: TabletActiveArea,
         stylusTool: StylusTool,
+        minLeftPx: Int,
+        minTopPx: Int,
     ) {
         val tokens = RosettaTheme.tokens
         val density = LocalDensity.current
@@ -119,8 +135,8 @@ internal object DisplayTabletOverlay {
             modifier = Modifier
                 .absoluteOffset {
                     IntOffset(
-                        x = activeArea.leftPx.roundToInt() + insetPx,
-                        y = activeArea.topPx.roundToInt() + insetPx,
+                        x = maxOf(activeArea.leftPx.roundToInt() + insetPx, minLeftPx),
+                        y = maxOf(activeArea.topPx.roundToInt() + insetPx, minTopPx),
                     )
                 }
                 .background(tokens.glassDarkSurface.copy(alpha = 0.72f), RosettaTheme.Shapes.pill)

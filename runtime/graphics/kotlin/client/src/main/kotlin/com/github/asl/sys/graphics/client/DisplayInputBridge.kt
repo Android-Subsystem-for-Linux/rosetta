@@ -2,8 +2,10 @@ package com.github.asl.sys.graphics.client
 
 import android.os.ParcelFileDescriptor
 import android.view.HapticFeedbackConstants
+import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,29 +46,31 @@ internal class DisplayInputBridge(
     val touchVisuals: SharedFlow<DisplayInputEvent.TouchVisual> = _touchVisuals.asSharedFlow()
 
     private val pencilReceiver = OplusPencilReceiver {
-        if (!closed) {
+        if (!closed && activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             input.onPencilDoubleClick()
         }
     }
 
     private var focusHandle: AutoCloseable? = null
     private var configHandle: AutoCloseable? = null
-    private var pointerCaptureHandle: AutoCloseable? = null
+    private var pointerCaptureJob: Job? = null
     private var motionRangeHandle: AutoCloseable? = null
     private var closed = false
 
     fun start() {
         input.setDisplayActive(true)
-        input.setPointerCaptureActive(activity.pointerCaptured.value)
         focusHandle = activity.addOnWindowFocusChangedListener { hasFocus ->
             if (!hasFocus) input.releaseAll()
         }
         configHandle = activity.addOnConfigurationChangedListener {
             syncPhoneMetricsAndGeometry()
         }
-        pointerCaptureHandle = activity.addOnPointerCaptureChangedListener { hasCapture ->
-            onStateMutation { it.copy(pointerCaptured = hasCapture) }
-            input.setPointerCaptureActive(hasCapture)
+        pointerCaptureJob = scope.launch {
+            activity.pointerCaptured.collect { hasCapture ->
+                if (closed) return@collect
+                onStateMutation { it.copy(pointerCaptured = hasCapture) }
+                input.setPointerCaptureActive(hasCapture)
+            }
         }
         motionRangeHandle = activity.addMotionRangeListener { range ->
             input.registerMotionRange(
@@ -107,13 +111,7 @@ internal class DisplayInputBridge(
         val dm = activity.resources.displayMetrics
         val dpi = ExternalDisplayPolicy.sanitizePhoneDpi(dm.xdpi, dm.ydpi, dm.densityDpi)
         input.setViewMetrics(slot.width, slot.height, dm.density, dpi.xdpi, dpi.ydpi)
-        val (physW, physH) = ExternalDisplayPolicy.sanitizePhonePhysicalSizeMm(
-            widthPx = slot.width,
-            heightPx = slot.height,
-            rawXdpi = dm.xdpi,
-            rawYdpi = dm.ydpi,
-            densityDpi = dm.densityDpi,
-        )
+        val (physW, physH) = ExternalDisplayPolicy.phonePhysicalSizeMm(slot.width, slot.height, dpi)
         input.sendGeometry(InputDevice.TOUCH, physW, physH)
         input.sendGeometry(InputDevice.STYLUS, physW, physH)
         val area = input.tabletActiveArea()
@@ -128,12 +126,12 @@ internal class DisplayInputBridge(
     override fun close() {
         if (closed) return
         closed = true
+        pointerCaptureJob?.cancel()
+        pointerCaptureJob = null
         focusHandle?.close()
         focusHandle = null
         configHandle?.close()
         configHandle = null
-        pointerCaptureHandle?.close()
-        pointerCaptureHandle = null
         motionRangeHandle?.close()
         motionRangeHandle = null
         pencilReceiver.close()

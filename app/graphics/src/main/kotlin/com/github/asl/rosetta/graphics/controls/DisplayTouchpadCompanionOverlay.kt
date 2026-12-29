@@ -8,8 +8,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.absolutePadding
@@ -21,10 +21,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -36,6 +43,7 @@ import androidx.core.graphics.Insets
 import com.github.asl.rosetta.graphics.DisplayUiState
 import com.github.asl.rosetta.graphics.R
 import com.github.asl.rosetta.ui.theme.RosettaTheme
+import com.github.asl.sys.graphics.client.StylusIndicator
 
 /**
  * Pure-black `#000000` OLED touchpad and graphics-tablet companion overlay shown on the phone
@@ -48,6 +56,7 @@ internal object DisplayTouchpadCompanionOverlay {
     @Composable
     fun Content(
         state: DisplayUiState,
+        stylusIndicatorState: State<StylusIndicator>,
         cutoutInsets: Insets,
         safeInsets: Insets,
         imeVisible: Boolean,
@@ -56,23 +65,42 @@ internal object DisplayTouchpadCompanionOverlay {
     ) {
         val density = LocalDensity.current
         val oledDimActive = state.isOledDimActive
+        val isWideLandscape = LocalWindowInfo.current.containerDpSize.width >=
+            WIDE_LANDSCAPE_MIN_WIDTH
         val topPad = with(density) { cutoutInsets.top.toDp() } + 8.dp
         val leftPad = with(density) { safeInsets.left.toDp() } + 8.dp
         val rightPad = with(density) { safeInsets.right.toDp() } + 8.dp
         val bottomPad = with(density) { safeInsets.bottom.toDp() } + 8.dp
+        val gapPx = with(density) { 8.dp.roundToPx() }
+        var portraitTopChromeHeightPx by remember { mutableIntStateOf(0) }
 
-        BoxWithConstraints(
+        val minTopPx = if (!isWideLandscape && !imeVisible && portraitTopChromeHeightPx > 0) {
+            portraitTopChromeHeightPx + gapPx
+        } else {
+            cutoutInsets.top + gapPx
+        }
+        val minLeftPx = safeInsets.left + with(density) {
+            (
+                if (isWideLandscape && state.prefs.expressKeysOnLeft) {
+                    DisplayCompanionExpressKeysBar.RAIL_WIDTH + 16.dp
+                } else {
+                    8.dp
+                }
+                ).roundToPx()
+        }
+
+        Box(
             modifier = modifier
                 .fillMaxSize()
                 .background(Color.Black),
         ) {
-            val isWideLandscape = maxWidth >= WIDE_LANDSCAPE_MIN_WIDTH
-
             DisplayTabletOverlay.Content(
                 tabletMode = state.prefs.tabletMode,
                 activeArea = state.tabletActiveArea,
-                stylusIndicator = state.stylusIndicator,
+                stylusIndicatorState = stylusIndicatorState,
                 oledDimActive = oledDimActive,
+                minLeftPx = minLeftPx,
+                minTopPx = minTopPx,
             )
 
             if (!oledDimActive &&
@@ -97,6 +125,7 @@ internal object DisplayTouchpadCompanionOverlay {
                     topPad = topPad,
                     rightPad = rightPad,
                     bottomPad = bottomPad,
+                    onPortraitTopChromeHeightChanged = { portraitTopChromeHeightPx = it },
                     actions = actions,
                 )
             }
@@ -112,6 +141,7 @@ internal object DisplayTouchpadCompanionOverlay {
         topPad: Dp,
         rightPad: Dp,
         bottomPad: Dp,
+        onPortraitTopChromeHeightChanged: (Int) -> Unit,
         actions: DisplayUiState.Actions,
     ) {
         Box(Modifier.fillMaxSize()) {
@@ -147,6 +177,7 @@ internal object DisplayTouchpadCompanionOverlay {
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
+                        .onSizeChanged { onPortraitTopChromeHeightChanged(it.height) }
                         .absolutePadding(left = leftPad, top = topPad, right = rightPad),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -177,8 +208,7 @@ internal object DisplayTouchpadCompanionOverlay {
         val tokens = RosettaTheme.tokens
         val activeDisplay = state.externalDisplay.activeDisplay
             ?: state.externalDisplay.availableDisplay
-        val monitorName = activeDisplay?.name?.ifBlank { null }
-            ?: stringResource(R.string.display_ext_monitor_default)
+        val monitorName = DisplayUiState.monitorTitle(activeDisplay)
         val statusText = state.logicalStatusText()
 
         OledDimWakeBox.Content(
@@ -221,22 +251,13 @@ internal object DisplayTouchpadCompanionOverlay {
                     maxLines = 1,
                 )
                 if (state.client.pointerCaptured) {
-                    Row(
-                        modifier = RosettaTheme.pressableSurface(
-                            shape = RosettaTheme.Shapes.pill,
-                            backgroundColor = tokens.primary,
-                            onClick = actions::onTogglePointerCapture,
-                        ).padding(horizontal = 8.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.display_pointer_captured_badge),
-                            color = tokens.onPrimary,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                    }
+                    DisplayControlPrimitives.ActionPill(
+                        label = stringResource(R.string.display_pointer_captured_badge),
+                        onClick = actions::onTogglePointerCapture,
+                        shape = RosettaTheme.Shapes.pill,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        fontSize = 10.sp,
+                    )
                 }
             }
         }

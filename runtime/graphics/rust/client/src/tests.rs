@@ -1,11 +1,11 @@
-mod captured_touchpad;
 mod edge_guard;
 mod evdev_queue;
 mod gestures;
 mod ime_input;
 mod ime_viewport;
-mod pointer_companion;
+mod pointer_calibration;
 mod stylus_tablet;
+mod touchpad;
 
 use crate::engine::InputEngine;
 use crate::evdev::{

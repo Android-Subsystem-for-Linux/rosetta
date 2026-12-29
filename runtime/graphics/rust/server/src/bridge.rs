@@ -37,6 +37,19 @@ pub struct AslComposeLayer {
     pub acquire_fence: Option<OwnedFd>,
 }
 
+impl AslComposeLayer {
+    /// Restricts this layer's source rect to an external buffer's active crop rectangle.
+    pub fn apply_crop(&mut self, crop: [i32; 4], buf_w: i32, buf_h: i32) {
+        (self.src_left, self.src_top, self.src_right, self.src_bottom) =
+            crate::viewport::apply_external_crop(
+                (self.src_left, self.src_top, self.src_right, self.src_bottom),
+                crop,
+                buf_w,
+                buf_h,
+            );
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct GpuDeviceInfo {
     pub vendor: String,

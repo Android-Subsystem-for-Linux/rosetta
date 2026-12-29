@@ -6,7 +6,7 @@
 //! to block resting-palm taps) while immediately replaying `[finger 1 DOWN, ..., finger 2
 //! POINTER_DOWN]` the instant a second finger touches down (2-finger canvas pan/pinch breakout).
 
-use crate::edge_guard::HeldSample;
+use crate::edge_guard::{HeldSample, HeldSampleVerdict};
 use crate::types::{
     MOTION_ACTION_CANCEL, MOTION_ACTION_DOWN, MOTION_ACTION_MOVE, MOTION_ACTION_POINTER_DOWN,
     MOTION_ACTION_POINTER_UP, MOTION_ACTION_UP, MotionSample,
@@ -15,14 +15,6 @@ use crate::types::{
 /// Post-lift cooldown window during which a lone finger is buffered against stray palm contact.
 pub const PALM_COOLDOWN_MS: i64 = 300;
 const MAX_BUFFERED_PALM_SAMPLES: usize = 64;
-
-/// Routing verdict returned by `StylusPalmGuard::filter`.
-#[derive(Debug, PartialEq)]
-pub enum PalmVerdict {
-    Forward,
-    Held,
-    Release(Vec<HeldSample>),
-}
 
 enum PalmState {
     Idle,
@@ -89,10 +81,10 @@ impl StylusPalmGuard {
         }
     }
 
-    pub fn filter(&mut self, sample: MotionSample<'_>) -> PalmVerdict {
+    pub fn filter(&mut self, sample: MotionSample<'_>) -> HeldSampleVerdict {
         match &mut self.state {
-            PalmState::Idle => PalmVerdict::Forward,
-            PalmState::StylusActive => PalmVerdict::Held,
+            PalmState::Idle => HeldSampleVerdict::Forward,
+            PalmState::StylusActive => HeldSampleVerdict::Held,
             PalmState::Cooldown {
                 deadline_ms,
                 buffered,
@@ -101,30 +93,30 @@ impl StylusPalmGuard {
                     let mut out = std::mem::take(buffered);
                     self.state = PalmState::Idle;
                     if out.is_empty() {
-                        return PalmVerdict::Forward;
+                        return HeldSampleVerdict::Forward;
                     }
                     out.push(HeldSample::from_sample(&sample));
-                    return PalmVerdict::Release(out);
+                    return HeldSampleVerdict::Release(out);
                 }
 
                 match sample.action {
                     MOTION_ACTION_DOWN => {
                         buffered.clear();
                         buffered.push(HeldSample::from_sample(&sample));
-                        PalmVerdict::Held
+                        HeldSampleVerdict::Held
                     }
                     MOTION_ACTION_POINTER_DOWN => {
                         let mut out = std::mem::take(buffered);
                         out.push(HeldSample::from_sample(&sample));
                         self.state = PalmState::Idle;
-                        PalmVerdict::Release(out)
+                        HeldSampleVerdict::Release(out)
                     }
                     MOTION_ACTION_MOVE => {
                         if sample.points.len() >= 2 {
                             let mut out = std::mem::take(buffered);
                             out.push(HeldSample::from_sample(&sample));
                             self.state = PalmState::Idle;
-                            return PalmVerdict::Release(out);
+                            return HeldSampleVerdict::Release(out);
                         }
                         if !buffered.is_empty() {
                             if buffered.len() < MAX_BUFFERED_PALM_SAMPLES {
@@ -134,14 +126,14 @@ impl StylusPalmGuard {
                                 *last = HeldSample::from_sample(&sample);
                             }
                         }
-                        PalmVerdict::Held
+                        HeldSampleVerdict::Held
                     }
                     MOTION_ACTION_UP | MOTION_ACTION_CANCEL => {
                         buffered.clear();
-                        PalmVerdict::Held
+                        HeldSampleVerdict::Held
                     }
-                    MOTION_ACTION_POINTER_UP => PalmVerdict::Held,
-                    _ => PalmVerdict::Held,
+                    MOTION_ACTION_POINTER_UP => HeldSampleVerdict::Held,
+                    _ => HeldSampleVerdict::Held,
                 }
             }
         }

@@ -2,7 +2,7 @@
 //!
 //! Runs on `android_native_app_glue`'s dedicated thread, polling `ALooper` with zero idle CPU,
 //! draining 120–1000 Hz historical motion samples, hardware keys, stylus/tablet frames, captured
-//! mouse/touchpad events, and `GameTextInput` IME state snapshots, then writing evdev (`0..=5`),
+//! mouse/touchpad events, and `GameTextInput` IME state snapshots, then writing evdev (`0..=6`),
 //! IME (`0xFE`), and geometry (`0xFF`) packets straight to `:employeeN`'s `InputHub`.
 
 mod input;
@@ -20,13 +20,6 @@ use crate::ime::{ImeEditorConfig, TextInputSnapshot, decode_modified_utf8};
 use crate::types::DisplayInputEvent;
 
 pub(crate) use state::{ActivityCmd, DISPLAY_ACTIVE, EventQueue, RuntimeState, monotonic_ms};
-
-const AKEYCODE_BACK: i32 = 4;
-const AKEYCODE_VOLUME_UP: i32 = 24;
-const AKEYCODE_VOLUME_DOWN: i32 = 25;
-const AKEYCODE_VOLUME_MUTE: i32 = 164;
-const AKEYCODE_POWER: i32 = 26;
-const AKEYCODE_CAMERA: i32 = 27;
 
 fn execute_activity_cmd(activity: *mut sys::GameActivity, cmd: ActivityCmd) {
     if activity.is_null() {
@@ -101,10 +94,16 @@ unsafe extern "C" fn key_event_filter(event: *const sys::GameActivityKeyEvent) -
     let ev = unsafe { &*event };
     let is_mouse =
         (ev.source & (sys::AINPUT_SOURCE_MOUSE as i32)) == (sys::AINPUT_SOURCE_MOUSE as i32);
-    match ev.keyCode {
-        AKEYCODE_VOLUME_UP | AKEYCODE_VOLUME_DOWN | AKEYCODE_VOLUME_MUTE | AKEYCODE_POWER
-        | AKEYCODE_CAMERA => false,
-        AKEYCODE_BACK => is_mouse,
+    let Ok(code) = u32::try_from(ev.keyCode) else {
+        return true;
+    };
+    match code {
+        sys::AKEYCODE_VOLUME_UP
+        | sys::AKEYCODE_VOLUME_DOWN
+        | sys::AKEYCODE_VOLUME_MUTE
+        | sys::AKEYCODE_POWER
+        | sys::AKEYCODE_CAMERA => false,
+        sys::AKEYCODE_BACK => is_mouse,
         _ => true,
     }
 }

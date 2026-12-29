@@ -79,7 +79,7 @@ fn emit_shim_go(output: &Path) -> Result<()> {
     )
 }
 
-fn input_go_constants() -> [(&'static str, u64); 25] {
+fn input_go_constants() -> [(&'static str, u64); 26] {
     use asl_abi_input::*;
     [
         ("NumDevices", NUM_DEVICES as u64),
@@ -89,6 +89,7 @@ fn input_go_constants() -> [(&'static str, u64); 25] {
         ("DevAbsMouse", DEV_ABS_MOUSE as u64),
         ("DevStylus", DEV_STYLUS as u64),
         ("DevGraphicsTablet", DEV_GRAPHICS_TABLET as u64),
+        ("DevTouchpad", DEV_TOUCHPAD as u64),
         ("PacketDevGeometry", DEV_GEOMETRY as u64),
         ("inputPacketHeaderBytes", PACKET_HEADER_BYTES as u64),
         ("inputEventWireBytes", EVENT_SIZE_BYTES as u64),
@@ -203,13 +204,14 @@ mod tests {
         let rendered =
             render_go_constants("contracts/abi/rust/input/src/lib.rs", "vinput", &constants);
         for expected in [
-            "\tNumDevices = 6\n",
+            "\tNumDevices = 7\n",
             "\tDevTouch = 0\n",
             "\tDevKeyboard = 1\n",
             "\tDevRelMouse = 2\n",
             "\tDevAbsMouse = 3\n",
             "\tDevStylus = 4\n",
             "\tDevGraphicsTablet = 5\n",
+            "\tDevTouchpad = 6\n",
             "\tinputGeometryPacketBytes = 12\n",
             "\tinputPressureMax = 4095\n",
             "\tinputTiltMax = 90\n",

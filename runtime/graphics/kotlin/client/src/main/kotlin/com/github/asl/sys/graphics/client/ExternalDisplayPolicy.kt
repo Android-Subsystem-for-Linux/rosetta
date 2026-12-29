@@ -4,10 +4,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.hardware.display.DisplayManager
-import android.os.Build
 import android.util.DisplayMetrics as AndroidDisplayMetrics
 import android.view.Display
+import androidx.core.content.ContextCompat
+import androidx.core.hardware.display.DisplayManagerCompat
+import androidx.core.hardware.display.ExperimentalDisplayApi
 import com.github.asl.sys.graphics.DisplayMetrics
 import java.util.Locale
 import kotlin.math.abs
@@ -24,7 +25,6 @@ internal object ExternalDisplayPolicy {
     private const val MIN_DISPLAY_DIMENSION_PX = 240
     private const val MIN_KMS_DIMENSION_PX = 240
     private const val HIGH_REFRESH_THRESHOLD_HZ = 59.0f
-    private const val REFRESH_EPSILON_HZ = 0.5f
 
     private const val FIT_720P_LONG = 1280
     private const val FIT_720P_SHORT = 720
@@ -63,7 +63,6 @@ internal object ExternalDisplayPolicy {
         val flags: Int,
         val isValid: Boolean,
         val currentMode: DisplayModeCandidate,
-        val supportedModes: List<DisplayModeCandidate>,
         val isBuiltIn: Boolean = false,
     ) {
         fun toDisplayInfo(): DisplayClient.ExternalDisplayInfo = DisplayClient.ExternalDisplayInfo(
@@ -156,7 +155,7 @@ internal object ExternalDisplayPolicy {
 
         val fitBounds = fitBoundsFor(preset)
         if (fitBounds == null) {
-            return oriented.maxWithOrNull(NATIVE_MODE_COMPARATOR) ?: currentMode
+            return oriented.maxWithOrNull(RESOLUTION_FIRST_MODE_COMPARATOR) ?: currentMode
         }
 
         val (fitLong, fitShort) = fitBounds
@@ -172,7 +171,7 @@ internal object ExternalDisplayPolicy {
                 adequateHighRefresh.maxWithOrNull(FIT_HIGH_REFRESH_COMPARATOR) ?: currentMode
 
             highRefreshModes.isNotEmpty() ->
-                highRefreshModes.maxWithOrNull(FIT_FALLBACK_HIGH_REFRESH_COMPARATOR) ?: currentMode
+                highRefreshModes.maxWithOrNull(RESOLUTION_FIRST_MODE_COMPARATOR) ?: currentMode
 
             else -> oriented.maxWithOrNull(FIT_HIGH_REFRESH_COMPARATOR) ?: currentMode
         }
@@ -320,14 +319,7 @@ internal object ExternalDisplayPolicy {
         }
     }
 
-    fun sanitizePhonePhysicalSizeMm(
-        widthPx: Int,
-        heightPx: Int,
-        rawXdpi: Float,
-        rawYdpi: Float,
-        densityDpi: Int,
-    ): Pair<Int, Int> {
-        val dpi = sanitizePhoneDpi(rawXdpi, rawYdpi, densityDpi)
+    fun phonePhysicalSizeMm(widthPx: Int, heightPx: Int, dpi: SanitizedDpi): Pair<Int, Int> {
         val widthMm = (widthPx.coerceAtLeast(1) / dpi.xdpi * MM_PER_INCH)
             .roundToInt()
             .coerceAtLeast(1)
@@ -337,13 +329,17 @@ internal object ExternalDisplayPolicy {
         return widthMm to heightMm
     }
 
+    fun sanitizePhonePhysicalSizeMm(
+        widthPx: Int,
+        heightPx: Int,
+        rawXdpi: Float,
+        rawYdpi: Float,
+        densityDpi: Int,
+    ): Pair<Int, Int> =
+        phonePhysicalSizeMm(widthPx, heightPx, sanitizePhoneDpi(rawXdpi, rawYdpi, densityDpi))
+
     fun currentActivityDisplayId(activity: Activity): Int =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            activity.display?.displayId ?: Display.DEFAULT_DISPLAY
-        } else {
-            @Suppress("DEPRECATION") // Activity.display requires API 30.
-            activity.windowManager.defaultDisplay?.displayId ?: Display.DEFAULT_DISPLAY
-        }
+        ContextCompat.getDisplayOrDefault(activity).displayId
 
     fun collectDesktopSignals(activity: Activity): DesktopSignals {
         val uiModeType = activity.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
@@ -355,30 +351,32 @@ internal object ExternalDisplayPolicy {
         )
     }
 
-    fun builtInDisplayIds(displayManager: DisplayManager): Set<Int> {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA ||
-            Build.VERSION.SDK_INT_FULL < Build.VERSION_CODES_FULL.BAKLAVA_1
-        ) {
-            return emptySet()
-        }
-        return displayManager
-            .getDisplays(DisplayManager.DISPLAY_CATEGORY_BUILT_IN_DISPLAYS)
-            .mapTo(HashSet()) { it.displayId }
-    }
+    @OptIn(ExperimentalDisplayApi::class)
+    fun builtInDisplayIds(context: Context): Set<Int> = DisplayManagerCompat.getInstance(context)
+        .getDisplays(DisplayManagerCompat.DISPLAY_CATEGORY_BUILT_IN_DISPLAYS)
+        .mapTo(HashSet()) { it.displayId }
 
-    fun toCandidate(display: Display, builtInIds: Set<Int>): DisplayCandidate {
-        val current = display.mode.toCandidate()
-        val supported = display.supportedModes.map { it.toCandidate() }
-        return DisplayCandidate(
+    fun toDisplayInfo(display: Display): DisplayClient.ExternalDisplayInfo {
+        val mode = display.mode
+        val name = display.name.orEmpty()
+        return DisplayClient.ExternalDisplayInfo(
             displayId = display.displayId,
-            name = display.name.orEmpty(),
-            flags = display.flags,
-            isValid = display.isValid,
-            currentMode = current,
-            supportedModes = supported,
-            isBuiltIn = display.displayId in builtInIds,
+            name = name,
+            width = mode.physicalWidth,
+            height = mode.physicalHeight,
+            refreshHz = mode.refreshRate,
+            isSimulated = isSimulatedDisplay(name),
         )
     }
+
+    fun toCandidate(display: Display, builtInIds: Set<Int>): DisplayCandidate = DisplayCandidate(
+        displayId = display.displayId,
+        name = display.name.orEmpty(),
+        flags = display.flags,
+        isValid = display.isValid,
+        currentMode = display.mode.toCandidate(),
+        isBuiltIn = display.displayId in builtInIds,
+    )
 
     fun readDisplayMetrics(context: Context, display: Display): AndroidDisplayMetrics =
         context.createDisplayContext(display).resources.displayMetrics
@@ -450,53 +448,25 @@ internal object ExternalDisplayPolicy {
         (widthIn * MM_PER_INCH).roundToInt().coerceAtLeast(1) to
             (heightIn * MM_PER_INCH).roundToInt().coerceAtLeast(1)
 
-    private val DISPLAY_RANK_COMPARATOR = Comparator<DisplayCandidate> { a, b ->
-        // 1. Real hardware before simulated Overlay #N.
-        val simCmp = isSimulatedDisplay(a.name).compareTo(isSimulatedDisplay(b.name))
-        if (simCmp != 0) return@Comparator simCmp
-        // 2. Landscape before portrait/square.
-        val landA = a.currentMode.width > a.currentMode.height
-        val landB = b.currentMode.width > b.currentMode.height
-        val landCmp = landB.compareTo(landA)
-        if (landCmp != 0) return@Comparator landCmp
-        // 3. Higher refresh rate.
-        val hzDiff = b.currentMode.refreshHz - a.currentMode.refreshHz
-        if (abs(hzDiff) > REFRESH_EPSILON_HZ) return@Comparator if (hzDiff > 0f) 1 else -1
-        // 4. Higher resolution.
-        val areaA = a.currentMode.width.toLong() * a.currentMode.height.toLong()
-        val areaB = b.currentMode.width.toLong() * b.currentMode.height.toLong()
-        val areaCmp = areaB.compareTo(areaA)
-        if (areaCmp != 0) return@Comparator areaCmp
-        a.displayId.compareTo(b.displayId)
-    }
+    private fun refreshBucketHz(hz: Float): Int = if (hz.isFinite()) hz.roundToInt() else 0
 
-    private val NATIVE_MODE_COMPARATOR = Comparator<DisplayModeCandidate> { a, b ->
-        val areaA = a.width.toLong() * a.height.toLong()
-        val areaB = b.width.toLong() * b.height.toLong()
-        val areaCmp = areaA.compareTo(areaB)
-        if (areaCmp != 0) return@Comparator areaCmp
-        val hzCmp = a.refreshHz.compareTo(b.refreshHz)
-        if (hzCmp != 0) return@Comparator hzCmp
-        a.modeId.compareTo(b.modeId)
-    }
+    private val DISPLAY_RANK_COMPARATOR = compareBy<DisplayCandidate>(
+        { isSimulatedDisplay(it.name) },
+        { it.currentMode.width <= it.currentMode.height },
+    )
+        .thenByDescending { refreshBucketHz(it.currentMode.refreshHz) }
+        .thenByDescending { it.currentMode.width.toLong() * it.currentMode.height.toLong() }
+        .thenBy { it.displayId }
 
-    private val FIT_HIGH_REFRESH_COMPARATOR = Comparator<DisplayModeCandidate> { a, b ->
-        val hzDiff = a.refreshHz - b.refreshHz
-        if (abs(hzDiff) > REFRESH_EPSILON_HZ) return@Comparator if (hzDiff > 0f) 1 else -1
-        val areaA = a.width.toLong() * a.height.toLong()
-        val areaB = b.width.toLong() * b.height.toLong()
-        val areaCmp = areaA.compareTo(areaB)
-        if (areaCmp != 0) return@Comparator areaCmp
-        a.modeId.compareTo(b.modeId)
-    }
+    private val RESOLUTION_FIRST_MODE_COMPARATOR = compareBy<DisplayModeCandidate>(
+        { it.width.toLong() * it.height.toLong() },
+        { if (it.refreshHz.isFinite()) it.refreshHz else 0f },
+        { it.modeId },
+    )
 
-    private val FIT_FALLBACK_HIGH_REFRESH_COMPARATOR = Comparator<DisplayModeCandidate> { a, b ->
-        val areaA = a.width.toLong() * a.height.toLong()
-        val areaB = b.width.toLong() * b.height.toLong()
-        val areaCmp = areaA.compareTo(areaB)
-        if (areaCmp != 0) return@Comparator areaCmp
-        val hzCmp = a.refreshHz.compareTo(b.refreshHz)
-        if (hzCmp != 0) return@Comparator hzCmp
-        a.modeId.compareTo(b.modeId)
-    }
+    private val FIT_HIGH_REFRESH_COMPARATOR = compareBy<DisplayModeCandidate>(
+        { refreshBucketHz(it.refreshHz) },
+        { it.width.toLong() * it.height.toLong() },
+        { it.modeId },
+    )
 }

@@ -127,16 +127,9 @@ impl GraphicsTabletMapper {
         }
     }
 
-    /// Maps a surface pixel position `(x, y)` through the active area (and 180° left-handed flip
-    /// if enabled) into evdev `[0, ABS_MAX]` coordinates.
-    pub fn map_point(
-        &self,
-        x: f32,
-        y: f32,
-        viewport: &Viewport,
-        companion_mode: bool,
-    ) -> (i32, i32) {
-        let area = self.active_area(viewport, companion_mode);
+    /// Maps a surface pixel position `(x, y)` through the given active area (and 180° left-handed
+    /// flip if enabled) into evdev `[0, ABS_MAX]` coordinates.
+    pub fn map_point(&self, x: f32, y: f32, area: &TabletActiveArea) -> (i32, i32) {
         let w = (area.right_px - area.left_px).max(1.0);
         let h = (area.bottom_px - area.top_px).max(1.0);
         let mut u = ((x - area.left_px) / w).clamp(0.0, 1.0);

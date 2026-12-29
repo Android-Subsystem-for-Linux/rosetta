@@ -28,7 +28,7 @@ type rawInputEvent struct {
 	value int32
 }
 
-// Hub owns the 6 virtual evdev devices and pumps host input packets from socketPath.
+// Hub owns the 7 virtual evdev devices and pumps host input packets from socketPath.
 type Hub struct {
 	socketPath string
 	monoClock  ktime.Clock
@@ -68,7 +68,7 @@ func NewHub(socketPath string, monoClock, realClock ktime.Clock) *Hub {
 	return h
 }
 
-// Register installs /dev/input/event0..5 (char 13:64..69, 0666) in vfsObj.
+// Register installs /dev/input/event0..6 (char 13:64..70, 0666) in vfsObj.
 func (h *Hub) Register(vfsObj *vfs.VirtualFilesystem) error {
 	for i, d := range h.devs {
 		err := vfsObj.RegisterDevice(vfs.CharDevice, CharMajor, d.spec.minor, d, &vfs.RegisterDeviceOptions{
@@ -160,6 +160,21 @@ func (h *Hub) pumpLoop() {
 	}
 }
 
+func decodeRawInputEvents(raw []byte, count int) []rawInputEvent {
+	events := make([]rawInputEvent, count)
+	for i := range count {
+		off := i * sizeInputEvent
+		events[i] = rawInputEvent{
+			sec:   int64(binary.LittleEndian.Uint64(raw[off+inputEvtOffSec : off+inputEvtOffSec+8])),
+			usec:  int64(binary.LittleEndian.Uint64(raw[off+inputEvtOffUsec : off+inputEvtOffUsec+8])),
+			etype: binary.LittleEndian.Uint16(raw[off+inputEvtOffType : off+inputEvtOffType+2]),
+			code:  binary.LittleEndian.Uint16(raw[off+inputEvtOffCode : off+inputEvtOffCode+2]),
+			value: int32(binary.LittleEndian.Uint32(raw[off+inputEvtOffValue : off+inputEvtOffValue+4])),
+		}
+	}
+	return events
+}
+
 func (h *Hub) dispatchPacket(pkt []byte) {
 	devIdx := pkt[0]
 	if devIdx == PacketDevGeometry {
@@ -178,23 +193,13 @@ func (h *Hub) dispatchPacket(pkt []byte) {
 	if count == 0 || len(pkt) < inputPacketHeaderBytes+count*sizeInputEvent {
 		return
 	}
-	events := make([]rawInputEvent, count)
-	for i := range count {
-		off := inputPacketHeaderBytes + i*sizeInputEvent
-		events[i] = rawInputEvent{
-			sec:   int64(binary.LittleEndian.Uint64(pkt[off+inputEvtOffSec : off+inputEvtOffSec+8])),
-			usec:  int64(binary.LittleEndian.Uint64(pkt[off+inputEvtOffUsec : off+inputEvtOffUsec+8])),
-			etype: binary.LittleEndian.Uint16(pkt[off+inputEvtOffType : off+inputEvtOffType+2]),
-			code:  binary.LittleEndian.Uint16(pkt[off+inputEvtOffCode : off+inputEvtOffCode+2]),
-			value: int32(binary.LittleEndian.Uint32(pkt[off+inputEvtOffValue : off+inputEvtOffValue+4])),
-		}
-	}
-	h.devs[devIdx].inject(events)
+	h.devs[devIdx].inject(decodeRawInputEvents(pkt[inputPacketHeaderBytes:], count))
 }
 
 // UpdateDeviceGeometry updates absinfo resolution (units/mm) for X/Y axes present on devIdx.
+// DevTouchpad uses a fixed isotropic physical space and ignores host geometry updates.
 func (h *Hub) UpdateDeviceGeometry(devIdx int, widthMM, heightMM uint32) {
-	if devIdx < 0 || devIdx >= NumDevices || widthMM == 0 || heightMM == 0 {
+	if devIdx < 0 || devIdx >= NumDevices || devIdx == DevTouchpad || widthMM == 0 || heightMM == 0 {
 		return
 	}
 	resX := int32(max(uint32(1), (absCoordMax+1)/widthMM))
@@ -221,18 +226,6 @@ func (h *Hub) InjectEvents(devIdx int, events []byte) error {
 	if devIdx < 0 || devIdx >= NumDevices || len(events)%sizeInputEvent != 0 {
 		return linuxerr.EINVAL
 	}
-	count := len(events) / sizeInputEvent
-	out := make([]rawInputEvent, count)
-	for i := range count {
-		off := i * sizeInputEvent
-		out[i] = rawInputEvent{
-			sec:   int64(binary.LittleEndian.Uint64(events[off : off+8])),
-			usec:  int64(binary.LittleEndian.Uint64(events[off+8 : off+16])),
-			etype: binary.LittleEndian.Uint16(events[off+16 : off+18]),
-			code:  binary.LittleEndian.Uint16(events[off+18 : off+20]),
-			value: int32(binary.LittleEndian.Uint32(events[off+20 : off+24])),
-		}
-	}
-	h.devs[devIdx].inject(out)
+	h.devs[devIdx].inject(decodeRawInputEvents(events, len(events)/sizeInputEvent))
 	return nil
 }

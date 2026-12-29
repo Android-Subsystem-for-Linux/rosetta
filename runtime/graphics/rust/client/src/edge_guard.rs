@@ -53,30 +53,26 @@ impl HeldSample {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Edge {
-    Top,
-    Bottom,
-    Left,
-    Right,
-}
+const EDGE_TOP: u8 = 1 << 0;
+const EDGE_BOTTOM: u8 = 1 << 1;
+const EDGE_LEFT: u8 = 1 << 2;
+const EDGE_RIGHT: u8 = 1 << 3;
 
-impl Edge {
-    /// Splits a displacement into `(inward, along)` components relative to this edge.
-    fn components(self, dx: f32, dy: f32) -> (f32, f32) {
-        match self {
-            Self::Top => (dy, dx.abs()),
-            Self::Bottom => (-dy, dx.abs()),
-            Self::Left => (dx, dy.abs()),
-            Self::Right => (-dx, dy.abs()),
-        }
-    }
+fn is_inward_swipe(edges: u8, dx: f32, dy: f32, slop: f32) -> bool {
+    [
+        (EDGE_TOP, dy, dx.abs()),
+        (EDGE_BOTTOM, -dy, dx.abs()),
+        (EDGE_LEFT, dx, dy.abs()),
+        (EDGE_RIGHT, -dx, dy.abs()),
+    ]
+    .into_iter()
+    .any(|(bit, inward, along)| (edges & bit) != 0 && inward >= slop && inward >= along)
 }
 
 enum State {
     Idle,
     Pending {
-        edges: Vec<Edge>,
+        edges: u8,
         origin: TouchPoint,
         buffered: Vec<HeldSample>,
     },
@@ -84,9 +80,9 @@ enum State {
     Swallowing,
 }
 
-/// Outcome of routing one touch sample through the guard.
+/// Outcome of routing one touch sample through a deferral guard (`EdgeGuard` or `StylusPalmGuard`).
 #[derive(Debug, PartialEq)]
-pub enum EdgeVerdict {
+pub enum HeldSampleVerdict {
     /// Deliver this sample to the touch engines as usual.
     Forward,
     /// The guard kept or discarded the sample; deliver nothing.
@@ -139,14 +135,14 @@ impl EdgeGuard {
         expired.then(|| self.take_buffered())
     }
 
-    pub fn filter(&mut self, sample: MotionSample<'_>, viewport: &Viewport) -> EdgeVerdict {
+    pub fn filter(&mut self, sample: MotionSample<'_>, viewport: &Viewport) -> HeldSampleVerdict {
         match &mut self.state {
             State::Idle => self.filter_idle(sample, viewport),
             State::Swallowing => {
                 if matches!(sample.action, MOTION_ACTION_UP | MOTION_ACTION_CANCEL) {
                     self.state = State::Idle;
                 }
-                EdgeVerdict::Held
+                HeldSampleVerdict::Held
             }
             State::Pending {
                 edges,
@@ -155,69 +151,70 @@ impl EdgeGuard {
             } => match sample.action {
                 MOTION_ACTION_CANCEL => {
                     self.state = State::Idle;
-                    EdgeVerdict::Held
+                    HeldSampleVerdict::Held
                 }
                 MOTION_ACTION_UP if sample.canceled => {
                     self.state = State::Idle;
-                    EdgeVerdict::Held
+                    HeldSampleVerdict::Held
                 }
                 MOTION_ACTION_MOVE => {
                     buffered.push(HeldSample::from_sample(&sample));
                     let Some(p) = sample.points.iter().find(|p| p.id == origin.id) else {
-                        return EdgeVerdict::Release(self.take_buffered());
+                        return HeldSampleVerdict::Release(self.take_buffered());
                     };
                     let (dx, dy) = (p.x - origin.x, p.y - origin.y);
                     let slop = EDGE_SLOP_DP * viewport.px_per_dp();
-                    let inward_swipe = edges.iter().any(|edge| {
-                        let (inward, along) = edge.components(dx, dy);
-                        inward >= slop && inward >= along
-                    });
-                    if inward_swipe {
+                    if is_inward_swipe(*edges, dx, dy, slop) {
                         self.state = State::Swallowing;
-                        EdgeVerdict::Held
+                        HeldSampleVerdict::Held
                     } else if dx.hypot(dy) >= slop || buffered.len() >= MAX_BUFFERED_SAMPLES {
-                        EdgeVerdict::Release(self.take_buffered())
+                        HeldSampleVerdict::Release(self.take_buffered())
                     } else {
-                        EdgeVerdict::Held
+                        HeldSampleVerdict::Held
                     }
                 }
                 _ => {
                     buffered.push(HeldSample::from_sample(&sample));
-                    EdgeVerdict::Release(self.take_buffered())
+                    HeldSampleVerdict::Release(self.take_buffered())
                 }
             },
         }
     }
 
-    fn filter_idle(&mut self, sample: MotionSample<'_>, viewport: &Viewport) -> EdgeVerdict {
+    fn filter_idle(&mut self, sample: MotionSample<'_>, viewport: &Viewport) -> HeldSampleVerdict {
         if sample.action != MOTION_ACTION_DOWN || sample.points.len() != 1 {
-            return EdgeVerdict::Forward;
+            return HeldSampleVerdict::Forward;
         }
         let origin = sample.points[0];
         let edges = self.edges_at(origin, viewport);
-        if edges.is_empty() {
-            return EdgeVerdict::Forward;
+        if edges == 0 {
+            return HeldSampleVerdict::Forward;
         }
         self.state = State::Pending {
             edges,
             origin,
             buffered: vec![HeldSample::from_sample(&sample)],
         };
-        EdgeVerdict::Held
+        HeldSampleVerdict::Held
     }
 
-    fn edges_at(&self, p: TouchPoint, viewport: &Viewport) -> Vec<Edge> {
+    fn edges_at(&self, p: TouchPoint, viewport: &Viewport) -> u8 {
         let z = self.zones;
         let (w, h) = (viewport.width as f32, viewport.height as f32);
-        [
-            (Edge::Top, z.top > 0 && p.y < z.top as f32),
-            (Edge::Bottom, z.bottom > 0 && p.y >= h - z.bottom as f32),
-            (Edge::Left, z.left > 0 && p.x < z.left as f32),
-            (Edge::Right, z.right > 0 && p.x >= w - z.right as f32),
-        ]
-        .into_iter()
-        .filter_map(|(edge, inside)| inside.then_some(edge))
-        .collect()
+        let mut mask = 0u8;
+        if z.top > 0 && p.y < z.top as f32 {
+            mask |= EDGE_TOP;
+        }
+        if z.bottom > 0 && p.y >= h - z.bottom as f32 {
+            mask |= EDGE_BOTTOM;
+        }
+        if z.left > 0 && p.x < z.left as f32 {
+            mask |= EDGE_LEFT;
+        }
+        if z.right > 0 && p.x >= w - z.right as f32 {
+            mask |= EDGE_RIGHT;
+        }
+        mask
     }
 
     fn take_buffered(&mut self) -> Vec<HeldSample> {

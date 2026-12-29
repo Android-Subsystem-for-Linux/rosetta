@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use crate::android_runtime::{ActivityCmd, DISPLAY_ACTIVE, EventQueue, RuntimeState, monotonic_ms};
 use crate::types::{
     DisplayInputEvent, ImeViewport, InputDevice, MotionAxis, StylusIndicator, StylusTool,
-    SurfaceEdges, TabletActiveArea, TabletConfig, TouchMode, TouchpadConfig,
+    SurfaceEdges, TabletActiveArea, TabletConfig, TouchMode,
 };
 
 /// Control handle for configuring `libasl.graphics.client.so` and collecting low-frequency UI events.
@@ -83,10 +83,6 @@ impl DisplayInputClient {
         RuntimeState::global().with_engine_waking(|engine, pkts, ui| {
             engine.set_companion_mode(enabled, now, pkts, ui);
         });
-    }
-
-    pub fn set_touchpad_config(&self, config: TouchpadConfig) {
-        RuntimeState::global().with_engine(|engine, _, _| engine.set_touchpad_config(config));
     }
 
     pub fn set_sensitivity(&self, sensitivity: f32) {

@@ -3,6 +3,7 @@
 //! dynamically from `libandroid.so` via `libloading`.
 
 use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::sync::OnceLock;
 
 use crate::dl::{libandroid, load_bindgen_fn};
@@ -35,6 +36,35 @@ pub use ndk_sys::ARect as Rect;
 /// Callback signature for API 31+ `ASurfaceTransaction_setOnCommit`.
 pub type OnCommitCallback =
     unsafe extern "C" fn(context: *mut c_void, stats: *mut sys::ASurfaceTransactionStats);
+
+/// RAII owner for an Android `ASurfaceTransaction*`, deleting it automatically on drop.
+#[derive(Debug)]
+pub struct SurfaceTransaction(NonNull<sys::ASurfaceTransaction>);
+
+impl SurfaceTransaction {
+    /// Allocates a new `ASurfaceTransaction`, returning `None` if creation fails.
+    pub fn new() -> Option<Self> {
+        // SAFETY: `ASurfaceTransaction_create` returns an owned `ASurfaceTransaction*` or null.
+        NonNull::new(unsafe { sys::ASurfaceTransaction_create() }).map(Self)
+    }
+
+    pub fn as_ptr(&self) -> *mut sys::ASurfaceTransaction {
+        self.0.as_ptr()
+    }
+
+    /// Applies this transaction and consumes it so `Drop` immediately deletes the handle.
+    pub fn apply(self) {
+        // SAFETY: `self.0` is a live owned `ASurfaceTransaction*`; `Drop` deletes it on return.
+        unsafe { sys::ASurfaceTransaction_apply(self.0.as_ptr()) };
+    }
+}
+
+impl Drop for SurfaceTransaction {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is uniquely owned by `self` and deleted once here.
+        unsafe { sys::ASurfaceTransaction_delete(self.0.as_ptr()) };
+    }
+}
 
 fn api31_set_crop() -> ext::AslSetCropFn {
     static SET_CROP: OnceLock<ext::AslSetCropFn> = OnceLock::new();

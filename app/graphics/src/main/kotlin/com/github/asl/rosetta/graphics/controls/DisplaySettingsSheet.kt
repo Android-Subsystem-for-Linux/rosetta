@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.FloatState
@@ -39,6 +37,15 @@ import kotlin.math.roundToInt
  * sensitivity sliders, switches, structured gesture reference, and live Wayland/GPU diagnostics.
  */
 internal object DisplaySettingsSheet {
+    private val SCALE_CHOICES = listOf(
+        DisplayPreferences.SCALE_AUTO,
+        1.0f,
+        1.5f,
+        2.0f,
+        2.5f,
+        3.0f,
+    )
+
     private val GESTURE_ITEMS = listOf(
         R.string.display_gesture_move_k to R.string.display_gesture_move_v,
         R.string.display_gesture_left_k to R.string.display_gesture_left_v,
@@ -55,38 +62,33 @@ internal object DisplaySettingsSheet {
     @Composable
     fun Content(
         state: DisplayUiState,
+        prefs: DisplayPreferences,
         zoomState: FloatState,
         actions: DisplayUiState.Actions,
         modifier: Modifier = Modifier,
     ) {
-        val externalCallbacks = externalCallbacksFor(actions)
-        BoxWithConstraints(
-            modifier = modifier.fillMaxWidth(),
-            contentAlignment = Alignment.BottomCenter,
-        ) {
-            val landscapeTwoCol = maxWidth >= 560.dp && maxHeight < 480.dp
-            val maxCardHeight = (maxHeight * if (landscapeTwoCol) 0.90f else 0.84f)
-                .coerceAtLeast(240.dp)
-            DisplayBottomSheet.Container(
-                maxWidth = if (landscapeTwoCol) 680.dp else 520.dp,
-                maxHeight = maxCardHeight,
-                onDismiss = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
-                bottomPadding = if (landscapeTwoCol) 12.dp else 14.dp,
-            ) {
-                SheetHeader(state = state, actions = actions)
-                Spacer(Modifier.height(if (landscapeTwoCol) 10.dp else 12.dp))
-                if (landscapeTwoCol) {
-                    LandscapeBody(state, zoomState, actions, externalCallbacks)
-                } else {
-                    PortraitBody(state, zoomState, actions, externalCallbacks)
-                }
+        DisplayBottomSheet.ResponsiveContainer(
+            portraitMaxWidth = 520.dp,
+            landscapeMaxWidth = 680.dp,
+            portraitMaxHeight = { (it * 0.84f).coerceAtLeast(240.dp) },
+            landscapeMaxHeight = { (it * 0.90f).coerceAtLeast(240.dp) },
+            onDismiss = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+            modifier = modifier,
+            portraitBottomPadding = 14.dp,
+            landscapeBottomPadding = 12.dp,
+        ) { landscapeTwoCol ->
+            SheetHeader(state = state, actions = actions)
+            Spacer(Modifier.height(if (landscapeTwoCol) 10.dp else 12.dp))
+            if (landscapeTwoCol) {
+                LandscapeBody(state, prefs, zoomState, actions)
+            } else {
+                PortraitBody(state, prefs, zoomState, actions)
             }
         }
     }
 
     @Composable
     private fun SheetHeader(state: DisplayUiState, actions: DisplayUiState.Actions) {
-        val tokens = RosettaTheme.tokens
         val backTarget = if (state.client.isProjectingExternal) {
             DisplayUiState.ActivePanel.NONE
         } else {
@@ -97,29 +99,19 @@ internal object DisplaySettingsSheet {
             subtitle = state.logicalStatusText(),
             onBack = { actions.onOpenPanel(backTarget) },
         ) {
-            Box(
-                modifier = RosettaTheme.pressableSurface(
-                    shape = RosettaTheme.Shapes.lg,
-                    backgroundColor = tokens.primary,
-                    onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
-                ).padding(horizontal = 14.dp, vertical = 7.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.display_done),
-                    color = tokens.onPrimary,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+            DisplayControlPrimitives.ActionPill(
+                label = stringResource(R.string.display_done),
+                onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+            )
         }
     }
 
     @Composable
     private fun LandscapeBody(
         state: DisplayUiState,
+        prefs: DisplayPreferences,
         zoomState: FloatState,
         actions: DisplayUiState.Actions,
-        externalCallbacks: DisplayExternalSettingsSection.Callbacks,
     ) {
         Row(
             modifier = Modifier
@@ -132,19 +124,14 @@ internal object DisplaySettingsSheet {
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                DisplayExternalSettingsSection.Content(
-                    prefs = state.prefs,
-                    externalDisplay = state.externalDisplay,
-                    pointerCaptured = state.client.pointerCaptured,
-                    callbacks = externalCallbacks,
-                )
-                DisplaySection(state, zoomState, actions)
+                ExternalSection(state, prefs, actions)
+                DisplaySection(state, prefs, zoomState, actions)
             }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                InputSection(state, actions)
+                InputSection(state, prefs, actions)
                 GesturesSection()
                 SessionSection(state)
             }
@@ -154,9 +141,9 @@ internal object DisplaySettingsSheet {
     @Composable
     private fun PortraitBody(
         state: DisplayUiState,
+        prefs: DisplayPreferences,
         zoomState: FloatState,
         actions: DisplayUiState.Actions,
-        externalCallbacks: DisplayExternalSettingsSection.Callbacks,
     ) {
         Column(
             modifier = Modifier
@@ -164,14 +151,9 @@ internal object DisplaySettingsSheet {
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            DisplayExternalSettingsSection.Content(
-                prefs = state.prefs,
-                externalDisplay = state.externalDisplay,
-                pointerCaptured = state.client.pointerCaptured,
-                callbacks = externalCallbacks,
-            )
-            DisplaySection(state, zoomState, actions)
-            InputSection(state, actions)
+            ExternalSection(state, prefs, actions)
+            DisplaySection(state, prefs, zoomState, actions)
+            InputSection(state, prefs, actions)
             GesturesSection()
             SessionSection(state)
             Spacer(Modifier.height(2.dp))
@@ -179,43 +161,47 @@ internal object DisplaySettingsSheet {
     }
 
     @Composable
+    private fun ExternalSection(
+        state: DisplayUiState,
+        prefs: DisplayPreferences,
+        actions: DisplayUiState.Actions,
+    ) {
+        DisplayExternalSettingsSection.Content(
+            snapshot = state.prefs,
+            prefs = prefs,
+            externalDisplay = state.externalDisplay,
+            pointerCaptured = state.client.pointerCaptured,
+            onStartProjection = actions::onStartExternalProjection,
+            onStopProjection = actions::onStopExternalProjection,
+            onTogglePointerCapture = actions::onTogglePointerCapture,
+            onSetOledDim = actions::onSetExtOledDim,
+        )
+    }
+
+    @Composable
     private fun DisplaySection(
         state: DisplayUiState,
+        prefs: DisplayPreferences,
         zoomState: FloatState,
         actions: DisplayUiState.Actions,
     ) {
-        val tokens = RosettaTheme.tokens
-        val zoom = zoomState.floatValue
-        val scalePresets = listOf(
-            DisplayPreferences.SCALE_AUTO to stringResource(R.string.display_auto),
-            1.0f to "1.0×",
-            1.5f to "1.5×",
-            2.0f to "2.0×",
-            2.5f to "2.5×",
-            3.0f to "3.0×",
-        )
         DisplayControlPrimitives.SectionCard(
             title = stringResource(R.string.display_section_display),
         ) {
             DisplayControlPrimitives.FieldLabel(stringResource(R.string.display_scale_label))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (rowPresets in scalePresets.chunked(3)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        for ((value, label) in rowPresets) {
-                            DisplayControlPrimitives.ChoicePill(
-                                label = label,
-                                selected = state.prefs.scaleChoice == value,
-                                mono = value > 0f,
-                                onClick = { actions.onSelectScale(value) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+            DisplayControlPrimitives.ChoicePillGrid(
+                items = SCALE_CHOICES,
+                selected = state.prefs.scaleChoice,
+                labelFor = { value ->
+                    if (value <= 0f) {
+                        stringResource(R.string.display_auto)
+                    } else {
+                        String.format(Locale.US, "%.1f×", value)
                     }
-                }
-            }
+                },
+                monoFor = { value -> value > 0f },
+                onSelect = prefs::setScaleChoice,
+            )
 
             Spacer(Modifier.height(12.dp))
             DisplayControlPrimitives.FieldLabel(stringResource(R.string.display_orientation_label))
@@ -224,7 +210,7 @@ internal object DisplaySettingsSheet {
                     mode to stringResource(DisplayUiState.orientationLabelRes(mode))
                 },
                 selected = state.prefs.orientation,
-                onSelect = actions::onSelectOrientation,
+                onSelect = prefs::setOrientation,
             )
 
             Spacer(Modifier.height(12.dp))
@@ -237,45 +223,56 @@ internal object DisplaySettingsSheet {
                         stringResource(R.string.display_cutout_extend),
                 ),
                 selected = state.prefs.cutoutMode,
-                onSelect = actions::onSelectCutoutMode,
+                onSelect = prefs::setCutoutMode,
             )
 
             Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                DisplayControlPrimitives.FieldLabel(
-                    text = stringResource(R.string.display_zoom_label),
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = String.format(Locale.US, "%.2f×", zoom),
-                    color = tokens.primary,
-                    fontFamily = RosettaTheme.MonoFontFamily,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (zoom > 1.02f) {
-                    Spacer(Modifier.width(8.dp))
-                    DisplayControlPrimitives.ChoicePill(
-                        label = stringResource(R.string.display_action_zoom_reset),
-                        selected = true,
-                        mono = false,
-                        onClick = actions::onResetZoom,
-                    )
-                }
-            }
-            DisplayControlPrimitives.ValueSlider(
-                value = zoom.coerceIn(1.0f, 4.0f),
-                valueRange = 1.0f..4.0f,
-                onValueChange = actions::onSetZoom,
-            )
+            ZoomControl(zoomState = zoomState, actions = actions)
         }
     }
 
     @Composable
-    private fun InputSection(state: DisplayUiState, actions: DisplayUiState.Actions) {
+    private fun ZoomControl(zoomState: FloatState, actions: DisplayUiState.Actions) {
+        val tokens = RosettaTheme.tokens
+        val zoom = zoomState.floatValue
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DisplayControlPrimitives.FieldLabel(
+                text = stringResource(R.string.display_zoom_label),
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = String.format(Locale.US, "%.2f×", zoom),
+                color = tokens.primary,
+                fontFamily = RosettaTheme.MonoFontFamily,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (zoom > 1.02f) {
+                Spacer(Modifier.width(8.dp))
+                DisplayControlPrimitives.ChoicePill(
+                    label = stringResource(R.string.display_action_zoom_reset),
+                    selected = true,
+                    mono = false,
+                    onClick = actions::onResetZoom,
+                )
+            }
+        }
+        DisplayControlPrimitives.ValueSlider(
+            value = zoom.coerceIn(1.0f, 4.0f),
+            valueRange = 1.0f..4.0f,
+            onValueChange = actions::onSetZoom,
+        )
+    }
+
+    @Composable
+    private fun InputSection(
+        state: DisplayUiState,
+        prefs: DisplayPreferences,
+        actions: DisplayUiState.Actions,
+    ) {
         val tokens = RosettaTheme.tokens
         val modeDesc = when (state.prefs.touchMode) {
             TouchMode.TOUCHPAD -> stringResource(R.string.display_mode_pad_desc)
@@ -325,54 +322,52 @@ internal object DisplaySettingsSheet {
                 value = state.prefs.sensitivity,
                 valueRange = DisplayPreferences.MIN_SENSITIVITY..DisplayPreferences.MAX_SENSITIVITY,
                 onValueChange = { raw ->
-                    val snapped = (raw * 10f).roundToInt() / 10f
-                    actions.onSetSensitivity(snapped)
+                    prefs.setSensitivity((raw * 10f).roundToInt() / 10f)
                 },
             )
 
-            InputSwitches(state = state, actions = actions)
+            InputSwitches(snapshot = state.prefs, prefs = prefs)
         }
     }
 
     @Composable
-    private fun InputSwitches(state: DisplayUiState, actions: DisplayUiState.Actions) {
-        val tokens = RosettaTheme.tokens
-        HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+    private fun InputSwitches(snapshot: DisplayPreferences.Snapshot, prefs: DisplayPreferences) {
+        DisplayControlPrimitives.SectionDivider()
         DisplayControlPrimitives.SwitchRow(
             title = stringResource(R.string.display_natural_scroll),
             subtitle = stringResource(R.string.display_natural_scroll_desc),
-            checked = state.prefs.naturalScroll,
-            onCheckedChange = actions::onSetNaturalScroll,
+            checked = snapshot.naturalScroll,
+            onCheckedChange = prefs::setNaturalScroll,
         )
-        HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+        DisplayControlPrimitives.SectionDivider()
         DisplayControlPrimitives.SwitchRow(
             title = stringResource(R.string.display_virtual_mouse_setting),
             subtitle = stringResource(R.string.display_virtual_mouse_desc),
-            checked = state.prefs.showVirtualMouse,
-            onCheckedChange = actions::onSetVirtualMouse,
+            checked = snapshot.showVirtualMouse,
+            onCheckedChange = prefs::setShowVirtualMouse,
         )
-        HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+        DisplayControlPrimitives.SectionDivider()
         DisplayControlPrimitives.SwitchRow(
             title = stringResource(R.string.display_auto_keyboard),
             subtitle = stringResource(R.string.display_auto_keyboard_desc),
-            checked = state.prefs.autoShowKeyboard,
-            onCheckedChange = actions::onSetAutoShowKeyboard,
+            checked = snapshot.autoShowKeyboard,
+            onCheckedChange = prefs::setAutoShowKeyboard,
         )
-        HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+        DisplayControlPrimitives.SectionDivider()
         DisplayControlPrimitives.SwitchRow(
             title = stringResource(R.string.display_edge_peek),
             subtitle = stringResource(R.string.display_edge_peek_desc),
-            checked = state.prefs.edgePeekHandle,
-            onCheckedChange = actions::onSetEdgePeekHandle,
+            checked = snapshot.edgePeekHandle,
+            onCheckedChange = prefs::setEdgePeekHandle,
         )
-        HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+        DisplayControlPrimitives.SectionDivider()
         DisplayControlPrimitives.SwitchRow(
             title = stringResource(R.string.display_mt_long_press),
             subtitle = stringResource(R.string.display_mt_long_press_desc),
-            checked = state.prefs.multitouchLongPress,
-            onCheckedChange = actions::onSetMultitouchLongPress,
+            checked = snapshot.multitouchLongPress,
+            onCheckedChange = prefs::setMultitouchLongPress,
         )
-        HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+        DisplayControlPrimitives.SectionDivider()
         Spacer(Modifier.height(10.dp))
         DisplayControlPrimitives.FieldLabel(stringResource(R.string.display_back_action_label))
         DisplayControlPrimitives.SegmentedChoiceRow(
@@ -384,8 +379,8 @@ internal object DisplaySettingsSheet {
                 DisplayPreferences.BackKeyAction.SUPER to
                     stringResource(R.string.display_shortcut_overview),
             ),
-            selected = state.prefs.backKeyAction,
-            onSelect = actions::onSelectBackKeyAction,
+            selected = snapshot.backKeyAction,
+            onSelect = prefs::setBackKeyAction,
         )
     }
 
@@ -459,24 +454,4 @@ internal object DisplaySettingsSheet {
             )
         }
     }
-
-    private fun externalCallbacksFor(
-        actions: DisplayUiState.Actions,
-    ): DisplayExternalSettingsSection.Callbacks = DisplayExternalSettingsSection.Callbacks(
-        onStartProjection = actions::onStartExternalProjection,
-        onStopProjection = actions::onStopExternalProjection,
-        onSelectExternalMode = actions::onSelectExternalDisplayMode,
-        onSetAutoProject = actions::onSetExtDisplayAutoProject,
-        onSelectResolutionPreset = actions::onSelectExternalResolutionPreset,
-        onSetOledDim = actions::onSetExtOledDim,
-        onTogglePointerCapture = actions::onTogglePointerCapture,
-        onSetTouchpadSensitivity = actions::onSetTouchpadSensitivity,
-        onSetTouchpadNaturalScroll = actions::onSetTouchpadNaturalScroll,
-        onSetTouchpadThreeFingerMiddleDrag = actions::onSetTouchpadThreeFingerMiddleDrag,
-        onSelectTabletMode = actions::onSelectTabletMode,
-        onSetTabletForceProportions = actions::onSetTabletForceProportions,
-        onSelectTabletAreaScale = actions::onSelectTabletAreaScale,
-        onSetTabletLeftHanded = actions::onSetTabletLeftHanded,
-        onSelectExpressKeysOnLeft = actions::onSelectExpressKeysOnLeft,
-    )
 }

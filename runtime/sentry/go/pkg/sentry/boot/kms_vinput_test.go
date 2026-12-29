@@ -262,6 +262,7 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 		"/run/udev/tags/seat/c13:64",
 		"/run/udev/tags/seat/c13:68",
 		"/run/udev/tags/seat/c13:69",
+		"/run/udev/tags/seat/c13:70",
 	} {
 		if _, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, p); err != nil {
 			t.Fatalf("%s missing: %v", p, err)
@@ -271,14 +272,15 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 	if err != nil || modes != "1080x2400\n2400x1080\n" {
 		t.Fatalf("initial sysfs modes = %q, err=%v", modes, err)
 	}
-	udevKbd, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/run/udev/data/c13:65")
-	if err != nil || !strings.Contains(udevKbd, "E:ID_INPUT_KEY=1\n") {
-		t.Fatalf("/run/udev/data/c13:65 = %q, err=%v", udevKbd, err)
-	}
-	for _, p := range []string{"/run/udev/data/c13:68", "/run/udev/data/c13:69"} {
-		udevTablet, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, p)
-		if err != nil || !strings.Contains(udevTablet, "E:ID_INPUT_TABLET=1\n") {
-			t.Fatalf("%s = %q, err=%v", p, udevTablet, err)
+	for _, tc := range []struct{ path, want string }{
+		{"/run/udev/data/c13:65", "E:ID_INPUT_KEY=1\n"},
+		{"/run/udev/data/c13:68", "E:ID_INPUT_TABLET=1\n"},
+		{"/run/udev/data/c13:69", "E:ID_INPUT_TABLET=1\n"},
+		{"/run/udev/data/c13:70", "E:ID_INPUT_TOUCHPAD=1\n"},
+	} {
+		udevData, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, tc.path)
+		if err != nil || !strings.Contains(udevData, tc.want) || strings.Contains(udevData, "LIBINPUT_DEVICE_GROUP") {
+			t.Fatalf("%s = %q, err=%v", tc.path, udevData, err)
 		}
 	}
 
@@ -487,8 +489,8 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 		t.Fatalf("post-hotplug sysfs modes = %q, want 2400x1080\\n1080x2400\\n", modes)
 	}
 
-	// 5. Verify vinput /dev/input/event0..5 + real SYSFS_MAGIC + host packet injection.
-	for i := range 6 {
+	// 5. Verify vinput /dev/input/event0..6 + real SYSFS_MAGIC + host packet injection.
+	for i := range 7 {
 		p := filepath.Join("/dev/input", "event"+string(rune('0'+i)))
 		st, err := vfsObj.StatAt(ctx, r.RootCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(p)}, &vfs.StatOptions{})
 		if err != nil || st.RdevMajor != 13 || st.RdevMinor != uint32(64+i) {
@@ -498,7 +500,7 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 	sfs, err := vfsObj.StatFSAt(ctx, r.RootCreds, &vfs.PathOperation{
 		Root:               root,
 		Start:              root,
-		Path:               fspath.Parse("/sys/devices/virtual/input/input5/event5"),
+		Path:               fspath.Parse("/sys/devices/virtual/input/input6/event6"),
 		FollowFinalSymlink: true,
 	})
 	if err != nil || sfs.Type != linux.SYSFS_MAGIC {
@@ -520,12 +522,16 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		path     string
-		wantName string
-		wantProp byte
+		path      string
+		wantName  string
+		wantProp  byte
+		wantMax   int32
+		wantRes   int32
+		checkKeys bool
 	}{
-		{"/dev/input/event4", "asl-stylus", 1 << 1},          // INPUT_PROP_DIRECT
-		{"/dev/input/event5", "asl-graphics-tablet", 1 << 0}, // INPUT_PROP_POINTER
+		{"/dev/input/event4", "asl-stylus", 1 << 1, 65535, 0, false},          // INPUT_PROP_DIRECT
+		{"/dev/input/event5", "asl-graphics-tablet", 1 << 0, 65535, 0, false}, // INPUT_PROP_POINTER
+		{"/dev/input/event6", "asl-touchpad", 1 << 0, 40000, 100, true},       // INPUT_PROP_POINTER only
 	} {
 		evFD, err := vfsObj.OpenAt(task, r.TaskCreds, &vfs.PathOperation{
 			Root: root, Start: root, Path: fspath.Parse(tc.path),
@@ -545,8 +551,22 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 		}
 		clear(buf[argOff : argOff+24])
 		invokeIoctl(t, task, evFD, mem, testIocEviocGAbsX, testAddr(argOff))
-		if res := int32(binary.LittleEndian.Uint32(buf[argOff+20 : argOff+24])); res <= 0 {
-			t.Fatalf("EVIOCGABS(ABS_X) on %s resolution = %d, want > 0", tc.path, res)
+		gotMax := int32(binary.LittleEndian.Uint32(buf[argOff+8 : argOff+12]))
+		gotRes := int32(binary.LittleEndian.Uint32(buf[argOff+20 : argOff+24]))
+		if gotMax != tc.wantMax || (tc.wantRes > 0 && gotRes != tc.wantRes) || (tc.wantRes == 0 && gotRes <= 0) {
+			t.Fatalf("EVIOCGABS(ABS_X) on %s = (max=%d, res=%d), want (max=%d, res=%d)", tc.path, gotMax, gotRes, tc.wantMax, tc.wantRes)
+		}
+		if tc.checkKeys {
+			clear(buf[argOff : argOff+96])
+			invokeIoctl(t, task, evFD, mem, linux.IOR('E', 0x20+1, 96), testAddr(argOff))
+			for _, bit := range []int{0x145, 0x148, 0x14a, 0x14d, 0x14e, 0x14f} {
+				if buf[argOff+bit/8]&(1<<(uint(bit)%8)) == 0 {
+					t.Fatalf("EVIOCGBIT(EV_KEY) on %s missing %#x", tc.path, bit)
+				}
+			}
+			if buf[argOff+0x110/8]&(1<<(0x110%8)) != 0 {
+				t.Fatalf("EVIOCGBIT(EV_KEY) on %s unexpectedly advertises BTN_LEFT", tc.path)
+			}
 		}
 		evFD.DecRef(task)
 	}

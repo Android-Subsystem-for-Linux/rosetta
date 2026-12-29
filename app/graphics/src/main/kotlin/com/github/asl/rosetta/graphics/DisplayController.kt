@@ -1,6 +1,7 @@
 package com.github.asl.rosetta.graphics
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -15,7 +16,8 @@ import com.github.asl.sys.graphics.client.DisplayActivity
 import com.github.asl.sys.graphics.client.DisplayClient
 import com.github.asl.sys.graphics.client.DisplayClient.Companion.scroll
 import com.github.asl.sys.graphics.client.DisplayClient.Companion.sendKeyCombo
-import com.github.asl.sys.graphics.client.TabletMode
+import com.github.asl.sys.graphics.client.StylusIndicator
+import com.github.asl.sys.graphics.client.StylusTool
 import com.github.asl.sys.graphics.client.TouchMode
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.milliseconds
@@ -72,6 +74,8 @@ internal class DisplayController(
     private val actions: DisplayUiState.Actions = ControllerActions()
     private val zoomState = mutableFloatStateOf(1.0f)
     private val touchVisualState = mutableStateOf<DisplayUiState.TouchVisualEvent?>(null)
+    private val _stylusIndicatorState = mutableStateOf(EMPTY_STYLUS_INDICATOR)
+    val stylusIndicatorState: State<StylusIndicator> = _stylusIndicatorState
 
     private var focusHandle: AutoCloseable? = null
     private var appliedPrefs: DisplayPreferences.Snapshot? = null
@@ -104,8 +108,10 @@ internal class DisplayController(
             dark = target.dark,
             oled = target.oled,
             state = uiState,
+            prefs = prefs,
             zoomState = zoomState,
             touchVisualState = touchVisualState,
+            stylusIndicatorState = stylusIndicatorState,
             suppressHud = suppressHud,
             transitionCovering = transitionCovering,
             onImeViewportChanged = client.input::updateImeViewport,
@@ -212,9 +218,7 @@ internal class DisplayController(
             }
         }
         scope.launch {
-            client.stylusIndicator.collect { ind ->
-                uiState = uiState.copy(stylusIndicator = ind)
-            }
+            client.stylusIndicator.collect { _stylusIndicatorState.value = it }
         }
         scope.launch {
             client.zoom.collect { zoomState.floatValue = it }
@@ -262,6 +266,12 @@ internal class DisplayController(
         if (prev == null || prev.cutoutMode != next.cutoutMode) client.cutoutMode = next.cutoutMode
         if (prev == null || prev.touchMode != next.touchMode) {
             client.input.setTouchMode(next.touchMode)
+        }
+        if (prev == null || prev.sensitivity != next.sensitivity) {
+            client.input.setSensitivity(next.sensitivity)
+        }
+        if (prev == null || prev.naturalScroll != next.naturalScroll) {
+            client.input.setNaturalScroll(next.naturalScroll)
         }
         if (prev == null || prev.multitouchLongPress != next.multitouchLongPress) {
             client.input.setMultitouchLongPress(next.multitouchLongPress)
@@ -337,16 +347,10 @@ internal class DisplayController(
 
         override fun onCancelOneShotRightClick() = client.input.setOneShotRightClick(false)
 
-        override fun onToggleVirtualMouse() = onSetVirtualMouse(!uiState.prefs.showVirtualMouse)
+        override fun onToggleVirtualMouse() =
+            prefs.setShowVirtualMouse(!uiState.prefs.showVirtualMouse)
 
-        override fun onSetVirtualMouse(enabled: Boolean) = prefs.setShowVirtualMouse(enabled)
-
-        override fun onCycleOrientation() = onSelectOrientation(uiState.prefs.orientation.next())
-
-        override fun onSelectOrientation(mode: DisplayPreferences.OrientationMode) =
-            prefs.setOrientation(mode)
-
-        override fun onSelectCutoutMode(mode: DisplayClient.CutoutMode) = prefs.setCutoutMode(mode)
+        override fun onCycleOrientation() = prefs.setOrientation(uiState.prefs.orientation.next())
 
         override fun onToggleQuickZoom() = if (client.zoom.value > 1.02f) {
             client.input.resetViewport()
@@ -387,39 +391,11 @@ internal class DisplayController(
             }
         }
 
-        override fun onSelectScale(scaleChoice: Float) = prefs.setScaleChoice(scaleChoice)
-
-        override fun onSetSensitivity(sensitivity: Float) {
-            if (uiState.prefs.sensitivity != sensitivity) prefs.setSensitivity(sensitivity)
-        }
-
-        override fun onSetNaturalScroll(enabled: Boolean) = prefs.setNaturalScroll(enabled)
-
-        override fun onSetAutoShowKeyboard(enabled: Boolean) = prefs.setAutoShowKeyboard(enabled)
-
-        override fun onSetEdgePeekHandle(enabled: Boolean) = prefs.setEdgePeekHandle(enabled)
-
-        override fun onSetMultitouchLongPress(enabled: Boolean) =
-            prefs.setMultitouchLongPress(enabled)
-
-        override fun onSelectBackKeyAction(action: DisplayPreferences.BackKeyAction) =
-            prefs.setBackKeyAction(action)
-
         override fun onStartExternalProjection() = external.startProjection()
 
         override fun onStopExternalProjection() = external.stopProjection()
 
         override fun onDismissExternalBanner() = client.dismissExternalDisplayBanner()
-
-        override fun onSelectExternalDisplayMode(mode: DisplayClient.ExternalDisplayMode) =
-            prefs.setExtDisplayMode(mode)
-
-        override fun onSetExtDisplayAutoProject(enabled: Boolean) =
-            prefs.setExtDisplayAutoProject(enabled)
-
-        override fun onSelectExternalResolutionPreset(
-            preset: DisplayClient.ExternalResolutionPreset,
-        ) = prefs.setExtResolutionPreset(preset)
 
         override fun onSetExtOledDim(enabled: Boolean) = external.setOledDim(enabled)
 
@@ -431,29 +407,6 @@ internal class DisplayController(
 
         override fun onToggleExpressMmb() =
             client.input.setExpressMmbArmed(!uiState.client.expressMmbArmed)
-
-        override fun onSetTouchpadSensitivity(sensitivity: Float) {
-            if (uiState.prefs.touchpadSensitivity != sensitivity) {
-                prefs.setTouchpadSensitivity(sensitivity)
-            }
-        }
-
-        override fun onSetTouchpadNaturalScroll(enabled: Boolean) =
-            prefs.setTouchpadNaturalScroll(enabled)
-
-        override fun onSetTouchpadThreeFingerMiddleDrag(enabled: Boolean) =
-            prefs.setTouchpadThreeFingerMiddleDrag(enabled)
-
-        override fun onSelectTabletMode(mode: TabletMode) = prefs.setTabletMode(mode)
-
-        override fun onSetTabletForceProportions(enabled: Boolean) =
-            prefs.setTabletForceProportions(enabled)
-
-        override fun onSelectTabletAreaScale(scale: Float) = prefs.setTabletAreaScale(scale)
-
-        override fun onSetTabletLeftHanded(enabled: Boolean) = prefs.setTabletLeftHanded(enabled)
-
-        override fun onSelectExpressKeysOnLeft(onLeft: Boolean) = prefs.setExpressKeysOnLeft(onLeft)
 
         override fun onMouseButton(evdevButton: Int, pressed: Boolean) =
             client.input.setVirtualMouseButton(evdevButton, pressed)
@@ -487,5 +440,13 @@ internal class DisplayController(
         val CLIPBOARD_PASTE_SETTLE = 30.milliseconds
         val toastSeq = AtomicLong(0L)
         val visualSeq = AtomicLong(0L)
+        val EMPTY_STYLUS_INDICATOR = StylusIndicator(
+            inProximity = false,
+            touching = false,
+            tool = StylusTool.PEN,
+            xPx = 0f,
+            yPx = 0f,
+            pressure = 0f,
+        )
     }
 }

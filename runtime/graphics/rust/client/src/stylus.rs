@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use crate::evdev::{DEV_GRAPHICS_TABLET, DEV_STYLUS, DISTANCE_MAX};
 use crate::gesture::Viewport;
-use crate::pointer::curve::CursorKinematics;
+use crate::pointer::curve::{BASE_COUNTS_PER_MM, SubpixelRemainder};
 pub use crate::stylus::emitter::normalize_stylus_action;
 use crate::stylus::emitter::{
     StylusEvdevEmitter, StylusFrame, decode_stylus_buttons, emit_rel_mmb_button,
@@ -53,7 +53,7 @@ pub struct StylusEngine {
     mmb_dragging: bool,
     mmb_last_x: f32,
     mmb_last_y: f32,
-    mmb_kinematics: CursorKinematics,
+    mmb_remainder: SubpixelRemainder,
     proximity_out_deadline_ms: Option<i64>,
     last_area: TabletActiveArea,
     indicator: StylusIndicator,
@@ -77,7 +77,7 @@ impl StylusEngine {
             mmb_dragging: false,
             mmb_last_x: 0.0,
             mmb_last_y: 0.0,
-            mmb_kinematics: CursorKinematics::new(),
+            mmb_remainder: SubpixelRemainder::new(),
             proximity_out_deadline_ms: None,
             last_area: TabletActiveArea::default(),
             indicator: StylusIndicator::default(),
@@ -187,26 +187,18 @@ impl StylusEngine {
             StylusTool::Pen
         };
         if let Some(cur) = self.emitter.active()
-            && cur.tool != next_tool
+            && cur.frame.tool != next_tool
         {
-            let frame = StylusFrame {
-                tool: next_tool,
-                touching: cur.touching,
-                btn1: cur.btn1,
-                btn2: cur.btn2,
-                abs_x: cur.last_abs_x,
-                abs_y: cur.last_abs_y,
-                pressure: cur.last_pressure,
-                tilt_x: cur.last_tilt_x,
-                tilt_y: cur.last_tilt_y,
-                distance: cur.last_distance,
-            };
+            let mut frame = cur.frame;
+            frame.tool = next_tool;
             self.emitter.emit_frame(cur.dev_idx, frame, now_ms, packets);
         }
         if self.indicator.tool != next_tool {
-            let mut next_ind = self.indicator;
-            next_ind.tool = next_tool;
-            self.publish_indicator(next_ind, now_ms, true, ui);
+            let next = StylusIndicator {
+                tool: next_tool,
+                ..self.indicator
+            };
+            self.update_indicator(next, now_ms, true, ui);
         }
         next_tool
     }
@@ -304,12 +296,10 @@ impl StylusEngine {
             let next = StylusIndicator {
                 in_proximity: false,
                 touching: false,
-                tool: self.indicator.tool,
-                x_px: self.indicator.x_px,
-                y_px: self.indicator.y_px,
                 pressure: 0.0,
+                ..self.indicator
             };
-            self.publish_indicator(next, ts, true, ui);
+            self.update_indicator(next, ts, true, ui);
         }
     }
 
@@ -333,8 +323,12 @@ impl StylusEngine {
     ) -> StylusFrame {
         let tool = self.resolve_tool(sample.tool);
         let (abs_x, abs_y) = if dev_idx == DEV_GRAPHICS_TABLET {
-            self.mapper
-                .map_point(sample.x, sample.y, viewport, companion_mode)
+            let area = if self.last_area.active {
+                self.last_area
+            } else {
+                self.mapper.active_area(viewport, companion_mode)
+            };
+            self.mapper.map_point(sample.x, sample.y, &area)
         } else {
             (viewport.norm_x(sample.x), viewport.norm_y(sample.y))
         };
@@ -347,7 +341,7 @@ impl StylusEngine {
             && touching
             && (!sample.pressure.is_finite() || sample.pressure <= 0.0)
         {
-            self.emitter.active().map_or(0, |cur| cur.last_pressure)
+            self.emitter.active().map_or(0, |cur| cur.frame.pressure)
         } else {
             normalize_pressure(sample.pressure, touching)
         };
@@ -385,7 +379,7 @@ impl StylusEngine {
         let touching = match sample.action {
             MOTION_ACTION_DOWN | MOTION_ACTION_MOVE => true,
             MOTION_ACTION_BUTTON_PRESS | MOTION_ACTION_BUTTON_RELEASE => {
-                self.emitter.active().is_some_and(|cur| cur.touching)
+                self.emitter.active().is_some_and(|cur| cur.frame.touching)
             }
             _ => false,
         };
@@ -403,34 +397,15 @@ impl StylusEngine {
         );
         self.emitter.emit_frame(dev_idx, frame, ts, packets);
 
-        let force_ui = !self.indicator.in_proximity
-            || self.indicator.touching != touching
-            || self.indicator.tool != frame.tool
-            || matches!(
-                sample.action,
-                MOTION_ACTION_DOWN
-                    | MOTION_ACTION_UP
-                    | MOTION_ACTION_HOVER_ENTER
-                    | MOTION_ACTION_BUTTON_PRESS
-                    | MOTION_ACTION_BUTTON_RELEASE
-            );
-        self.publish_indicator(
-            StylusIndicator {
-                in_proximity: true,
-                touching,
-                tool: frame.tool,
-                x_px: sample.x,
-                y_px: sample.y,
-                pressure: if touching {
-                    sample.pressure.clamp(0.0, 1.0)
-                } else {
-                    0.0
-                },
-            },
-            ts,
-            force_ui,
-            ui,
+        let force_ui = matches!(
+            sample.action,
+            MOTION_ACTION_DOWN
+                | MOTION_ACTION_UP
+                | MOTION_ACTION_HOVER_ENTER
+                | MOTION_ACTION_BUTTON_PRESS
+                | MOTION_ACTION_BUTTON_RELEASE
         );
+        self.update_sample_indicator(sample, frame.tool, touching, force_ui, ui);
 
         if is_up {
             StylusPalmSignal::Inactive
@@ -502,21 +477,10 @@ impl StylusEngine {
         self.mmb_dragging = true;
         self.mmb_last_x = sample.x;
         self.mmb_last_y = sample.y;
-        self.mmb_kinematics.reset_all();
+        self.mmb_remainder.reset();
         emit_rel_mmb_button(true, ts, packets);
-        self.publish_indicator(
-            StylusIndicator {
-                in_proximity: true,
-                touching: false,
-                tool: self.resolve_tool(sample.tool),
-                x_px: sample.x,
-                y_px: sample.y,
-                pressure: 0.0,
-            },
-            ts,
-            true,
-            ui,
-        );
+        let tool = self.resolve_tool(sample.tool);
+        self.update_sample_indicator(sample, tool, false, true, ui);
     }
 
     fn step_mmb_drag(
@@ -537,29 +501,22 @@ impl StylusEngine {
             dx_mm = -dx_mm;
             dy_mm = -dy_mm;
         }
-        let (rx, ry) = self
-            .mmb_kinematics
-            .step_linear_mm(dx_mm, dy_mm, sensitivity);
+        let sens = if sensitivity.is_finite() {
+            sensitivity.clamp(0.3, 3.0)
+        } else {
+            1.0
+        };
+        let gain = BASE_COUNTS_PER_MM * sens;
+        let (rx, ry) = self.mmb_remainder.step_trunc(dx_mm * gain, dy_mm * gain);
         emit_rel_mmb_delta(rx, ry, ts, packets);
-        self.publish_indicator(
-            StylusIndicator {
-                in_proximity: true,
-                touching: false,
-                tool: self.resolve_tool(sample.tool),
-                x_px: sample.x,
-                y_px: sample.y,
-                pressure: 0.0,
-            },
-            ts,
-            false,
-            ui,
-        );
+        let tool = self.resolve_tool(sample.tool);
+        self.update_sample_indicator(sample, tool, false, false, ui);
     }
 
     fn end_mmb_drag(&mut self, ts: i64, packets: &mut dyn PacketSink) {
         if self.mmb_dragging {
             self.mmb_dragging = false;
-            self.mmb_kinematics.reset_all();
+            self.mmb_remainder.reset();
             emit_rel_mmb_button(false, ts, packets);
         }
     }
@@ -576,14 +533,41 @@ impl StylusEngine {
         (norm * DISTANCE_MAX as f32).round() as i32
     }
 
-    fn publish_indicator(
+    fn update_sample_indicator(
+        &mut self,
+        sample: StylusSample,
+        tool: StylusTool,
+        touching: bool,
+        force: bool,
+        ui: &mut dyn UiEventSink,
+    ) {
+        let next = StylusIndicator {
+            in_proximity: true,
+            touching,
+            tool,
+            x_px: sample.x,
+            y_px: sample.y,
+            pressure: if touching {
+                sample.pressure.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+        };
+        self.update_indicator(next, sample.time_ms, force, ui);
+    }
+
+    fn update_indicator(
         &mut self,
         next: StylusIndicator,
         now_ms: i64,
         force: bool,
         ui: &mut dyn UiEventSink,
     ) {
+        let state_changed = self.indicator.in_proximity != next.in_proximity
+            || self.indicator.touching != next.touching
+            || self.indicator.tool != next.tool;
         let should_emit = force
+            || state_changed
             || (now_ms.saturating_sub(self.last_indicator_emit_ms) >= INDICATOR_THROTTLE_MS
                 && ((next.x_px - self.indicator.x_px).hypot(next.y_px - self.indicator.y_px)
                     >= 1.0

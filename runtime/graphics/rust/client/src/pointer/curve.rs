@@ -1,5 +1,5 @@
 //! Physical-millimeter EMA velocity filter (`tau = 20 ms`), two-knee Hermite acceleration curve,
-//! and subpixel remainder accumulator shared by `PointerEngine`, `CapturedTouchpadTracker`, and
+//! and subpixel remainder accumulator shared by `PointerEngine`, relative mouse dispatch, and
 //! ExpressKeys MMB pen drag.
 
 /// Exponential moving average time constant for physical finger velocity (milliseconds).
@@ -40,13 +40,53 @@ pub fn two_knee_hermite_accel(speed_mm_s: f32) -> f32 {
     }
 }
 
+/// Accumulates fractional 2D motion deltas across frames without losing subpixel travel.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SubpixelRemainder {
+    rem_x: f32,
+    rem_y: f32,
+}
+
+impl SubpixelRemainder {
+    pub const fn new() -> Self {
+        Self {
+            rem_x: 0.0,
+            rem_y: 0.0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.rem_x = 0.0;
+        self.rem_y = 0.0;
+    }
+
+    /// Accumulates finite `(dx, dy)` and extracts integer counts via truncation toward zero.
+    pub fn step_trunc(&mut self, dx: f32, dy: f32) -> (i32, i32) {
+        self.step_with(dx, dy, f32::trunc)
+    }
+
+    /// Accumulates finite `(dx, dy)` and extracts integer counts via nearest-integer rounding.
+    pub fn step_round(&mut self, dx: f32, dy: f32) -> (i32, i32) {
+        self.step_with(dx, dy, f32::round)
+    }
+
+    fn step_with(&mut self, dx: f32, dy: f32, quantize: fn(f32) -> f32) -> (i32, i32) {
+        let tx = self.rem_x + if dx.is_finite() { dx } else { 0.0 };
+        let ty = self.rem_y + if dy.is_finite() { dy } else { 0.0 };
+        let rx = quantize(tx) as i32;
+        let ry = quantize(ty) as i32;
+        self.rem_x = tx - rx as f32;
+        self.rem_y = ty - ry as f32;
+        (rx, ry)
+    }
+}
+
 /// Stateful relative cursor kinematics preserving EMA velocity and fractional subpixel remainders.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CursorKinematics {
     ema_speed_mm_s: f32,
     last_move_ms: Option<i64>,
-    rem_x: f32,
-    rem_y: f32,
+    remainder: SubpixelRemainder,
 }
 
 impl CursorKinematics {
@@ -63,16 +103,10 @@ impl CursorKinematics {
         self.last_move_ms = Some(ts_ms);
     }
 
-    pub fn reset_velocity(&mut self) {
-        self.ema_speed_mm_s = 0.0;
-        self.last_move_ms = None;
-    }
-
     pub fn reset_all(&mut self) {
         self.ema_speed_mm_s = 0.0;
         self.last_move_ms = None;
-        self.rem_x = 0.0;
-        self.rem_y = 0.0;
+        self.remainder.reset();
     }
 
     /// Integrates one physical-mm movement delta with `tau = 20 ms` EMA velocity smoothing,
@@ -119,33 +153,6 @@ impl CursorKinematics {
         let inv_zoom = 1.0 / zoom.max(1.0).sqrt();
         let gain =
             BASE_COUNTS_PER_MM * sens * two_knee_hermite_accel(self.ema_speed_mm_s) * inv_zoom;
-        self.accumulate(dx_mm * gain, dy_mm * gain)
-    }
-
-    /// Integrates a linear physical-mm delta (no acceleration curve) while preserving subpixels.
-    pub fn step_linear_mm(&mut self, dx_mm: f32, dy_mm: f32, sensitivity: f32) -> (i32, i32) {
-        if !dx_mm.is_finite() || !dy_mm.is_finite() {
-            return (0, 0);
-        }
-        let sens = if sensitivity.is_finite() {
-            sensitivity.clamp(0.3, 3.0)
-        } else {
-            1.0
-        };
-        let gain = BASE_COUNTS_PER_MM * sens;
-        self.accumulate(dx_mm * gain, dy_mm * gain)
-    }
-
-    fn accumulate(&mut self, raw_x: f32, raw_y: f32) -> (i32, i32) {
-        if !raw_x.is_finite() || !raw_y.is_finite() {
-            return (0, 0);
-        }
-        self.rem_x += raw_x;
-        self.rem_y += raw_y;
-        let rx = self.rem_x.trunc() as i32;
-        let ry = self.rem_y.trunc() as i32;
-        self.rem_x -= rx as f32;
-        self.rem_y -= ry as f32;
-        (rx, ry)
+        self.remainder.step_trunc(dx_mm * gain, dy_mm * gain)
     }
 }

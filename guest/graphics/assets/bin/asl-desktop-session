@@ -248,6 +248,9 @@ if [ "${DESKTOP_KIND}" = "plasma" ]; then
     if [ ! -f "${SESSION_CFG_DIR}/kscreenlockerrc" ]; then
         printf '[Daemon]\nAutolock=false\nLockOnResume=false\n' > "${SESSION_CFG_DIR}/kscreenlockerrc"
     fi
+    if [ ! -f "${SESSION_CFG_DIR}/kcminputrc" ] || ! grep -q '^\[Libinput\]\[6900\]\[22\]\[asl-touchpad\]' "${SESSION_CFG_DIR}/kcminputrc" 2>/dev/null; then
+        printf '\n[Libinput][6900][22][asl-touchpad]\nNaturalScroll=true\n' >> "${SESSION_CFG_DIR}/kcminputrc"
+    fi
     if [ -n "${SESSION_USER}" ]; then
         chown -R "${SESSION_UID}:${SESSION_GID}" "${SESSION_CFG_DIR}" 2>/dev/null || true
     fi
@@ -332,6 +335,18 @@ SESSION_BODY='
             gsettings set org.gnome.shell enabled-extensions "['\''asl-bridge@asl.local'\'']" 2>/dev/null || true
         fi
     fi
+    case "${DESKTOP_KIND}" in
+        gnome|phosh)
+            TOUCHPAD_STAMP="${XDG_CONFIG_HOME:-${HOME}/.config}/asl/touchpad-defaults-v1"
+            if [ ! -f "${TOUCHPAD_STAMP}" ] && command -v gsettings >/dev/null 2>&1; then
+                if gsettings set org.gnome.desktop.peripherals.touchpad tap-to-click true 2>/dev/null &&
+                    gsettings set org.gnome.desktop.peripherals.touchpad natural-scroll true 2>/dev/null; then
+                    mkdir -p "$(dirname "${TOUCHPAD_STAMP}")" 2>/dev/null || true
+                    : > "${TOUCHPAD_STAMP}" 2>/dev/null || true
+                fi
+            fi
+            ;;
+    esac
     "$@"
 '
 

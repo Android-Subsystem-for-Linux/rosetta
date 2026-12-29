@@ -1,4 +1,4 @@
-//! Linux 64-bit `struct input_event` SEQPACKET framing (`dev_idx 0..=5`), IME commit packet
+//! Linux 64-bit `struct input_event` SEQPACKET framing (`dev_idx 0..=6`), IME commit packet
 //! framing (`dev_idx == 0xFE`), per-device physical geometry framing (`dev_idx == 0xFF`),
 //! backpressure packet queueing, and keycode translation.
 
@@ -8,10 +8,10 @@ use std::collections::VecDeque;
 
 pub use asl_abi_input::{
     ABS_MAX, DEV_ABS_MOUSE, DEV_GEOMETRY, DEV_GRAPHICS_TABLET, DEV_IME_COMMIT, DEV_KEYBOARD,
-    DEV_REL_MOUSE, DEV_STYLUS, DEV_TOUCH, DISTANCE_MAX, EVENT_SIZE_BYTES, GEOMETRY_PACKET_BYTES,
-    GeometryPacket, IME_FLAG_CLEAR_PREEDIT, IME_HEADER_BYTES, ImeCommitHeader, InputEventWire,
-    InputPacketHeader, MAX_EVENTS_PER_PACKET, MAX_TOUCH_SLOTS, NUM_DEVICES, PACKET_HEADER_BYTES,
-    PRESSURE_MAX, TILT_MAX,
+    DEV_REL_MOUSE, DEV_STYLUS, DEV_TOUCH, DEV_TOUCHPAD, DISTANCE_MAX, EVENT_SIZE_BYTES,
+    GEOMETRY_PACKET_BYTES, GeometryPacket, IME_FLAG_CLEAR_PREEDIT, IME_HEADER_BYTES,
+    ImeCommitHeader, InputEventWire, InputPacketHeader, MAX_EVENTS_PER_PACKET, MAX_TOUCH_SLOTS,
+    NUM_DEVICES, PACKET_HEADER_BYTES, PRESSURE_MAX, TILT_MAX,
 };
 pub use keycodes::{android_keycode_to_evdev, ascii_to_evdev, key_event_to_evdev};
 use zerocopy::{FromBytes, IntoBytes};
@@ -58,9 +58,14 @@ pub const BTN_SIDE: u16 = 0x113;
 pub const BTN_EXTRA: u16 = 0x114;
 pub const BTN_TOOL_PEN: u16 = 0x140;
 pub const BTN_TOOL_RUBBER: u16 = 0x141;
+pub const BTN_TOOL_FINGER: u16 = 0x145;
+pub const BTN_TOOL_QUINTTAP: u16 = 0x148;
 pub const BTN_TOUCH: u16 = 0x14a;
 pub const BTN_STYLUS: u16 = 0x14b;
 pub const BTN_STYLUS2: u16 = 0x14c;
+pub const BTN_TOOL_DOUBLETAP: u16 = 0x14d;
+pub const BTN_TOOL_TRIPLETAP: u16 = 0x14e;
+pub const BTN_TOOL_QUADTAP: u16 = 0x14f;
 
 pub const KEY_ESC: u16 = 1;
 pub const KEY_BACKSPACE: u16 = 14;
@@ -189,7 +194,7 @@ pub fn is_droppable_motion_packet(bytes: &[u8]) -> bool {
     };
     if !matches!(
         hdr.dev_idx,
-        DEV_TOUCH | DEV_REL_MOUSE | DEV_ABS_MOUSE | DEV_STYLUS | DEV_GRAPHICS_TABLET
+        DEV_TOUCH | DEV_REL_MOUSE | DEV_ABS_MOUSE | DEV_STYLUS | DEV_GRAPHICS_TABLET | DEV_TOUCHPAD
     ) {
         return false;
     }
@@ -213,7 +218,7 @@ pub fn is_droppable_motion_packet(bytes: &[u8]) -> bool {
             },
             EV_ABS => {
                 let droppable_abs = match hdr.dev_idx {
-                    DEV_TOUCH => matches!(
+                    DEV_TOUCH | DEV_TOUCHPAD => matches!(
                         ev.code,
                         ABS_X | ABS_Y | ABS_MT_SLOT | ABS_MT_POSITION_X | ABS_MT_POSITION_Y
                     ),
@@ -348,13 +353,7 @@ pub fn encode_geometry_packet(
     width_mm: u32,
     height_mm: u32,
 ) -> [u8; GEOMETRY_PACKET_BYTES] {
-    let pkt = GeometryPacket {
-        dev_idx: DEV_GEOMETRY,
-        target_dev_idx,
-        reserved: [0; 2],
-        width_mm,
-        height_mm,
-    };
+    let pkt = GeometryPacket::new(target_dev_idx, width_mm, height_mm);
     let mut out = [0u8; GEOMETRY_PACKET_BYTES];
     out.copy_from_slice(pkt.as_bytes());
     out

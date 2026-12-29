@@ -176,11 +176,13 @@ class DisplayClient(
 
     val externalDisplay: StateFlow<ExternalDisplaySnapshot> = externalMonitor.state
 
-    private val connection = DisplayConnection(
+    private val connection: DisplayConnection = DisplayConnection(
         activity = activity,
         scope = scope,
         containerId = containerId,
+        externalMonitor = externalMonitor,
         initialScale = initialScale,
+        isProjectingExternal = { projection.isProjecting.value },
         client = this,
     )
     private val inputBridge = DisplayInputBridge(
@@ -191,7 +193,7 @@ class DisplayClient(
         onToggleSoftKeyboard = { setSoftKeyboardOpen(!_state.value.keyboardOpen) },
         onStateMutation = { mutate -> _state.update(mutate) },
     )
-    private val projection = ExternalProjectionController(
+    private val projection: ExternalProjectionController = ExternalProjectionController(
         activity = activity,
         connection = connection,
         monitor = externalMonitor,
@@ -199,7 +201,7 @@ class DisplayClient(
         onStateChanged = ::handleExternalProjectionStateChanged,
         onZoomReset = inputBridge::resetZoom,
         onSyncPhoneGeometry = inputBridge::syncPhoneMetricsAndGeometry,
-        onReattachPhoneSurface = ::reattachPhoneSurfaceIfSettled,
+        onReattachPhoneSurface = { activity.displaySurface.value?.let(::applyPhoneSurface) },
     )
     private val clipboardSync = DisplayClipboardSync(activity, scope, connection::setClipboard)
     private val edgeTracker = DisplayEdgeTracker(activity, input, connection::updateSafeArea)
@@ -312,9 +314,6 @@ class DisplayClient(
 
     fun prepareExit() {
         projection.stopProjection(reattachPhone = false)
-        activity.releasePointerCapture()
-        activity.setPhoneScreenBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
-        activity.setKeyboardCaptureEnabled(false)
         connection.setImeOcclusion(0f)
         input.setDisplayActive(false)
         setSoftKeyboardOpen(false)
@@ -328,9 +327,6 @@ class DisplayClient(
         surfaceDestroyHandle = null
         projection.close()
         ownedExternalMonitor?.close()
-        activity.releasePointerCapture()
-        activity.setPhoneScreenBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
-        activity.setKeyboardCaptureEnabled(false)
         clipboardSync.stop()
         inputBridge.close()
         connection.close()
@@ -383,7 +379,7 @@ class DisplayClient(
     internal fun onManualImeToggle(show: Boolean) = setSoftKeyboardOpen(show)
 
     private fun handleExternalProjectionStateChanged(projecting: Boolean) {
-        // Synchronously update cutout margins before reattachPhoneSurfaceIfSettled evaluates
+        // Synchronously update cutout margins before applyPhoneSurface evaluates
         // surface settlement, preventing a pre-margin throwaway modeset when returning to phone.
         activity.avoidDisplayCutout = !projecting && cutoutMode == CutoutMode.AVOID
         _state.update { it.copy(isProjectingExternal = projecting) }
@@ -399,33 +395,16 @@ class DisplayClient(
                     }
                     return@collect
                 }
-                if (!projection.isProjecting.value &&
-                    !DisplayEdgeTracker.isSurfaceSizeSettled(
-                        surface = slot,
-                        margins = activity.displaySurfaceMargins,
-                        root = activity.displayRoot,
-                    )
-                ) {
-                    return@collect
-                }
-                inputBridge.syncPhoneMetricsAndGeometry(slot)
-                if (!projection.isProjecting.value &&
-                    connection.surfaces.onPhoneSurfaceAvailable(
-                        slot.surface,
-                        slot.width,
-                        slot.height,
-                    )
-                ) {
-                    inputBridge.resetZoom()
-                }
+                applyPhoneSurface(slot)
             }
         }
     }
 
-    private fun reattachPhoneSurfaceIfSettled() {
-        if (closed || projection.isProjecting.value) return
-        val slot = activity.displaySurface.value ?: return
-        if (!DisplayEdgeTracker.isSurfaceSizeSettled(
+    private fun applyPhoneSurface(slot: DisplayActivity.DisplaySurface) {
+        if (closed) return
+        val projecting = projection.isProjecting.value
+        if (!projecting &&
+            !DisplayEdgeTracker.isSurfaceSizeSettled(
                 surface = slot,
                 margins = activity.displaySurfaceMargins,
                 root = activity.displayRoot,
@@ -434,7 +413,9 @@ class DisplayClient(
             return
         }
         inputBridge.syncPhoneMetricsAndGeometry(slot)
-        if (connection.surfaces.onPhoneSurfaceAvailable(slot.surface, slot.width, slot.height)) {
+        if (!projecting &&
+            connection.surfaces.onPhoneSurfaceAvailable(slot.surface, slot.width, slot.height)
+        ) {
             inputBridge.resetZoom()
         }
     }

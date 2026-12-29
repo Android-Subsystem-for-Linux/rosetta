@@ -23,9 +23,7 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
-func evIor(nr, size uint32) uintptr {
-	return uintptr((2 << 30) | (size << 16) | (evIocType << 8) | nr)
-}
+const inputPropButtonpad = 0x02
 
 func openTestClient(d *evdevDevice) *evdevFD {
 	fd := &evdevFD{dev: d, clockID: linux.CLOCK_MONOTONIC}
@@ -35,11 +33,11 @@ func openTestClient(d *evdevDevice) *evdevFD {
 	return fd
 }
 
-func runIoctl(t *testing.T, fd *evdevFD, cmd uintptr, size int) []byte {
+func runIoctl(t *testing.T, fd *evdevFD, cmd uint32, size int) []byte {
 	t.Helper()
 	mem := &usermem.BytesIO{Bytes: make([]byte, size+16)}
 	var args arch.SyscallArguments
-	args[1].Value = cmd
+	args[1].Value = uintptr(cmd)
 	args[2].Value = uintptr(hostarch.Addr(0))
 	if _, err := fd.Ioctl(context.Background(), mem, 0, args); err != nil {
 		t.Fatalf("ioctl(%#x): %v", cmd, err)
@@ -49,7 +47,7 @@ func runIoctl(t *testing.T, fd *evdevFD, cmd uintptr, size int) []byte {
 
 func readAbsInfo(t *testing.T, fd *evdevFD, code uint16) absInfo {
 	t.Helper()
-	raw := runIoctl(t, fd, evIor(evNRAbsBase+uint32(code), sizeAbsInfo), sizeAbsInfo)
+	raw := runIoctl(t, fd, linux.IOR(evIocType, evNRAbsBase+uint32(code), sizeAbsInfo), sizeAbsInfo)
 	return absInfo{
 		value:      int32(binary.LittleEndian.Uint32(raw[0:4])),
 		minimum:    int32(binary.LittleEndian.Uint32(raw[4:8])),
@@ -129,23 +127,23 @@ func buildGeometryPacket(targetDev uint8, widthMM, heightMM uint32) []byte {
 
 func verifyTabletCapabilities(t *testing.T, fd *evdevFD, wantName, wantPhys string, wantProduct uint16, wantProp, forbidProp int) {
 	t.Helper()
-	idRaw := runIoctl(t, fd, evIor(evNRID, 8), 8)
+	idRaw := runIoctl(t, fd, linux.IOR(evIocType, evNRID, 8), 8)
 	if got := binary.LittleEndian.Uint16(idRaw[4:6]); got != wantProduct {
 		t.Fatalf("product = %#04x, want %#04x", got, wantProduct)
 	}
-	nameRaw := runIoctl(t, fd, evIor(evNRName, 64), 64)
+	nameRaw := runIoctl(t, fd, linux.IOR(evIocType, evNRName, 64), 64)
 	if !bytes.HasPrefix(nameRaw, append([]byte(wantName), 0)) {
 		t.Fatalf("name = %q, want %q", bytes.TrimRight(nameRaw, "\x00"), wantName)
 	}
-	physRaw := runIoctl(t, fd, evIor(evNRPhys, 64), 64)
+	physRaw := runIoctl(t, fd, linux.IOR(evIocType, evNRPhys, 64), 64)
 	if !bytes.HasPrefix(physRaw, append([]byte(wantPhys), 0)) {
 		t.Fatalf("phys = %q, want %q", bytes.TrimRight(physRaw, "\x00"), wantPhys)
 	}
-	propBits := runIoctl(t, fd, evIor(evNRProp, 4), 4)
+	propBits := runIoctl(t, fd, linux.IOR(evIocType, evNRProp, 4), 4)
 	if !hasBit(propBits, wantProp) || hasBit(propBits, forbidProp) {
 		t.Fatalf("propBits = %x, want bit %d set and bit %d clear", propBits, wantProp, forbidProp)
 	}
-	evBits := runIoctl(t, fd, evIor(evNRBitBase, 4), 4)
+	evBits := runIoctl(t, fd, linux.IOR(evIocType, evNRBitBase, 4), 4)
 	for _, bit := range []int{evSyn, evKey, evAbs} {
 		if !hasBit(evBits, bit) {
 			t.Fatalf("evBits missing %d", bit)
@@ -154,13 +152,13 @@ func verifyTabletCapabilities(t *testing.T, fd *evdevFD, wantName, wantPhys stri
 	if hasBit(evBits, evRel) {
 		t.Fatalf("tablet device unexpectedly advertises EV_REL")
 	}
-	keyBits := runIoctl(t, fd, evIor(evNRBitBase+evKey, (keyMax+8)/8), (keyMax+8)/8)
+	keyBits := runIoctl(t, fd, linux.IOR(evIocType, evNRBitBase+evKey, (keyMax+8)/8), (keyMax+8)/8)
 	for _, bit := range []int{btnToolPen, btnToolRubber, btnTouch, btnStylus, btnStylus2} {
 		if !hasBit(keyBits, bit) {
 			t.Fatalf("keyBits missing %#x", bit)
 		}
 	}
-	absBits := runIoctl(t, fd, evIor(evNRBitBase+evAbs, (absMax+8)/8), (absMax+8)/8)
+	absBits := runIoctl(t, fd, linux.IOR(evIocType, evNRBitBase+evAbs, (absMax+8)/8), (absMax+8)/8)
 	for _, bit := range []int{absX, absY, absPressure, absDistance, absTiltX, absTiltY} {
 		if !hasBit(absBits, bit) {
 			t.Fatalf("absBits missing %#x", bit)
@@ -200,8 +198,8 @@ func verifyTabletAbsAxes(t *testing.T, fd *evdevFD) {
 }
 
 func TestStylusAndTabletSpecsSysfsAndUdev(t *testing.T) {
-	if NumDevices != 6 {
-		t.Fatalf("NumDevices = %d, want 6", NumDevices)
+	if NumDevices != 7 {
+		t.Fatalf("NumDevices = %d, want 7", NumDevices)
 	}
 	hub := NewHub("", nil, nil)
 	cases := []struct {
@@ -248,6 +246,91 @@ func TestStylusAndTabletSpecsSysfsAndUdev(t *testing.T) {
 		if !strings.Contains(udev[key], "E:ID_INPUT_TABLET=1\n") {
 			t.Fatalf("udev[%s] = %q, missing E:ID_INPUT_TABLET=1", key, udev[key])
 		}
+	}
+	if got := udev["c13:70"]; !strings.Contains(got, "E:ID_INPUT=1\n") || !strings.Contains(got, "E:ID_INPUT_TOUCHPAD=1\n") {
+		t.Fatalf("udev[c13:70] = %q, want ID_INPUT and ID_INPUT_TOUCHPAD", got)
+	}
+	for k, v := range udev {
+		if strings.Contains(v, "LIBINPUT_DEVICE_GROUP") {
+			t.Fatalf("udev[%s] unexpectedly sets LIBINPUT_DEVICE_GROUP: %q", k, v)
+		}
+	}
+}
+
+func TestTouchpadSpecAndGeometryImmutability(t *testing.T) {
+	hub := NewHub("", nil, nil)
+	fd := openTestClient(hub.devs[DevTouchpad])
+
+	idRaw := runIoctl(t, fd, linux.IOR(evIocType, evNRID, 8), 8)
+	if got := binary.LittleEndian.Uint16(idRaw[4:6]); got != 0x0016 {
+		t.Fatalf("product = %#04x, want 0x0016", got)
+	}
+	nameRaw := runIoctl(t, fd, linux.IOR(evIocType, evNRName, 64), 64)
+	if !bytes.HasPrefix(nameRaw, []byte("asl-touchpad\x00")) {
+		t.Fatalf("name = %q, want asl-touchpad", bytes.TrimRight(nameRaw, "\x00"))
+	}
+	physRaw := runIoctl(t, fd, linux.IOR(evIocType, evNRPhys, 64), 64)
+	if !bytes.HasPrefix(physRaw, []byte("asl/input6\x00")) {
+		t.Fatalf("phys = %q, want asl/input6", bytes.TrimRight(physRaw, "\x00"))
+	}
+	propBits := runIoctl(t, fd, linux.IOR(evIocType, evNRProp, 4), 4)
+	if !hasBit(propBits, inputPropPointer) || hasBit(propBits, inputPropDirect) || hasBit(propBits, inputPropButtonpad) {
+		t.Fatalf("propBits = %x, want INPUT_PROP_POINTER only", propBits)
+	}
+	evBits := runIoctl(t, fd, linux.IOR(evIocType, evNRBitBase, 4), 4)
+	for _, bit := range []int{evSyn, evKey, evAbs} {
+		if !hasBit(evBits, bit) {
+			t.Fatalf("touchpad evBits missing %d", bit)
+		}
+	}
+	if hasBit(evBits, evRel) {
+		t.Fatal("touchpad unexpectedly advertises EV_REL")
+	}
+	keyBits := runIoctl(t, fd, linux.IOR(evIocType, evNRBitBase+evKey, (keyMax+8)/8), (keyMax+8)/8)
+	for _, bit := range []int{btnTouch, btnToolFinger, btnToolDoubletap, btnToolTripletap, btnToolQuadtap, btnToolQuinttap} {
+		if !hasBit(keyBits, bit) {
+			t.Fatalf("touchpad keyBits missing %#x", bit)
+		}
+	}
+	for _, forbid := range []int{btnLeft, btnRight, btnMiddle, btnToolPen, 0x150} {
+		if hasBit(keyBits, forbid) {
+			t.Fatalf("touchpad keyBits unexpectedly sets %#x", forbid)
+		}
+	}
+	absBits := runIoctl(t, fd, linux.IOR(evIocType, evNRBitBase+evAbs, (absMax+8)/8), (absMax+8)/8)
+	for _, bit := range []int{absX, absY, absMTSlot, absMTPositionX, absMTPositionY, absMTToolType, absMTTrackingID} {
+		if !hasBit(absBits, bit) {
+			t.Fatalf("touchpad absBits missing %#x", bit)
+		}
+	}
+	if slot := readAbsInfo(t, fd, absMTSlot); slot.minimum != 0 || slot.maximum != 9 {
+		t.Fatalf("ABS_MT_SLOT = %+v, want [0..9]", slot)
+	}
+	if tid := readAbsInfo(t, fd, absMTTrackingID); tid.minimum != 0 || tid.maximum != 65535 {
+		t.Fatalf("ABS_MT_TRACKING_ID = %+v, want [0..65535]", tid)
+	}
+	if tool := readAbsInfo(t, fd, absMTToolType); tool.minimum != 0 || tool.maximum != mtToolMax {
+		t.Fatalf("ABS_MT_TOOL_TYPE = %+v, want [0..%d]", tool, mtToolMax)
+	}
+
+	// Host geometry packets must never overwrite DevTouchpad's fixed 100 units/mm resolution.
+	hub.UpdateDeviceGeometry(DevTouchpad, 100, 200)
+	hub.dispatchPacket(buildGeometryPacket(DevTouchpad, 70, 150))
+	for _, code := range []uint16{absX, absY, absMTPositionX, absMTPositionY} {
+		info := readAbsInfo(t, fd, code)
+		if info.minimum != 0 || info.maximum != 40000 || info.resolution != 100 {
+			t.Fatalf("touchpad axis %#x = %+v, want [0..40000] res=100", code, info)
+		}
+	}
+
+	raw := make([]byte, sizeInputEvent)
+	encodeInputEvent(raw, evKey, btnToolQuinttap, 1)
+	if err := hub.InjectEvents(DevTouchpad, raw); err != nil {
+		t.Fatalf("InjectEvents(DevTouchpad): %v", err)
+	}
+	got := readAllEvents(t, fd, 1)
+	if got[0].etype != evKey || got[0].code != btnToolQuinttap || got[0].value != 1 {
+		t.Fatalf("InjectEvents delivered %+v, want BTN_TOOL_QUINTTAP=1", got[0])
 	}
 }
 
@@ -371,7 +454,7 @@ func TestRingBuffer4096AndOverflowSynDropped(t *testing.T) {
 	}
 
 	// Verify kernel state snapshots reflect latest values for libevdev resync.
-	keyBits := runIoctl(t, fd, evIor(evNRKey, (keyMax+8)/8), (keyMax+8)/8)
+	keyBits := runIoctl(t, fd, linux.IOR(evIocType, evNRKey, (keyMax+8)/8), (keyMax+8)/8)
 	if !hasBit(keyBits, btnStylus) {
 		t.Fatal("EVIOCGKEY missing BTN_STYLUS after overflow")
 	}

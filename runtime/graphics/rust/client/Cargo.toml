@@ -24,7 +24,6 @@ log = "0.4"
 zerocopy = "0.8"
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
 rustix = { version = "1", features = ["event", "fs", "net", "time"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

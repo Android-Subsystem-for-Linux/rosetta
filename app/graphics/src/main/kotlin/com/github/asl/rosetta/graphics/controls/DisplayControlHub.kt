@@ -3,7 +3,6 @@ package com.github.asl.rosetta.graphics.controls
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -39,7 +38,6 @@ import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.sys.graphics.client.DisplayClient
 import com.github.asl.sys.graphics.client.TouchMode
-import kotlin.math.roundToInt
 
 /**
  * Thumb-reachable remote-desktop control hub anchored to the bottom safe area:
@@ -59,49 +57,36 @@ internal object DisplayControlHub {
         actions: DisplayUiState.Actions,
         modifier: Modifier = Modifier,
     ) {
-        BoxWithConstraints(
-            modifier = modifier.fillMaxWidth(),
-            contentAlignment = Alignment.BottomCenter,
-        ) {
-            val landscapeCompact = maxWidth >= 560.dp && maxHeight < 480.dp
-            val maxCardHeight = if (landscapeCompact) {
-                (maxHeight * 0.90f).coerceAtLeast(220.dp)
-            } else {
-                470.dp
-            }
-            DisplayBottomSheet.Container(
-                maxWidth = if (landscapeCompact) 660.dp else 440.dp,
-                maxHeight = maxCardHeight,
-                onDismiss = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
-                bottomPadding = if (landscapeCompact) 12.dp else 16.dp,
-            ) {
+        DisplayBottomSheet.ResponsiveContainer(
+            portraitMaxWidth = 440.dp,
+            landscapeMaxWidth = 660.dp,
+            portraitMaxHeight = { 470.dp },
+            landscapeMaxHeight = { (it * 0.90f).coerceAtLeast(220.dp) },
+            onDismiss = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+            modifier = modifier,
+        ) { landscapeCompact ->
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                HubHeader(state, actions)
+                ExternalProjectStrip(state, actions)
                 if (landscapeCompact) {
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        HubHeader(state, actions)
-                        ExternalProjectStrip(state, actions)
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Column(modifier = Modifier.weight(0.95f)) {
-                                ModeSwitcher(state.prefs.touchMode, actions::onSelectTouchMode)
-                            }
-                            Column(modifier = Modifier.weight(1.35f)) {
-                                ActionGrid(state, zoomState, actions)
-                            }
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Column(modifier = Modifier.weight(0.95f)) {
+                            ModeSwitcher(state.prefs.touchMode, actions::onSelectTouchMode)
+                        }
+                        Column(modifier = Modifier.weight(1.35f)) {
+                            ActionGrid(state, zoomState, actions)
                         }
                     }
                 } else {
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        HubHeader(state, actions)
-                        ExternalProjectStrip(state, actions)
-                        Spacer(Modifier.height(14.dp))
-                        ModeSwitcher(state.prefs.touchMode, actions::onSelectTouchMode)
-                        Spacer(Modifier.height(12.dp))
-                        ActionGrid(state, zoomState, actions)
-                    }
+                    Spacer(Modifier.height(14.dp))
+                    ModeSwitcher(state.prefs.touchMode, actions::onSelectTouchMode)
+                    Spacer(Modifier.height(12.dp))
+                    ActionGrid(state, zoomState, actions)
                 }
             }
         }
@@ -145,29 +130,17 @@ internal object DisplayControlHub {
                 )
             }
             Spacer(Modifier.width(8.dp))
-            Row(
-                modifier = RosettaTheme.pressableSurface(
-                    shape = RosettaTheme.Shapes.pill,
-                    backgroundColor = tokens.dangerBg,
-                    borderColor = tokens.dangerInk.copy(alpha = 0.24f),
-                    onClick = actions::onExit,
-                ).padding(horizontal = 11.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_display_exit),
-                    contentDescription = null,
-                    tint = tokens.dangerInk,
-                    modifier = Modifier.size(14.dp),
-                )
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    text = stringResource(R.string.display_close),
-                    color = tokens.dangerInk,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+            DisplayControlPrimitives.ActionPill(
+                label = stringResource(R.string.display_close),
+                onClick = actions::onExit,
+                backgroundColor = tokens.dangerBg,
+                contentColor = tokens.dangerInk,
+                borderColor = tokens.dangerInk.copy(alpha = 0.24f),
+                shape = RosettaTheme.Shapes.pill,
+                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                fontSize = 12.sp,
+                iconRes = R.drawable.ic_display_exit,
+            )
             Spacer(Modifier.width(6.dp))
             DisplayBottomSheet.HeaderIconButton(
                 iconRes = R.drawable.ic_display_close,
@@ -204,9 +177,7 @@ internal object DisplayControlHub {
             Spacer(Modifier.width(9.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = info.name.ifBlank {
-                        stringResource(R.string.display_ext_monitor_default)
-                    },
+                    text = DisplayUiState.monitorTitle(info),
                     color = tokens.ink,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -214,12 +185,7 @@ internal object DisplayControlHub {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = stringResource(
-                        R.string.display_ext_banner_specs,
-                        info.width,
-                        info.height,
-                        info.refreshHz.roundToInt().coerceAtLeast(1),
-                    ),
+                    text = DisplayUiState.monitorSpecsText(info),
                     color = tokens.inkMuted,
                     fontFamily = RosettaTheme.MonoFontFamily,
                     fontSize = 11.sp,

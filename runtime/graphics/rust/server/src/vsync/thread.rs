@@ -141,10 +141,7 @@ fn schedule_choreographer_if_needed(
     choreographer: *mut ndk_sys::AChoreographer,
     state_ptr: *mut ThreadState,
 ) {
-    let need_choreographer = state.shared.vblank_requested.load(Ordering::Acquire)
-        || (state.presenter.needs_choreographer_pacing()
-            && state.shared.pending.lock_unpoison().is_some());
-    if need_choreographer
+    if needs_vblank_tick(state)
         && !state
             .shared
             .choreographer_scheduled

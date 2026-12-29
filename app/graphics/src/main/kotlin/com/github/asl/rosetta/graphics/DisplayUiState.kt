@@ -6,8 +6,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.ui.res.stringResource
 import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.sys.graphics.client.DisplayClient
-import com.github.asl.sys.graphics.client.StylusIndicator
-import com.github.asl.sys.graphics.client.StylusTool
 import com.github.asl.sys.graphics.client.TabletActiveArea
 import com.github.asl.sys.graphics.client.TabletMode
 import com.github.asl.sys.graphics.client.TouchMode
@@ -23,7 +21,6 @@ internal data class DisplayUiState(
     val externalDisplay: DisplayClient.ExternalDisplaySnapshot =
         DisplayClient.ExternalDisplaySnapshot(),
     val tabletActiveArea: TabletActiveArea = EMPTY_TABLET_AREA,
-    val stylusIndicator: StylusIndicator = EMPTY_STYLUS_INDICATOR,
     val oledDimAwake: Boolean = false,
     val activePanel: ActivePanel = ActivePanel.NONE,
     val prefs: DisplayPreferences.Snapshot = DisplayPreferences.Snapshot(),
@@ -54,13 +51,7 @@ internal data class DisplayUiState(
 
         fun onToggleVirtualMouse()
 
-        fun onSetVirtualMouse(enabled: Boolean)
-
         fun onCycleOrientation()
-
-        fun onSelectOrientation(mode: DisplayPreferences.OrientationMode)
-
-        fun onSelectCutoutMode(mode: DisplayClient.CutoutMode)
 
         fun onToggleQuickZoom()
 
@@ -74,31 +65,11 @@ internal data class DisplayUiState(
 
         fun onPasteClipboard()
 
-        fun onSelectScale(scaleChoice: Float)
-
-        fun onSetSensitivity(sensitivity: Float)
-
-        fun onSetNaturalScroll(enabled: Boolean)
-
-        fun onSetAutoShowKeyboard(enabled: Boolean)
-
-        fun onSetEdgePeekHandle(enabled: Boolean)
-
-        fun onSetMultitouchLongPress(enabled: Boolean)
-
-        fun onSelectBackKeyAction(action: DisplayPreferences.BackKeyAction)
-
         fun onStartExternalProjection()
 
         fun onStopExternalProjection()
 
         fun onDismissExternalBanner()
-
-        fun onSelectExternalDisplayMode(mode: DisplayClient.ExternalDisplayMode)
-
-        fun onSetExtDisplayAutoProject(enabled: Boolean)
-
-        fun onSelectExternalResolutionPreset(preset: DisplayClient.ExternalResolutionPreset)
 
         fun onSetExtOledDim(enabled: Boolean)
 
@@ -109,22 +80,6 @@ internal data class DisplayUiState(
         fun onTogglePointerCapture()
 
         fun onToggleExpressMmb()
-
-        fun onSetTouchpadSensitivity(sensitivity: Float)
-
-        fun onSetTouchpadNaturalScroll(enabled: Boolean)
-
-        fun onSetTouchpadThreeFingerMiddleDrag(enabled: Boolean)
-
-        fun onSelectTabletMode(mode: TabletMode)
-
-        fun onSetTabletForceProportions(enabled: Boolean)
-
-        fun onSelectTabletAreaScale(scale: Float)
-
-        fun onSetTabletLeftHanded(enabled: Boolean)
-
-        fun onSelectExpressKeysOnLeft(onLeft: Boolean)
 
         fun onMouseButton(evdevButton: Int, pressed: Boolean)
 
@@ -193,13 +148,16 @@ internal data class DisplayUiState(
             leftHanded = false,
         )
 
-        val EMPTY_STYLUS_INDICATOR = StylusIndicator(
-            inProximity = false,
-            touching = false,
-            tool = StylusTool.PEN,
-            xPx = 0f,
-            yPx = 0f,
-            pressure = 0f,
+        @Composable
+        fun monitorTitle(info: DisplayClient.ExternalDisplayInfo?): String =
+            info?.name?.ifBlank { null } ?: stringResource(R.string.display_ext_monitor_default)
+
+        @Composable
+        fun monitorSpecsText(info: DisplayClient.ExternalDisplayInfo): String = stringResource(
+            R.string.display_ext_banner_specs,
+            info.width,
+            info.height,
+            info.refreshHz.roundToInt().coerceAtLeast(1),
         )
 
         fun touchModeLabelRes(mode: TouchMode): Int = when (mode) {

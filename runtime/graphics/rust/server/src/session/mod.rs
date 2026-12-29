@@ -145,6 +145,51 @@ impl NativeGraphicsSession {
     fn running(&self) -> Option<Arc<RunningSession>> {
         self.inner.read_unpoison().as_ref().cloned()
     }
+
+    fn apply_display_config(
+        running: &RunningSession,
+        kms_size: (i32, i32),
+        refresh_mhz: u32,
+        scale: f32,
+        phys_mm: (i32, i32),
+        attach_external: Option<bool>,
+    ) {
+        let cfg = KmsDisplayConfig {
+            width: kms_size.0 as u32,
+            height: kms_size.1 as u32,
+            refresh_mhz,
+            scale: if scale > 0.0 && scale.is_finite() {
+                scale
+            } else {
+                1.0
+            },
+            phys_width_mm: phys_mm.0.max(0) as u32,
+            phys_height_mm: phys_mm.1.max(0) as u32,
+        };
+        let (touch_w_mm, touch_h_mm) = cfg.touch_geometry_mm();
+        let is_external = {
+            let mut last = running.last_config.lock_unpoison();
+            last.config = cfg.clone();
+            if let Some(ext) = attach_external {
+                last.is_external = ext;
+            }
+            last.is_external
+        };
+        if attach_external.is_some() {
+            running.with_kms(|kms| kms.update_configure(cfg.clone(), true));
+        } else {
+            running.presenter.set_refresh_rate(cfg.refresh_mhz);
+            running.with_kms(|kms| kms.configure_display(cfg.clone()));
+        }
+        running.with_agent(|agent| {
+            agent.set_display_config(cfg.width, cfg.height, cfg.refresh_mhz, cfg.scale);
+        });
+        if !is_external {
+            running.with_input(|input| {
+                input.update_geometry_mm(INPUT_DEV_TOUCH, touch_w_mm, touch_h_mm);
+            });
+        }
+    }
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -240,33 +285,14 @@ impl NativeGraphicsSession {
             )
             .await
             .map_err(GraphicsError::msg)?;
-        let cfg = KmsDisplayConfig {
-            width: kms_width as u32,
-            height: kms_height as u32,
-            refresh_mhz: resolved_refresh_mhz,
-            scale: if scale > 0.0 && scale.is_finite() {
-                scale
-            } else {
-                1.0
-            },
-            phys_width_mm: phys_width_mm.max(0) as u32,
-            phys_height_mm: phys_height_mm.max(0) as u32,
-        };
-        let (touch_w_mm, touch_h_mm) = cfg.touch_geometry_mm();
-        {
-            let mut last = running.last_config.lock_unpoison();
-            last.config = cfg.clone();
-            last.is_external = is_external;
-        }
-        running.with_kms(|kms| kms.update_configure(cfg.clone(), true));
-        running.with_agent(|agent| {
-            agent.set_display_config(cfg.width, cfg.height, cfg.refresh_mhz, cfg.scale);
-        });
-        if !is_external {
-            running.with_input(|input| {
-                input.update_geometry_mm(INPUT_DEV_TOUCH, touch_w_mm, touch_h_mm);
-            });
-        }
+        Self::apply_display_config(
+            &running,
+            (kms_width, kms_height),
+            resolved_refresh_mhz,
+            scale,
+            (phys_width_mm, phys_height_mm),
+            Some(is_external),
+        );
         Ok(())
     }
 
@@ -289,35 +315,14 @@ impl NativeGraphicsSession {
         let Some(running) = self.running() else {
             return Err(GraphicsError::msg("graphics session is closed"));
         };
-        let resolved_refresh_mhz = refresh_mhz.max(1_000) as u32;
-        let cfg = KmsDisplayConfig {
-            width: kms_width as u32,
-            height: kms_height as u32,
-            refresh_mhz: resolved_refresh_mhz,
-            scale: if scale > 0.0 && scale.is_finite() {
-                scale
-            } else {
-                1.0
-            },
-            phys_width_mm: phys_width_mm.max(0) as u32,
-            phys_height_mm: phys_height_mm.max(0) as u32,
-        };
-        let (touch_w_mm, touch_h_mm) = cfg.touch_geometry_mm();
-        let is_external = {
-            let mut last = running.last_config.lock_unpoison();
-            last.config = cfg.clone();
-            last.is_external
-        };
-        running.presenter.set_refresh_rate(cfg.refresh_mhz);
-        running.with_kms(|kms| kms.configure_display(cfg.clone()));
-        running.with_agent(|agent| {
-            agent.set_display_config(cfg.width, cfg.height, cfg.refresh_mhz, cfg.scale);
-        });
-        if !is_external {
-            running.with_input(|input| {
-                input.update_geometry_mm(INPUT_DEV_TOUCH, touch_w_mm, touch_h_mm);
-            });
-        }
+        Self::apply_display_config(
+            &running,
+            (kms_width, kms_height),
+            refresh_mhz.max(1_000) as u32,
+            scale,
+            (phys_width_mm, phys_height_mm),
+            None,
+        );
         Ok(())
     }
 

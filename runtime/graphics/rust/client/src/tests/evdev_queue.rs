@@ -1,10 +1,12 @@
 use super::{Harness, RecordingSink};
 use crate::evdev::{
-    ABS_DISTANCE, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID,
-    ABS_PRESSURE, ABS_TILT_X, ABS_TILT_Y, ABS_X, ABS_Y, BTN_LEFT, BTN_STYLUS, BTN_TOOL_PEN,
-    BTN_TOOL_RUBBER, BTN_TOUCH, DEV_ABS_MOUSE, DEV_GRAPHICS_TABLET, DEV_KEYBOARD, DEV_REL_MOUSE,
-    DEV_STYLUS, DEV_TOUCH, EV_ABS, EV_KEY, EV_REL, EvdevBatch, MAX_EVENTS_PER_PACKET,
-    MAX_PENDING_PACKETS, OutboundPacketQueue, QueueEffect, REL_WHEEL_HI_RES, REL_X, SendOutcome,
+    ABS_DISTANCE, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TOOL_TYPE,
+    ABS_MT_TRACKING_ID, ABS_PRESSURE, ABS_TILT_X, ABS_TILT_Y, ABS_X, ABS_Y, BTN_LEFT, BTN_STYLUS,
+    BTN_TOOL_DOUBLETAP, BTN_TOOL_FINGER, BTN_TOOL_PEN, BTN_TOOL_QUADTAP, BTN_TOOL_QUINTTAP,
+    BTN_TOOL_RUBBER, BTN_TOOL_TRIPLETAP, BTN_TOUCH, DEV_ABS_MOUSE, DEV_GRAPHICS_TABLET,
+    DEV_KEYBOARD, DEV_REL_MOUSE, DEV_STYLUS, DEV_TOUCH, DEV_TOUCHPAD, EV_ABS, EV_KEY, EV_REL,
+    EvdevBatch, MAX_EVENTS_PER_PACKET, MAX_PENDING_PACKETS, MT_TOOL_FINGER, MT_TOOL_PALM,
+    OutboundPacketQueue, QueueEffect, REL_WHEEL_HI_RES, REL_X, SendOutcome,
     android_keycode_to_evdev, ascii_to_evdev, encode_geometry_packet, encode_ime_commit_packet,
     is_droppable_motion_packet, key_event_to_evdev,
 };
@@ -309,4 +311,82 @@ fn stylus_and_tablet_droppable_packet_classification_never_drops_ev_key() {
 
     let geom = encode_geometry_packet(DEV_GRAPHICS_TABLET, 72, 128);
     assert!(!is_droppable_motion_packet(&geom));
+}
+
+#[test]
+fn touchpad_droppable_packet_classification_only_drops_pure_motion() {
+    fn encode(events: &[(u16, u16, i32)]) -> Vec<u8> {
+        let mut batch = EvdevBatch::new(DEV_TOUCHPAD, events.len() + 1);
+        for &(ev_type, code, value) in events {
+            batch.add(ev_type, code, value, 100);
+        }
+        batch.syn(100);
+        struct Capture(Vec<u8>);
+        impl crate::types::PacketSink for Capture {
+            fn send_packet(&mut self, bytes: &[u8]) {
+                self.0 = bytes.to_vec();
+            }
+        }
+        let mut cap = Capture(Vec::new());
+        batch.flush(&mut cap);
+        cap.0
+    }
+
+    let pure_motion = encode(&[
+        (EV_ABS, ABS_MT_SLOT, 0),
+        (EV_ABS, ABS_MT_POSITION_X, 20_000),
+        (EV_ABS, ABS_MT_POSITION_Y, 20_500),
+        (EV_ABS, ABS_X, 20_000),
+        (EV_ABS, ABS_Y, 20_500),
+    ]);
+    assert!(is_droppable_motion_packet(&pure_motion));
+
+    for non_droppable in [
+        encode(&[(EV_ABS, ABS_MT_SLOT, 0), (EV_ABS, ABS_MT_TRACKING_ID, 1)]),
+        encode(&[(EV_ABS, ABS_MT_SLOT, 0), (EV_ABS, ABS_MT_TRACKING_ID, -1)]),
+        encode(&[
+            (EV_ABS, ABS_MT_SLOT, 0),
+            (EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_FINGER),
+        ]),
+        encode(&[
+            (EV_ABS, ABS_MT_SLOT, 0),
+            (EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_PALM),
+        ]),
+        encode(&[(EV_KEY, BTN_TOUCH, 1), (EV_ABS, ABS_X, 20_000)]),
+        encode(&[(EV_KEY, BTN_TOOL_FINGER, 1)]),
+        encode(&[(EV_KEY, BTN_TOOL_DOUBLETAP, 1)]),
+        encode(&[(EV_KEY, BTN_TOOL_TRIPLETAP, 1)]),
+        encode(&[(EV_KEY, BTN_TOOL_QUADTAP, 1)]),
+        encode(&[(EV_KEY, BTN_TOOL_QUINTTAP, 1)]),
+    ] {
+        assert!(!is_droppable_motion_packet(&non_droppable));
+    }
+}
+
+#[test]
+fn relative_mouse_accumulates_fractional_deltas_and_ignores_nan() {
+    let mut h = Harness::new(TouchMode::Multitouch);
+    for i in 0..4 {
+        h.engine.process_mouse(
+            PointerMotionEvent {
+                action: MOTION_ACTION_MOVE,
+                time_ms: 100 + i * 2,
+                x: 0.4,
+                y: f32::NAN,
+                vscroll: 0.0,
+                hscroll: 0.0,
+                button_state: 0,
+                relative: true,
+            },
+            &mut h.pkts,
+        );
+    }
+    let total_x: i32 = h
+        .pkts
+        .evdev
+        .iter()
+        .filter(|e| e.dev_idx == DEV_REL_MOUSE && e.code == REL_X)
+        .map(|e| e.value)
+        .sum();
+    assert_eq!(total_x, 2);
 }

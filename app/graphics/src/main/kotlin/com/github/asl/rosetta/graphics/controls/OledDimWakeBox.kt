@@ -6,18 +6,17 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.semantics
 import com.github.asl.rosetta.graphics.R
 
 /**
@@ -31,11 +30,6 @@ internal object OledDimWakeBox {
     private const val FLAG_CANCELED = 0x20
     private const val RAW_TOOL_TYPE_PALM = 5
 
-    private class WakeTracker {
-        var downValid: Boolean = false
-    }
-
-    @OptIn(ExperimentalComposeUiApi::class)
     @Composable
     fun Content(
         dimmed: Boolean,
@@ -49,74 +43,77 @@ internal object OledDimWakeBox {
             animationSpec = tween(durationMillis = ALPHA_ANIM_MS),
             label = "oled_dim_alpha",
         )
-        val tracker = remember { WakeTracker() }
         val latestOnWake by rememberUpdatedState(onWake)
-        LaunchedEffect(dimmed) {
-            if (!dimmed) tracker.downValid = false
+
+        // Attach pointer/semantics interceptors only while dimmed so non-clickable areas
+        // (such as the status pill) continue passing touches straight through to mSurfaceView
+        // when awake, and TalkBack cannot bypass dimmed child actions.
+        val dimModifier = if (dimmed) {
+            val wakeCd = stringResource(R.string.display_companion_wake_cd)
+            Modifier
+                .clearAndSetSemantics {
+                    contentDescription = wakeCd
+                    onClick(label = wakeCd) {
+                        latestOnWake()
+                        true
+                    }
+                }
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        awaitWakeLoop { latestOnWake() }
+                    }
+                }
+        } else {
+            Modifier
         }
 
-        Box(modifier = modifier) {
-            Box(
-                modifier = Modifier.graphicsLayer { alpha = alphaState.value },
-                content = content,
-            )
-            if (dimmed) {
-                val wakeCd = stringResource(R.string.display_companion_wake_cd)
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .semantics {
-                            contentDescription = wakeCd
-                            onClick(label = wakeCd) {
-                                latestOnWake()
-                                true
-                            }
-                        }
-                        .pointerInteropFilter { event ->
-                            handleDimEvent(event, tracker, latestOnWake)
-                        },
-                )
-            }
-        }
+        Box(
+            modifier = modifier
+                .then(dimModifier)
+                .graphicsLayer { alpha = alphaState.value },
+            content = content,
+        )
     }
 
-    private fun handleDimEvent(
-        event: MotionEvent,
-        tracker: WakeTracker,
-        onWake: () -> Unit,
-    ): Boolean = when (event.actionMasked) {
-        MotionEvent.ACTION_HOVER_ENTER,
-        MotionEvent.ACTION_HOVER_MOVE,
-        MotionEvent.ACTION_HOVER_EXIT,
-        -> false
+    private suspend fun AwaitPointerEventScope.awaitWakeLoop(onWake: () -> Unit) {
+        var downValid = false
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val motion = event.motionEvent
+            if (motion == null) {
+                downValid = false
+                continue
+            }
+            when (motion.actionMasked) {
+                MotionEvent.ACTION_HOVER_ENTER,
+                MotionEvent.ACTION_HOVER_MOVE,
+                MotionEvent.ACTION_HOVER_EXIT,
+                -> continue
 
-        MotionEvent.ACTION_DOWN -> {
-            tracker.downValid = !hasAnyPalmPointer(event)
-            true
+                MotionEvent.ACTION_DOWN -> {
+                    downValid = !hasAnyPalmPointer(motion)
+                }
+
+                MotionEvent.ACTION_POINTER_DOWN,
+                MotionEvent.ACTION_MOVE,
+                -> {
+                    if (hasAnyPalmPointer(motion)) downValid = false
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    downValid = false
+                }
+
+                MotionEvent.ACTION_UP -> {
+                    val canceled = (motion.flags and FLAG_CANCELED) != 0
+                    val palm = isPalmPointer(motion, motion.actionIndex)
+                    val shouldWake = downValid && !canceled && !palm
+                    downValid = false
+                    if (shouldWake) onWake()
+                }
+            }
+            event.changes.forEach { it.consume() }
         }
-
-        MotionEvent.ACTION_POINTER_DOWN,
-        MotionEvent.ACTION_MOVE,
-        -> {
-            if (hasAnyPalmPointer(event)) tracker.downValid = false
-            true
-        }
-
-        MotionEvent.ACTION_CANCEL -> {
-            tracker.downValid = false
-            true
-        }
-
-        MotionEvent.ACTION_UP -> {
-            val canceled = (event.flags and FLAG_CANCELED) != 0
-            val palm = isPalmPointer(event, event.actionIndex)
-            val shouldWake = tracker.downValid && !canceled && !palm
-            tracker.downValid = false
-            if (shouldWake) onWake()
-            true
-        }
-
-        else -> true
     }
 
     private fun isPalmPointer(event: MotionEvent, pointerIndex: Int): Boolean =

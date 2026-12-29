@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-//! `runtime/graphics/rust/client` GameActivity 输入引擎、`GraphicsRole` `InputHub` 与 Sentry `/dev/input/event0..5`
+//! `runtime/graphics/rust/client` GameActivity 输入引擎、`GraphicsRole` `InputHub` 与 Sentry `/dev/input/event0..6`
 //! （`<socketDir>/input`，`AF_UNIX` + `SOCK_SEQPACKET`）之间的唯一线协议契约。
 //! Go 侧常量与偏移由 `//tools/abi-codegen input-go` 在编译期生成。
 
@@ -11,7 +11,8 @@ pub const DEV_REL_MOUSE: u8 = 2;
 pub const DEV_ABS_MOUSE: u8 = 3;
 pub const DEV_STYLUS: u8 = 4;
 pub const DEV_GRAPHICS_TABLET: u8 = 5;
-pub const NUM_DEVICES: usize = 6;
+pub const DEV_TOUCHPAD: u8 = 6;
+pub const NUM_DEVICES: usize = 7;
 
 pub const DEV_IME_COMMIT: u8 = 0xFE;
 pub const DEV_GEOMETRY: u8 = 0xFF;
@@ -89,6 +90,19 @@ pub struct GeometryPacket {
     pub height_mm: u32,
 }
 
+impl GeometryPacket {
+    #[must_use]
+    pub const fn new(target_dev_idx: u8, width_mm: u32, height_mm: u32) -> Self {
+        Self {
+            dev_idx: DEV_GEOMETRY,
+            target_dev_idx,
+            reserved: [0; 2],
+            width_mm,
+            height_mm,
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(
     Clone,
@@ -124,7 +138,7 @@ const _: () = assert!(core::mem::offset_of!(GeometryPacket, target_dev_idx) == 1
 const _: () = assert!(core::mem::offset_of!(GeometryPacket, reserved) == 2);
 const _: () = assert!(core::mem::offset_of!(GeometryPacket, width_mm) == 4);
 const _: () = assert!(core::mem::offset_of!(GeometryPacket, height_mm) == 8);
-const _: () = assert!(NUM_DEVICES == 6);
+const _: () = assert!(NUM_DEVICES == 7);
 const _: () = assert!(PRESSURE_MAX > 0 && TILT_MAX > 0 && DISTANCE_MAX > 0);
 
 #[cfg(test)]
@@ -134,13 +148,7 @@ mod tests {
 
     #[test]
     fn geometry_packet_wire_layout() {
-        let pkt = GeometryPacket {
-            dev_idx: DEV_GEOMETRY,
-            target_dev_idx: DEV_GRAPHICS_TABLET,
-            reserved: [0; 2],
-            width_mm: 0x0102_0304,
-            height_mm: 0x0506_0708,
-        };
+        let pkt = GeometryPacket::new(DEV_GRAPHICS_TABLET, 0x0102_0304, 0x0506_0708);
         let bytes = pkt.as_bytes();
         assert_eq!(bytes.len(), GEOMETRY_PACKET_BYTES);
         assert_eq!(bytes[0], DEV_GEOMETRY);
@@ -160,6 +168,7 @@ mod tests {
             DEV_ABS_MOUSE,
             DEV_STYLUS,
             DEV_GRAPHICS_TABLET,
+            DEV_TOUCHPAD,
         ];
         assert_eq!(devices.len(), NUM_DEVICES);
         for (idx, dev) in devices.into_iter().enumerate() {

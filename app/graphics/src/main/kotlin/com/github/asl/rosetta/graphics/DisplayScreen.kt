@@ -56,6 +56,7 @@ import com.github.asl.sys.graphics.client.CursorSpan
 import com.github.asl.sys.graphics.client.DisplayActivity
 import com.github.asl.sys.graphics.client.DisplayClient
 import com.github.asl.sys.graphics.client.ImeViewport
+import com.github.asl.sys.graphics.client.StylusIndicator
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
 
@@ -109,8 +110,10 @@ internal object DisplayScreen {
         dark: Boolean,
         oled: Boolean,
         state: DisplayUiState,
+        prefs: DisplayPreferences,
         zoomState: FloatState,
         touchVisualState: State<DisplayUiState.TouchVisualEvent?>,
+        stylusIndicatorState: State<StylusIndicator>,
         suppressHud: Boolean,
         transitionCovering: Boolean,
         onImeViewportChanged: (ImeViewport) -> Unit,
@@ -125,18 +128,12 @@ internal object DisplayScreen {
             var extraKeysHeightPx by remember { mutableIntStateOf(0) }
             val cs = state.client
             val ds = cs.display
-            val projectingExternal = cs.isProjectingExternal
             val extraKeysVisible = cs.isConnectedAndReady && cs.keyboardOpen
-            val effectiveExtraKeysHeightPx = if (extraKeysVisible) extraKeysHeightPx else 0
-            val occludedBottomPx = if (projectingExternal) {
-                0
-            } else {
-                imeBottomPx + effectiveExtraKeysHeightPx
-            }
+            val bottomBarPx = imeBottomPx + if (extraKeysVisible) extraKeysHeightPx else 0
             ImeViewportSync(
                 rootHeight = rootHeight,
-                occludedBottomPx = occludedBottomPx,
-                imeBottomPx = if (projectingExternal) 0 else imeBottomPx,
+                occludedBottomPx = if (cs.isProjectingExternal) 0 else bottomBarPx,
+                imeBottomPx = if (cs.isProjectingExternal) 0 else imeBottomPx,
                 hasCursorRect = ds.imeHasCursorRect,
                 rawCursorTop = ds.imeCursorY,
                 rawCursorBottom = ds.imeCursorY + ds.imeCursorHeight,
@@ -148,7 +145,7 @@ internal object DisplayScreen {
                 hudSafeInsets.left,
                 hudSafeInsets.top,
                 hudSafeInsets.right,
-                maxOf(hudSafeInsets.bottom, imeBottomPx + effectiveExtraKeysHeightPx),
+                maxOf(hudSafeInsets.bottom, bottomBarPx),
             )
             val imeActive = cs.keyboardOpen || imeBottomPx > 0
 
@@ -160,27 +157,20 @@ internal object DisplayScreen {
                         rootHeight = it.height
                     },
             ) {
-                if (projectingExternal) {
-                    DisplayTouchpadCompanionOverlay.Content(
-                        state = state,
-                        cutoutInsets = cutoutInsets,
-                        safeInsets = handleSafeInsets,
-                        imeVisible = imeActive,
-                        actions = actions,
-                    )
-                } else {
-                    PhoneDisplayChrome(
-                        state = state,
-                        rootWidth = rootWidth,
-                        rootHeight = rootHeight,
-                        hudSafeInsets = hudSafeInsets,
-                        handleSafeInsets = handleSafeInsets,
-                        imeActive = imeActive,
-                        actions = actions,
-                    )
-                }
+                DisplayChromeHost(
+                    state = state,
+                    stylusIndicatorState = stylusIndicatorState,
+                    rootWidth = rootWidth,
+                    rootHeight = rootHeight,
+                    cutoutInsets = cutoutInsets,
+                    hudSafeInsets = hudSafeInsets,
+                    handleSafeInsets = handleSafeInsets,
+                    imeActive = imeActive,
+                    actions = actions,
+                )
                 SharedDisplayOverlays(
                     state = state,
+                    prefs = prefs,
                     zoomState = zoomState,
                     touchVisualState = touchVisualState,
                     cutoutInsets = cutoutInsets,
@@ -197,8 +187,43 @@ internal object DisplayScreen {
     }
 
     @Composable
+    private fun BoxScope.DisplayChromeHost(
+        state: DisplayUiState,
+        stylusIndicatorState: State<StylusIndicator>,
+        rootWidth: Int,
+        rootHeight: Int,
+        cutoutInsets: Insets,
+        hudSafeInsets: Insets,
+        handleSafeInsets: Insets,
+        imeActive: Boolean,
+        actions: DisplayUiState.Actions,
+    ) {
+        if (state.client.isProjectingExternal) {
+            DisplayTouchpadCompanionOverlay.Content(
+                state = state,
+                stylusIndicatorState = stylusIndicatorState,
+                cutoutInsets = cutoutInsets,
+                safeInsets = handleSafeInsets,
+                imeVisible = imeActive,
+                actions = actions,
+            )
+        } else {
+            PhoneDisplayChrome(
+                state = state,
+                rootWidth = rootWidth,
+                rootHeight = rootHeight,
+                hudSafeInsets = hudSafeInsets,
+                handleSafeInsets = handleSafeInsets,
+                imeActive = imeActive,
+                actions = actions,
+            )
+        }
+    }
+
+    @Composable
     private fun BoxScope.SharedDisplayOverlays(
         state: DisplayUiState,
+        prefs: DisplayPreferences,
         zoomState: FloatState,
         touchVisualState: State<DisplayUiState.TouchVisualEvent?>,
         cutoutInsets: Insets,
@@ -242,6 +267,7 @@ internal object DisplayScreen {
 
         DisplayPanelOverlayHost.Content(
             state = state,
+            prefs = prefs,
             zoomState = zoomState,
             safeInsets = handleSafeInsets,
             actions = actions,

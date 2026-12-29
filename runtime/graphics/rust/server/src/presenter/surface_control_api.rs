@@ -19,16 +19,16 @@ use super::FrameResultFn;
 use super::ahb_2d::ARect;
 use super::egl_shader::ReleaseFenceSlot;
 
+pub(super) use asl_ndk_compat::surface_control::SurfaceTransaction;
 pub(super) use asl_ndk_compat::surface_control::sys::{
     ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE, ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT,
     ASURFACE_TRANSACTION_VISIBILITY_SHOW, ASurfaceControl, ASurfaceControl_create,
-    ASurfaceControl_createFromWindow, ASurfaceControl_release, ASurfaceTransaction,
-    ASurfaceTransaction_apply, ASurfaceTransaction_create, ASurfaceTransaction_delete,
-    ASurfaceTransaction_reparent, ASurfaceTransaction_setBuffer,
-    ASurfaceTransaction_setBufferAlpha, ASurfaceTransaction_setBufferDataSpace,
-    ASurfaceTransaction_setBufferTransparency, ASurfaceTransaction_setDamageRegion,
-    ASurfaceTransaction_setGeometry, ASurfaceTransaction_setOnComplete,
-    ASurfaceTransaction_setVisibility, ASurfaceTransaction_setZOrder, ASurfaceTransactionStats,
+    ASurfaceControl_createFromWindow, ASurfaceControl_release, ASurfaceTransaction_reparent,
+    ASurfaceTransaction_setBuffer, ASurfaceTransaction_setBufferAlpha,
+    ASurfaceTransaction_setBufferDataSpace, ASurfaceTransaction_setBufferTransparency,
+    ASurfaceTransaction_setDamageRegion, ASurfaceTransaction_setGeometry,
+    ASurfaceTransaction_setOnComplete, ASurfaceTransaction_setVisibility,
+    ASurfaceTransaction_setZOrder, ASurfaceTransactionStats,
     ASurfaceTransactionStats_getASurfaceControls, ASurfaceTransactionStats_getLatchTime,
     ASurfaceTransactionStats_getPresentFenceFd, ASurfaceTransactionStats_getPreviousReleaseFenceFd,
     ASurfaceTransactionStats_releaseASurfaceControls,
@@ -80,7 +80,7 @@ pub(super) struct OnCompleteContext {
 }
 
 pub(super) fn apply_transaction(
-    tx: *mut ASurfaceTransaction,
+    tx: SurfaceTransaction,
     seq: u64,
     fallback_time_ns: u64,
     replaced_by_sc: HashMap<usize, ExternalLeasePin>,
@@ -100,7 +100,7 @@ pub(super) fn apply_transaction(
     // each registered callback exactly once per applied transaction.
     unsafe {
         asl_ndk_compat::surface_control::set_on_commit_with(
-            tx,
+            tx.as_ptr(),
             || {
                 let commit_ctx = Box::new(OnCommitContext {
                     seq,
@@ -111,10 +111,9 @@ pub(super) fn apply_transaction(
             },
             on_surface_tx_commit,
         );
-        ASurfaceTransaction_setOnComplete(tx, raw_ctx, Some(on_surface_tx_complete));
-        ASurfaceTransaction_apply(tx);
-        ASurfaceTransaction_delete(tx);
+        ASurfaceTransaction_setOnComplete(tx.as_ptr(), raw_ctx, Some(on_surface_tx_complete));
     }
+    tx.apply();
 }
 
 pub(super) struct SendSurfaceControl(pub(super) NonNull<ASurfaceControl>);
@@ -130,7 +129,7 @@ struct DetachCompleteContext {
 }
 
 pub(super) fn apply_detach_transaction(
-    tx: *mut ASurfaceTransaction,
+    tx: SurfaceTransaction,
     replaced_by_sc: HashMap<usize, ExternalLeasePin>,
     fallback_release: Option<(usize, ReleaseFenceSlot)>,
     controls_to_release: Vec<SendSurfaceControl>,
@@ -145,10 +144,9 @@ pub(super) fn apply_detach_transaction(
     // invokes once when the detach transaction latches so external leases receive their final
     // release fences and `ASurfaceControl`s remain valid across `stats` lookup.
     unsafe {
-        ASurfaceTransaction_setOnComplete(tx, raw_ctx, Some(on_detach_tx_complete));
-        ASurfaceTransaction_apply(tx);
-        ASurfaceTransaction_delete(tx);
+        ASurfaceTransaction_setOnComplete(tx.as_ptr(), raw_ctx, Some(on_detach_tx_complete));
     }
+    tx.apply();
 }
 
 /// Callback invoked once by SurfaceFlinger when a detach `ASurfaceTransaction` completes.
@@ -269,6 +267,15 @@ pub(super) unsafe extern "C" fn on_surface_tx_complete(
     });
 }
 
+pub(super) fn origin_rect(right: i32, bottom: i32) -> ARect {
+    ARect {
+        left: 0,
+        top: 0,
+        right,
+        bottom,
+    }
+}
+
 pub(super) fn clamp_source_rect(
     src_left: f32,
     src_top: f32,
@@ -330,31 +337,42 @@ pub(super) fn clip_buffer_layer_rects(
     Some((src_rect, dst_rect, was_clipped))
 }
 
-/// Applies buffer, geometry, z-order, alpha, transparency, dataspace, and visibility onto `sc`.
+/// Applies buffer, geometry, z-order, alpha, transparency, dataspace, damage, and visibility onto
+/// `sc`. When `layer` is `None`, submits an opaque sRGB layer at z-order 0 with full-buffer damage.
 ///
 /// # Safety
-/// `tx` and `sc` must be live pointers; `ahb` must stay alive across `ASurfaceTransaction_apply`.
+/// `sc` must be a live `ASurfaceControl*` and `ahb` must stay alive across `tx.apply()`.
 pub(super) unsafe fn apply_buffer_layer_tx(
-    tx: *mut ASurfaceTransaction,
+    tx: &SurfaceTransaction,
     sc: *mut ASurfaceControl,
     ahb: &OwnedAhb,
     rects: (&ARect, &ARect),
-    z_order: i32,
-    layer: AslComposeLayer,
+    acquire_fence: Option<OwnedFd>,
+    layer: Option<(i32, &AslComposeLayer)>,
 ) {
+    let raw_tx = tx.as_ptr();
     let (src_rect, dst_rect) = rects;
-    let acq_fd = layer.acquire_fence.map_or(-1, IntoRawFd::into_raw_fd);
-    let transparency = if layer.blend_mode == ASL_BLEND_NONE {
+    let acq_fd = acquire_fence.map_or(-1, IntoRawFd::into_raw_fd);
+    let (z_order, alpha, opaque, dataspace, damage_rect) = match layer {
+        Some((z, l)) => (
+            z,
+            l.alpha.clamp(0.0, 1.0),
+            l.blend_mode == ASL_BLEND_NONE,
+            if l.dataspace != 0 {
+                l.dataspace
+            } else {
+                ADATASPACE_SRGB
+            },
+            l.damage_rect,
+        ),
+        None => (0, 1.0, true, ADATASPACE_SRGB, None),
+    };
+    let transparency = if opaque {
         ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE
     } else {
         ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT
     };
-    let dataspace = if layer.dataspace != 0 {
-        layer.dataspace
-    } else {
-        ADATASPACE_SRGB
-    };
-    let damage_arect = layer.damage_rect.and_then(|r| {
+    let damage_arect = damage_rect.and_then(|r| {
         let left = i32::try_from(r.x).ok()?;
         let top = i32::try_from(r.y).ok()?;
         let right = left.checked_add(i32::try_from(r.width).ok()?)?;
@@ -366,18 +384,19 @@ pub(super) unsafe fn apply_buffer_layer_tx(
             bottom,
         })
     });
-    // SAFETY: Caller guarantees `tx`, `sc`, and `ahb` are valid; `setBuffer` takes ownership of `acq_fd`.
+    // SAFETY: Caller guarantees `sc` is live and `ahb` stays alive across `tx.apply()`;
+    // `setBuffer` takes ownership of `acq_fd`.
     unsafe {
-        ASurfaceTransaction_setBuffer(tx, sc, ahb.as_ptr(), acq_fd);
-        ASurfaceTransaction_setGeometry(tx, sc, src_rect, dst_rect, 0);
-        ASurfaceTransaction_setZOrder(tx, sc, z_order);
-        ASurfaceTransaction_setBufferAlpha(tx, sc, layer.alpha.clamp(0.0, 1.0));
-        ASurfaceTransaction_setBufferTransparency(tx, sc, transparency);
-        ASurfaceTransaction_setBufferDataSpace(tx, sc, dataspace as _);
+        ASurfaceTransaction_setBuffer(raw_tx, sc, ahb.as_ptr(), acq_fd);
+        ASurfaceTransaction_setGeometry(raw_tx, sc, src_rect, dst_rect, 0);
+        ASurfaceTransaction_setZOrder(raw_tx, sc, z_order);
+        ASurfaceTransaction_setBufferAlpha(raw_tx, sc, alpha);
+        ASurfaceTransaction_setBufferTransparency(raw_tx, sc, transparency);
+        ASurfaceTransaction_setBufferDataSpace(raw_tx, sc, dataspace as _);
         match damage_arect {
-            Some(ref dmg) => ASurfaceTransaction_setDamageRegion(tx, sc, dmg, 1),
-            None => ASurfaceTransaction_setDamageRegion(tx, sc, std::ptr::null(), 0),
+            Some(ref dmg) => ASurfaceTransaction_setDamageRegion(raw_tx, sc, dmg, 1),
+            None => ASurfaceTransaction_setDamageRegion(raw_tx, sc, std::ptr::null(), 0),
         }
-        ASurfaceTransaction_setVisibility(tx, sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
+        ASurfaceTransaction_setVisibility(raw_tx, sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
     }
 }

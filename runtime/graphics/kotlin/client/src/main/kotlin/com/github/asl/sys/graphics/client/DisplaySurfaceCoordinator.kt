@@ -1,14 +1,10 @@
 package com.github.asl.sys.graphics.client
 
-import android.hardware.display.DisplayManager
-import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.RemoteException
 import android.os.SystemClock
 import android.util.Log
-import android.view.Display
 import android.view.Surface
+import androidx.core.content.ContextCompat
 import com.github.asl.sys.graphics.DisplayMetrics
 import com.github.asl.sys.graphics.GraphicsControl
 import java.util.concurrent.atomic.AtomicLong
@@ -16,7 +12,6 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -26,13 +21,16 @@ import kotlinx.coroutines.withTimeoutOrNull
  * reconfiguration across Phone (`mSurfaceView`) and External ([ExternalDisplayPresentation]).
  *
  * All phone attach, detach, and display-metrics entry points are strictly gated by
- * `!projectingExternal` so phone rotation or resume never reclaims the active external output.
+ * `!isProjectingExternal()` so phone rotation or resume never reclaims the active external output.
  */
 internal class DisplaySurfaceCoordinator(
     private val activity: DisplayActivity,
     private val scope: CoroutineScope,
+    private val detachScope: CoroutineScope,
+    private val externalMonitor: ExternalDisplayMonitor,
     initialScale: Float,
     private val endpointProvider: () -> GraphicsControl?,
+    private val isProjectingExternal: () -> Boolean,
 ) : AutoCloseable {
     private data class SurfaceAttachment(
         val surface: Surface,
@@ -48,57 +46,20 @@ internal class DisplaySurfaceCoordinator(
         val generation: Long = NO_GENERATION,
     )
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val displayManager = activity.getSystemService(DisplayManager::class.java)
-    private var displayListenerRegistered = false
-    private val displayListener = object : DisplayManager.DisplayListener {
-        override fun onDisplayAdded(displayId: Int) = Unit
-
-        override fun onDisplayRemoved(displayId: Int) = Unit
-
-        override fun onDisplayChanged(displayId: Int) {
-            if (displayId != Display.DEFAULT_DISPLAY || projectingExternal) return
-            val current = surfaceAttachment ?: return
-            if (current.isExternal || current.surfaceWidth <= 0 || current.surfaceHeight <= 0) {
-                return
-            }
-            val target = endpointProvider() ?: return
-            val refreshMhz = phoneRefreshMhz()
-            val (physW, physH) = phonePhysicalSizeMm(current.surfaceWidth, current.surfaceHeight)
-            try {
-                target.updateDisplayMetrics(refreshMhz, physW, physH)
-            } catch (_: RemoteException) {
-            }
-        }
-    }
-
+    private var displayChangeHandle: AutoCloseable? = null
     private var attachSurfaceJob: Job? = null
     private var configureDisplayJob: Job? = null
     private var surfaceAttachment: SurfaceAttachment? = null
     private var phoneScale = initialScale
 
-    var projectingExternal: Boolean = false
-        private set
-
     fun start() {
-        if (!displayListenerRegistered && displayManager != null) {
-            displayManager.registerDisplayListener(displayListener, mainHandler)
-            displayListenerRegistered = true
+        if (displayChangeHandle == null) {
+            displayChangeHandle = externalMonitor.addOnDisplayChangedListener(::onDisplayChanged)
         }
     }
 
-    fun enterExternalMode() {
-        projectingExternal = true
-        detachSurfaceBlocking()
-    }
-
-    fun exitExternalMode() {
-        detachSurfaceBlocking()
-        projectingExternal = false
-    }
-
     fun attachExternalSurface(surface: Surface, plan: ExternalDisplayPolicy.ResolvedExternalPlan) {
-        if (!projectingExternal) return
+        if (!isProjectingExternal()) return
         val previous = surfaceAttachment
         if (previous != null &&
             previous.isExternal &&
@@ -137,7 +98,7 @@ internal class DisplaySurfaceCoordinator(
     }
 
     fun configureExternalDisplay(plan: ExternalDisplayPolicy.ResolvedExternalPlan) {
-        if (!projectingExternal) return
+        if (!isProjectingExternal()) return
         val current = surfaceAttachment
         if (current == null || !current.isExternal) return
         if (current.kmsWidth == plan.kmsWidth &&
@@ -178,7 +139,7 @@ internal class DisplaySurfaceCoordinator(
     }
 
     fun onPhoneSurfaceAvailable(surface: Surface, width: Int, height: Int): Boolean {
-        if (projectingExternal) return false
+        if (isProjectingExternal()) return false
         val previous = surfaceAttachment
         if (previous != null &&
             !previous.isExternal &&
@@ -218,7 +179,7 @@ internal class DisplaySurfaceCoordinator(
 
     /** Detaches the phone surface synchronously, ignoring the call while projecting externally. */
     fun detachPhoneSurfaceBlocking() {
-        if (projectingExternal || surfaceAttachment?.isExternal == true) return
+        if (isProjectingExternal() || surfaceAttachment?.isExternal == true) return
         detachSurfaceBlocking()
     }
 
@@ -250,7 +211,7 @@ internal class DisplaySurfaceCoordinator(
 
     /** Non-blocking phone surface detach for asynchronous surface-slot null emissions. */
     suspend fun onPhoneSurfaceDestroyed() {
-        if (projectingExternal || surfaceAttachment?.isExternal == true) return
+        if (isProjectingExternal() || surfaceAttachment?.isExternal == true) return
         attachSurfaceJob?.cancel()
         attachSurfaceJob = null
         val previous = surfaceAttachment
@@ -264,7 +225,7 @@ internal class DisplaySurfaceCoordinator(
 
     fun reattachIfNeeded() {
         val current = surfaceAttachment ?: return
-        if (current.isExternal != projectingExternal) return
+        if (current.isExternal != isProjectingExternal()) return
         if (endpointProvider() != null && current.generation == NO_GENERATION) {
             attachCurrentSurface()
         }
@@ -293,7 +254,7 @@ internal class DisplaySurfaceCoordinator(
 
     fun updatePhoneScale(scale: Float) {
         phoneScale = scale
-        if (projectingExternal) return
+        if (isProjectingExternal()) return
         surfaceAttachment?.takeIf { !it.isExternal }?.let {
             surfaceAttachment = it.copy(scale = scale)
         }
@@ -309,16 +270,33 @@ internal class DisplaySurfaceCoordinator(
         attachSurfaceJob = null
         configureDisplayJob?.cancel()
         configureDisplayJob = null
-        if (displayListenerRegistered && displayManager != null) {
-            displayManager.unregisterDisplayListener(displayListener)
-            displayListenerRegistered = false
-        }
+        displayChangeHandle?.close()
+        displayChangeHandle = null
         surfaceAttachment = null
+    }
+
+    private fun onDisplayChanged(displayId: Int) {
+        if (displayId != ExternalDisplayPolicy.currentActivityDisplayId(activity) ||
+            isProjectingExternal()
+        ) {
+            return
+        }
+        val current = surfaceAttachment ?: return
+        if (current.isExternal || current.surfaceWidth <= 0 || current.surfaceHeight <= 0) {
+            return
+        }
+        val target = endpointProvider() ?: return
+        val refreshMhz = phoneRefreshMhz()
+        val (physW, physH) = phonePhysicalSizeMm(current.surfaceWidth, current.surfaceHeight)
+        try {
+            target.updateDisplayMetrics(refreshMhz, physW, physH)
+        } catch (_: RemoteException) {
+        }
     }
 
     private fun attachCurrentSurface() {
         val current = surfaceAttachment ?: return
-        if (current.isExternal != projectingExternal) return
+        if (current.isExternal != isProjectingExternal()) return
         val target = endpointProvider() ?: return
         if (!current.surface.isValid || current.surfaceWidth <= 0 || current.surfaceHeight <= 0) {
             return
@@ -370,13 +348,8 @@ internal class DisplaySurfaceCoordinator(
     }
 
     private fun phoneRefreshMhz(): Int {
-        val hz = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            activity.display?.mode?.refreshRate ?: 60f
-        } else {
-            @Suppress("DEPRECATION") // Activity.display requires API 30.
-            val d = activity.windowManager.defaultDisplay
-            d?.mode?.refreshRate ?: d?.refreshRate ?: 60f
-        }
+        val d = ContextCompat.getDisplayOrDefault(activity)
+        val hz = d.mode?.refreshRate ?: 60f
         return DisplayMetrics.refreshRateMilliHz(hz)
     }
 
@@ -396,6 +369,5 @@ internal class DisplaySurfaceCoordinator(
         const val NO_GENERATION = -1L
         val DETACH_TIMEOUT = 150.milliseconds
         val surfaceGeneration = AtomicLong(SystemClock.elapsedRealtimeNanos())
-        val detachScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

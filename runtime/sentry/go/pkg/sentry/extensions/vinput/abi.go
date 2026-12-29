@@ -1,7 +1,7 @@
 //go:build linux || android
 
-// Package vinput implements six virtual Linux evdev input character devices
-// (/dev/input/event0..5) backed by the host GraphicsRole InputHub SEQPACKET socket.
+// Package vinput implements seven virtual Linux evdev input character devices
+// (/dev/input/event0..6) backed by the host GraphicsRole InputHub SEQPACKET socket.
 package vinput
 
 import (
@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	// CharMajor and base minor for Linux evdev (/dev/input/event0..5).
+	// CharMajor and base minor for Linux evdev (/dev/input/event0..6).
 	// Wire device indices, packet framing sizes, absCoordMax, and mtMaxSlots are
 	// generated into `input_abi_generated.go` from `contracts/abi/rust/input/src/lib.rs`.
 	CharMajor = 13
@@ -42,17 +42,22 @@ const (
 	inputPropDirect  = 0x01
 
 	// Key/button codes.
-	btnLeft       = 0x110
-	btnRight      = 0x111
-	btnMiddle     = 0x112
-	btnSide       = 0x113
-	btnExtra      = 0x114
-	btnToolPen    = 0x140
-	btnToolRubber = 0x141
-	btnTouch      = 0x14a
-	btnStylus     = 0x14b
-	btnStylus2    = 0x14c
-	keyMax        = 0x2ff
+	btnLeft          = 0x110
+	btnRight         = 0x111
+	btnMiddle        = 0x112
+	btnSide          = 0x113
+	btnExtra         = 0x114
+	btnToolPen       = 0x140
+	btnToolRubber    = 0x141
+	btnToolFinger    = 0x145
+	btnToolQuinttap  = 0x148
+	btnTouch         = 0x14a
+	btnStylus        = 0x14b
+	btnStylus2       = 0x14c
+	btnToolDoubletap = 0x14d
+	btnToolTripletap = 0x14e
+	btnToolQuadtap   = 0x14f
+	keyMax           = 0x2ff
 
 	// Relative axes.
 	relX           = 0x00
@@ -79,6 +84,10 @@ const (
 
 	// tiltResolution is 180/pi (units/radian) for 1-degree ABS_TILT_{X,Y} axes.
 	tiltResolution = 57
+
+	// Fixed 400x400 mm isotropic touchpad coordinate space (100 units/mm).
+	touchpadAbsMax     = 40000
+	touchpadResolution = 100
 
 	// mtToolMax is the kernel's MT_TOOL_MAX; the host retags cancelled contacts as
 	// MT_TOOL_PALM (2) so libinput reports a touch cancel instead of a touch up.
@@ -278,5 +287,29 @@ func defaultDeviceSpecs() [NumDevices]deviceSpec {
 		},
 		DevStylus:         newTabletDeviceSpec(DevStylus, "asl-stylus", 0x0014, inputPropDirect, resX, resY),
 		DevGraphicsTablet: newTabletDeviceSpec(DevGraphicsTablet, "asl-graphics-tablet", 0x0015, inputPropPointer, resX, resY),
+		DevTouchpad: {
+			index:     DevTouchpad,
+			minor:     MinorBase + DevTouchpad,
+			name:      "asl-touchpad",
+			phys:      "asl/input6",
+			product:   0x0016,
+			udevProps: "E:ID_INPUT_TOUCHPAD=1\n",
+			// Buttonless pointer touchpad (no BTN_LEFT, no INPUT_PROP_BUTTONPAD) so libinput
+			// avoids bottom click-area deadzones and enables tap-to-click by default.
+			evBits:  makeBitmap(evMax, evSyn, evKey, evAbs),
+			propBit: makeBitmap(31, inputPropPointer),
+			keyBits: makeBitmap(keyMax, btnTouch, btnToolFinger, btnToolDoubletap, btnToolTripletap, btnToolQuadtap, btnToolQuinttap),
+			relBits: makeBitmap(relMax),
+			absBits: makeBitmap(absMax, absX, absY, absMTSlot, absMTPositionX, absMTPositionY, absMTToolType, absMTTrackingID),
+			absAxes: map[uint16]absInfo{
+				absX:            {minimum: 0, maximum: touchpadAbsMax, resolution: touchpadResolution},
+				absY:            {minimum: 0, maximum: touchpadAbsMax, resolution: touchpadResolution},
+				absMTSlot:       {minimum: 0, maximum: mtMaxSlots - 1},
+				absMTPositionX:  {minimum: 0, maximum: touchpadAbsMax, resolution: touchpadResolution},
+				absMTPositionY:  {minimum: 0, maximum: touchpadAbsMax, resolution: touchpadResolution},
+				absMTToolType:   {minimum: 0, maximum: mtToolMax},
+				absMTTrackingID: {minimum: 0, maximum: 65535},
+			},
+		},
 	}
 }

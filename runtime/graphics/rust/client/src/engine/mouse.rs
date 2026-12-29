@@ -51,14 +51,7 @@ impl InputEngine {
         match ev.action {
             MOTION_ACTION_MOVE | MOTION_ACTION_HOVER_MOVE | MOTION_ACTION_HOVER_ENTER => {
                 if ev.relative {
-                    let dx = if ev.x.is_finite() { ev.x } else { 0.0 };
-                    let dy = if ev.y.is_finite() { ev.y } else { 0.0 };
-                    let tx = self.rel_mouse_rem_x + dx;
-                    let ty = self.rel_mouse_rem_y + dy;
-                    let rx = tx.round() as i32;
-                    let ry = ty.round() as i32;
-                    self.rel_mouse_rem_x = tx - rx as f32;
-                    self.rel_mouse_rem_y = ty - ry as f32;
+                    let (rx, ry) = self.rel_mouse_rem.step_round(ev.x, ev.y);
                     if rx != 0 {
                         batch.add(EV_REL, REL_X, rx, ts);
                     }

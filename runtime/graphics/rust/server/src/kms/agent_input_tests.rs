@@ -17,8 +17,8 @@ use zerocopy::{FromBytes, IntoBytes};
 use super::agent::AgentBridge;
 use super::input::{
     INPUT_DEV_ABS_MOUSE, INPUT_DEV_GEOMETRY, INPUT_DEV_GRAPHICS_TABLET, INPUT_DEV_IME_COMMIT,
-    INPUT_DEV_KEYBOARD, INPUT_DEV_REL_MOUSE, INPUT_DEV_STYLUS, INPUT_DEV_TOUCH, INPUT_NUM_DEVICES,
-    InputHub, encode_geometry_packet,
+    INPUT_DEV_KEYBOARD, INPUT_DEV_REL_MOUSE, INPUT_DEV_STYLUS, INPUT_DEV_TOUCH, INPUT_DEV_TOUCHPAD,
+    INPUT_NUM_DEVICES, InputHub, encode_geometry_packet,
 };
 use super::server::KmsEvents;
 use super::tests::{RecordedEvents, TestDir, recv_packet_blocking, send_packet_blocking};
@@ -117,8 +117,9 @@ async fn input_hub_delivers_geometry_evdev_and_ime_over_channel() {
 }
 
 #[tokio::test]
-async fn input_hub_routes_six_devices_and_replays_per_device_geometry() {
-    let dir = TestDir::new("input-6dev");
+async fn input_hub_routes_seven_devices_and_replays_per_device_geometry() {
+    assert_eq!(INPUT_NUM_DEVICES, 7);
+    let dir = TestDir::new("input-7dev");
     let sock_path = dir.0.join("input");
     let hub = InputHub::start(
         sock_path.clone(),
@@ -156,7 +157,7 @@ async fn input_hub_routes_six_devices_and_replays_per_device_geometry() {
             (INPUT_DEV_GEOMETRY, INPUT_DEV_GRAPHICS_TABLET, 68, 150)
         );
 
-        // All 6 valid devices (0..=5) arrive in order; out-of-range dev_idx 6 is dropped.
+        // All 7 valid devices (0..=6) arrive in order; out-of-range dev_idx 7 is dropped.
         let expected_devs = [
             INPUT_DEV_TOUCH,
             INPUT_DEV_KEYBOARD,
@@ -164,6 +165,7 @@ async fn input_hub_routes_six_devices_and_replays_per_device_geometry() {
             INPUT_DEV_ABS_MOUSE,
             INPUT_DEV_STYLUS,
             INPUT_DEV_GRAPHICS_TABLET,
+            INPUT_DEV_TOUCHPAD,
             INPUT_DEV_STYLUS,
         ];
         for expected in expected_devs {
@@ -175,6 +177,13 @@ async fn input_hub_routes_six_devices_and_replays_per_device_geometry() {
 
     tokio::time::sleep(Duration::from_millis(30)).await;
     let client_fd = hub.open_channel().expect("open_channel");
+    // Duplicate geometry for DEV_TOUCH is deduplicated and not re-sent before DEV_STYLUS.
+    send_packet_blocking(
+        client_fd.as_fd(),
+        &encode_geometry_packet(INPUT_DEV_TOUCH, 70, 155),
+        &[],
+    )
+    .expect("send duplicate touch geom");
     send_packet_blocking(
         client_fd.as_fd(),
         &encode_geometry_packet(INPUT_DEV_STYLUS, 71, 156),

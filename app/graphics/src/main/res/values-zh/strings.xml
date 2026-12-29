@@ -146,12 +146,6 @@
     <string name="display_ext_pointer_capture_desc">捕获外接物理鼠标与触控板，直通相对位移与 3D 视角</string>
     <string name="display_pointer_capture_unavailable">无法锁定鼠标（需窗口处于前台焦点）</string>
     <string name="display_pointer_captured_badge">已锁定</string>
-    <string name="display_section_companion_touchpad">OLED 触控板</string>
-    <string name="display_touchpad_sensitivity_label">触控板灵敏度</string>
-    <string name="display_touchpad_natural_scroll">触控板自然滚动</string>
-    <string name="display_touchpad_natural_scroll_desc">伴侣触控板双指滚动按手指移动方向滚动内容</string>
-    <string name="display_touchpad_three_finger_drag">三指中键拖动</string>
-    <string name="display_touchpad_three_finger_drag_desc">三指滑动时按住鼠标中键（适合 3D 视口旋转平移）</string>
     <string name="display_section_tablet">压感数位板与快捷键栏</string>
     <string name="display_tablet_mode_label">数位板模式</string>
     <string name="display_tablet_mode_hybrid">混合</string>

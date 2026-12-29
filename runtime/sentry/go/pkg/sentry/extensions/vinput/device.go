@@ -281,11 +281,11 @@ func (*evdevFD) Write(_ context.Context, src usermem.IOSequence, _ vfs.WriteOpti
 
 func (c *evdevFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.SyscallArguments) (uintptr, error) {
 	cmd := args[1].Uint()
-	if (cmd>>8)&0xff != evIocType {
+	if (cmd>>linux.IOC_TYPESHIFT)&((1<<linux.IOC_TYPEBITS)-1) != evIocType {
 		return 0, linuxerr.ENOTTY
 	}
-	nr := cmd & 0xff
-	size := int((cmd >> 16) & 0x3fff)
+	nr := linux.IOC_NR(cmd)
+	size := int(linux.IOC_SIZE(cmd))
 	addr := args[2].Pointer()
 
 	switch {

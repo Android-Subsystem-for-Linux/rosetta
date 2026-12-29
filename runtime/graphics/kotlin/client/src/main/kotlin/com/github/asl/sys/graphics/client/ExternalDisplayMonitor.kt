@@ -7,6 +7,7 @@ import android.view.Display
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +58,7 @@ internal class ExternalDisplayMonitor(private val activity: DisplayActivity) :
             }
         }
 
+    private val displayChangeListeners = CopyOnWriteArrayList<(Int) -> Unit>()
     private var projectionListener: ProjectionListener? = null
     private var isResumed =
         activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
@@ -83,6 +85,9 @@ internal class ExternalDisplayMonitor(private val activity: DisplayActivity) :
                         projectionListener?.onExternalDisplayRemoved(displayId)
                     }
                 }
+            }
+            for (listener in displayChangeListeners) {
+                listener(displayId)
             }
         }
 
@@ -126,20 +131,22 @@ internal class ExternalDisplayMonitor(private val activity: DisplayActivity) :
 
     override fun refresh() {
         if (closed) return
-        val dm = displayManager
-        val activityDisplayId = ExternalDisplayPolicy.currentActivityDisplayId(activity)
-        val builtInIds = if (dm != null) {
-            ExternalDisplayPolicy.builtInDisplayIds(dm)
-        } else {
-            emptySet()
-        }
-        val candidates = dm?.displays
-            ?.map { ExternalDisplayPolicy.toCandidate(it, builtInIds) }
-            .orEmpty()
-        val best = ExternalDisplayPolicy.selectBestExternalDisplay(candidates, activityDisplayId)
-        val nextInfo = best?.toDisplayInfo()
         val signals = ExternalDisplayPolicy.collectDesktopSignals(activity)
         val yielded = ExternalDisplayPolicy.shouldYieldToSystemDesktop(externalDisplayMode, signals)
+        val presentationDisplays = displayManager
+            ?.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
+            .orEmpty()
+        val candidates = if (presentationDisplays.isEmpty()) {
+            emptyList()
+        } else {
+            val builtInIds = ExternalDisplayPolicy.builtInDisplayIds(activity)
+            presentationDisplays.map { ExternalDisplayPolicy.toCandidate(it, builtInIds) }
+        }
+        val best = ExternalDisplayPolicy.selectBestExternalDisplay(
+            candidates,
+            signals.activityDisplayId,
+        )
+        val nextInfo = best?.toDisplayInfo()
 
         _state.update { current ->
             val dismissedId = current.bannerDismissedDisplayId
@@ -147,7 +154,7 @@ internal class ExternalDisplayMonitor(private val activity: DisplayActivity) :
             val nextPending = current.pendingAutoProject && nextInfo != null && !yielded
             val nextActive = current.activeDisplay?.let { active ->
                 candidates.firstOrNull { it.displayId == active.displayId }?.toDisplayInfo()
-                    ?: active.takeIf { resolveDisplay(active.displayId) != null }
+                    ?: resolveDisplay(active.displayId)?.let(ExternalDisplayPolicy::toDisplayInfo)
             }
             current.copy(
                 availableDisplay = nextInfo,
@@ -181,6 +188,11 @@ internal class ExternalDisplayMonitor(private val activity: DisplayActivity) :
         return consumed
     }
 
+    internal fun addOnDisplayChangedListener(listener: (displayId: Int) -> Unit): AutoCloseable {
+        displayChangeListeners.add(listener)
+        return AutoCloseable { displayChangeListeners.remove(listener) }
+    }
+
     internal fun setProjectionListener(listener: ProjectionListener?) {
         projectionListener = listener
         if (listener != null && isResumed) {
@@ -210,6 +222,7 @@ internal class ExternalDisplayMonitor(private val activity: DisplayActivity) :
         if (closed) return
         closed = true
         projectionListener = null
+        displayChangeListeners.clear()
         activity.lifecycle.removeObserver(lifecycleObserver)
         configHandle?.close()
         configHandle = null

@@ -205,6 +205,18 @@ fn apply_external_crop_restricts_coded_buffer_to_active_crop_rect() {
     // Invalid empty crop leaves source rect untouched.
     let invalid = apply_external_crop((0.0, 0.0, 1920.0, 1088.0), [0, 0, 0, 0], 1920, 1088);
     assert_eq!(invalid, (0.0, 0.0, 1920.0, 1088.0));
+
+    let mut layer = make_layer(0, (0, 0, 1920, 1080), (0.0, 0.0, 1920.0, 1088.0), None);
+    layer.apply_crop([16, 8, 1904, 1080], 1920, 1088);
+    assert_eq!(
+        (
+            layer.src_left,
+            layer.src_top,
+            layer.src_right,
+            layer.src_bottom
+        ),
+        (16.0, 8.0, 1904.0, 1080.0)
+    );
 }
 
 fn make_layer(

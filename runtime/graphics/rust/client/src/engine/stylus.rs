@@ -1,12 +1,13 @@
-//! Companion mode, pinch-Ctrl scoping, captured touchpad, stylus/graphics-tablet routing,
+//! Companion mode, virtual/captured touchpad routing, stylus/graphics-tablet routing,
 //! motion-range registration, and per-device geometry helpers for `InputEngine`.
 
 use crate::engine::InputEngine;
-use crate::evdev::{DEV_KEYBOARD, EV_KEY, EvdevBatch, KEY_LEFTCTRL, encode_geometry_packet};
+use crate::evdev::encode_geometry_packet;
 use crate::stylus::StylusPalmSignal;
+use crate::touchpad::TouchpadSource;
 use crate::types::{
     CapturedTouchpadSample, InputDevice, MotionAxis, PacketSink, StylusIndicator, StylusSample,
-    StylusTool, TabletActiveArea, TabletConfig, UiEventSink,
+    StylusTool, TabletActiveArea, TabletConfig, TabletMode, UiEventSink,
 };
 
 impl InputEngine {
@@ -22,21 +23,22 @@ impl InputEngine {
         }
         self.edge_guard.reset();
         self.palm_guard.reset();
-        self.release_pinch_ctrl(now_ms, packets);
         self.pointer.release_active(now_ms, packets, ui);
         self.multitouch.cancel_all(now_ms, packets, ui);
         self.stylus.leave_proximity_if_active(now_ms, packets, ui);
-        if !enabled {
+        if enabled {
+            self.set_one_shot_right_click(false, ui);
+            self.disarm_virtual_drag_lock(now_ms, packets, ui);
+            self.last_touch_anchor = None;
+            self.ime_fallback_anchor_y = None;
+            self.viewport.reset_all(None, ui);
+        } else {
+            self.touchpad
+                .cancel_source(TouchpadSource::Phone, now_ms, packets);
             self.stylus
                 .set_express_mmb_armed(false, now_ms, packets, ui);
         }
         self.companion_mode = enabled;
-        self.pointer.set_companion_mode(enabled, ui);
-        if enabled {
-            self.last_touch_anchor = None;
-            self.ime_fallback_anchor_y = None;
-            self.viewport.reset_all(None, ui);
-        }
         self.stylus
             .refresh_active_area(&self.viewport, self.companion_mode, ui);
     }
@@ -48,10 +50,11 @@ impl InputEngine {
         packets: &mut dyn PacketSink,
         ui: &mut dyn UiEventSink,
     ) {
-        if self.companion_mode && config.mode == crate::types::TabletMode::PenOnly {
+        if self.companion_mode && config.mode == TabletMode::PenOnly {
             self.edge_guard.reset();
             self.palm_guard.reset();
-            self.release_pinch_ctrl(now_ms, packets);
+            self.touchpad
+                .cancel_source(TouchpadSource::Phone, now_ms, packets);
             self.pointer.release_active(now_ms, packets, ui);
             self.multitouch.cancel_all(now_ms, packets, ui);
         }
@@ -118,7 +121,7 @@ impl InputEngine {
         }
         self.pointer_capture_active = active;
         if !active {
-            self.captured_touchpad.release_all(now_ms, packets);
+            self.touchpad.cancel_captured(now_ms, packets);
         }
     }
 
@@ -132,7 +135,7 @@ impl InputEngine {
     ) {
         match axis {
             MotionAxis::X | MotionAxis::Y => {
-                self.captured_touchpad
+                self.touchpad
                     .register_range(device_id, axis, min, max, resolution);
             }
             MotionAxis::Distance => {
@@ -160,15 +163,7 @@ impl InputEngine {
         sample: CapturedTouchpadSample<'_>,
         packets: &mut dyn PacketSink,
     ) {
-        let scroll = self.captured_touchpad.process(
-            sample,
-            self.pointer.sensitivity,
-            self.pointer.natural_scroll,
-            packets,
-        );
-        if let Some((dv, dh)) = scroll {
-            self.emit_wheel(dv, dh, sample.time_ms, packets);
-        }
+        self.touchpad.process_captured(sample, packets);
     }
 
     /// Processes a stylus event completely bypassing `EdgeGuard` and synchronizing `StylusPalmGuard`.
@@ -190,7 +185,8 @@ impl InputEngine {
             StylusPalmSignal::Active => {
                 self.palm_guard.on_stylus_active();
                 self.edge_guard.reset();
-                self.release_pinch_ctrl(sample.time_ms, packets);
+                self.touchpad
+                    .cancel_source(TouchpadSource::Phone, sample.time_ms, packets);
                 self.pointer.release_active(sample.time_ms, packets, ui);
                 self.multitouch.cancel_all(sample.time_ms, packets, ui);
             }
@@ -198,28 +194,6 @@ impl InputEngine {
                 self.palm_guard.on_stylus_inactive(sample.time_ms);
             }
             StylusPalmSignal::None => {}
-        }
-    }
-
-    pub(super) fn acquire_pinch_ctrl(&mut self, ts: i64, packets: &mut dyn PacketSink) {
-        if self.pinch_ctrl_held || self.pressed_keys.contains(&KEY_LEFTCTRL) {
-            return;
-        }
-        self.pinch_ctrl_held = true;
-        let mut kbd = EvdevBatch::new(DEV_KEYBOARD, 2);
-        kbd.add(EV_KEY, KEY_LEFTCTRL, 1, ts).syn(ts);
-        kbd.flush(packets);
-    }
-
-    pub(super) fn release_pinch_ctrl(&mut self, ts: i64, packets: &mut dyn PacketSink) {
-        if !self.pinch_ctrl_held {
-            return;
-        }
-        self.pinch_ctrl_held = false;
-        if !self.pressed_keys.contains(&KEY_LEFTCTRL) {
-            let mut kbd = EvdevBatch::new(DEV_KEYBOARD, 2);
-            kbd.add(EV_KEY, KEY_LEFTCTRL, 0, ts).syn(ts);
-            kbd.flush(packets);
         }
     }
 }

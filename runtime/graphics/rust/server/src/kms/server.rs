@@ -70,7 +70,9 @@ impl KmsDisplayConfig {
     }
 
     pub(super) fn frame_period(&self) -> Duration {
-        Duration::from_nanos(1_000_000_000_000u64 / u64::from(self.refresh_mhz.max(1_000)))
+        Duration::from_nanos(crate::vsync::pacing::period_ns_from_refresh_mhz(
+            self.refresh_mhz,
+        ))
     }
 }
 

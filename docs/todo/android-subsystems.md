@@ -23,7 +23,7 @@
 
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **P0** | **动态 `vinput` 热插拔与游戏手柄** | 既有 `graphics`（`vinput`）+ `sentry`（`/dev/input`） | SDK `InputManager` / `InputDevice`（`SOURCE_GAMEPAD` / `SOURCE_JOYSTICK`、输入设备热插拔监听） | 将现有 6 个静态 `evdev` 节点（`event0..5`）扩展为支持热插拔的动态 `/dev/input/event*` + `/dev/input/js*` + uevent | 与 Box64 + Wine/Proton + `/dev/ntsync` + Vulkan 形成手柄游戏闭环，支持多手柄即插即用 | 零额外权限；需将 `vinput` 从固定节点升级为动态设备注册/注销 |
+| **P0** | **动态 `vinput` 热插拔与游戏手柄** | 既有 `graphics`（`vinput`）+ `sentry`（`/dev/input`） | SDK `InputManager` / `InputDevice`（`SOURCE_GAMEPAD` / `SOURCE_JOYSTICK`、输入设备热插拔监听） | 将现有 7 个静态 `evdev` 节点（`event0..6`）扩展为支持热插拔的动态 `/dev/input/event*` + `/dev/input/js*` + uevent | 与 Box64 + Wine/Proton + `/dev/ntsync` + Vulkan 形成手柄游戏闭环，支持多手柄即插即用 | 零额外权限；需将 `vinput` 从固定节点升级为动态设备注册/注销 |
 | **P0** | **力反馈与触觉震动（Force Feedback）** | 既有 `graphics`（`vinput` 写回通道） | SDK `InputDevice.getVibratorManager()`（31+ 外设震动）、`VibratorManager`（31+ / API 36 触觉包络） | `evdev` `EV_FF` 写回（Rumble / 波形力反馈效果） | 游戏手柄与机身触觉震动反馈，补齐 Wine / SDL / Steam Input 力反馈闭环 | `VIBRATE`（普通权限）；需在 `vinput` 增加 Guest→Host 反向写回路径 |
 
 ---

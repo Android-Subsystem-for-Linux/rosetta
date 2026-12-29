@@ -9,20 +9,21 @@ mod stylus;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use crate::captured_touchpad::CapturedTouchpadTracker;
-use crate::edge_guard::{EdgeGuard, EdgeVerdict};
+use crate::edge_guard::{EdgeGuard, HeldSampleVerdict};
 use crate::evdev::{
-    DEV_ABS_MOUSE, DEV_KEYBOARD, DEV_REL_MOUSE, EV_KEY, EvdevBatch, MAX_EVENTS_PER_PACKET,
+    BTN_LEFT, DEV_ABS_MOUSE, DEV_KEYBOARD, DEV_REL_MOUSE, EV_KEY, EvdevBatch, MAX_EVENTS_PER_PACKET,
 };
 use crate::gesture::{MAX_VIEWPORT_ZOOM, Viewport, ZOOM_ACTIVE_EPS};
 use crate::ime::ImeEngine;
 use crate::multitouch::MultitouchEngine;
 use crate::pointer::PointerEngine;
+use crate::pointer::curve::SubpixelRemainder;
 use crate::stylus::StylusEngine;
-use crate::stylus::palm_guard::{PalmVerdict, StylusPalmGuard};
+use crate::stylus::palm_guard::StylusPalmGuard;
+use crate::touchpad::TouchpadEmitter;
 use crate::types::{
     DisplayInputEvent, EdgeInsets, ImeViewport, MOTION_ACTION_DOWN, MotionSample, PacketSink,
-    SurfaceEdges, TouchMode, TouchpadConfig, UiEventSink,
+    SurfaceEdges, TouchMode, UiEventSink,
 };
 
 const FALLBACK_TOUCH_MAX_AGE: Duration = Duration::from_secs(5);
@@ -32,14 +33,13 @@ pub struct InputEngine {
     companion_mode: bool,
     pointer_capture_active: bool,
     one_shot_right_click: bool,
-    pinch_ctrl_held: bool,
     viewport: Viewport,
     cutout: EdgeInsets,
     edge_guard: EdgeGuard,
     palm_guard: StylusPalmGuard,
     multitouch: MultitouchEngine,
     pointer: PointerEngine,
-    captured_touchpad: CapturedTouchpadTracker,
+    touchpad: TouchpadEmitter,
     stylus: StylusEngine,
     ime: ImeEngine,
     pressed_keys: BTreeSet<u16>,
@@ -47,8 +47,7 @@ pub struct InputEngine {
     virtual_buttons: BTreeSet<u16>,
     last_rel_mouse_buttons: i32,
     last_abs_mouse_buttons: i32,
-    rel_mouse_rem_x: f32,
-    rel_mouse_rem_y: f32,
+    rel_mouse_rem: SubpixelRemainder,
     wheel_rem_v: i32,
     wheel_rem_h: i32,
     pub(super) last_touch_anchor: Option<(f32, Instant)>,
@@ -69,14 +68,13 @@ impl InputEngine {
             companion_mode: false,
             pointer_capture_active: false,
             one_shot_right_click: false,
-            pinch_ctrl_held: false,
             viewport: Viewport::default(),
             cutout: EdgeInsets::default(),
             edge_guard: EdgeGuard::new(),
             palm_guard: StylusPalmGuard::new(),
             multitouch: MultitouchEngine::new(),
             pointer: PointerEngine::new(),
-            captured_touchpad: CapturedTouchpadTracker::new(),
+            touchpad: TouchpadEmitter::new(),
             stylus: StylusEngine::new(),
             ime: ImeEngine::new(),
             pressed_keys: BTreeSet::new(),
@@ -84,8 +82,7 @@ impl InputEngine {
             virtual_buttons: BTreeSet::new(),
             last_rel_mouse_buttons: 0,
             last_abs_mouse_buttons: 0,
-            rel_mouse_rem_x: 0.0,
-            rel_mouse_rem_y: 0.0,
+            rel_mouse_rem: SubpixelRemainder::new(),
             wheel_rem_v: 0,
             wheel_rem_h: 0,
             last_touch_anchor: None,
@@ -133,7 +130,6 @@ impl InputEngine {
             return;
         }
         self.edge_guard.reset();
-        self.release_pinch_ctrl(now_ms, packets);
         self.pointer.release_active(now_ms, packets, ui);
         self.multitouch.cancel_all(now_ms, packets, ui);
         self.touch_mode = mode;
@@ -147,12 +143,6 @@ impl InputEngine {
 
     pub fn set_natural_scroll(&mut self, enabled: bool) {
         self.pointer.natural_scroll = enabled;
-    }
-
-    pub fn set_touchpad_config(&mut self, config: TouchpadConfig) {
-        self.set_sensitivity(config.sensitivity);
-        self.pointer.natural_scroll = config.natural_scroll;
-        self.pointer.three_finger_middle_drag = config.three_finger_middle_drag;
     }
 
     pub fn set_multitouch_long_press(&mut self, enabled: bool, ui: &mut dyn UiEventSink) {
@@ -335,9 +325,9 @@ impl InputEngine {
             return;
         }
         match self.palm_guard.filter(sample) {
-            PalmVerdict::Forward => self.process_touch_after_palm_guard(sample, packets, ui),
-            PalmVerdict::Held => {}
-            PalmVerdict::Release(held) => {
+            HeldSampleVerdict::Forward => self.process_touch_after_palm_guard(sample, packets, ui),
+            HeldSampleVerdict::Held => {}
+            HeldSampleVerdict::Release(held) => {
                 for s in &held {
                     self.process_touch_after_palm_guard(s.as_sample(), packets, ui);
                 }
@@ -352,9 +342,9 @@ impl InputEngine {
         ui: &mut dyn UiEventSink,
     ) {
         match self.edge_guard.filter(sample, &self.viewport) {
-            EdgeVerdict::Forward => self.dispatch_touch(sample, packets, ui),
-            EdgeVerdict::Held => {}
-            EdgeVerdict::Release(held) => {
+            HeldSampleVerdict::Forward => self.dispatch_touch(sample, packets, ui),
+            HeldSampleVerdict::Held => {}
+            HeldSampleVerdict::Release(held) => {
                 for sample in &held {
                     self.dispatch_touch(sample.as_sample(), packets, ui);
                 }
@@ -368,22 +358,21 @@ impl InputEngine {
         packets: &mut dyn PacketSink,
         ui: &mut dyn UiEventSink,
     ) {
-        let effective_mode = if self.companion_mode {
-            TouchMode::Touchpad
-        } else {
-            self.touch_mode
-        };
+        if self.companion_mode {
+            self.touchpad.process_phone(sample, &self.viewport, packets);
+            return;
+        }
         if sample.action == MOTION_ACTION_DOWN
             && sample.points.len() == 1
             && matches!(
-                effective_mode,
+                self.touch_mode,
                 TouchMode::Multitouch | TouchMode::TouchPointer
             )
             && let Some(p) = sample.points.first()
         {
             self.last_touch_anchor = Some((self.viewport.norm_y_f32(p.y), Instant::now()));
         }
-        let swipe = match effective_mode {
+        let swipe = match self.touch_mode {
             TouchMode::Multitouch => self.multitouch.process(
                 sample,
                 &self.viewport,
@@ -394,20 +383,15 @@ impl InputEngine {
             TouchMode::Touchpad | TouchMode::TouchPointer => {
                 let prev_zoom = self.viewport.zoom;
                 let outcome = self.pointer.process(
-                    effective_mode,
+                    self.touch_mode,
                     sample,
                     &mut self.viewport,
                     &mut self.one_shot_right_click,
                     packets,
                     ui,
                 );
-                let now_zooming = self.pointer.is_companion_zooming();
-                if now_zooming {
-                    self.acquire_pinch_ctrl(sample.time_ms, packets);
-                }
                 if prev_zoom > ZOOM_ACTIVE_EPS
                     && self.viewport.zoom <= ZOOM_ACTIVE_EPS
-                    && !self.companion_mode
                     && let Some(last) = self.last_ime_viewport
                     && last.occluded_bottom_px > 0
                 {
@@ -415,9 +399,6 @@ impl InputEngine {
                 }
                 if let Some((dv, dh)) = outcome.scroll_delta {
                     self.emit_wheel(dv, dh, sample.time_ms, packets);
-                }
-                if !now_zooming {
-                    self.release_pinch_ctrl(sample.time_ms, packets);
                 }
                 outcome.three_finger_swipe
             }
@@ -433,7 +414,6 @@ impl InputEngine {
         packets: &mut dyn PacketSink,
         ui: &mut dyn UiEventSink,
     ) {
-        self.release_pinch_ctrl(now_ms, packets);
         self.release_keys(now_ms, packets, ui);
         self.release_mouse_and_virtual_buttons(now_ms, packets, ui);
         if self.one_shot_right_click {
@@ -443,14 +423,31 @@ impl InputEngine {
         self.edge_guard.reset();
         self.palm_guard.reset();
         self.stylus.release_all(now_ms, packets, ui);
-        self.captured_touchpad.release_all(now_ms, packets);
+        self.touchpad.cancel_all(now_ms, packets);
         self.pointer.release_active(now_ms, packets, ui);
         self.multitouch.cancel_all(now_ms, packets, ui);
         self.clear_ime_preedit(packets);
-        self.rel_mouse_rem_x = 0.0;
-        self.rel_mouse_rem_y = 0.0;
+        self.rel_mouse_rem.reset();
         self.wheel_rem_v = 0;
         self.wheel_rem_h = 0;
+    }
+
+    pub(super) fn disarm_virtual_drag_lock(
+        &mut self,
+        now_ms: i64,
+        packets: &mut dyn PacketSink,
+        ui: &mut dyn UiEventSink,
+    ) {
+        if !self.pointer.virtual_drag_locked {
+            return;
+        }
+        self.pointer.virtual_drag_locked = false;
+        if self.virtual_buttons.remove(&BTN_LEFT) {
+            let mut rel = EvdevBatch::new(DEV_REL_MOUSE, 2);
+            rel.add(EV_KEY, BTN_LEFT, 0, now_ms).syn(now_ms);
+            rel.flush(packets);
+        }
+        ui.emit_ui(DisplayInputEvent::DragLockChanged { locked: false });
     }
 
     fn release_keys(

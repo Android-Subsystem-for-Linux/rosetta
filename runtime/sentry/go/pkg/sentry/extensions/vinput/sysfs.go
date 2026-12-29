@@ -9,9 +9,9 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 )
 
-// PopulateSysfs registers /sys/devices/virtual/input/input{0..5}/event{0..5},
-// /sys/class/input/{input*,event*}, and /sys/dev/char/13:{64..69} inside the
-// real SYSFS_MAGIC hierarchy so libudev and libinput discover all 6 devices.
+// PopulateSysfs registers /sys/devices/virtual/input/input{0..6}/event{0..6},
+// /sys/class/input/{input*,event*}, and /sys/dev/char/13:{64..70} inside the
+// real SYSFS_MAGIC hierarchy so libudev and libinput discover all 7 devices.
 func PopulateSysfs(custom *sys.CustomSysfs) {
 	virtual := hostdev.EnsureVirtualSysfsDir(custom, "virtual")
 

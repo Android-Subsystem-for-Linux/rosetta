@@ -1,13 +1,16 @@
 package com.github.asl.rosetta.graphics.controls
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -20,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -31,8 +35,62 @@ import com.github.asl.rosetta.graphics.R
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
 
-/** Shared bottom-sheet card shell and header chrome for Display control panels. */
+/** Shared bottom-sheet card shell, scrim backdrop, and header chrome for Display control panels. */
 internal object DisplayBottomSheet {
+    @Composable
+    fun ScrimBackdrop(
+        onDismiss: () -> Unit,
+        modifier: Modifier = Modifier,
+        color: Color = RosettaTheme.tokens.scrim,
+    ) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .then(if (color != Color.Transparent) Modifier.background(color) else Modifier)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+        )
+    }
+
+    @Composable
+    fun ResponsiveContainer(
+        portraitMaxWidth: Dp,
+        landscapeMaxWidth: Dp,
+        portraitMaxHeight: (availableHeight: Dp) -> Dp,
+        landscapeMaxHeight: (availableHeight: Dp) -> Dp,
+        onDismiss: () -> Unit,
+        modifier: Modifier = Modifier,
+        portraitBottomPadding: Dp = 16.dp,
+        landscapeBottomPadding: Dp = 12.dp,
+        content: @Composable ColumnScope.(landscapeCompact: Boolean) -> Unit,
+    ) {
+        BoxWithConstraints(
+            modifier = modifier.fillMaxWidth(),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            val landscapeCompact = maxWidth >= 560.dp && maxHeight < 480.dp
+            Container(
+                maxWidth = if (landscapeCompact) landscapeMaxWidth else portraitMaxWidth,
+                maxHeight = if (landscapeCompact) {
+                    landscapeMaxHeight(maxHeight)
+                } else {
+                    portraitMaxHeight(maxHeight)
+                },
+                onDismiss = onDismiss,
+                bottomPadding = if (landscapeCompact) {
+                    landscapeBottomPadding
+                } else {
+                    portraitBottomPadding
+                },
+            ) {
+                content(landscapeCompact)
+            }
+        }
+    }
+
     @Composable
     fun Container(
         maxWidth: Dp,

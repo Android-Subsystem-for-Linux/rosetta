@@ -4,7 +4,7 @@
 
 > 对应代码：`runtime/graphics/` · `runtime/graphics/assets/` · `app/graphics/` · `contracts/parcel/graphics/` · `contracts/abi/rust/kms/` · `contracts/abi/rust/input/` · `runtime/sentry/go/pkg/sentry/extensions/virtgpu/`
 
-**宿主 `GraphicsService` 为每个声明 `dev.asl.graphics=true` 的容器派生独立 Android Employee 进程（归属可选 `split_graphics` 分包），提供虚拟 DRM/KMS 显示、6 节点 Linux `evdev` 输入、单输出外接屏投屏与无头硬件 GPU 加速服务。** 宿主不运行 Wayland 合成器或窗口管理器：容器内的未修改原生桌面合成器以 DRM Master 身份独占 `/dev/dri/card0`，经零拷贝硬件 Overlay 直扫输出至 Android 屏幕或外接显示器，不引入私有显示协议或软件渲染回退。
+**宿主 `GraphicsService` 为每个声明 `dev.asl.graphics=true` 的容器派生独立 Android Employee 进程（归属可选 `split_graphics` 分包），提供虚拟 DRM/KMS 显示、7 节点 Linux `evdev` 输入、单输出外接屏投屏与无头硬件 GPU 加速服务。** 宿主不运行 Wayland 合成器或窗口管理器：容器内的未修改原生桌面合成器以 DRM Master 身份独占 `/dev/dri/card0`，经零拷贝硬件 Overlay 直扫输出至 Android 屏幕或外接显示器，不引入私有显示协议或软件渲染回退。
 
 ## 整体架构
 
@@ -19,14 +19,14 @@ flowchart TB
     end
     subgraph Sentry["2. gVisor Sentry（extensions/virtgpu · vinput · v4l2）"]
         KMSDev["/dev/dri/card0（226:0 · 1500 MHz EDID）· renderD128（226:128）"]
-        Evdev["/dev/input/event0..5（13:64..69 · 255 包 / 4096 环）"]
+        Evdev["/dev/input/event0..6（13:64..70 · 255 包 / 4096 环）"]
         V4L2["/dev/video0..N · /dev/video32..33 + AhbBroker"]
     end
     Comp --> KMSDev & Evdev
     GLVK --> KMSDev & V4L2
     subgraph Host["3. Android 显示与媒体 Employee 进程"]
         KMSSrv["GraphicsService · KmsServer（4 平面 Atomic KMS · 热切 configureDisplay）"]
-        InHub["GraphicsService · InputHub（6 节点 + 逐设备几何缓存）+ AgentBridge"]
+        InHub["GraphicsService · InputHub（7 节点 + 逐设备几何缓存）+ AgentBridge"]
         KQ["GraphicsService · KumquatServer + libgfxstream_backend.so"]
         REG["GraphicsService · SyncobjRegistry + ImportedAhbStore"]
         PRES["GraphicsService · VsyncPresenter（Tier 1 HWC 缩放 / Tier 2 / 外接 latchTime VBlank）"]
@@ -43,10 +43,10 @@ flowchart TB
     PRES --> Surface["DisplayScreen（手机屏 / 外接 Presentation 单 Surface 原子切换）"]
 ```
 
-- **虚拟硬件与无头渲染（`GraphicsService`）**：按容器派生具名子进程 `graphics:{containerId}`，集中承载 4 平面 Atomic KMS（`KmsServer`，支持 `kms_w/h` 与 `surface_w/h` 解耦及运行期 `configureDisplay` 热切模）、6 节点 `evdev` 输入集线器（`InputHub`）、客体会话代理桥（`AgentBridge`）、多线程 Kumquat GPU 服务、外部 AHB 注册表（`ImportedAhbStore`）与 `VsyncPresenter`。
+- **虚拟硬件与无头渲染（`GraphicsService`）**：按容器派生具名子进程 `graphics:{containerId}`，集中承载 4 平面 Atomic KMS（`KmsServer`，支持 `kms_w/h` 与 `surface_w/h` 解耦及运行期 `configureDisplay` 热切模）、7 节点 `evdev` 输入集线器（`InputHub`）、客体会话代理桥（`AgentBridge`）、多线程 Kumquat GPU 服务、外部 AHB 注册表（`ImportedAhbStore`）与 `VsyncPresenter`。
 - **单输出外接屏投屏与 OLED 伴侣**：插入 USB-C DP / HDMI 外接屏时，保留现有单输出虚拟 KMS（`DSI-1`），前台客户端将唯一呈现 `Surface` 在手机 `mSurfaceView` 与外接 `Presentation` 之间原子切换，手机端同步切入纯黑 OLED 触控板 / 压感数位板伴侣模式；外接屏分辨率预设经 Tier 1 HWC 硬件缩放与 `configureDisplay` 热切换，无需重建 `ASurfaceControl` 或重启容器。
 - **独立媒体服务零拷贝互通**：硬件编解码与摄像头解耦至独立单例 `CodecService` 与 `CameraService`，经 `framework/media` 持久 `AhbPool` 与 `GraphicsService` 交换 `AHardwareBuffer`，详见[跨进程 AHB 缓冲池](../media/codec.md#跨进程-ahb-缓冲池ahbpool)。
-- **子专题分工**：本文覆盖宿主总架构、分层呈现与 HWC 外接缩放、外接 `latchTime` VBlank、显式同步、Kumquat 共享环与前台客户端层；DRM 热插拔、6 节点 `evdev`、OLED 伴侣触控板/数位板、Pointer Capture、全面屏、输入法与原生桌面接入见[原生桌面与输入法接入](desktop.md)；Vulkan / 桌面 OpenGL / EGL / GBM / Box64 见[客体渲染栈](rendering.md)。
+- **子专题分工**：本文覆盖宿主总架构、分层呈现与 HWC 外接缩放、外接 `latchTime` VBlank、显式同步、Kumquat 共享环与前台客户端层；DRM 热插拔、7 节点 `evdev`、OLED 伴侣触控板/数位板、Pointer Capture、全面屏、输入法与原生桌面接入见[原生桌面与输入法接入](desktop.md)；Vulkan / 桌面 OpenGL / EGL / GBM / Box64 见[客体渲染栈](rendering.md)。
 
 ## 容器接入与接口契约
 
@@ -55,7 +55,7 @@ flowchart TB
 | 维度 | 契约说明 |
 | --- | --- |
 | **OCI 标签** | `dev.asl.graphics="true"` 开启显示（默认联动 `codec` `AUTO` 与 `fonts` 共享）；可选 `dev.asl.graphics.vulkan-driver` 指定宿主 Vulkan 驱动（`system` / `builtin:{turnip,panvk,panvk-bifrost,radv-xclipse}` / `custom:{hex16}` / 绝对路径），详见[硬件 Vulkan 与 WSI](rendering.md#硬件-vulkan-与-wsi) |
-| **容器内设备节点** | `/dev/dri/card0`（`226:0`）、`/dev/dri/renderD128`（`226:128`）、`/dev/input/event0..5`（`13:64..69`）、`/sys/class/{drm,input}` 与只读 `/run/udev/{control,data/c*}`（后挂载于 `spec.Mounts` 之后，不被 `--tmpfs /run` 遮蔽） |
+| **容器内设备节点** | `/dev/dri/card0`（`226:0`）、`/dev/dri/renderD128`（`226:128`）、`/dev/input/event0..6`（`13:64..70`）、`/sys/class/{drm,input}` 与只读 `/run/udev/{control,data/c*}`（后挂载于 `spec.Mounts` 之后，不被 `--tmpfs /run` 遮蔽） |
 | **容器内挂载点** | `/mnt/asl/run/graphics/{agent,host.env}`（只读 bind，P2P D-Bus `dev.asl.GraphicsAgent1` 与宿主时区 `ASL_HOST_TZ`）、`/mnt/asl/run/xdg`（`0700` 可写 `tmpfs`）、`/mnt/asl/opt/graphics/`（懒挂 `lib/arm64-v8a/libasl.erofs.features.graphics.so`，机制见[运行期资产](../kernel/assets-and-rootfs.md)） |
 | **自动注入环境变量** | 始终注入 `XDG_RUNTIME_DIR=/mnt/asl/run/xdg`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private` 与 `LD_LIBRARY_PATH` 追加 `/mnt/asl/opt/graphics/lib`（显式 `-e` 优先）；按能力位条件注入 `VK_DRIVER_FILES`、Zink 覆盖（仅 `ASL_GL_BACKEND=zink` 且置位 `HOST_CAP_ZINK`）与 `LIBVA_*`（`virtgpu` 与 `CodecService` 均就绪时） |
 | **宿主机进程与分包** | `OnDemand` 具名子服务 `graphics:{containerId}`（`retainSelf = true`，随父 `sentry` 级联停止），端点位于 `{dataDir}/run/graphics/{hex16}/`（`SHA-256(containerId)` 前 16 位）；归属可选 `split_graphics` 分包，缺包时抛出 `FeatureNotInstalledException` 且 `DisplayBridgeService` 返回 gRPC `UNIMPLEMENTED` |
@@ -102,8 +102,8 @@ flowchart TB
 
 | 层次与模块 | 运行进程 | 职责与公开契约 |
 | --- | --- | --- |
-| **服务端**（`runtime/graphics/{kotlin,rust}/server`） | `graphics:{containerId}` Employee | 注册 `GraphicsService`、`GraphicsDriver` SPI 与 `GraphicsControl`；承载 `KmsServer`、`InputHub`（6 节点与逐设备 `GeometryPacket` 缓存）、`AgentBridge`、`KumquatServer`、`ImportedAhbStore` 与 `VsyncPresenter`（`libasl.graphics.so`、`libgfxstream_backend.so`） |
-| **前台客户端层**（`runtime/graphics/{kotlin,rust}/client`） | 调用方前台进程（`:main`） | 消费 `libasl.graphics.client.so`（Jetpack `GameActivity` 4.4.2 + Rust `ALooper`），对外仅暴露 `DisplayActivity`、`DisplayClient`（含 `ExternalDisplayObserver`、外接策略/模式/预设与 Pointer Capture API）与直出 UniFFI `DisplayInputClient`，一站式闭环单 Surface 手机/外接 `Presentation` 原子切换、物理毫米触控板、压感手写笔/数位板、Pointer Capture、API 36.1 键盘捕获、视口缩放、1.0× 软键盘抬升与屏幕常亮 |
+| **服务端**（`runtime/graphics/{kotlin,rust}/server`） | `graphics:{containerId}` Employee | 注册 `GraphicsService`、`GraphicsDriver` SPI 与 `GraphicsControl`；承载 `KmsServer`、`InputHub`（7 节点与逐设备 `GeometryPacket` 缓存）、`AgentBridge`、`KumquatServer`、`ImportedAhbStore` 与 `VsyncPresenter`（`libasl.graphics.so`、`libgfxstream_backend.so`） |
+| **前台客户端层**（`runtime/graphics/{kotlin,rust}/client`） | 调用方前台进程（`:main`） | 消费 `libasl.graphics.client.so`（Jetpack `GameActivity` 4.4.2 + Rust `ALooper`），对外仅暴露 `DisplayActivity`、`DisplayClient`（含 `ExternalDisplayObserver`、外接策略/模式/预设与 Pointer Capture API）与直出 UniFFI `DisplayInputClient`，一站式闭环单 Surface 手机/外接 `Presentation` 原子切换、直通客体 `libinput` 的虚拟触控板（`asl-touchpad`）、压感手写笔/数位板、Pointer Capture、API 36.1 键盘捕获、视口缩放、1.0× 软键盘抬升与屏幕常亮 |
 | **旗舰 App 界面**（`app/graphics` 与 `app/webui`） | `:main` / `:webui` | `app/graphics` 经 `DisplayActivityOverride` 接管入口，提供全屏显示、Dashboard/显示页外接屏引导条、纯黑 OLED 触控板/数位板伴侣界面、自适应 ExpressKeys 栏、OLED 调暗唤醒保护与外接屏设置面板，详见[App 与启动架构](../../architecture/app-ui.md)；`app/webui` 仅展示能力开关与实时 `kmsActive` 状态 |
 
 ## 能力边界与架构决策

@@ -1,6 +1,7 @@
 package com.github.asl.rosetta.preferences
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
@@ -30,6 +31,7 @@ import kotlinx.coroutines.launch
  * Persists user display & remote-control preferences in Jetpack DataStore and computes
  * phone-friendly HiDPI defaults.
  */
+@Stable
 @Singleton
 class DisplayPreferences @Inject constructor(
     private val dataStore: DataStore<Preferences>,
@@ -81,9 +83,6 @@ class DisplayPreferences @Inject constructor(
         val extResolutionPreset: DisplayClient.ExternalResolutionPreset =
             DisplayClient.ExternalResolutionPreset.AUTO,
         val extOledDim: Boolean = false,
-        val touchpadSensitivity: Float = 1.0f,
-        val touchpadNaturalScroll: Boolean = true,
-        val touchpadThreeFingerMiddleDrag: Boolean = false,
         val tabletMode: TabletMode = TabletMode.HYBRID,
         val tabletForceProportions: Boolean = true,
         val tabletAreaScale: Float = 1.0f,
@@ -100,8 +99,10 @@ class DisplayPreferences @Inject constructor(
 
     fun setTouchMode(value: TouchMode) = update { it[KEY_TOUCH_MODE] = value.name }
 
-    fun setSensitivity(value: Float) = update {
-        it[KEY_SENSITIVITY] = value.coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY)
+    fun setSensitivity(value: Float) {
+        val clamped = value.coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY)
+        if (snapshot.value?.sensitivity == clamped) return
+        update { it[KEY_SENSITIVITY] = clamped }
     }
 
     fun setNaturalScroll(value: Boolean) = update { it[KEY_NATURAL_SCROLL] = value }
@@ -139,17 +140,6 @@ class DisplayPreferences @Inject constructor(
         update { it[KEY_EXT_RESOLUTION_PRESET] = value.name }
 
     fun setExtOledDim(value: Boolean) = update { it[KEY_EXT_OLED_DIM] = value }
-
-    fun setTouchpadSensitivity(value: Float) = update {
-        it[KEY_TOUCHPAD_SENSITIVITY] = value.coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY)
-    }
-
-    fun setTouchpadNaturalScroll(value: Boolean) = update {
-        it[KEY_TOUCHPAD_NATURAL_SCROLL] = value
-    }
-
-    fun setTouchpadThreeFingerMiddleDrag(value: Boolean) =
-        update { it[KEY_TOUCHPAD_THREE_FINGER_DRAG] = value }
 
     fun setTabletMode(value: TabletMode) = update { it[KEY_TABLET_MODE] = value.name }
 
@@ -196,10 +186,6 @@ class DisplayPreferences @Inject constructor(
             DisplayClient.ExternalResolutionPreset.AUTO,
         ),
         extOledDim = prefs[KEY_EXT_OLED_DIM] ?: false,
-        touchpadSensitivity = (prefs[KEY_TOUCHPAD_SENSITIVITY] ?: 1.0f)
-            .coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY),
-        touchpadNaturalScroll = prefs[KEY_TOUCHPAD_NATURAL_SCROLL] ?: true,
-        touchpadThreeFingerMiddleDrag = prefs[KEY_TOUCHPAD_THREE_FINGER_DRAG] ?: false,
         tabletMode = prefs.enumOrDefault(KEY_TABLET_MODE, TabletMode.HYBRID),
         tabletForceProportions = prefs[KEY_TABLET_FORCE_PROPORTIONS] ?: true,
         tabletAreaScale = (prefs[KEY_TABLET_AREA_SCALE] ?: MAX_TABLET_SCALE)
@@ -242,10 +228,6 @@ class DisplayPreferences @Inject constructor(
         private val KEY_EXT_DISPLAY_MODE = stringPreferencesKey("ext_display_mode")
         private val KEY_EXT_RESOLUTION_PRESET = stringPreferencesKey("ext_resolution_preset")
         private val KEY_EXT_OLED_DIM = booleanPreferencesKey("ext_oled_dim")
-        private val KEY_TOUCHPAD_SENSITIVITY = floatPreferencesKey("touchpad_sensitivity")
-        private val KEY_TOUCHPAD_NATURAL_SCROLL = booleanPreferencesKey("touchpad_natural_scroll")
-        private val KEY_TOUCHPAD_THREE_FINGER_DRAG =
-            booleanPreferencesKey("touchpad_three_finger_middle_drag")
         private val KEY_TABLET_MODE = stringPreferencesKey("tablet_mode")
         private val KEY_TABLET_FORCE_PROPORTIONS = booleanPreferencesKey("tablet_force_proportions")
         private val KEY_TABLET_AREA_SCALE = floatPreferencesKey("tablet_area_scale")

@@ -48,25 +48,6 @@ pub enum MotionAxis {
     Distance,
 }
 
-/// Companion-mode touchpad preferences shared between OLED touchpad and captured touchpad paths.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "android-client-runtime", derive(uniffi::Record))]
-pub struct TouchpadConfig {
-    pub sensitivity: f32,
-    pub natural_scroll: bool,
-    pub three_finger_middle_drag: bool,
-}
-
-impl Default for TouchpadConfig {
-    fn default() -> Self {
-        Self {
-            sensitivity: 1.0,
-            natural_scroll: true,
-            three_finger_middle_drag: false,
-        }
-    }
-}
-
 /// External graphics tablet routing mode active while projecting in companion mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "android-client-runtime", derive(uniffi::Enum))]
@@ -270,7 +251,7 @@ pub const BUTTON_FORWARD: i32 = 1 << 4;
 pub const BUTTON_STYLUS_PRIMARY: i32 = 1 << 5;
 pub const BUTTON_STYLUS_SECONDARY: i32 = 1 << 6;
 
-/// Sink receiving encoded `SOCK_SEQPACKET` packets (evdev `0..=5`, IME `0xFE`, geometry `0xFF`).
+/// Sink receiving encoded `SOCK_SEQPACKET` packets (evdev `0..=6`, IME `0xFE`, geometry `0xFF`).
 pub trait PacketSink {
     fn send_packet(&mut self, bytes: &[u8]);
 }

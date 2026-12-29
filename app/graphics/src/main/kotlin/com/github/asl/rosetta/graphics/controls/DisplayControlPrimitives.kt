@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -129,6 +131,10 @@ internal object DisplayControlPrimitives {
         contentPadding: PaddingValues = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
         pressedScale: Float = 0.95f,
         fontSize: TextUnit = 12.sp,
+        fontWeight: FontWeight = FontWeight.SemiBold,
+        inactiveBg: Color = RosettaTheme.tokens.surfaceSubtle,
+        inactiveBorder: Color = RosettaTheme.tokens.border,
+        inactiveInk: Color = RosettaTheme.tokens.ink,
         contentDescription: String? = null,
     ) {
         val tokens = RosettaTheme.tokens
@@ -136,9 +142,9 @@ internal object DisplayControlPrimitives {
         Box(
             modifier = RosettaTheme.pressableSurface(
                 shape = shape,
-                backgroundColor = if (active) tokens.primary else tokens.surfaceSubtle,
+                backgroundColor = if (active) tokens.primary else inactiveBg,
                 modifier = modifier.defaultMinSize(minWidth = minWidth, minHeight = minHeight),
-                borderColor = if (active) tokens.primary else tokens.border,
+                borderColor = if (active) tokens.primary else inactiveBorder,
                 pressedScale = pressedScale,
                 key = label,
                 selected = active,
@@ -151,11 +157,12 @@ internal object DisplayControlPrimitives {
         ) {
             Text(
                 text = label,
-                color = if (active) tokens.onPrimary else tokens.ink,
+                color = if (active) tokens.onPrimary else inactiveInk,
                 fontFamily = RosettaTheme.MonoFontFamily,
                 fontSize = fontSize,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = fontWeight,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -180,13 +187,14 @@ internal object DisplayControlPrimitives {
         tintOverride: Color? = null,
         bgOverride: Color? = null,
         borderOverride: Color? = null,
+        badgeColor: Color? = null,
     ) {
         val tokens = RosettaTheme.tokens
         val haptic = LocalHapticFeedback.current
         val bg = bgOverride ?: if (active) tokens.primary else tokens.surfaceSubtle
         val border = borderOverride ?: if (active) tokens.primary else tokens.border
         val tint = tintOverride ?: if (active) tokens.onPrimary else tokens.ink
-        Column(
+        Box(
             modifier = RosettaTheme.pressableSurface(
                 shape = shape,
                 backgroundColor = bg,
@@ -200,8 +208,43 @@ internal object DisplayControlPrimitives {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }.padding(contentPadding),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            contentAlignment = Alignment.Center,
         ) {
+            IconTileBody(
+                iconRes = iconRes,
+                label = label,
+                active = active,
+                tint = tint,
+                iconSize = iconSize,
+                iconLabelSpacing = iconLabelSpacing,
+                fontSize = fontSize,
+                inactiveFontWeight = inactiveFontWeight,
+                softWrap = softWrap,
+            )
+            if (badgeColor != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(6.dp)
+                        .background(badgeColor, CircleShape),
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun IconTileBody(
+        @DrawableRes iconRes: Int,
+        label: String,
+        active: Boolean,
+        tint: Color,
+        iconSize: Dp,
+        iconLabelSpacing: Dp,
+        fontSize: TextUnit,
+        inactiveFontWeight: FontWeight,
+        softWrap: Boolean,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(
                 painter = painterResource(iconRes),
                 contentDescription = null,
@@ -217,6 +260,52 @@ internal object DisplayControlPrimitives {
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 softWrap = softWrap,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+
+    @Composable
+    fun ActionPill(
+        label: String,
+        onClick: () -> Unit,
+        modifier: Modifier = Modifier,
+        backgroundColor: Color = RosettaTheme.tokens.primary,
+        contentColor: Color = RosettaTheme.tokens.onPrimary,
+        borderColor: Color? = null,
+        shape: Shape = RosettaTheme.Shapes.lg,
+        contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+        fontSize: TextUnit = 12.5.sp,
+        fontWeight: FontWeight = FontWeight.SemiBold,
+        @DrawableRes iconRes: Int? = null,
+        iconSize: Dp = 14.dp,
+    ) {
+        Row(
+            modifier = RosettaTheme.pressableSurface(
+                shape = shape,
+                backgroundColor = backgroundColor,
+                modifier = modifier,
+                borderColor = borderColor,
+                onClick = onClick,
+            ).padding(contentPadding),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (iconRes != null) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(iconSize),
+                )
+                Spacer(Modifier.width(5.dp))
+            }
+            Text(
+                text = label,
+                color = contentColor,
+                fontSize = fontSize,
+                fontWeight = fontWeight,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -253,6 +342,40 @@ internal object DisplayControlPrimitives {
             fontWeight = FontWeight.Medium,
             modifier = modifier.padding(bottom = 6.dp),
         )
+    }
+
+    @Composable
+    fun SectionDivider() {
+        HorizontalDivider(color = RosettaTheme.tokens.border, thickness = 0.75.dp)
+    }
+
+    @Composable
+    fun <T> ChoicePillGrid(
+        items: List<T>,
+        selected: T,
+        labelFor: @Composable (T) -> String,
+        monoFor: (T) -> Boolean,
+        onSelect: (T) -> Unit,
+        columns: Int = 3,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (rowItems in items.chunked(columns)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (item in rowItems) {
+                        ChoicePill(
+                            label = labelFor(item),
+                            selected = item == selected,
+                            mono = monoFor(item),
+                            onClick = { onSelect(item) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
     }
 
     @Composable

@@ -65,7 +65,7 @@ pub(super) fn emit_rel_mmb_delta(rx: i32, ry: i32, ts: i64, packets: &mut dyn Pa
     rel.flush(packets);
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(super) struct StylusFrame {
     pub tool: StylusTool,
     pub touching: bool,
@@ -82,16 +82,7 @@ pub(super) struct StylusFrame {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ActiveStylusState {
     pub dev_idx: u8,
-    pub tool: StylusTool,
-    pub touching: bool,
-    pub btn1: bool,
-    pub btn2: bool,
-    pub last_abs_x: i32,
-    pub last_abs_y: i32,
-    pub last_pressure: i32,
-    pub last_tilt_x: i32,
-    pub last_tilt_y: i32,
-    pub last_distance: i32,
+    pub frame: StylusFrame,
 }
 
 #[derive(Default)]
@@ -111,7 +102,7 @@ impl StylusEvdevEmitter {
     /// Releases `BTN_TOUCH` while staying in proximity (used when entering ExpressKeys MMB drag).
     pub(super) fn lift_tip_if_touching(&mut self, ts: i64, packets: &mut dyn PacketSink) {
         if let Some(ref mut cur) = self.active
-            && cur.touching
+            && cur.frame.touching
         {
             let mut batch = EvdevBatch::new(cur.dev_idx, 3);
             batch
@@ -119,8 +110,8 @@ impl StylusEvdevEmitter {
                 .add(EV_KEY, BTN_TOUCH, 0, ts)
                 .syn(ts);
             batch.flush(packets);
-            cur.touching = false;
-            cur.last_pressure = 0;
+            cur.frame.touching = false;
+            cur.frame.pressure = 0;
         }
     }
 
@@ -134,18 +125,14 @@ impl StylusEvdevEmitter {
         packets: &mut dyn PacketSink,
     ) {
         if let Some(prev) = self.active
-            && (prev.dev_idx != dev_idx || prev.tool != frame.tool)
+            && (prev.dev_idx != dev_idx || prev.frame.tool != frame.tool)
         {
             emit_proximity_out(prev, ts, packets);
             self.active = None;
         }
 
         let entering = self.active.is_none();
-        let prev = self.active.unwrap_or(ActiveStylusState {
-            dev_idx,
-            tool: frame.tool,
-            ..ActiveStylusState::default()
-        });
+        let prev = self.active.map(|s| s.frame).unwrap_or_default();
 
         let mut batch = EvdevBatch::new(dev_idx, 12);
         if entering {
@@ -158,33 +145,19 @@ impl StylusEvdevEmitter {
         batch.add(EV_ABS, ABS_TILT_Y, frame.tilt_y, ts);
         batch.add(EV_ABS, ABS_DISTANCE, frame.distance, ts);
 
-        if entering && frame.touching {
-            batch.add(EV_KEY, BTN_TOUCH, 1, ts);
-        } else if !entering && prev.touching != frame.touching {
+        if prev.touching != frame.touching {
             batch.add(EV_KEY, BTN_TOUCH, i32::from(frame.touching), ts);
         }
-        if (entering && frame.btn1) || (!entering && prev.btn1 != frame.btn1) {
+        if prev.btn1 != frame.btn1 {
             batch.add(EV_KEY, BTN_STYLUS, i32::from(frame.btn1), ts);
         }
-        if (entering && frame.btn2) || (!entering && prev.btn2 != frame.btn2) {
+        if prev.btn2 != frame.btn2 {
             batch.add(EV_KEY, BTN_STYLUS2, i32::from(frame.btn2), ts);
         }
         batch.syn(ts);
         batch.flush(packets);
 
-        self.active = Some(ActiveStylusState {
-            dev_idx,
-            tool: frame.tool,
-            touching: frame.touching,
-            btn1: frame.btn1,
-            btn2: frame.btn2,
-            last_abs_x: frame.abs_x,
-            last_abs_y: frame.abs_y,
-            last_pressure: frame.pressure,
-            last_tilt_x: frame.tilt_x,
-            last_tilt_y: frame.tilt_y,
-            last_distance: frame.distance,
-        });
+        self.active = Some(ActiveStylusState { dev_idx, frame });
     }
 
     pub(super) fn leave_proximity(&mut self, ts: i64, packets: &mut dyn PacketSink) {
@@ -196,17 +169,17 @@ impl StylusEvdevEmitter {
 
 fn emit_proximity_out(prev: ActiveStylusState, ts: i64, packets: &mut dyn PacketSink) {
     let mut batch = EvdevBatch::new(prev.dev_idx, 6);
-    if prev.touching {
+    if prev.frame.touching {
         batch.add(EV_ABS, ABS_PRESSURE, 0, ts);
         batch.add(EV_KEY, BTN_TOUCH, 0, ts);
     }
-    if prev.btn1 {
+    if prev.frame.btn1 {
         batch.add(EV_KEY, BTN_STYLUS, 0, ts);
     }
-    if prev.btn2 {
+    if prev.frame.btn2 {
         batch.add(EV_KEY, BTN_STYLUS2, 0, ts);
     }
-    batch.add(EV_KEY, tool_evdev_code(prev.tool), 0, ts);
+    batch.add(EV_KEY, tool_evdev_code(prev.frame.tool), 0, ts);
     batch.syn(ts);
     batch.flush(packets);
 }

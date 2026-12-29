@@ -25,20 +25,15 @@ class ExternalDisplayPolicyTest {
         w: Int = 1920,
         h: Int = 1080,
         hz: Float = 60f,
-        supported: List<ExternalDisplayPolicy.DisplayModeCandidate>? = null,
         isBuiltIn: Boolean = false,
-    ): ExternalDisplayPolicy.DisplayCandidate {
-        val current = mode(1, w, h, hz)
-        return ExternalDisplayPolicy.DisplayCandidate(
-            displayId = id,
-            name = name,
-            flags = flags,
-            isValid = isValid,
-            currentMode = current,
-            supportedModes = supported ?: listOf(current),
-            isBuiltIn = isBuiltIn,
-        )
-    }
+    ): ExternalDisplayPolicy.DisplayCandidate = ExternalDisplayPolicy.DisplayCandidate(
+        displayId = id,
+        name = name,
+        flags = flags,
+        isValid = isValid,
+        currentMode = mode(1, w, h, hz),
+        isBuiltIn = isBuiltIn,
+    )
 
     @Test
     fun filtersInvalidPrivateSameDisplayBuiltInSmallAndScrcpyDisplays() {
@@ -178,100 +173,41 @@ class ExternalDisplayPolicyTest {
 
     @Test
     fun resolutionPresetsPreserveAspectRatioAndNeverUpscale() {
+        fun kms(w: Int, h: Int, preset: DisplayClient.ExternalResolutionPreset) =
+            ExternalDisplayPolicy.computeKmsDimensions(w, h, preset)
+
         // 4K 16:9 across all presets.
+        assertEquals(1920 to 1080, kms(3840, 2160, DisplayClient.ExternalResolutionPreset.AUTO))
         assertEquals(
             1920 to 1080,
-            ExternalDisplayPolicy.computeKmsDimensions(
-                3840,
-                2160,
-                DisplayClient.ExternalResolutionPreset.AUTO,
-            ),
-        )
-        assertEquals(
-            1920 to 1080,
-            ExternalDisplayPolicy.computeKmsDimensions(
-                3840,
-                2160,
-                DisplayClient.ExternalResolutionPreset.FIT_1080P,
-            ),
+            kms(3840, 2160, DisplayClient.ExternalResolutionPreset.FIT_1080P),
         )
         assertEquals(
             2560 to 1440,
-            ExternalDisplayPolicy.computeKmsDimensions(
-                3840,
-                2160,
-                DisplayClient.ExternalResolutionPreset.FIT_1440P,
-            ),
+            kms(3840, 2160, DisplayClient.ExternalResolutionPreset.FIT_1440P),
         )
+        assertEquals(1280 to 720, kms(3840, 2160, DisplayClient.ExternalResolutionPreset.FIT_720P))
         assertEquals(
-            1280 to 720,
-            ExternalDisplayPolicy.computeKmsDimensions(
-                3840,
-                2160,
-                DisplayClient.ExternalResolutionPreset.FIT_720P,
-            ),
+            3840 to 2160,
+            kms(3840, 2160, DisplayClient.ExternalResolutionPreset.NATIVE_1X),
         )
         assertEquals(
             3840 to 2160,
-            ExternalDisplayPolicy.computeKmsDimensions(
-                3840,
-                2160,
-                DisplayClient.ExternalResolutionPreset.NATIVE_1X,
-            ),
+            kms(3840, 2160, DisplayClient.ExternalResolutionPreset.NATIVE_2X),
         )
-        assertEquals(
-            3840 to 2160,
-            ExternalDisplayPolicy.computeKmsDimensions(
-                3840,
-                2160,
-                DisplayClient.ExternalResolutionPreset.NATIVE_2X,
-            ),
-        )
-
-        // 16:10 WQXGA -> Fit 1080p preserves aspect ratio (1728x1080).
+        // 16:10 WQXGA, 21:9 UWQHD (even height), and Portrait 4K under Fit 1080p.
         assertEquals(
             1728 to 1080,
-            ExternalDisplayPolicy.computeKmsDimensions(
-                2560,
-                1600,
-                DisplayClient.ExternalResolutionPreset.FIT_1080P,
-            ),
+            kms(2560, 1600, DisplayClient.ExternalResolutionPreset.FIT_1080P),
         )
-        // 21:9 UWQHD -> Fit 1080p preserves aspect ratio with even height (1920x804).
-        assertEquals(
-            1920 to 804,
-            ExternalDisplayPolicy.computeKmsDimensions(
-                3440,
-                1440,
-                DisplayClient.ExternalResolutionPreset.FIT_1080P,
-            ),
-        )
-        // Portrait 4K -> Fit 1080p maps to 1080x1920.
+        assertEquals(1920 to 804, kms(3440, 1440, DisplayClient.ExternalResolutionPreset.FIT_1080P))
         assertEquals(
             1080 to 1920,
-            ExternalDisplayPolicy.computeKmsDimensions(
-                2160,
-                3840,
-                DisplayClient.ExternalResolutionPreset.FIT_1080P,
-            ),
+            kms(2160, 3840, DisplayClient.ExternalResolutionPreset.FIT_1080P),
         )
         // 1080p and 720p monitors stay native under AUTO / FIT_1080P (no upscaling).
-        assertEquals(
-            1920 to 1080,
-            ExternalDisplayPolicy.computeKmsDimensions(
-                1920,
-                1080,
-                DisplayClient.ExternalResolutionPreset.AUTO,
-            ),
-        )
-        assertEquals(
-            1280 to 720,
-            ExternalDisplayPolicy.computeKmsDimensions(
-                1280,
-                720,
-                DisplayClient.ExternalResolutionPreset.FIT_1080P,
-            ),
-        )
+        assertEquals(1920 to 1080, kms(1920, 1080, DisplayClient.ExternalResolutionPreset.AUTO))
+        assertEquals(1280 to 720, kms(1280, 720, DisplayClient.ExternalResolutionPreset.FIT_1080P))
 
         // Preset scales.
         assertEquals(
@@ -493,6 +429,8 @@ class ExternalDisplayPolicyTest {
         assertEquals(152, portH)
         assertEquals(152, landW)
         assertEquals(69, landH)
+        val dpi400 = ExternalDisplayPolicy.sanitizePhoneDpi(400f, 400f, 400)
+        assertEquals(portW to portH, ExternalDisplayPolicy.phonePhysicalSizeMm(1080, 2400, dpi400))
     }
 
     @Test
@@ -538,5 +476,91 @@ class ExternalDisplayPolicyTest {
         assertEquals(1920, liveIgnoredModePlan.kmsWidth)
         assertEquals(1080, liveIgnoredModePlan.kmsHeight)
         assertEquals(60_000, liveIgnoredModePlan.refreshMhz)
+    }
+
+    @Test
+    fun refreshBucketHandlesNonFiniteAndTransitiveRounding() {
+        fun bestId(vararg list: ExternalDisplayPolicy.DisplayCandidate): Int? =
+            ExternalDisplayPolicy.selectBestExternalDisplay(list.toList(), 0)?.displayId
+
+        val nan1080p = candidate(id = 2, name = "Mon A", w = 1920, h = 1080, hz = Float.NaN)
+        val inf4k = candidate(
+            id = 3,
+            name = "Mon B",
+            w = 3840,
+            h = 2160,
+            hz = Float.POSITIVE_INFINITY,
+        )
+        val ok60 = candidate(id = 4, name = "Mon C", w = 1920, h = 1080, hz = 60f)
+        // Non-finite refresh rates map to bucket 0 without throwing; finite positive Hz wins.
+        assertEquals(4, bestId(nan1080p, inf4k, ok60))
+        assertEquals(3, bestId(nan1080p, inf4k))
+
+        // 59.6 / 60.0 / 60.4 Hz share bucket 60 so 4K@59.6Hz beats 1080p@60.4Hz in every order.
+        val d596 = candidate(id = 5, name = "4K", w = 3840, h = 2160, hz = 59.6f)
+        val d600 = candidate(id = 6, name = "1440p", w = 2560, h = 1440, hz = 60.0f)
+        val d604 = candidate(id = 7, name = "1080p", w = 1920, h = 1080, hz = 60.4f)
+        assertEquals(5, bestId(d596, d600, d604))
+        assertEquals(5, bestId(d604, d600, d596))
+        assertEquals(5, bestId(d600, d604, d596))
+
+        // Adjacent buckets (59 vs 61 Hz) still rank by refresh rate first.
+        val d594 = candidate(id = 8, name = "4K-59", w = 3840, h = 2160, hz = 59.4f)
+        val d606 = candidate(id = 9, name = "1080p-61", w = 1920, h = 1080, hz = 60.6f)
+        assertEquals(9, bestId(d594, d606))
+
+        // FIT_HIGH_REFRESH_COMPARATOR shares 60 Hz bucket for 59.94 vs 60.0 Hz & tolerates NaN.
+        val m4k5994 = mode(1, 3840, 2160, 59.94f)
+        val m1080p60 = mode(2, 1920, 1080, 60.0f)
+        val pickedFit = ExternalDisplayPolicy.selectDisplayMode(
+            currentMode = m1080p60,
+            supportedModes = listOf(m1080p60, m4k5994),
+            preset = DisplayClient.ExternalResolutionPreset.FIT_1080P,
+        )
+        assertEquals(m4k5994.modeId, pickedFit.modeId)
+        val nanMode = mode(9, 1920, 1080, Float.NaN)
+        val pickedNan = ExternalDisplayPolicy.selectDisplayMode(
+            currentMode = nanMode,
+            supportedModes = emptyList(),
+            preset = DisplayClient.ExternalResolutionPreset.AUTO,
+        )
+        assertEquals(nanMode.modeId, pickedNan.modeId)
+    }
+
+    @Test
+    fun mergedResolutionFirstComparatorAndPresentationBuiltInFiltering() {
+        // FIT_1440P fallback (all high-refresh modes below 1440p) uses resolution-first comparator:
+        // 1080p@120Hz beats both 1080p@60Hz (higher refresh) and 720p@144Hz (higher resolution).
+        val m4k30 = mode(1, 3840, 2160, 30f)
+        val m1080p60 = mode(2, 1920, 1080, 60f)
+        val m1080p120 = mode(3, 1920, 1080, 120f)
+        val m720p144 = mode(4, 1280, 720, 144f)
+        assertEquals(
+            m1080p120.modeId,
+            ExternalDisplayPolicy.selectDisplayMode(
+                currentMode = m4k30,
+                supportedModes = listOf(m4k30, m1080p60, m1080p120, m720p144),
+                preset = DisplayClient.ExternalResolutionPreset.FIT_1440P,
+            ).modeId,
+        )
+        // Foldable cover screens returned by DISPLAY_CATEGORY_PRESENTATION carry FLAG_PRESENTATION
+        // and must still be excluded via built-in ID filtering in favor of real external displays.
+        val coverScreen = candidate(
+            id = 1,
+            name = "Built-in Cover",
+            w = 2560,
+            h = 1080,
+            hz = 120f,
+            isBuiltIn = true,
+        )
+        val externalHdmi = candidate(id = 2, name = "HDMI", w = 1920, h = 1080, hz = 60f)
+        assertEquals(
+            2,
+            ExternalDisplayPolicy.selectBestExternalDisplay(
+                listOf(coverScreen, externalHdmi),
+                0,
+            )?.displayId,
+        )
+        assertNull(ExternalDisplayPolicy.selectBestExternalDisplay(listOf(coverScreen), 0))
     }
 }

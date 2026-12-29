@@ -4,8 +4,6 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.util.SparseArray
 import android.view.InputDevice as AndroidInputDevice
 import android.view.MotionEvent
@@ -49,14 +47,12 @@ open class DisplayActivity : GameActivity() {
         val resolution: Float,
     )
 
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val _displaySurface = MutableStateFlow<DisplaySurface?>(null)
     private val _windowEdges = MutableStateFlow<WindowEdges?>(null)
     private val _pointerCaptured = MutableStateFlow(false)
     private val destroyListeners = CopyOnWriteArrayList<() -> Unit>()
     private val focusListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
     private val configListeners = CopyOnWriteArrayList<() -> Unit>()
-    private val pointerCaptureListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
     private val motionRangeListeners = CopyOnWriteArrayList<(CachedMotionRange) -> Unit>()
     private val cachedMotionRanges = SparseArray<List<CachedMotionRange>>()
     private var pointerCaptureTimeoutRunnable: Runnable? = null
@@ -126,7 +122,7 @@ open class DisplayActivity : GameActivity() {
             return false
         }
         if (surface.hasPointerCapture()) {
-            updatePointerCaptureState(true)
+            _pointerCaptured.value = true
             return true
         }
         surface.isFocusable = true
@@ -136,15 +132,14 @@ open class DisplayActivity : GameActivity() {
         if (onTimeoutFallback != null) {
             val timeout = Runnable {
                 pointerCaptureTimeoutRunnable = null
-                val captured = mSurfaceView?.hasPointerCapture() == true
-                if (captured) {
-                    updatePointerCaptureState(true)
+                if (mSurfaceView?.hasPointerCapture() == true) {
+                    _pointerCaptured.value = true
                 } else {
                     onTimeoutFallback.invoke()
                 }
             }
             pointerCaptureTimeoutRunnable = timeout
-            mainHandler.postDelayed(timeout, POINTER_CAPTURE_TIMEOUT_MS)
+            surface.postDelayed(timeout, POINTER_CAPTURE_TIMEOUT_MS)
         }
         return true
     }
@@ -156,9 +151,7 @@ open class DisplayActivity : GameActivity() {
         if (surface != null && surface.hasPointerCapture()) {
             surface.releasePointerCapture()
         }
-        if (_pointerCaptured.value) {
-            updatePointerCaptureState(false)
-        }
+        _pointerCaptured.value = false
     }
 
     /**
@@ -182,11 +175,6 @@ open class DisplayActivity : GameActivity() {
     internal fun addOnConfigurationChangedListener(listener: () -> Unit): AutoCloseable {
         configListeners.add(listener)
         return AutoCloseable { configListeners.remove(listener) }
-    }
-
-    internal fun addOnPointerCaptureChangedListener(listener: (Boolean) -> Unit): AutoCloseable {
-        pointerCaptureListeners.add(listener)
-        return AutoCloseable { pointerCaptureListeners.remove(listener) }
     }
 
     internal fun addMotionRangeListener(listener: (CachedMotionRange) -> Unit): AutoCloseable {
@@ -243,15 +231,15 @@ open class DisplayActivity : GameActivity() {
     override fun onPointerCaptureChanged(hasCapture: Boolean) {
         super.onPointerCaptureChanged(hasCapture)
         cancelPointerCaptureTimeout()
-        updatePointerCaptureState(hasCapture)
+        _pointerCaptured.value = hasCapture
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) {
             cancelPointerCaptureTimeout()
-            if (_pointerCaptured.value && mSurfaceView?.hasPointerCapture() != true) {
-                updatePointerCaptureState(false)
+            if (mSurfaceView?.hasPointerCapture() != true) {
+                _pointerCaptured.value = false
             }
         }
         for (listener in focusListeners) {
@@ -352,17 +340,10 @@ open class DisplayActivity : GameActivity() {
         }
     }
 
-    private fun updatePointerCaptureState(captured: Boolean) {
-        if (_pointerCaptured.value == captured) return
-        _pointerCaptured.value = captured
-        for (listener in pointerCaptureListeners) {
-            listener(captured)
-        }
-    }
-
     private fun cancelPointerCaptureTimeout() {
-        pointerCaptureTimeoutRunnable?.let(mainHandler::removeCallbacks)
+        val pending = pointerCaptureTimeoutRunnable ?: return
         pointerCaptureTimeoutRunnable = null
+        mSurfaceView?.removeCallbacks(pending)
     }
 
     private fun notifyConfigChanged() {

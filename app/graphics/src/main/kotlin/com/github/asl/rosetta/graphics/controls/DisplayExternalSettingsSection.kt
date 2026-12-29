@@ -3,8 +3,8 @@ package com.github.asl.rosetta.graphics.controls
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,12 +29,10 @@ import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.sys.graphics.client.DisplayClient
 import com.github.asl.sys.graphics.client.TabletMode
-import java.util.Locale
-import kotlin.math.roundToInt
 
 /**
  * Material 3 settings section covering external display projection policy, hot-switchable
- * resolution presets, OLED dim, pointer capture, companion touchpad, and graphics tablet options.
+ * resolution presets, OLED dim, pointer capture, and graphics tablet options.
  */
 internal object DisplayExternalSettingsSection {
     private val RESOLUTION_PRESETS = listOf(
@@ -53,59 +50,55 @@ internal object DisplayExternalSettingsSection {
         0.5f to "50%",
     )
 
-    data class Callbacks(
-        val onStartProjection: (() -> Unit)? = null,
-        val onStopProjection: (() -> Unit)? = null,
-        val onSelectExternalMode: (DisplayClient.ExternalDisplayMode) -> Unit,
-        val onSetAutoProject: (Boolean) -> Unit,
-        val onSelectResolutionPreset: (DisplayClient.ExternalResolutionPreset) -> Unit,
-        val onSetOledDim: (Boolean) -> Unit,
-        val onTogglePointerCapture: (() -> Unit)? = null,
-        val onSetTouchpadSensitivity: (Float) -> Unit,
-        val onSetTouchpadNaturalScroll: (Boolean) -> Unit,
-        val onSetTouchpadThreeFingerMiddleDrag: (Boolean) -> Unit,
-        val onSelectTabletMode: (TabletMode) -> Unit,
-        val onSetTabletForceProportions: (Boolean) -> Unit,
-        val onSelectTabletAreaScale: (Float) -> Unit,
-        val onSetTabletLeftHanded: (Boolean) -> Unit,
-        val onSelectExpressKeysOnLeft: (Boolean) -> Unit,
-    )
-
     @Composable
     fun Content(
-        prefs: DisplayPreferences.Snapshot,
+        snapshot: DisplayPreferences.Snapshot,
+        prefs: DisplayPreferences,
         externalDisplay: DisplayClient.ExternalDisplaySnapshot,
         pointerCaptured: Boolean,
-        callbacks: Callbacks,
+        onSetOledDim: (Boolean) -> Unit,
         modifier: Modifier = Modifier,
+        onStartProjection: (() -> Unit)? = null,
+        onStopProjection: (() -> Unit)? = null,
+        onTogglePointerCapture: (() -> Unit)? = null,
     ) {
         Column(
             modifier = modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ExternalDisplayCard(
+                snapshot = snapshot,
                 prefs = prefs,
                 externalDisplay = externalDisplay,
                 pointerCaptured = pointerCaptured,
-                callbacks = callbacks,
+                onStartProjection = onStartProjection,
+                onStopProjection = onStopProjection,
+                onTogglePointerCapture = onTogglePointerCapture,
+                onSetOledDim = onSetOledDim,
             )
-            CompanionTouchpadCard(prefs = prefs, callbacks = callbacks)
-            GraphicsTabletCard(prefs = prefs, callbacks = callbacks)
+            GraphicsTabletCard(snapshot = snapshot, prefs = prefs)
         }
     }
 
     @Composable
     private fun ExternalDisplayCard(
-        prefs: DisplayPreferences.Snapshot,
+        snapshot: DisplayPreferences.Snapshot,
+        prefs: DisplayPreferences,
         externalDisplay: DisplayClient.ExternalDisplaySnapshot,
         pointerCaptured: Boolean,
-        callbacks: Callbacks,
+        onStartProjection: (() -> Unit)?,
+        onStopProjection: (() -> Unit)?,
+        onTogglePointerCapture: (() -> Unit)?,
+        onSetOledDim: (Boolean) -> Unit,
     ) {
-        val tokens = RosettaTheme.tokens
         DisplayControlPrimitives.SectionCard(
             title = stringResource(R.string.display_section_external),
         ) {
-            MonitorStatusRow(externalDisplay = externalDisplay, callbacks = callbacks)
+            MonitorStatusRow(
+                externalDisplay = externalDisplay,
+                onStartProjection = onStartProjection,
+                onStopProjection = onStopProjection,
+            )
             Spacer(Modifier.height(10.dp))
 
             DisplayControlPrimitives.FieldLabel(stringResource(R.string.display_ext_mode_label))
@@ -113,59 +106,47 @@ internal object DisplayExternalSettingsSection {
                 options = DisplayClient.ExternalDisplayMode.entries.map { mode ->
                     mode to stringResource(DisplayUiState.externalModeLabelRes(mode))
                 },
-                selected = prefs.extDisplayMode,
-                onSelect = callbacks.onSelectExternalMode,
+                selected = snapshot.extDisplayMode,
+                onSelect = prefs::setExtDisplayMode,
             )
 
             Spacer(Modifier.height(10.dp))
-            HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+            DisplayControlPrimitives.SectionDivider()
             DisplayControlPrimitives.SwitchRow(
                 title = stringResource(R.string.display_ext_auto_project),
                 subtitle = stringResource(R.string.display_ext_auto_project_desc),
-                checked = prefs.extDisplayAutoProject,
-                onCheckedChange = callbacks.onSetAutoProject,
+                checked = snapshot.extDisplayAutoProject,
+                onCheckedChange = prefs::setExtDisplayAutoProject,
             )
-            HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+            DisplayControlPrimitives.SectionDivider()
 
             Spacer(Modifier.height(10.dp))
             DisplayControlPrimitives.FieldLabel(stringResource(R.string.display_ext_preset_label))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (rowPresets in RESOLUTION_PRESETS.chunked(3)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        for (preset in rowPresets) {
-                            DisplayControlPrimitives.ChoicePill(
-                                label = stringResource(
-                                    DisplayUiState.resolutionPresetLabelRes(preset),
-                                ),
-                                selected = prefs.extResolutionPreset == preset,
-                                mono = preset != DisplayClient.ExternalResolutionPreset.AUTO,
-                                onClick = { callbacks.onSelectResolutionPreset(preset) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
-            }
+            DisplayControlPrimitives.ChoicePillGrid(
+                items = RESOLUTION_PRESETS,
+                selected = snapshot.extResolutionPreset,
+                labelFor = { preset ->
+                    stringResource(DisplayUiState.resolutionPresetLabelRes(preset))
+                },
+                monoFor = { preset -> preset != DisplayClient.ExternalResolutionPreset.AUTO },
+                onSelect = prefs::setExtResolutionPreset,
+            )
 
             Spacer(Modifier.height(10.dp))
-            HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+            DisplayControlPrimitives.SectionDivider()
             DisplayControlPrimitives.SwitchRow(
                 title = stringResource(R.string.display_ext_oled_dim),
                 subtitle = stringResource(R.string.display_ext_oled_dim_desc),
-                checked = prefs.extOledDim,
-                onCheckedChange = callbacks.onSetOledDim,
+                checked = snapshot.extOledDim,
+                onCheckedChange = onSetOledDim,
             )
-            val toggleCapture = callbacks.onTogglePointerCapture
-            if (toggleCapture != null) {
-                HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+            if (onTogglePointerCapture != null) {
+                DisplayControlPrimitives.SectionDivider()
                 DisplayControlPrimitives.SwitchRow(
                     title = stringResource(R.string.display_ext_pointer_capture),
                     subtitle = stringResource(R.string.display_ext_pointer_capture_desc),
                     checked = pointerCaptured,
-                    onCheckedChange = { toggleCapture() },
+                    onCheckedChange = { onTogglePointerCapture() },
                 )
             }
         }
@@ -174,7 +155,8 @@ internal object DisplayExternalSettingsSection {
     @Composable
     private fun MonitorStatusRow(
         externalDisplay: DisplayClient.ExternalDisplaySnapshot,
-        callbacks: Callbacks,
+        onStartProjection: (() -> Unit)?,
+        onStopProjection: (() -> Unit)?,
     ) {
         val tokens = RosettaTheme.tokens
         val info = externalDisplay.activeDisplay ?: externalDisplay.availableDisplay
@@ -196,9 +178,7 @@ internal object DisplayExternalSettingsSection {
             Column(modifier = Modifier.weight(1f)) {
                 if (info != null) {
                     Text(
-                        text = info.name.ifBlank {
-                            stringResource(R.string.display_ext_monitor_default)
-                        },
+                        text = DisplayUiState.monitorTitle(info),
                         color = tokens.ink,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -209,12 +189,7 @@ internal object DisplayExternalSettingsSection {
                         text = if (externalDisplay.isYieldedToDesktop) {
                             stringResource(R.string.display_ext_yielded_notice)
                         } else {
-                            stringResource(
-                                R.string.display_ext_banner_specs,
-                                info.width,
-                                info.height,
-                                info.refreshHz.roundToInt().coerceAtLeast(1),
-                            )
+                            DisplayUiState.monitorSpecsText(info)
                         },
                         color = tokens.inkMuted,
                         fontFamily = if (externalDisplay.isYieldedToDesktop) {
@@ -237,7 +212,8 @@ internal object DisplayExternalSettingsSection {
             MonitorActionPill(
                 externalDisplay = externalDisplay,
                 hasInfo = info != null,
-                callbacks = callbacks,
+                onStartProjection = onStartProjection,
+                onStopProjection = onStopProjection,
             )
         }
     }
@@ -246,97 +222,40 @@ internal object DisplayExternalSettingsSection {
     private fun MonitorActionPill(
         externalDisplay: DisplayClient.ExternalDisplaySnapshot,
         hasInfo: Boolean,
-        callbacks: Callbacks,
+        onStartProjection: (() -> Unit)?,
+        onStopProjection: (() -> Unit)?,
     ) {
         val tokens = RosettaTheme.tokens
-        if (externalDisplay.isProjecting && callbacks.onStopProjection != null) {
+        val pillPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+        if (externalDisplay.isProjecting && onStopProjection != null) {
             Spacer(Modifier.width(8.dp))
-            Box(
-                modifier = RosettaTheme.pressableSurface(
-                    shape = RosettaTheme.Shapes.pill,
-                    backgroundColor = tokens.dangerBg,
-                    borderColor = tokens.dangerInk.copy(alpha = 0.25f),
-                    onClick = callbacks.onStopProjection,
-                ).padding(horizontal = 10.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.display_ext_stop_action),
-                    color = tokens.dangerInk,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        } else if (hasInfo &&
-            !externalDisplay.isYieldedToDesktop &&
-            callbacks.onStartProjection != null
-        ) {
+            DisplayControlPrimitives.ActionPill(
+                label = stringResource(R.string.display_ext_stop_action),
+                onClick = onStopProjection,
+                backgroundColor = tokens.dangerBg,
+                contentColor = tokens.dangerInk,
+                borderColor = tokens.dangerInk.copy(alpha = 0.25f),
+                shape = RosettaTheme.Shapes.pill,
+                contentPadding = pillPadding,
+                fontSize = 11.5.sp,
+            )
+        } else if (hasInfo && !externalDisplay.isYieldedToDesktop && onStartProjection != null) {
             Spacer(Modifier.width(8.dp))
-            Box(
-                modifier = RosettaTheme.pressableSurface(
-                    shape = RosettaTheme.Shapes.pill,
-                    backgroundColor = tokens.primary,
-                    onClick = callbacks.onStartProjection,
-                ).padding(horizontal = 10.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.display_ext_project_action),
-                    color = tokens.onPrimary,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-    }
-
-    @Composable
-    private fun CompanionTouchpadCard(prefs: DisplayPreferences.Snapshot, callbacks: Callbacks) {
-        val tokens = RosettaTheme.tokens
-        DisplayControlPrimitives.SectionCard(
-            title = stringResource(R.string.display_section_companion_touchpad),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                DisplayControlPrimitives.FieldLabel(
-                    text = stringResource(R.string.display_touchpad_sensitivity_label),
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = String.format(Locale.US, "%.1f×", prefs.touchpadSensitivity),
-                    color = tokens.primary,
-                    fontFamily = RosettaTheme.MonoFontFamily,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            DisplayControlPrimitives.ValueSlider(
-                value = prefs.touchpadSensitivity,
-                valueRange = DisplayPreferences.MIN_SENSITIVITY..DisplayPreferences.MAX_SENSITIVITY,
-                onValueChange = { raw ->
-                    callbacks.onSetTouchpadSensitivity((raw * 10f).roundToInt() / 10f)
-                },
-            )
-            HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
-            DisplayControlPrimitives.SwitchRow(
-                title = stringResource(R.string.display_touchpad_natural_scroll),
-                subtitle = stringResource(R.string.display_touchpad_natural_scroll_desc),
-                checked = prefs.touchpadNaturalScroll,
-                onCheckedChange = callbacks.onSetTouchpadNaturalScroll,
-            )
-            HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
-            DisplayControlPrimitives.SwitchRow(
-                title = stringResource(R.string.display_touchpad_three_finger_drag),
-                subtitle = stringResource(R.string.display_touchpad_three_finger_drag_desc),
-                checked = prefs.touchpadThreeFingerMiddleDrag,
-                onCheckedChange = callbacks.onSetTouchpadThreeFingerMiddleDrag,
+            DisplayControlPrimitives.ActionPill(
+                label = stringResource(R.string.display_ext_project_action),
+                onClick = onStartProjection,
+                shape = RosettaTheme.Shapes.pill,
+                contentPadding = pillPadding,
+                fontSize = 11.5.sp,
             )
         }
     }
 
     @Composable
-    private fun GraphicsTabletCard(prefs: DisplayPreferences.Snapshot, callbacks: Callbacks) {
-        val tokens = RosettaTheme.tokens
+    private fun GraphicsTabletCard(
+        snapshot: DisplayPreferences.Snapshot,
+        prefs: DisplayPreferences,
+    ) {
         DisplayControlPrimitives.SectionCard(
             title = stringResource(R.string.display_section_tablet),
         ) {
@@ -349,41 +268,41 @@ internal object DisplayExternalSettingsSection {
                 ).map { mode ->
                     mode to stringResource(DisplayUiState.tabletModeLabelRes(mode))
                 },
-                selected = prefs.tabletMode,
-                onSelect = callbacks.onSelectTabletMode,
+                selected = snapshot.tabletMode,
+                onSelect = prefs::setTabletMode,
             )
 
-            if (prefs.tabletMode != TabletMode.OFF) {
+            if (snapshot.tabletMode != TabletMode.OFF) {
                 Spacer(Modifier.height(10.dp))
-                HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+                DisplayControlPrimitives.SectionDivider()
                 DisplayControlPrimitives.SwitchRow(
                     title = stringResource(R.string.display_tablet_force_proportions),
                     subtitle = stringResource(R.string.display_tablet_force_proportions_desc),
-                    checked = prefs.tabletForceProportions,
-                    onCheckedChange = callbacks.onSetTabletForceProportions,
+                    checked = snapshot.tabletForceProportions,
+                    onCheckedChange = prefs::setTabletForceProportions,
                 )
-                HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+                DisplayControlPrimitives.SectionDivider()
                 Spacer(Modifier.height(10.dp))
                 DisplayControlPrimitives.FieldLabel(
                     stringResource(R.string.display_tablet_area_scale_label),
                 )
                 DisplayControlPrimitives.SegmentedChoiceRow(
                     options = TABLET_SCALES,
-                    selected = snapTabletScale(prefs.tabletAreaScale),
-                    onSelect = callbacks.onSelectTabletAreaScale,
+                    selected = snapTabletScale(snapshot.tabletAreaScale),
+                    onSelect = prefs::setTabletAreaScale,
                 )
                 Spacer(Modifier.height(10.dp))
-                HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+                DisplayControlPrimitives.SectionDivider()
                 DisplayControlPrimitives.SwitchRow(
                     title = stringResource(R.string.display_tablet_left_handed),
                     subtitle = stringResource(R.string.display_tablet_left_handed_desc),
-                    checked = prefs.tabletLeftHanded,
-                    onCheckedChange = callbacks.onSetTabletLeftHanded,
+                    checked = snapshot.tabletLeftHanded,
+                    onCheckedChange = prefs::setTabletLeftHanded,
                 )
             }
 
             Spacer(Modifier.height(10.dp))
-            HorizontalDivider(color = tokens.border, thickness = 0.75.dp)
+            DisplayControlPrimitives.SectionDivider()
             Spacer(Modifier.height(10.dp))
             DisplayControlPrimitives.FieldLabel(
                 stringResource(R.string.display_express_keys_side_label),
@@ -393,8 +312,8 @@ internal object DisplayExternalSettingsSection {
                     true to stringResource(R.string.display_express_keys_left),
                     false to stringResource(R.string.display_express_keys_right),
                 ),
-                selected = prefs.expressKeysOnLeft,
-                onSelect = callbacks.onSelectExpressKeysOnLeft,
+                selected = snapshot.expressKeysOnLeft,
+                onSelect = prefs::setExpressKeysOnLeft,
             )
         }
     }

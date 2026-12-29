@@ -5,37 +5,39 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.absolutePadding
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.github.asl.rosetta.graphics.DisplayUiState
 import com.github.asl.rosetta.graphics.R
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import com.github.asl.rosetta.ui.theme.RosettaTheme.elevatedSurface
 import com.github.asl.sys.graphics.client.DisplayClient
-import kotlin.math.roundToInt
 
 /**
  * Top safe-area plug-in guide banner displayed when an external monitor is connected and at least
@@ -51,29 +53,14 @@ internal object DisplayExternalBanner {
         modifier: Modifier = Modifier,
     ) {
         val tokens = RosettaTheme.tokens
-        val density = LocalDensity.current
-        val layoutDirection = LocalLayoutDirection.current
-        val statusBars = WindowInsets.statusBars
-        val cutout = WindowInsets.displayCutout
-        val topPad = with(density) {
-            maxOf(statusBars.getTop(density), cutout.getTop(density)).toDp()
-        } + 8.dp
-        val leftPad = with(density) {
-            maxOf(
-                statusBars.getLeft(density, layoutDirection),
-                cutout.getLeft(density, layoutDirection),
-            ).toDp()
-        } + 12.dp
-        val rightPad = with(density) {
-            maxOf(
-                statusBars.getRight(density, layoutDirection),
-                cutout.getRight(density, layoutDirection),
-            ).toDp()
-        } + 12.dp
-
         Column(
             modifier = modifier
-                .absolutePadding(left = leftPad, top = topPad, right = rightPad)
+                .windowInsetsPadding(
+                    WindowInsets.statusBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top),
+                )
+                .padding(start = 12.dp, top = 8.dp, end = 12.dp)
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .elevatedSurface(
@@ -97,16 +84,6 @@ internal object DisplayExternalBanner {
         onDismiss: () -> Unit,
     ) {
         val tokens = RosettaTheme.tokens
-        val monitorTitle = display.name.ifBlank {
-            stringResource(R.string.display_ext_monitor_default)
-        }
-        val specsLine = stringResource(
-            R.string.display_ext_banner_specs,
-            display.width,
-            display.height,
-            display.refreshHz.roundToInt().coerceAtLeast(1),
-        )
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -132,7 +109,7 @@ internal object DisplayExternalBanner {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = monitorTitle,
+                        text = DisplayUiState.monitorTitle(display),
                         color = tokens.ink,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -153,7 +130,7 @@ internal object DisplayExternalBanner {
                     }
                 }
                 Text(
-                    text = specsLine,
+                    text = DisplayUiState.monitorSpecsText(display),
                     color = tokens.inkMuted,
                     fontFamily = RosettaTheme.MonoFontFamily,
                     fontSize = 11.5.sp,
@@ -178,41 +155,21 @@ internal object DisplayExternalBanner {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = RosettaTheme.pressableSurface(
-                    shape = RosettaTheme.Shapes.lg,
-                    backgroundColor = tokens.primary,
-                    modifier = Modifier.weight(1f),
-                    onClick = onProject,
-                ).padding(horizontal = 12.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = stringResource(R.string.display_ext_project_action),
-                    color = tokens.onPrimary,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Box(
-                modifier = RosettaTheme.pressableSurface(
-                    shape = RosettaTheme.Shapes.lg,
-                    backgroundColor = tokens.surfaceSubtle,
-                    borderColor = tokens.border,
-                    onClick = onOpenSettings,
-                ).padding(horizontal = 14.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = stringResource(R.string.display_action_settings),
-                    color = tokens.ink,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
-            }
+            DisplayControlPrimitives.ActionPill(
+                label = stringResource(R.string.display_ext_project_action),
+                onClick = onProject,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            )
+            DisplayControlPrimitives.ActionPill(
+                label = stringResource(R.string.display_action_settings),
+                onClick = onOpenSettings,
+                backgroundColor = tokens.surfaceSubtle,
+                contentColor = tokens.ink,
+                borderColor = tokens.border,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                fontWeight = FontWeight.Medium,
+            )
         }
     }
 }

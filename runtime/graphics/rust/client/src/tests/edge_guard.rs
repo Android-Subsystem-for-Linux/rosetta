@@ -1,9 +1,11 @@
 use super::Harness;
-use crate::edge_guard::EDGE_HOLD_MS;
+use crate::edge_guard::{EDGE_HOLD_MS, EdgeGuard, HeldSampleVerdict};
 use crate::evdev::{ABS_MT_TOOL_TYPE, ABS_MT_TRACKING_ID, EV_ABS, MT_TOOL_PALM};
+use crate::gesture::Viewport;
+use crate::stylus::palm_guard::StylusPalmGuard;
 use crate::types::{
     EdgeInsets, MOTION_ACTION_CANCEL, MOTION_ACTION_DOWN, MOTION_ACTION_MOVE, MOTION_ACTION_UP,
-    SurfaceEdges, TouchMode,
+    MotionSample, SurfaceEdges, TouchMode, TouchPoint,
 };
 
 /// 1000x2000 view at density 2.0: 16 px slop, 60 px bottom (home) and 40 px side (back) zones.
@@ -93,4 +95,69 @@ fn touches_outside_zones_pass_through_and_cancel_as_palm() {
         .iter()
         .position(|e| e.code == ABS_MT_TRACKING_ID && e.value == -1);
     assert!(palm.is_some() && palm < release);
+}
+
+#[test]
+fn edge_guard_releases_at_64_samples_while_palm_guard_holds_and_overwrites_last() {
+    fn mk(action: i32, time_ms: i64, points: &[TouchPoint]) -> MotionSample<'_> {
+        MotionSample {
+            action,
+            action_index: 0,
+            time_ms,
+            points,
+            canceled: false,
+        }
+    }
+    let mut vp = Viewport::default();
+    vp.set_metrics(1000, 2000, 2.0, 320.0, 320.0);
+
+    let mut edge = EdgeGuard::new();
+    edge.set_zones(EdgeInsets {
+        bottom: 60,
+        ..EdgeInsets::default()
+    });
+    let down = [TouchPoint {
+        id: 0,
+        x: 500.0,
+        y: 1990.0,
+    }];
+    assert_eq!(
+        edge.filter(mk(MOTION_ACTION_DOWN, 0, &down), &vp),
+        HeldSampleVerdict::Held
+    );
+    let mut released_len = None;
+    for i in 1..64 {
+        let pt = [TouchPoint {
+            id: 0,
+            x: 500.0 + (i % 2) as f32,
+            y: 1990.0,
+        }];
+        if let HeldSampleVerdict::Release(buf) = edge.filter(mk(MOTION_ACTION_MOVE, i, &pt), &vp) {
+            released_len = Some(buf.len());
+            break;
+        }
+    }
+    assert_eq!(released_len, Some(64));
+
+    let mut palm = StylusPalmGuard::new();
+    palm.on_stylus_inactive(0);
+    assert_eq!(
+        palm.filter(mk(MOTION_ACTION_DOWN, 10, &down)),
+        HeldSampleVerdict::Held
+    );
+    for i in 1..70 {
+        let pt = [TouchPoint {
+            id: 0,
+            x: 500.0 + i as f32,
+            y: 1000.0,
+        }];
+        assert_eq!(
+            palm.filter(mk(MOTION_ACTION_MOVE, 10 + i, &pt)),
+            HeldSampleVerdict::Held
+        );
+    }
+    let released = palm.on_timer(300).expect("cooldown expiry releases buffer");
+    assert_eq!(released.len(), 64);
+    assert_eq!(released[0].action, MOTION_ACTION_DOWN);
+    assert_eq!(released.last().unwrap().points[0].x, 569.0);
 }

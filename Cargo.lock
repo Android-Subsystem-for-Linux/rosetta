@@ -384,7 +384,6 @@ dependencies = [
  "asl-abi-input",
  "asl-foundation",
  "asl-game-activity",
- "libc",
  "log",
  "rustix",
  "uniffi",

@@ -100,7 +100,7 @@ impl FramePacingTracker {
     }
 
     pub fn target_duration_ns(&self) -> i64 {
-        1_000_000_000_000i64 / i64::from(self.refresh_mhz)
+        crate::vsync::pacing::period_ns_from_refresh_mhz(self.refresh_mhz) as i64
     }
 
     pub fn refresh_mhz(&self) -> u32 {

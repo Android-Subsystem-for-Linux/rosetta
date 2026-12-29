@@ -146,12 +146,6 @@
     <string name="display_ext_pointer_capture_desc">Lock hardware mouse and touchpad for relative desktop or 3D input</string>
     <string name="display_pointer_capture_unavailable">Pointer capture unavailable (requires window focus)</string>
     <string name="display_pointer_captured_badge">Captured</string>
-    <string name="display_section_companion_touchpad">OLED Touchpad</string>
-    <string name="display_touchpad_sensitivity_label">Touchpad Speed</string>
-    <string name="display_touchpad_natural_scroll">Touchpad natural scroll</string>
-    <string name="display_touchpad_natural_scroll_desc">Scroll content in finger movement direction on companion touchpad</string>
-    <string name="display_touchpad_three_finger_drag">3-finger middle drag</string>
-    <string name="display_touchpad_three_finger_drag_desc">Hold middle button while dragging with three fingers (3D viewport orbit)</string>
     <string name="display_section_tablet">Graphics Tablet &amp; ExpressKeys</string>
     <string name="display_tablet_mode_label">Tablet Mode</string>
     <string name="display_tablet_mode_hybrid">Hybrid</string>

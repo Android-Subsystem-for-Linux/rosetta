@@ -2,7 +2,6 @@
 //! `ASurfaceTransaction` commits (zero GPU blit HWC `DEVICE` direct scanout + hardware release fences).
 
 use std::collections::HashMap;
-use std::os::fd::IntoRawFd;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
@@ -11,13 +10,13 @@ use log::{error, warn};
 
 use crate::bridge::{ADATASPACE_SRGB, AslComposeLayer, FrameResult};
 use crate::imported_ahb::{ExternalLeasePin, is_external_ahb_handle};
-use crate::viewport::{apply_external_crop, apply_viewport_layers};
+use crate::viewport::apply_viewport_layers;
 
-use super::ahb_2d::{ARect, Native2dStore, acquire_layer_ahb, is_native_2d_handle};
+use super::ahb_2d::{Native2dStore, acquire_layer_ahb, is_native_2d_handle};
 use super::egl_shader::ReleaseFenceSlot;
 use super::native_egl::NativeEglPresenter;
 use super::surface_control_api::*;
-use super::surface_control_slots::{BufferSlot, Cached3dAhb, arect_eq};
+use super::surface_control_slots::{BufferSlot, Cached3dAhb};
 use super::{
     FramePresenter, FrameResultFn, MAX_HW_OVERLAY_LAYERS, PresentOutcome, PresentTarget,
     PresenterTier,
@@ -95,6 +94,9 @@ impl SurfaceControlPresenter {
         layer: &mut AslComposeLayer,
         seq: u64,
     ) -> Option<ResolvedLayerAhb> {
+        if layer.dst_right <= layer.dst_left || layer.dst_bottom <= layer.dst_top {
+            return None;
+        }
         if !is_native_2d_handle(layer.cb_handle) && !is_external_ahb_handle(layer.cb_handle) {
             let Some(cached) = self.resolve_3d_ahb(layer.cb_handle, seq) else {
                 warn!(
@@ -130,21 +132,7 @@ impl SurfaceControlPresenter {
         let buf_w = (desc.width as i32).max(1);
         let buf_h = (desc.height as i32).max(1);
         if let Some(crop) = acquired.default_crop {
-            let (sl, st, sr, sb) = apply_external_crop(
-                (
-                    layer.src_left,
-                    layer.src_top,
-                    layer.src_right,
-                    layer.src_bottom,
-                ),
-                crop,
-                buf_w,
-                buf_h,
-            );
-            layer.src_left = sl;
-            layer.src_top = st;
-            layer.src_right = sr;
-            layer.src_bottom = sb;
+            layer.apply_crop(crop, buf_w, buf_h);
         }
         Some(ResolvedLayerAhb {
             ahb: acquired.ahb,
@@ -173,88 +161,56 @@ impl SurfaceControlPresenter {
             fb_h,
             target.viewport,
         );
-        // SAFETY: Creating a new atomic ASurfaceTransaction.
-        let tx = unsafe { ASurfaceTransaction_create() };
-        if tx.is_null() {
+        let mut held_ahbs = Vec::with_capacity(layers.len());
+        let Some(tx) = SurfaceTransaction::new() else {
             return PresentOutcome::Immediate(FrameResult::Discarded { seq });
-        }
-
-        let mut held_ahbs: Vec<OwnedAhb> = Vec::with_capacity(layers.len());
-        let mut replaced_by_sc: HashMap<usize, ExternalLeasePin> = HashMap::new();
+        };
+        let mut replaced_by_sc = HashMap::new();
         let mut used_buf_slots = [false; MAX_HW_OVERLAY_LAYERS];
 
         for (z_order, mut layer) in layers.into_iter().enumerate() {
-            if layer.dst_right <= layer.dst_left || layer.dst_bottom <= layer.dst_top {
-                continue;
-            }
             let Some(resolved) = self.resolve_layer_ahb(&mut layer, seq) else {
                 continue;
             };
-            let ResolvedLayerAhb {
-                ahb,
-                width: buf_w,
-                height: buf_h,
-                generation: ahb_gen,
-                lease_pin,
-            } = resolved;
             let Some((src_rect, dst_rect, was_clipped)) =
-                clip_buffer_layer_rects(&layer, buf_w, buf_h, fb_w, fb_h)
+                clip_buffer_layer_rects(&layer, resolved.width, resolved.height, fb_w, fb_h)
             else {
                 continue;
             };
-            if was_clipped {
-                layer.damage_rect = None;
-            }
-            let preferred_slot = (layer.plane_id as usize).min(MAX_HW_OVERLAY_LAYERS - 1);
-            let slot_idx = if !used_buf_slots[preferred_slot] {
-                preferred_slot
-            } else if let Some(free) = used_buf_slots.iter().position(|&u| !u) {
-                free
-            } else {
+            let Some(slot) = self.acquire_buffer_slot(layer.plane_id, root, &mut used_buf_slots)
+            else {
                 continue;
             };
-            let Some(slot) = self.ensure_buffer_slot(slot_idx, root) else {
-                error!("ASurfaceControl_create failed for buffer slot {slot_idx}");
-                continue;
-            };
-            used_buf_slots[slot_idx] = true;
 
             let sc = slot.sc.as_ptr();
-            let was_in_tree = slot.in_tree;
-            if !slot.in_tree {
-                // SAFETY: Reattaching pooled child slot under live `root`.
-                unsafe { ASurfaceTransaction_reparent(tx, sc, root.as_ptr()) };
-                slot.in_tree = true;
-            }
-            let next_key = (layer.cb_handle, ahb_gen);
-            let prev_cb = slot.current_cb.replace(next_key);
-            let prev_lease = std::mem::replace(&mut slot.current_lease, lease_pin);
-            if let Some(prev) = prev_cb
-                && prev != next_key
-                && let Some(pin) = prev_lease
-            {
-                replaced_by_sc.insert(sc as usize, pin);
-            }
-            let geom = (src_rect, dst_rect);
-            let can_partial_damage = was_in_tree
-                && prev_cb.is_some()
-                && slot
-                    .last_geometry
-                    .is_some_and(|(s, d)| arect_eq(s, src_rect) && arect_eq(d, dst_rect));
-            slot.last_geometry = Some(geom);
-            if !can_partial_damage {
+            let can_partial_damage = slot.bind_layer(
+                &tx,
+                root,
+                (layer.cb_handle, resolved.generation),
+                resolved.lease_pin,
+                (src_rect, dst_rect),
+                &mut replaced_by_sc,
+            );
+            if was_clipped || !can_partial_damage {
                 layer.damage_rect = None;
             }
 
-            // SAFETY: `tx`, `sc`, and `ahb` stay live across `ASurfaceTransaction_apply`.
+            // SAFETY: `sc` is live and `resolved.ahb` stays in `held_ahbs` across `tx.apply()`.
             unsafe {
-                apply_buffer_layer_tx(tx, sc, &ahb, (&src_rect, &dst_rect), z_order as i32, layer);
+                apply_buffer_layer_tx(
+                    &tx,
+                    sc,
+                    &resolved.ahb,
+                    (&src_rect, &dst_rect),
+                    layer.acquire_fence.take(),
+                    Some((z_order as i32, &layer)),
+                );
             }
-            held_ahbs.push(ahb);
+            held_ahbs.push(resolved.ahb);
         }
 
         let fallback_release =
-            self.detach_unused_slots(tx, &used_buf_slots, false, &mut replaced_by_sc);
+            self.detach_unused_slots(&tx, &used_buf_slots, false, &mut replaced_by_sc);
         apply_transaction(
             tx,
             seq,
@@ -289,34 +245,28 @@ impl SurfaceControlPresenter {
         // 1080p Fit on a 4K surface instead of ~95 MiB) and upscale to `(surface_w, surface_h)` in
         // HWC via `ASurfaceTransaction_setGeometry`.
         let layers = apply_viewport_layers(layers, kms_w, kms_h, kms_w, kms_h, target.viewport);
-        let composed = match self.ensure_fallback_egl() {
-            Ok(egl) => egl.compose_to_ahb(seq, layers, kms_w, kms_h),
-            Err(err) => {
-                error!("SurfaceControlPresenter: init fallback NativeEgl failed: {err}");
-                return PresentOutcome::Immediate(FrameResult::Discarded { seq });
-            }
-        };
         let super::native_egl::ComposedAhbFrame {
             ahb,
-            acquire_fence: acq_fence,
+            acquire_fence,
             target_release_slot,
-        } = match composed {
+        } = match self
+            .ensure_fallback_egl()
+            .and_then(|egl| egl.compose_to_ahb(seq, layers, kms_w, kms_h))
+        {
             Ok(res) => res,
             Err(err) => {
-                error!("SurfaceControlPresenter: fallback compose_to_ahb failed: {err}");
+                error!("SurfaceControlPresenter: fallback EGL compose failed: {err}");
                 return PresentOutcome::Immediate(FrameResult::Discarded { seq });
             }
         };
 
-        // SAFETY: Creating atomic transaction for the composed fallback buffer.
-        let tx = unsafe { ASurfaceTransaction_create() };
-        if tx.is_null() {
+        let Some(tx) = SurfaceTransaction::new() else {
             return PresentOutcome::Immediate(FrameResult::Discarded { seq });
-        }
+        };
 
         let mut replaced_by_sc = HashMap::new();
         self.detach_unused_slots(
-            tx,
+            &tx,
             &[false; MAX_HW_OVERLAY_LAYERS],
             true,
             &mut replaced_by_sc,
@@ -324,44 +274,15 @@ impl SurfaceControlPresenter {
 
         let slot = self.fallback_slot.as_mut().expect("ensured above");
         let sc = slot.sc.as_ptr();
-        if !slot.in_tree {
-            // SAFETY: Reattaching fallback slot under live `root`.
-            unsafe { ASurfaceTransaction_reparent(tx, sc, root.as_ptr()) };
-            slot.in_tree = true;
-        }
+        slot.ensure_in_tree(&tx, root);
         let prev_fallback_release = self
             .fallback_release_slot
             .replace(target_release_slot)
             .map(|release_slot| (sc as usize, release_slot));
 
-        let src = ARect {
-            left: 0,
-            top: 0,
-            right: kms_w,
-            bottom: kms_h,
-        };
-        let dst = ARect {
-            left: 0,
-            top: 0,
-            right: surface_w,
-            bottom: surface_h,
-        };
-        let acq_fd = acq_fence.map_or(-1, IntoRawFd::into_raw_fd);
-        // SAFETY: Submitting composed AHB and its GPU completion fence on `fallback_slot`.
-        unsafe {
-            ASurfaceTransaction_setBuffer(tx, sc, ahb.as_ptr(), acq_fd);
-            ASurfaceTransaction_setGeometry(tx, sc, &src, &dst, 0);
-            ASurfaceTransaction_setZOrder(tx, sc, 0);
-            ASurfaceTransaction_setBufferAlpha(tx, sc, 1.0);
-            ASurfaceTransaction_setBufferTransparency(
-                tx,
-                sc,
-                ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE,
-            );
-            ASurfaceTransaction_setBufferDataSpace(tx, sc, ADATASPACE_SRGB as _);
-            ASurfaceTransaction_setDamageRegion(tx, sc, std::ptr::null(), 0);
-            ASurfaceTransaction_setVisibility(tx, sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
-        }
+        let (src, dst) = (origin_rect(kms_w, kms_h), origin_rect(surface_w, surface_h));
+        // SAFETY: `sc` is live and `ahb` stays alive across `tx.apply()`.
+        unsafe { apply_buffer_layer_tx(&tx, sc, &ahb, (&src, &dst), acquire_fence, None) };
 
         apply_transaction(
             tx,
@@ -406,25 +327,18 @@ impl FramePresenter for SurfaceControlPresenter {
             return Ok(());
         };
 
-        // SAFETY: Initializing root visibility and optional API 31+ clip bounds.
-        unsafe {
-            let tx = ASurfaceTransaction_create();
-            if !tx.is_null() {
+        if let Some(tx) = SurfaceTransaction::new() {
+            let bounds = origin_rect(width.max(1), height.max(1));
+            // SAFETY: `tx` and `root` are live; initializing visibility and API 31+ clip bounds.
+            unsafe {
                 ASurfaceTransaction_setVisibility(
-                    tx,
+                    tx.as_ptr(),
                     root.as_ptr(),
                     ASURFACE_TRANSACTION_VISIBILITY_SHOW,
                 );
-                let bounds = asl_ndk_compat::surface_control::Rect {
-                    left: 0,
-                    top: 0,
-                    right: width.max(1),
-                    bottom: height.max(1),
-                };
-                asl_ndk_compat::surface_control::set_crop(tx, root.as_ptr(), &bounds);
-                ASurfaceTransaction_apply(tx);
-                ASurfaceTransaction_delete(tx);
+                asl_ndk_compat::surface_control::set_crop(tx.as_ptr(), root.as_ptr(), &bounds);
             }
+            tx.apply();
         }
         self.root_sc = Some(root);
         Ok(())
@@ -488,14 +402,16 @@ impl FramePresenter for SurfaceControlPresenter {
         let Some(root) = self.root_sc else {
             return;
         };
-        // SAFETY: Applying a lightweight frame-rate vote transaction onto live `root`.
-        unsafe {
-            let tx = ASurfaceTransaction_create();
-            if !tx.is_null() {
-                asl_ndk_compat::surface_control::set_frame_rate(tx, root.as_ptr(), frame_rate_hz);
-                ASurfaceTransaction_apply(tx);
-                ASurfaceTransaction_delete(tx);
+        if let Some(tx) = SurfaceTransaction::new() {
+            // SAFETY: `tx` and `root` are live; applying a frame-rate vote onto `root`.
+            unsafe {
+                asl_ndk_compat::surface_control::set_frame_rate(
+                    tx.as_ptr(),
+                    root.as_ptr(),
+                    frame_rate_hz,
+                );
             }
+            tx.apply();
         }
         self.voted_frame_rate_hz = Some(frame_rate_hz);
     }

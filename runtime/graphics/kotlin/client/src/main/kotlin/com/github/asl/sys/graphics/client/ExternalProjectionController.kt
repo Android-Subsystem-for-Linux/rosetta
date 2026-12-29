@@ -92,8 +92,7 @@ internal class ExternalProjectionController(
             display = display,
             preset = resolutionPreset,
         )
-        val builtInIds = emptySet<Int>()
-        val info = ExternalDisplayPolicy.toCandidate(display, builtInIds).toDisplayInfo()
+        val info = ExternalDisplayPolicy.toDisplayInfo(display)
 
         _isProjecting.value = true
         activeDisplayId = display.displayId
@@ -101,7 +100,7 @@ internal class ExternalProjectionController(
         activeSurfaceHeight = 0
 
         // 1. Gate phone surface paths and synchronously detach previous phone surface.
-        connection.surfaces.enterExternalMode()
+        connection.surfaces.detachSurfaceBlocking()
 
         // 2. Engage companion-mode guardrails before showing the external presentation.
         connection.setImeOcclusion(0f)
@@ -146,23 +145,23 @@ internal class ExternalProjectionController(
             restoreWindowGuardrails()
             return
         }
-        // Synchronously detach external surface before dismissing Presentation.
-        connection.surfaces.exitExternalMode()
+        // Detach external surface and dismiss Presentation while _isProjecting is still true so
+        // phone surface callbacks cannot race teardown before cutout margins are restored.
+        connection.surfaces.detachSurfaceBlocking()
         presentation?.close()
         presentation = null
         activeDisplayId = Display.INVALID_DISPLAY
         activeSurfaceWidth = 0
         activeSurfaceHeight = 0
-        _isProjecting.value = false
 
         restoreWindowGuardrails()
-        activity.releasePointerCapture()
         input.setCompanionMode(false)
         input.resetViewport()
         onZoomReset()
         onSyncPhoneGeometry()
         monitor.setProjectionActive(null)
         onStateChanged(false)
+        _isProjecting.value = false
 
         if (reattachPhone && !closed) {
             onReattachPhoneSurface()
@@ -177,7 +176,6 @@ internal class ExternalProjectionController(
 
     fun onActivityPause() {
         restoreWindowGuardrails()
-        activity.releasePointerCapture()
     }
 
     override fun close() {
@@ -226,6 +224,7 @@ internal class ExternalProjectionController(
     }
 
     private fun restoreWindowGuardrails() {
+        activity.releasePointerCapture()
         activity.setPhoneScreenBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
         activity.setKeyboardCaptureEnabled(false)
     }

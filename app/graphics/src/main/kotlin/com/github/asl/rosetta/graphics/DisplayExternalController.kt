@@ -7,7 +7,6 @@ import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.sys.graphics.client.DisplayActivity
 import com.github.asl.sys.graphics.client.DisplayClient
 import com.github.asl.sys.graphics.client.TabletConfig
-import com.github.asl.sys.graphics.client.TouchpadConfig
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -16,7 +15,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Coordinates external-display preferences, companion orientation unlocking, OLED dim brightness
- * and wake timeout, Pointer Capture requests, and touchpad/tablet profile synchronization for
+ * and wake timeout, Pointer Capture requests, and graphics-tablet profile synchronization for
  * [DisplayController].
  */
 internal class DisplayExternalController(
@@ -39,15 +38,6 @@ internal class DisplayExternalController(
         }
         if (prev == null || prev.extResolutionPreset != next.extResolutionPreset) {
             client.externalResolutionPreset = next.extResolutionPreset
-        }
-        if (prev == null ||
-            prev.sensitivity != next.sensitivity ||
-            prev.naturalScroll != next.naturalScroll ||
-            prev.touchpadSensitivity != next.touchpadSensitivity ||
-            prev.touchpadNaturalScroll != next.touchpadNaturalScroll ||
-            prev.touchpadThreeFingerMiddleDrag != next.touchpadThreeFingerMiddleDrag
-        ) {
-            syncTouchpadConfig(next, readState().client.isProjectingExternal)
         }
         if (prev == null ||
             prev.tabletMode != next.tabletMode ||
@@ -75,7 +65,6 @@ internal class DisplayExternalController(
             cancelWakeTimer()
         }
         reconcileOrientation()
-        syncTouchpadConfig(readState().prefs, projecting)
         reconcileBrightness()
     }
 
@@ -169,26 +158,6 @@ internal class DisplayExternalController(
     fun cancelWakeTimer() {
         oledWakeJob?.cancel()
         oledWakeJob = null
-    }
-
-    private fun syncTouchpadConfig(
-        snapshot: DisplayPreferences.Snapshot,
-        projectingExternal: Boolean,
-    ) {
-        val config = if (projectingExternal) {
-            TouchpadConfig(
-                sensitivity = snapshot.touchpadSensitivity,
-                naturalScroll = snapshot.touchpadNaturalScroll,
-                threeFingerMiddleDrag = snapshot.touchpadThreeFingerMiddleDrag,
-            )
-        } else {
-            TouchpadConfig(
-                sensitivity = snapshot.sensitivity,
-                naturalScroll = snapshot.naturalScroll,
-                threeFingerMiddleDrag = snapshot.touchpadThreeFingerMiddleDrag,
-            )
-        }
-        client.input.setTouchpadConfig(config)
     }
 
     private companion object {

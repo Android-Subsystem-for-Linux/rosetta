@@ -33,7 +33,9 @@ internal class DisplayConnection(
     activity: DisplayActivity,
     private val scope: CoroutineScope,
     private val containerId: String,
+    externalMonitor: ExternalDisplayMonitor,
     initialScale: Float,
+    private val isProjectingExternal: () -> Boolean,
     private val client: DisplayClient,
 ) : AutoCloseable {
     private sealed interface ConnectionPhase {
@@ -64,8 +66,11 @@ internal class DisplayConnection(
     val surfaces = DisplaySurfaceCoordinator(
         activity = activity,
         scope = scope,
+        detachScope = detachScope,
+        externalMonitor = externalMonitor,
         initialScale = initialScale,
         endpointProvider = { endpoint },
+        isProjectingExternal = isProjectingExternal,
     )
 
     private val listener = GraphicsSessionListenerBinder.bind(
@@ -117,7 +122,7 @@ internal class DisplayConnection(
 
     fun updateSafeArea(insets: EdgeInsets) {
         lastSafeArea = insets
-        val effective = if (surfaces.projectingExternal) ZERO_INSETS else insets
+        val effective = if (isProjectingExternal()) ZERO_INSETS else insets
         send { it.updateSafeArea(effective.top, effective.bottom, effective.left, effective.right) }
     }
 
@@ -125,7 +130,7 @@ internal class DisplayConnection(
         send { it.setViewport(zoom, panX, panY) }
 
     fun setImeOcclusion(bottomFraction: Float) {
-        val effective = if (surfaces.projectingExternal) 0f else bottomFraction
+        val effective = if (isProjectingExternal()) 0f else bottomFraction
         send { it.setImeOcclusion(effective) }
     }
 
@@ -262,7 +267,7 @@ internal class DisplayConnection(
                 deathHandle = ownedHandle,
             )
             handedOff = true
-            val insets = if (surfaces.projectingExternal) ZERO_INSETS else lastSafeArea
+            val insets = if (isProjectingExternal()) ZERO_INSETS else lastSafeArea
             send { it.updateSafeArea(insets.top, insets.bottom, insets.left, insets.right) }
             client.onDisplayStateChanged(initialState)
             client.onConnectionAttached(channel)

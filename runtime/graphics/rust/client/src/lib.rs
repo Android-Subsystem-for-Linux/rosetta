@@ -1,6 +1,5 @@
 //! Native Jetpack `GameActivity` display client input & `GameTextInput` IME runtime.
 
-pub mod captured_touchpad;
 pub mod edge_guard;
 pub mod engine;
 pub mod evdev;
@@ -9,6 +8,7 @@ pub mod ime;
 pub mod multitouch;
 pub mod pointer;
 pub mod stylus;
+pub mod touchpad;
 pub mod types;
 
 #[cfg(feature = "android-client-runtime")]

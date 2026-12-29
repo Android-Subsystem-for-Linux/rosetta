@@ -4,7 +4,7 @@
 
 > 对应代码：`runtime/graphics/` · `app/graphics/` · `guest/graphics/agent/` · `guest/graphics/assets/` · `contracts/dbus/` · `runtime/sentry/go/pkg/sentry/extensions/vinput/`
 
-**容器内的未修改原生 Linux 桌面合成器通过标准 Linux 内核设备接口独占整块屏幕运行，无需对桌面源码打补丁。** 宿主 `GraphicsService` 经 `KmsServer`、`InputHub` 与 `AgentBridge` 提供虚拟硬件热插拔、6 节点 `evdev` 输入（含直触手写笔与外接数位板）、单输出外接屏投屏与纯黑 OLED 触控板/手写板伴侣模式、Pointer Capture、API 36.1 硬件键盘捕获、全面屏安全区、软键盘避让及 Android 原生输入法与剪贴板桥接；容器接入表、分层呈现与显式同步契约见[显示与图形总体架构](architecture.md#容器接入与接口契约)。
+**容器内的未修改原生 Linux 桌面合成器通过标准 Linux 内核设备接口独占整块屏幕运行，无需对桌面源码打补丁。** 宿主 `GraphicsService` 经 `KmsServer`、`InputHub` 与 `AgentBridge` 提供虚拟硬件热插拔、7 节点 `evdev` 输入（含直触手写笔、外接数位板与直通客体 `libinput` 的虚拟触控板）、单输出外接屏投屏与纯黑 OLED 触控板/手写板伴侣模式、Pointer Capture、API 36.1 硬件键盘捕获、全面屏安全区、软键盘避让及 Android 原生输入法与剪贴板桥接；容器接入表、分层呈现与显式同步契约见[显示与图形总体架构](architecture.md#容器接入与接口契约)。
 
 ## 整体架构
 
@@ -18,7 +18,7 @@ flowchart TB
     end
     subgraph Devices["Sentry 虚拟内核设备与 udev"]
         DRM["/dev/dri/card0（4 平面 Atomic KMS · EDID 1.4 1500 MHz · 热插拔）"]
-        INP["/dev/input/event0..5（触控 · 键盘 · 鼠标 · 绝对指针 · 手写笔 · 数位板）"]
+        INP["/dev/input/event0..6（触控 · 键盘 · 鼠标 · 绝对指针 · 手写笔 · 数位板 · 触控板）"]
         SYS["/sys/class/drm · /sys/class/input · /run/udev · uevent"]
     end
     subgraph Agent["asl-guest-agent（Rust · 0% 空闲 CPU）"]
@@ -30,13 +30,13 @@ flowchart TB
     BR <-->|"P2P D-Bus dev.asl.GraphicsAgent1"| HostAB["宿主 AgentBridge → Android IME / ClipboardManager"]
 ```
 
-- **内核设备层（Sentry `virtgpu` + `vinput`）**：暴露标准 Atomic KMS、EDID 1.4（最高 1500 MHz 像素时钟）、双组 `NETLINK_KOBJECT_UEVENT` 与 6 节点 `evdev`（单包 255 事件 / 4096 事件环 + `SYN_DROPPED`），并在 `spec.Mounts` 后挂载只读 `/run/udev` 供未修改 `libudev` / `libinput` 发现。
+- **内核设备层（Sentry `virtgpu` + `vinput`）**：暴露标准 Atomic KMS、EDID 1.4（最高 1500 MHz 像素时钟）、双组 `NETLINK_KOBJECT_UEVENT` 与 7 节点 `evdev`（单包 255 事件 / 4096 事件环 + `SYN_DROPPED`），并在 `spec.Mounts` 后挂载只读 `/run/udev` 供未修改 `libudev` / `libinput` 发现。
 - **客体会话代理（`asl-guest-agent`）**：单一纯 Rust 二进制 `/mnt/asl/opt/graphics/bin/asl-guest-agent`，经 P2P D-Bus `dev.asl.GraphicsAgent1` 直连 `/mnt/asl/run/graphics/agent`（传输规范见[P2P D-Bus 控制面契约](../ipc/native-bindings.md)）。
-- **前台显示客户端（`runtime/graphics/{kotlin,rust}/client`）**：通过 `DisplayEdgeTracker` 统一管理挖孔边距、边缘手势守卫与安全区，编排单 Surface 手机/外接 `Presentation` 切换、物理毫米 OLED 触控板、压感手写笔/数位板、Pointer Capture 与 `GameTextInput` 中文/Emoji IME。
+- **前台显示客户端（`runtime/graphics/{kotlin,rust}/client`）**：通过 `DisplayEdgeTracker` 统一管理挖孔边距、边缘手势守卫与安全区，编排单 Surface 手机/外接 `Presentation` 切换、直通客体 `libinput` 的虚拟触控板（`asl-touchpad`）、压感手写笔/数位板、Pointer Capture 与 `GameTextInput` 中文/Emoji IME。
 
 ## 核心机制与不变量
 
-### 虚拟 DRM/KMS 热插拔与 6 节点 `evdev` 输入
+### 虚拟 DRM/KMS 热插拔与 7 节点 `evdev` 输入
 
 Sentry `virtgpu` 与宿主 `KmsServer` 共同实现 `virtio_gpu` 平台 Atomic KMS 驱动：
 
@@ -49,16 +49,17 @@ Sentry `virtgpu` 与宿主 `KmsServer` 共同实现 `virtio_gpu` 平台 Atomic K
 
 `Connector` 完整提供 `DPMS`/`link-status`/`panel orientation`，`CRTC` 提供 `ACTIVE`/`MODE_ID`/`OUT_FENCE_PTR` 与 `FLIP_COMPLETE`/`VBLANK`/`CRTC_SEQUENCE` 事件，4 个 `Plane` 提供 `IN_FENCE_FD`/`FB_DAMAGE_CLIPS`/`ALPHA`/`pixel blend mode`/`HOTSPOT_X/Y` 与硬件探测的 `IN_FORMATS` 表。
 
-Sentry `vinput` 与宿主 `InputHub` 暴露 6 个标准 `libinput` 设备。`vinput` 接收缓冲支持完整 `255` 事件/包（`6124 B` + `MSG_TRUNC` 检测），每设备事件环容量 `4096`（溢出按标准 `evdev` 协议注入 `SYN_DROPPED` 防止 240 Hz 笔迹丢帧）；`InputHub` 逐设备缓存并重放 `GeometryPacket`（`target_dev_idx`），外接投屏时不覆盖手机触控/手写笔物理尺寸；`translateEventTime` 将宿主单调时间戳平移至客体 `CLOCK_MONOTONIC`/`CLOCK_REALTIME`（最大滞后 100 ms 且逐句柄保单调），消除 `libinput` 时钟漂移告警：
+Sentry `vinput` 与宿主 `InputHub` 暴露 7 个标准 `libinput` 设备。`vinput` 接收缓冲支持完整 `255` 事件/包（`6124 B` + `MSG_TRUNC` 检测），每设备事件环容量 `4096`（溢出按标准 `evdev` 协议注入 `SYN_DROPPED` 防止 240 Hz 笔迹丢帧）；`InputHub` 逐设备缓存并重放 `GeometryPacket`（`target_dev_idx`），外接投屏时不覆盖手机触控/手写笔物理尺寸，`vinput` 的 `UpdateDeviceGeometry` 显式忽略 `event6`（`DevTouchpad`）以维持固定各向同性坐标空间；`translateEventTime` 将宿主单调时间戳平移至客体 `CLOCK_MONOTONIC`/`CLOCK_REALTIME`（最大滞后 100 ms 且逐句柄保单调），消除 `libinput` 时钟漂移告警：
 
 | 节点 | 设备名 | 类型与坐标契约 |
 | --- | --- | --- |
 | `/dev/input/event0`（`13:64`） | `asl-touchscreen` | 10 点多点触控（`ABS_MT_SLOT` / `TOOL_TYPE` / `TRACKING_ID` / `POSITION_X` / `Y`，`0..65535` 归一化，`INPUT_PROP_DIRECT`），分辨率按宿主真实屏幕毫米动态同步 |
 | `/dev/input/event1`（`13:65`） | `asl-keyboard` | 标准 Linux 键码全键盘，覆盖硬件键盘与远控组合键/修饰键 |
-| `/dev/input/event2`（`13:66`） | `asl-mouse` | 相对位移鼠标与高精度滚轮（`REL_X`/`Y`/`WHEEL`/`HWHEEL`/`WHEEL_HI_RES`/`HWHEEL_HI_RES`），服务触控板、外设鼠标、捕获鼠标/触控板与 `MMB` 笔拖 |
+| `/dev/input/event2`（`13:66`） | `asl-mouse` | 相对位移鼠标与高精度滚轮（`REL_X`/`Y`/`WHEEL`/`HWHEEL`/`WHEEL_HI_RES`/`HWHEEL_HI_RES`），服务本机触控板模式、外设鼠标、捕获鼠标、捕获物理触控板按键（clickfinger 映射）与 `MMB` 笔拖 |
 | `/dev/input/event3`（`13:67`） | `asl-tablet` | 绝对坐标指针（`ABS_X`/`Y` `0..65535`），服务触控指针模式 |
 | `/dev/input/event4`（`13:68`） | `asl-stylus` | 本机直触压感手写笔（product `0x0014`，`INPUT_PROP_DIRECT` + `ID_INPUT_TABLET=1`）：`BTN_TOOL_PEN/RUBBER/TOUCH/STYLUS/STYLUS2`、`ABS_X/Y (0..65535)`、`ABS_PRESSURE (0..4095)`、`ABS_TILT_X/Y (-90..90, res=57)`、`ABS_DISTANCE (0..255)`，启动预填非零 resolution 满足 `libinput` 校验 |
-| `/dev/input/event5`（`13:69`） | `asl-graphics-tablet` | 外接伴侣数位板（product `0x0015`，`INPUT_PROP_POINTER` Wacom Intuos 契约 + `ID_INPUT_TABLET=1`）：同上完整压感、球坐标倾角、悬停距离与笔键，支持比例锁定、有效区缩放与左手 180° 翻转 |
+| `/dev/input/event5`（`13:69`） | `asl-graphics-tablet` | 外接伴侣数位板（product `0x0015`，`INPUT_PROP_POINTER` + `ID_INPUT_TABLET=1`）：同上完整压感、球坐标倾角、悬停距离与笔键，支持比例锁定、有效区缩放与左手 180° 翻转 |
+| `/dev/input/event6`（`13:70`） | `asl-touchpad` | 外接伴侣与捕获物理触控板虚拟触控板（product `0x0016`，仅声明 `INPUT_PROP_POINTER`、无 `BTN_LEFT`/`INPUT_PROP_BUTTONPAD` 底部按钮死区 + `ID_INPUT_TOUCHPAD=1`）：10 槽 MT-B 固定各向同性 `[0, 40000]`（`400×400 mm`，`resolution = 100 units/mm`），源物理坐标居中映射至 `(200, 200)` 并钳位于 `[35, 365] mm` 避开 32 mm 边缘掌托区，互斥 `BTN_TOOL_FINGER..QUINTTAP(0x148)`，首指镜像 `ABS_X/Y`、取消标 `MT_TOOL_PALM`；与 `event0/4/5` 保持独立（不共用 `LIBINPUT_DEVICE_GROUP`） |
 
 - **取消语义与单 FIFO 零 JNI 热路径**：被 Android 取消的触点先改标 `MT_TOOL_PALM` 再抬起（API 33+ 同步识别逐指 `FLAG_CANCELED = 0x20`），使 `libinput` 上报 `wl_touch.cancel` 而非误点击。`DisplayActivity` 完整保留 `GameActivity` 4.4.2 内置的 `OnCapturedPointerListener`/`OnGenericMotionListener`/`OnTouchListener`，仅追加 `mSurfaceView.setOnHoverListener` 与按 `deviceId` 懒缓存的 `AXIS_DISTANCE`/`SOURCE_TOUCHPAD` `MotionRange`，所有触控、手写笔、悬停与捕获指针走同一条零 JNI `ALooper` FIFO 直投 `InputHub`。
 - **交互模式与 `GameTextInput` IME**：本机模式支持多点直触（默认）、触控板与触控指针三种模式，以及 1.0×–4.0× 双指缩放平移和多指手势（1.0× 软键盘避让平移自动反向映射坐标）。软键盘中文/Emoji 由 `GameTextInput` 回调即时唤醒 `ALooper`，按文本 `diff` 转为原子预编辑、原位替换、提交、退格或回车事件经 `AgentBridge` 送达客体，并区分硬/软 sentinel 重置杜绝竞态重复。
@@ -67,11 +68,11 @@ Sentry `vinput` 与宿主 `InputHub` 暴露 6 个标准 `libinput` 设备。`vin
 
 | 能力模块 | 核心机制与默认行为 |
 | --- | --- |
-| **单输出 `Presentation` 外接投屏** | `ExternalDisplayPolicy` 按「真硬件 > 模拟 `Overlay #N` > 横屏 > 高刷 > 大分辨率」筛选外接屏，排除 `scrcpy*` 与 API 36.1+ 折叠屏自带副屏（`DISPLAY_CATEGORY_BUILT_IN_DISPLAYS`）。默认**不自动抢占**（`ext_display_auto_project = false`），插线且存在活跃图形容器时在 Dashboard 与显示页顶部展示外接屏引导条（支持一键投屏、设置与关闭）；可在设置中切换自动投屏（后台记为 `PENDING_AUTO`，回前台自动切入）。桌面协作默认 `AUTO` 零反射检查 4 信号（`UI_MODE_TYPE_DESK`、`FEATURE_PC`、非默认屏、多窗口）自动退让系统桌面，支持切换 `FORCE_PRESENTATION` 或 `NATIVE_DESKTOP` |
+| **单输出 `Presentation` 外接投屏** | `ExternalDisplayPolicy` 按「真硬件 > 模拟 `Overlay #N` > 横屏 > 高刷 > 大分辨率」筛选外接屏，排除 `scrcpy*`，并通过 `DisplayManagerCompat.DISPLAY_CATEGORY_BUILT_IN_DISPLAYS` 在 API 29–37 统一过滤折叠屏等内置副屏。默认**不自动抢占**（`ext_display_auto_project = false`），插线且存在活跃图形容器时在 Dashboard 与显示页顶部展示外接屏引导条（支持一键投屏、设置与关闭）；可在设置中切换自动投屏（后台记为 `PENDING_AUTO`，回前台自动切入）。桌面协作默认 `AUTO` 零反射检查 4 信号（`UI_MODE_TYPE_DESK`、`FEATURE_PC`、非默认屏、多窗口）自动退让系统桌面，支持切换 `FORCE_PRESENTATION` 或 `NATIVE_DESKTOP` |
 | **分辨率预设与刷新率选模** | 提供 `AUTO（>1080p → 1080p Fit）`、`1080p Fit`、`1440p Fit`、`720p Fit`、`原生 1×`、`原生 2× HiDPI` 6 档预设；Fit 模式优先匹配 `≥ 59 Hz` 物理模式规避扩展坞 `4K@30Hz` 陷阱，运行期通过 `configureDisplay` 热切换，无需拆毁 `Presentation` |
-| **物理毫米 OLED 触控板伴侣** | 投屏期间手机端自动切换为纯黑 `#000000` 零拦截伴侣画布（`DisplayTouchpadCompanionOverlay`），互斥隐藏悬浮球/虚拟鼠标/缩放胶囊并放开自由旋屏；`avoidDisplayCutout = false`、客体 `safeArea` 清零且抑制 `ImeViewportSync`。Rust `PointerEngine` 按消毒后的真实 `(xdpi, ydpi)` 标定毫米阈值（死区 `1.6 mm`、拖移 `1.2 mm`、滚屏 `2.2 mm`），以 `tau = 20 ms` EMA 速度平滑 + 双拐点 Hermite 加速与亚像素余数输出相对位移；支持三指轻点中键/三指中键拖、260 ms 双指滚屏升格捏合（手势级 `pinch_ctrl_held` 杜绝误释用户 `Ctrl`） |
-| **压感手写笔与伴侣数位板** | `StylusEngine` 将球坐标 `(tilt, orientation)` 换算为 `-90..90` 度 `(tilt_x, tilt_y)`，以严格两帧序列完成笔↔橡皮切换（同时支持 ColorOS/OxygenOS 笔身双击广播 `OplusPencilReceiver`），完全绕过 `EdgeGuard`。伴侣数位板支持 `Hybrid`/`PenOnly`/`Off`、锁定画面比例、`100%/75%/50%` 有效区与左手 180° 翻转，`DisplayTabletOverlay` 渲染低对比度有效区线框与随笔光环；`StylusPalmGuard` 提供 60 ms `proximity-out` 去抖与 300 ms 提笔防误触冷却（双指落下立即 breakout）。ExpressKeys 在竖屏为顶栏、宽横屏（`≥ 640 dp`）为 `56 dp` 可左右镜像侧边栏（`systemGestureExclusion ≤ 200 dp`），提供 `MMB` 笔尖中键拖动、鼠标锁定、OLED 调暗、键盘、设置与退出投屏快捷项；`OledDimWakeBox` 仅包裹边缘控制栏，调暗时降至最低亮度并隐藏数位板文字防烧屏，中央触控/绘图区始终零拦截 |
-| **Pointer Capture 与 API 36.1 键盘捕获** | `DisplayActivity.requestPointerCapture`（含 300 ms 超时回退）将捕获态外设鼠标全量排空 `0..historySize` 历史采样以保住 500–1000 Hz 高回报率位移，并通过 `CapturedTouchpadTracker` 将捕获态物理触控板（`SOURCE_TOUCHPAD && !SOURCE_MOUSE_RELATIVE`）按缓存 `MotionRange` 转为相对移动与双指滚轮。API 36.1+（`BAKLAVA_1`）外接投屏活跃期自动启用 `Window.setKeyboardCaptureEnabled(true)`，将 `Alt+Tab` / `Meta` 等系统级快捷键原生直通 Linux 桌面；暂停/退出/拔线自动恢复亮度并释放全部捕获状态 |
+| **OLED 虚拟触控板伴侣（`asl-touchpad`）** | 投屏期间手机端自动切换为纯黑 `#000000` 零拦截伴侣画布（`DisplayTouchpadCompanionOverlay`），互斥隐藏悬浮球/虚拟鼠标/缩放胶囊并放开自由旋屏；`avoidDisplayCutout = false`、客体 `safeArea` 清零且抑制 `ImeViewportSync`。Rust `TouchpadEmitter` 按消毒后的真实 `(xdpi, ydpi)` 将手机/平板伴侣触点居中映射到 `event6`（`asl-touchpad`）固定 `400×400 mm` 各向同性表面（`[35, 365] mm` 有效区）直通客体 `libinput`，原生支持 Wayland 捏合缩放（`zwp_pointer_gestures_v1`）、平滑惯性滚动（`AXIS_SOURCE_FINGER`）、三指轻点中键与三/四指工作区手势；指针速度与自然滚动统一在 Linux 桌面系统设置中调节，无需在 Android 侧维护双份开关。共享 10 槽 `MtSlotTracker` 按 `(TouchpadSource, pointer_id)` 隔离手机伴侣与捕获物理触控板，进入伴侣模式时自动解除 `one_shot_right_click` 与 `virtual_drag_locked` |
+| **压感手写笔与伴侣数位板** | `StylusEngine` 将球坐标 `(tilt, orientation)` 换算为 `-90..90` 度 `(tilt_x, tilt_y)`，以严格两帧序列完成笔↔橡皮切换（同时支持 ColorOS/OxygenOS 笔身双击广播 `OplusPencilReceiver`，并在后台态校验 `RESUMED` 避免误切），完全绕过 `EdgeGuard`。伴侣数位板支持 `Hybrid`/`PenOnly`/`Off`、锁定画面比例、`100%/75%/50%` 有效区与左手 180° 翻转，`DisplayTabletOverlay` 将 `stylusIndicator` 留在绘制期 `Canvas` 读取以消除 120–240 Hz 重组，并按竖屏顶栏与横屏侧边栏双向钳位角标；`StylusPalmGuard` 提供 60 ms `proximity-out` 去抖与 300 ms 提笔防误触冷却（双指落下立即 breakout）。ExpressKeys 在竖屏为顶栏、宽横屏（`≥ 640 dp`）为 `56 dp` 可左右镜像侧边栏（`systemGestureExclusion ≤ 200 dp`），提供 `MMB` 笔尖中键拖动、鼠标锁定、OLED 调暗、键盘、设置与退出投屏快捷项；`OledDimWakeBox` 仅在调暗时按条件挂载边缘拦截与无障碍语义，降至最低亮度并隐藏数位板文字防烧屏，中央触控/绘图区始终零拦截 |
+| **Pointer Capture 与 API 36.1 键盘捕获** | `DisplayActivity.requestPointerCapture`（含 300 ms 超时回退）将捕获态外设鼠标全量排空 `0..historySize` 历史采样以保住 500–1000 Hz 高回报率位移，并通过 `TouchpadEmitter` 将捕获态物理触控板（`SOURCE_TOUCHPAD && !SOURCE_MOUSE_RELATIVE`）按缓存 `MotionRange`（保留缺失 `resolution` 与负 `min` 回退）映射至 `event6`（`asl-touchpad`）直通客体 `libinput` 完整多指手势，物理 clickpad 按键经 `event2`（`asl-mouse`）按当前指数量做 1/2/3 指 clickfinger 对称映射并透传独立中/右键。API 36.1+（`BAKLAVA_1`）外接投屏活跃期自动启用 `Window.setKeyboardCaptureEnabled(true)`，将 `Alt+Tab` / `Meta` 等系统级快捷键原生直通 Linux 桌面；暂停/退出/拔线自动恢复亮度并释放全部捕获状态 |
 
 ### 全面屏：挖孔、系统手势与旋转
 
@@ -124,7 +125,7 @@ Android 软键盘与底部辅助键栏（`DisplayExtraKeysBar`）展开时，本
 
 1. **会话总线与 `login1`**：拉起容器内独立 `dbus-daemon --system`（通过 `/run/asl/system-dbus.conf` 放行非 root 会话调用 `login1`）与 `asl-guest-agent --session-broker`，按 `ASL_SESSION_UID` 生成 `/run/systemd/{seats,sessions,users}` 并等待就绪。
 2. **环境变量与宿主时区**：导出 `XDG_SESSION_TYPE=wayland`、`GTK_A11Y=none`、`WLR_DRM_DEVICES=/dev/dri/card0`、`KWIN_DRM_DEVICES=/dev/dri/card0`、`MUTTER_DEBUG_KMS_THREAD_TYPE=user`、`PULSE_SERVER` 与 `MG_DIR_PATH`；未设 `TZ` 时自动读取 `/mnt/asl/run/graphics/host.env` 中的 `ASL_HOST_TZ`。
-3. **合成器配置与降权启动**：写入 KWin `kwinrc`/`kscreenlockerrc` 或启用 GNOME 扩展与 IBus 输入源；设置 `ASL_SESSION_USER`（如 `user`）时经 `setpriv --reuid --regid --init-groups` 降权，在 `dbus-run-session` 内并行拉起 `asl-guest-agent --desktop={kind}` 与合成器。声明 `--label dev.asl.allow-suid=true` 时允许非 root 会话免密使用 `sudo`。
+3. **合成器配置、触控板默认值与降权启动**：写入 KWin `kwinrc`/`kscreenlockerrc` 或启用 GNOME 扩展与 IBus 输入源；同时按桌面一次性初始化 `asl-touchpad` 默认体验——对 `gnome`/`phosh` 由 `${XDG_CONFIG_HOME}/asl/touchpad-defaults-v1` 标记文件保护首次写入 `gsettings` `tap-to-click=true` 与 `natural-scroll=true`（不覆盖用户后续修改），对 `plasma` 防重写入 `kcminputrc` 的 `[Libinput][6900][22][asl-touchpad]`（`NaturalScroll=true`，无按钮触控板在 KWin 6 / Sway / Hyprland 下由 `libinput` 零配置默认启用轻点点击）；设置 `ASL_SESSION_USER`（如 `user`）时经 `setpriv --reuid --regid --init-groups` 降权，在 `dbus-run-session` 内并行拉起 `asl-guest-agent --desktop={kind}` 与合成器。声明 `--label dev.asl.allow-suid=true` 时允许非 root 会话免密使用 `sudo`。
 
 ## 能力边界与快速示例
 
