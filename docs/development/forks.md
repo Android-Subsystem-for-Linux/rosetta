@@ -24,7 +24,7 @@ flowchart TB
 | `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | 1 | Android 禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止 |
 | `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | 6 | 隐藏 EGL/GLX 桩、GLSL 兼容与 32 MiB 缓存、FBO/RBO 补全、热路径/`buffer_storage` 与原生 Bzlmod |
 | `3rdparty/gfxstream` | `google/gfxstream`（`d13e5bf9`） | 12 | Vulkan 驱动注入与 API 保真、Android `DmaBuf`/AHB、EGL 共享组隔离、Mesa `glcpp`、2 MiB ASG、`sync_file` Out-Fence 与 GLES 3.2 热路径 |
-| `3rdparty/mesa` | `mesa/mesa`（`a5976c17`） | 4 | 测试开关、Linux virtgpu Vulkan/WSI/syncobj/`sync_file`、ASG Dekker 同步与 `VK_EXT_map_memory_placed` |
+| `3rdparty/mesa` | `mesa/mesa`（`a5976c17`） | 5 | 测试开关、Linux virtgpu Vulkan/WSI/syncobj/`sync_file`、ASG Dekker 同步、`VK_EXT_map_memory_placed` 与非 PCI DRM 节点 WSI 匹配 |
 
 ---
 
@@ -123,9 +123,10 @@ Go 的 `android` 目标同时匹配 `_linux.go`，因此补丁给被替换文件
 
 ### `3rdparty/mesa`
 
-| 提交（共 4 项） | 内容与原因 |
+| 提交（共 5 项） | 内容与原因 |
 |---|---|
 | `gfxstream/guest: disable VK_DRIVER_FILES modification for testing` | 避免客体加载器改写 `VK_DRIVER_FILES` |
 | `gfxstream/vulkan,wsi,loader: enable Linux virtgpu Vulkan...` | 泛化 capset 校验、`virtio_gpu→zink` 映射、禁用 glibc `initial-exec` TLS、WSI `dmabuf`/`drm-syncobj` 与真内核 `sync_file` Out-Fence |
 | `gfxstream/asg: harden AddressSpaceStream Dekker sync...` | Dekker `SEQ_CST` 握手、有界自旋、小包合批/1 MiB 分块与 `VIRTGPU_WAIT_ASG_EVENT` |
 | `gfxstream/guest: implement VK_EXT_map_memory_placed...` | `deferredMapping` 下支持 `VK_EXT_map_memory_placed`（含 `memoryUnmapReserve`），支撑 Wine 11 WoW64 32 位地址映射 |
+| `gfxstream/guest/vulkan: match non-PCI virtio-gpu DRM nodes...` | `LINUX_GUEST_BUILD` 下按字符设备主/次设备号匹配 `wsi_device.drm_info`，修通非 PCI virtio-gpu 的 X11 DRI3 Vulkan WSI 呈现 |

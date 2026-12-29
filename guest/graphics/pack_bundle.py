@@ -94,6 +94,12 @@ _FORBIDDEN_EXPORT_PREFIXES = {
     "libasl.graphics.egl.so": ("gl", "must not export public GL symbols"),
 }
 
+_FORBIDDEN_PLT_PREFIXES = {
+    "libEGL_emulation.so": "egl",
+    "libGLESv2_emulation.so": "gl",
+    "libGLESv1_CM_emulation.so": "gl",
+}
+
 _C11_THREAD_SYM = re.compile(r"^(mtx|cnd|thrd|tss)_|^call_once$")
 
 _SYMLINKS = {
@@ -113,6 +119,8 @@ _SYMLINKS = {
     "lib/libgbm.so.1": "private/libasl.graphics.gbm.so",
     "lib/private/libEGL.so": "libasl.graphics.egl.so",
     "lib/private/libEGL.so.1": "libasl.graphics.egl.so",
+    # MobileGlues (gles/loader.cpp, config/gpu_utils.cpp) only probes libGLESv3_CM/libGLESv3.
+    "lib/private/libGLESv3_CM.so": "libGLESv2_emulation.so",
     "lib/zink/libEGL.so": "private/libEGL_zink.so",
     "lib/zink/libEGL.so.1": "private/libEGL_zink.so",
     "lib/zink/libGL.so": "private/libGL_zink.so",
@@ -192,6 +200,22 @@ def _verify_single_elf_symbols(readelf_bin: str, name: str, elf_path: str, role:
             )
             if unexpected_vk:
                 raise RuntimeError(f"{name} leaked non-ICD public symbols: {unexpected_vk[:10]}")
+
+    if name in _FORBIDDEN_PLT_PREFIXES:
+        prefix = _FORBIDDEN_PLT_PREFIXES[name]
+        relocs = elf_audit.run_tool([readelf_bin, "-r", "-W", elf_path])
+        interposable = sorted(
+            {
+                p[4].split("@", 1)[0]
+                for p in (line.split() for line in relocs.splitlines())
+                if len(p) >= 5 and p[2] == "R_AARCH64_JUMP_SLOT" and p[4].startswith(prefix)
+            }
+        )
+        if interposable:
+            raise RuntimeError(
+                f"{name} has interposable PLT relocations for {prefix}* "
+                f"(missing -Wl,-Bsymbolic-functions): {interposable[:10]}"
+            )
 
     if name == "libgallium_zink.so":
         zink_notes = elf_audit.run_tool([readelf_bin, "-n", elf_path])

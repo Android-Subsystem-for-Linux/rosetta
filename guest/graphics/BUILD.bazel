@@ -28,47 +28,59 @@ linux_guest_opt_artifact(
     out = "libdrm.so.2",
 )
 
+# Bind defined functions (e.g. eglCreatePbufferSurface, glFinish) locally so outer EGL/GL
+# wrappers cannot interpose internal calls, while keeping undefined allocator calls (malloc/free)
+# globally resolvable for custom process allocators (mozjemalloc, PartitionAlloc).
+_GFXSTREAM_SYMBOLIC_LINKOPTS = ["-Wl,-Bsymbolic-functions"]
+
 # 2. 7 upstream gfxstream Linux ARM64 guest shared libraries
 linux_guest_cxx_so(
     name = "egl_emulation_so",
     src = "@gfxstream//guest/egl:gfxstream_guest_egl",
     out = "libEGL_emulation.so",
+    extra_linkopts = _GFXSTREAM_SYMBOLIC_LINKOPTS,
 )
 
 linux_guest_cxx_so(
     name = "glesv1_cm_emulation_so",
     src = "@gfxstream//guest/GLESv1:gfxstream_guest_glesv1",
     out = "libGLESv1_CM_emulation.so",
+    extra_linkopts = _GFXSTREAM_SYMBOLIC_LINKOPTS,
 )
 
 linux_guest_cxx_so(
     name = "glesv2_emulation_so",
     src = "@gfxstream//guest/GLESv2:gfxstream_guest_glesv2",
     out = "libGLESv2_emulation.so",
+    extra_linkopts = _GFXSTREAM_SYMBOLIC_LINKOPTS,
 )
 
 linux_guest_cxx_so(
     name = "glesv1_enc_so",
     src = "@gfxstream//guest/GLESv1_enc:gfxstream_guest_glesv1encoder_shared",
     out = "libGLESv1_enc.so",
+    extra_linkopts = _GFXSTREAM_SYMBOLIC_LINKOPTS,
 )
 
 linux_guest_cxx_so(
     name = "glesv2_enc_so",
     src = "@gfxstream//guest/GLESv2_enc:gfxstream_guest_glesv2encoder_shared",
     out = "libGLESv2_enc.so",
+    extra_linkopts = _GFXSTREAM_SYMBOLIC_LINKOPTS,
 )
 
 linux_guest_cxx_so(
     name = "opengl_codec_common_so",
     src = "@gfxstream//guest/OpenglCodecCommon:gfxstream_guest_openglcodeccommon_shared",
     out = "libOpenglCodecCommon.so",
+    extra_linkopts = _GFXSTREAM_SYMBOLIC_LINKOPTS,
 )
 
 linux_guest_cxx_so(
     name = "opengl_system_common_so",
     src = "@gfxstream//guest/OpenglSystemCommon:gfxstream_guest_openglsystemcommon_shared",
     out = "libOpenglSystemCommon.so",
+    extra_linkopts = _GFXSTREAM_SYMBOLIC_LINKOPTS,
 )
 
 # 3. Linux ARM64 guest EGL & GBM winsys libraries (`libasl.graphics.egl.so`, `libasl.graphics.gbm.so`)
@@ -76,6 +88,7 @@ linux_guest_cxx_so(
     name = "asl_egl_so",
     src = "//guest/graphics/egl:asl-egl",
     out = "libasl.graphics.egl.so",
+    extra_linkopts = _GFXSTREAM_SYMBOLIC_LINKOPTS,
 )
 
 linux_guest_opt_artifact(

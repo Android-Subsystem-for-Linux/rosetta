@@ -69,14 +69,12 @@ pub(crate) fn library_path(name: &str) -> Result<PathBuf, String> {
 impl Backend {
     fn provider(name: &str) -> Result<Library, String> {
         let path = library_path(name)?;
-        // SAFETY: the packaged providers implement the Khronos ABI and are kept alive in
-        // Backend. Resolve their internal calls locally: gfxstream's dummy surface calls
-        // eglCreatePbufferSurface, also exported by the application-facing MobileGlues.
+        // SAFETY: the packaged providers implement the Khronos ABI and are kept alive in Backend.
+        // Internal egl*/gl* calls are bound locally at link time (-Wl,-Bsymbolic-functions); do
+        // not pass RTLD_DEEPBIND, which would bind free() to glibc instead of process-global
+        // custom allocators (mozjemalloc, PartitionAlloc).
         unsafe {
-            libloading::os::unix::Library::open(
-                Some(&path),
-                libc::RTLD_NOW | libc::RTLD_LOCAL | libc::RTLD_DEEPBIND,
-            )
+            libloading::os::unix::Library::open(Some(&path), libc::RTLD_NOW | libc::RTLD_LOCAL)
         }
         .map(Into::into)
         .map_err(|e| format!("{}: {e}", path.display()))
@@ -94,8 +92,6 @@ impl Backend {
 
     fn open() -> Result<Self, String> {
         let lib = Self::provider("libEGL_emulation.so")?;
-        // The guest EGL initializer opens the GLES client itself. Bind that client's own
-        // gl* calls before initialization can load it into the outer ELF symbol scope.
         let gles = Self::provider("libGLESv2_emulation.so")?;
         // SAFETY: this is the named EGL function in the retained provider.
         let resolve = unsafe {

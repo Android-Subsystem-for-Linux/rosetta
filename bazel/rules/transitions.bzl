@@ -16,7 +16,7 @@ _LINUX_GUEST_CXX_LINKOPT = [
     "-Wl,-rpath,$ORIGIN:$ORIGIN/private:$ORIGIN/..:$ORIGIN/../private:$ORIGIN/../xta64:$ORIGIN/../../private:$ORIGIN/../../xta64",
 ]
 
-def _make_opt_transition(platform, linkopt = None, use_attr_rustc_flags = False):
+def _make_opt_transition(platform, linkopt = None, use_attr_rustc_flags = False, use_attr_linkopts = False):
     def _impl(_settings, attr):
         res = {
             "//command_line_option:platforms": platform,
@@ -24,12 +24,12 @@ def _make_opt_transition(platform, linkopt = None, use_attr_rustc_flags = False)
             "//command_line_option:stamp": False,
             "@rules_rust//rust/settings:extra_rustc_flags": list(attr.extra_rustc_flags) if use_attr_rustc_flags else [],
         }
-        if linkopt != None:
-            res["//command_line_option:linkopt"] = linkopt
+        if linkopt != None or use_attr_linkopts:
+            res["//command_line_option:linkopt"] = list(linkopt or []) + (list(attr.extra_linkopts) if use_attr_linkopts else [])
         return res
 
     outputs = list(_OPT_TRANSITION_OUTPUTS)
-    if linkopt != None:
+    if linkopt != None or use_attr_linkopts:
         outputs.append("//command_line_option:linkopt")
     return transition(implementation = _impl, inputs = [], outputs = outputs)
 
@@ -98,7 +98,12 @@ android_gfxstream_so = make_single_file_rule(
 )
 
 linux_guest_cxx_so = make_single_file_rule(
-    _make_opt_transition("//bazel/platforms:linux_arm64_gnu", linkopt = _LINUX_GUEST_CXX_LINKOPT),
+    _make_opt_transition(
+        "//bazel/platforms:linux_arm64_gnu",
+        linkopt = _LINUX_GUEST_CXX_LINKOPT,
+        use_attr_linkopts = True,
+    ),
+    extra_attrs = {"extra_linkopts": attr.string_list()},
 )
 
 linux_guest_opt_artifact = make_single_file_rule(
