@@ -95,6 +95,24 @@ mod android {
         })
     }
 
+    /// Sets the `ADataSpace` for all subsequent buffers queued to `window` via
+    /// `ANativeWindow_setBuffersDataSpace` (Android NDK API 28+).
+    ///
+    /// Call after `eglCreateWindowSurface` because EGL resets window dataspace to
+    /// `ADATASPACE_UNKNOWN` during surface creation when `EGL_GL_COLORSPACE` is unset.
+    ///
+    /// # Safety
+    /// `window` must point to a live `ANativeWindow` for the duration of this call.
+    pub unsafe fn set_buffers_data_space(
+        window: NonNull<ndk_sys::ANativeWindow>,
+        dataspace: i32,
+    ) -> Result<(), i32> {
+        // SAFETY: Caller guarantees `window` is live; `ANativeWindow_setBuffersDataSpace` is
+        // statically exported by `libnativewindow.so` since NDK API 28 (<= minSdk 29).
+        let rc = unsafe { ndk_sys::ANativeWindow_setBuffersDataSpace(window.as_ptr(), dataspace) };
+        if rc == 0 { Ok(()) } else { Err(rc) }
+    }
+
     /// Queries an integer attribute from a live `ANativeWindow*` via `libnativewindow.so`
     /// `ANativeWindow_query`. Returns `None` if the symbol is unavailable or the window rejects
     /// the query.
@@ -137,7 +155,7 @@ mod android {
 }
 
 #[cfg(target_os = "android")]
-pub use android::{probe_window_metrics, query_int};
+pub use android::{probe_window_metrics, query_int, set_buffers_data_space};
 
 #[cfg(test)]
 mod tests {

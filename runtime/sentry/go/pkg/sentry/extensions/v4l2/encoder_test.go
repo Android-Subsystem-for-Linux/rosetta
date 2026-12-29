@@ -34,6 +34,7 @@ type mockEncoderServer struct {
 	lastBufID       uint64
 	lastGen         uint64
 	lastInputFDs    int
+	lastCreateColor [3]uint32
 	attachProdCalls int
 	drained         bool
 }
@@ -116,7 +117,18 @@ func (s *mockEncoderServer) handleDbus(conn *dbusmock.Conn, _, member string, bo
 			_ = conn.Emit(codecObjectPath, InterfaceCodec1, "Eos")
 		}()
 		return nil, nil
-	case "EncCreate", "EncRegisterOutputSlot", "EncRegisterCaptureSlot", "EncFlush", "EncDestroy", "EncQueueCapture":
+	case "EncCreate":
+		if len(body) >= 5 {
+			if col, ok := body[4].([]any); ok && len(col) == 3 {
+				s.mu.Lock()
+				s.lastCreateColor[0], _ = col[0].(uint32)
+				s.lastCreateColor[1], _ = col[1].(uint32)
+				s.lastCreateColor[2], _ = col[2].(uint32)
+				s.mu.Unlock()
+			}
+		}
+		return nil, nil
+	case "EncRegisterOutputSlot", "EncRegisterCaptureSlot", "EncFlush", "EncDestroy", "EncQueueCapture":
 		return nil, nil
 	default:
 		return nil, dbusmock.ErrnoError(unix.ENOSYS, "unknown "+member)
@@ -177,7 +189,12 @@ func TestEncoderAlignmentControlsAndStreamParm(t *testing.T) {
 		t.Fatalf("NV12M num_planes = %d, want 2", planes)
 	}
 
-	// MIN_BUFFERS_FOR_OUTPUT == 2 and B_FRAMES max == 0.
+	// MIN_BUFFERS_FOR_CAPTURE == 16, MIN_BUFFERS_FOR_OUTPUT == 2, and B_FRAMES max == 0.
+	clear(buf[argOff : argOff+sizeControl])
+	hostdev.Put32(buf, argOff, v4l2CIDMinBuffersForCapture)
+	if err := e.ioctlGCtrl(ctx, mem, hostarch.Addr(argOff)); err != nil || hostdev.U32At(buf, argOff+4) != encMinCaptureBufs {
+		t.Fatalf("MIN_BUFFERS_FOR_CAPTURE = %d err=%v, want %d", hostdev.U32At(buf, argOff+4), err, encMinCaptureBufs)
+	}
 	clear(buf[argOff : argOff+sizeControl])
 	hostdev.Put32(buf, argOff, v4l2CIDMinBuffersForOutput)
 	if err := e.ioctlGCtrl(ctx, mem, hostarch.Addr(argOff)); err != nil || hostdev.U32At(buf, argOff+4) != 2 {
@@ -382,5 +399,134 @@ func TestEncoderQBufOutputPlane1BoundsCheck(t *testing.T) {
 	}
 	if err := e.qbufOutputLocked(nil, mem, 0, buf, v4l2BufTypeVideoOutputMplane, v4l2MemoryMmap, 0, planes, 0); !linuxerr.Equals(linuxerr.EINVAL, err) {
 		t.Fatalf("plane-1 overflow qbufOutputLocked err = %v, want EINVAL", err)
+	}
+}
+
+func TestEncoderColorspaceRGBA32AndCaptureReqBufsFloor(t *testing.T) {
+	sock := filepath.Join(dbusmock.ShortTempDir(t), "video-enc-color")
+	srv := startMockEncoderServer(t, sock)
+	broker := hostdev.NewAhbBroker()
+	dev := NewEncoderDevice(sock, nil, broker)
+
+	e := newEncoderFD(dev)
+	client, err := dialCodecClient(stdcontext.Background(), sock, nil, broker, nil, e)
+	if err != nil {
+		t.Fatalf("dialCodecClient: %v", err)
+	}
+	defer client.close()
+	rawCaps, err := client.queryEncCaps(stdcontext.Background())
+	if err != nil {
+		t.Fatalf("queryEncCaps: %v", err)
+	}
+	e.client = client
+	e.caps = filterSupportedEncCaps(rawCaps)
+	e.initFromCap(e.caps[0])
+
+	mem := &usermem.BytesIO{Bytes: make([]byte, 4096)}
+	buf := mem.Bytes
+	ctx := context.Background()
+	const argOff = 64
+
+	// 0. Open-time G_FMT and dimension-less TRY_FMT(0x0) keep V4L2_COLORSPACE_DEFAULT (0), so
+	// echoing them into SD S_FMT(640x360) resolves to BT.601 Limited rather than 1080p REC709.
+	clear(buf[argOff : argOff+sizeFormat])
+	hostdev.Put32(buf, argOff, v4l2BufTypeVideoOutputMplane)
+	if err := e.ioctlGFmt(ctx, mem, hostarch.Addr(argOff)); err != nil {
+		t.Fatalf("open-time G_FMT OUTPUT: %v", err)
+	}
+	if cs := hostdev.U32At(buf, argOff+offFormatFmt+16); cs != v4l2ColorspaceDefault {
+		t.Fatalf("open-time G_FMT colorspace = %d, want DEFAULT (%d)", cs, v4l2ColorspaceDefault)
+	}
+	// Simulate FFmpeg v4l2_try_raw_format: TRY_FMT(w=0, h=0, colorspace=0) -> S_FMT(640x360).
+	clear(buf[argOff : argOff+sizeFormat])
+	hostdev.Put32(buf, argOff, v4l2BufTypeVideoOutputMplane)
+	hostdev.Put32(buf, argOff+offFormatFmt+8, pixFmtNV12)
+	if err := e.ioctlSetOrTryFmt(ctx, mem, hostarch.Addr(argOff), false); err != nil {
+		t.Fatalf("TRY_FMT 0x0 NV12: %v", err)
+	}
+	if cs := hostdev.U32At(buf, argOff+offFormatFmt+16); cs != v4l2ColorspaceDefault {
+		t.Fatalf("TRY_FMT 0x0 colorspace = %d, want DEFAULT (%d)", cs, v4l2ColorspaceDefault)
+	}
+	hostdev.Put32(buf, argOff+offFormatFmt+0, 640)
+	hostdev.Put32(buf, argOff+offFormatFmt+4, 360)
+	if err := e.ioctlSetOrTryFmt(ctx, mem, hostarch.Addr(argOff), true); err != nil {
+		t.Fatalf("echoed TRY_FMT -> S_FMT 640x360: %v", err)
+	}
+	if cs := hostdev.U32At(buf, argOff+offFormatFmt+16); cs != v4l2ColorspaceSMPTE170M {
+		t.Fatalf("echoed SD S_FMT colorspace = %d, want SMPTE170M (%d)", cs, v4l2ColorspaceSMPTE170M)
+	}
+
+	// 1. S_FMT OUTPUT_MPLANE with explicit BT.601 SMPTE170M + RGBA32 ('AB24').
+	clear(buf[argOff : argOff+sizeFormat])
+	hostdev.Put32(buf, argOff, v4l2BufTypeVideoOutputMplane)
+	hostdev.Put32(buf, argOff+offFormatFmt+0, 1920)
+	hostdev.Put32(buf, argOff+offFormatFmt+4, 1088)
+	hostdev.Put32(buf, argOff+offFormatFmt+8, pixFmtRGBA32)
+	hostdev.Put32(buf, argOff+offFormatFmt+16, v4l2ColorspaceSMPTE170M)
+	buf[argOff+offFormatFmt+offMplaneYcbcrEnc] = v4l2YcbcrEnc601
+	buf[argOff+offFormatFmt+offMplaneQuantization] = v4l2QuantizationLimRange
+	buf[argOff+offFormatFmt+offMplaneXferFunc] = v4l2XferFunc709
+	if err := e.ioctlSetOrTryFmt(ctx, mem, hostarch.Addr(argOff), true); err != nil {
+		t.Fatalf("S_FMT RGBA32 BT.601: %v", err)
+	}
+	if got := hostdev.U32At(buf, argOff+offFormatFmt+8); got != pixFmtRGBA32 {
+		t.Fatalf("RGBA32 fourcc = %#x, want %#x", got, pixFmtRGBA32)
+	}
+	if bpl := hostdev.U32At(buf, argOff+offFormatFmt+offMplanePlaneFmt+4); bpl != 1920*4 {
+		t.Fatalf("RGBA32 bytesperline = %d, want %d", bpl, 1920*4)
+	}
+	if cs := hostdev.U32At(buf, argOff+offFormatFmt+16); cs != v4l2ColorspaceSMPTE170M {
+		t.Fatalf("S_FMT echoed colorspace = %d, want SMPTE170M (%d)", cs, v4l2ColorspaceSMPTE170M)
+	}
+	e.mu.Lock()
+	err = e.ensureEncoderLocked()
+	e.mu.Unlock()
+	if err != nil {
+		t.Fatalf("ensureEncoderLocked: %v", err)
+	}
+	srv.mu.Lock()
+	gotColor := srv.lastCreateColor
+	srv.mu.Unlock()
+	if gotColor != [3]uint32{colorStdBT601NTSC, colorXferSDRVideo, colorRangeLimited} {
+		t.Fatalf("EncCreate color = %v, want BT601_NTSC/SDR/LIMITED (%v)",
+			gotColor, [3]uint32{colorStdBT601NTSC, colorXferSDRVideo, colorRangeLimited})
+	}
+
+	// 2. S_FMT OUTPUT_MPLANE with RGBX32 ('XB24') + unspecified colorspace on SD 640x480 -> BT.601 Limited.
+	clear(buf[argOff : argOff+sizeFormat])
+	hostdev.Put32(buf, argOff, v4l2BufTypeVideoOutputMplane)
+	hostdev.Put32(buf, argOff+offFormatFmt+0, 640)
+	hostdev.Put32(buf, argOff+offFormatFmt+4, 480)
+	hostdev.Put32(buf, argOff+offFormatFmt+8, pixFmtRGBX32)
+	if err := e.ioctlSetOrTryFmt(ctx, mem, hostarch.Addr(argOff), true); err != nil {
+		t.Fatalf("S_FMT RGBX32 SD: %v", err)
+	}
+	if got := hostdev.U32At(buf, argOff+offFormatFmt+8); got != pixFmtRGBX32 {
+		t.Fatalf("RGBX32 fourcc = %#x, want %#x", got, pixFmtRGBX32)
+	}
+	if cs := hostdev.U32At(buf, argOff+offFormatFmt+16); cs != v4l2ColorspaceSMPTE170M {
+		t.Fatalf("SD default colorspace = %d, want SMPTE170M (%d)", cs, v4l2ColorspaceSMPTE170M)
+	}
+
+	// 3. VIDIOC_REQBUFS(CAPTURE, count=4) enforces encMinCaptureBufs (16); count=0 releases slots.
+	clear(buf[argOff : argOff+sizeRequestBuffers])
+	hostdev.Put32(buf, argOff+0, 4)
+	hostdev.Put32(buf, argOff+4, v4l2BufTypeVideoCaptureMplane)
+	hostdev.Put32(buf, argOff+8, v4l2MemoryMmap)
+	if err := e.ioctlReqBufs(ctx, mem, hostarch.Addr(argOff)); err != nil {
+		t.Fatalf("REQBUFS CAPTURE 4: %v", err)
+	}
+	if got := hostdev.U32At(buf, argOff+0); got != encMinCaptureBufs {
+		t.Fatalf("REQBUFS CAPTURE count = %d, want %d", got, encMinCaptureBufs)
+	}
+	clear(buf[argOff : argOff+sizeRequestBuffers])
+	hostdev.Put32(buf, argOff+0, 0)
+	hostdev.Put32(buf, argOff+4, v4l2BufTypeVideoCaptureMplane)
+	hostdev.Put32(buf, argOff+8, v4l2MemoryMmap)
+	if err := e.ioctlReqBufs(ctx, mem, hostarch.Addr(argOff)); err != nil {
+		t.Fatalf("REQBUFS CAPTURE 0: %v", err)
+	}
+	if got := hostdev.U32At(buf, argOff+0); got != 0 {
+		t.Fatalf("REQBUFS CAPTURE 0 count = %d, want 0", got)
 	}
 }

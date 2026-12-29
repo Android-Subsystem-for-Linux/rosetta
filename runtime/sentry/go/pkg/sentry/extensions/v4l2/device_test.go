@@ -11,10 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/internal/hostdev"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/internal/hostdev/dbusmock"
 	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/context"
+	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
+	"gvisor.dev/gvisor/pkg/usermem"
 )
 
 func TestCalcFrameSizeChecked(t *testing.T) {
@@ -31,6 +35,8 @@ func TestCalcFrameSizeChecked(t *testing.T) {
 		{name: "yu12_vga", fourcc: pixFmtYU12, stride: 640, height: 480, want: 460800, wantOK: true},
 		{name: "yuyv_vga", fourcc: pixFmtYUYV, stride: 640, height: 480, want: 614400, wantOK: true},
 		{name: "abgr32_720p", fourcc: pixFmtABGR32, stride: 1280, height: 720, want: 3686400, wantOK: true},
+		{name: "rgba32_1080p", fourcc: pixFmtRGBA32, stride: 1920, height: 1080, want: 8294400, wantOK: true},
+		{name: "rgbx32_720p", fourcc: pixFmtRGBX32, stride: 1280, height: 720, want: 3686400, wantOK: true},
 		{name: "nv12_odd_both", fourcc: pixFmtNV12, stride: 17, height: 11, want: 295, wantOK: true},
 		{name: "nv12_odd_width", fourcc: pixFmtNV12, stride: 19, height: 12, want: 348, wantOK: true},
 		{name: "nv12_odd_height", fourcc: pixFmtNV12, stride: 18, height: 13, want: 360, wantOK: true},
@@ -296,5 +302,37 @@ func TestCodecOutputReadyAndFenceOverDbusWire(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for OutputReady signal over D-Bus wire")
+	}
+}
+
+func TestDecoderOpenColorDefault(t *testing.T) {
+	v := newVideoFD(nil)
+	v.outFourCC = pixFmtH264
+	v.caps = []codecCap{{codecID: codecH264, maxWidth: 1920, maxHeight: 1920}}
+	mem := &usermem.BytesIO{Bytes: make([]byte, 512)}
+	buf := mem.Bytes
+	ctx := context.Background()
+	const argOff = 64
+
+	// Probing /dev/video32 via G_FMT and TRY_FMT(OUTPUT) before SourceChange must keep
+	// colorspace=0 (V4L2_COLORSPACE_DEFAULT) so FFmpeg probing /dev/video32 before /dev/video33
+	// does not poison its reused v4l2_format with REC709.
+	clear(buf[argOff : argOff+sizeFormat])
+	hostdev.Put32(buf, argOff, v4l2BufTypeVideoOutputMplane)
+	if err := v.ioctlGFmt(ctx, mem, hostarch.Addr(argOff)); err != nil {
+		t.Fatalf("G_FMT OUTPUT: %v", err)
+	}
+	if cs := hostdev.U32At(buf, argOff+offFormatFmt+16); cs != v4l2ColorspaceDefault {
+		t.Fatalf("decoder open-time G_FMT colorspace = %d, want DEFAULT (%d)", cs, v4l2ColorspaceDefault)
+	}
+
+	clear(buf[argOff : argOff+sizeFormat])
+	hostdev.Put32(buf, argOff, v4l2BufTypeVideoOutputMplane)
+	hostdev.Put32(buf, argOff+offFormatFmt+8, pixFmtH264)
+	if err := v.ioctlSetOrTryFmt(ctx, mem, hostarch.Addr(argOff), false); err != nil {
+		t.Fatalf("TRY_FMT OUTPUT: %v", err)
+	}
+	if cs := hostdev.U32At(buf, argOff+offFormatFmt+16); cs != v4l2ColorspaceDefault {
+		t.Fatalf("decoder open-time TRY_FMT colorspace = %d, want DEFAULT (%d)", cs, v4l2ColorspaceDefault)
 	}
 }

@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [显示与图形总体架构](../graphics/architecture.md) · [摄像头子系统](camera.md) · [服务、进程树与管理链](../process/architecture.md) · [真机性能](../../results/graphics-and-desktop.md)
 
-> 对应代码：`runtime/codec/` · `guest/codec/vaapi/` · `framework/media/` · `bindings/libyuv/` · `contracts/dbus/` · `runtime/sentry/go/pkg/sentry/extensions/v4l2/`
+> 对应代码：`runtime/codec/` · `guest/codec/vaapi/` · `framework/media/` · `framework/ndk/` · `bindings/libyuv/` · `contracts/dbus/` · `runtime/sentry/go/pkg/sentry/extensions/v4l2/`
 
 **ASL 通过独立按需单例 `CodecService`（归属可选 `split_codec` 分包）为容器提供硬件视频解码与编码服务，与 `GraphicsService` 完全解耦。** 当宿主机具备真实硬件编解码器时，Sentry 暴露 `/dev/video32`（V4L2 M2M 硬解）与 `/dev/video33`（V4L2 M2M 硬编）；配合图形容器时同步提供客体 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/libasl.codec.vaapi.so`（附 `asl_drv_video.so` 软链），并经 `framework/media` 持久 `AhbPool` 与显示和摄像头零拷贝互通。
 
@@ -85,7 +85,7 @@ flowchart TB
 | VP9 | `VP90` | Profile 0 / Profile 2 | `NV12`、`P010` |
 | AV1 | `AV01` | Profile 0（Main） | `NV12`、`P010` |
 
-- **输入零拷贝与输出排队**：客体 `OUTPUT` 密封 `memfd` 码流经 UniFFI `&mut [u8]` 零拷贝直填 `MediaCodec` `DirectByteBuffer`；解码输出经 `asl_media::MediaImageReader` 保持至多 1 帧未取出在途并登记至 `LocalFrameStore`。
+- **输入零拷贝、非实时并发调度与输出排队**：客体 `OUTPUT` 密封 `memfd` 码流经 UniFFI `&mut [u8]` 零拷贝直填 `MediaCodec` `DirectByteBuffer`；解码配置使用非实时优先级（`KEY_PRIORITY = 1`）配 `KEY_OPERATING_RATE` 升频，与编码端共享 VPU 带宽预算而不抢占严格实时配额；解码输出经 `asl_media::MediaImageReader` 保持至多 1 帧未取出在途并登记至 `LocalFrameStore`。
 - **VA-API HEVC 内联 RPS 改写**：`libasl.codec.vaapi.so` 按 `VAPictureParameterBuffer*` 确定性合成 Annex-B VPS/SPS/PPS。针对 HEVC 令 `num_short_term_ref_pic_sets = 0` 与 `num_long_term_ref_pics_sps = 0`，将非 IDR 独立 slice segment header 的 ST-RPS/LT-RPS 重写为等价内联 RPS（字节对齐后 CABAC 载荷原样直拷），保证多参考帧与 B 帧金字塔在有状态硬解器上精确重建 DPB。
 
 ### 硬件编码路径（`/dev/video33`）
@@ -100,9 +100,13 @@ flowchart TB
 | `LocalCodecFrameDmaBuf` | 同进程 `/dev/video32 → /dev/video33` 零跳转直读 `LocalFrameStore` |
 | `PooledExternalDmaBuf` | `/dev/video0` 摄像头等外部硬件 AHB，经 `AhbPoolReceiver` 直连 `EglBlitter` |
 | `GpuExportableDmaBuf` | Wayland 3D `ColorBuffer` 录屏，先快照 GPU 写围栏经 `KmsServer` 导出 AHB，并在 `glDrawArrays` 后、`eglSwapBuffers` 前导出 `release_fence` 经 `ImportReadReleaseFenceFD` 回写 `virtgpu` |
-| `CPUBackingDmaBuf` / `V4L2_MEMORY_MMAP` | 密封 `memfd` `NV12`/`NV12M`/32bpp RGBA 单 Pass GLES 上传（`GL_R8` + `GL_RG8` 或 RGBA swizzle） |
+| `CPUBackingDmaBuf` / `V4L2_MEMORY_MMAP` | 密封 `memfd` `NV12`/`NV12M` 与 6 种 32bpp 打包格式（`ABGR32`/`XBGR32`/`ARGB32`/`XRGB32`/`RGBA32`/`RGBX32`，即 `AR24`/`XR24`/`BA24`/`BX24`/`AB24`/`XB24`）单 Pass GLES 上传（`GL_R8` + `GL_RG8` 或 RGBA swizzle） |
 
-- **时间与码流不变量**：`eglPresentationTimeANDROID` 严格单调递增（ns）；GOP 按 `if gop <= 1 { 0 } else { max(1, (gop + fps/2) / fps) }` 换算秒；软件缓存 `BUFFER_FLAG_CODEC_CONFIG`（SPS/PPS/VPS）并前置到每个 IDR 帧。析构严格按「停止并删除 `AMediaCodec` → 销毁 `EGLSurface` → 释放 `ANativeWindow`」执行。
+- **队列、色彩、裁切与码流不变量**：
+  - **并发调度与 Capture 槽位下限**：编码端同解码端使用非实时优先级（`priority = 1`）配 `operating-rate` 以支持同机并发 1080p60 解编转码；`/dev/video33` `V4L2_CID_MIN_BUFFERS_FOR_CAPTURE` 与非零 `VIDIOC_REQBUFS(CAPTURE)` 强制不低于 16 槽（`encMinCaptureBufs = 16`），确保默认 FFmpeg `h264_v4l2m2m`/`hevc_v4l2m2m` 排空期零丢帧。
+  - **色彩矩阵与 Surface dataspace 对齐**：`/dev/video32` 与 `/dev/video33` 开箱 `VIDIOC_G_FMT` 与无尺寸 `VIDIOC_TRY_FMT` 均保持 `V4L2_COLORSPACE_DEFAULT`（避免探测顺序污染后续 SD 编码格式），`/dev/video33` 仅在 `VIDIOC_S_FMT(OUTPUT)` 按调用方声明或分辨率（HD BT.709 / SD BT.601）解析源色彩；`EglBlitter` 按源矩阵将 NV12 解码为准确 Full-Range sRGB。针对 `COLOR_FormatSurface`（`RGBA_8888 → 硬件 YUV`）输出侧，在 `eglCreateWindowSurface` 之后调用 `ANativeWindow_setBuffersDataSpace`（API 28）并与 `AMediaFormat` VUI 同步如实配置为 **BT.601 Limited**（默认 `0x10c40000` / `smpte170m`，若请求 PAL 则用 `0x10c20000` / `bt470bg`），消除高通 `QC2C2DEngine` 固定 BT.601 转换与 BT.709 VUI 的错配并兼容遵循 dataspace 的其余 SoC。
+  - **0 跳转码可见尺寸裁切**：`libasl.codec.vaapi.so` 同进程 `/dev/video32 → /dev/video33` 转码优先按编码上下文显示尺寸（如 H.264 经 `VAEncSequenceParameterBufferH264` 裁切偏移恢复的 `1920×1080`）配置编码器，且在解码器输出未裁切宏块/CTU 对齐缓冲（如 `1920×1088`，差值 ≤ 64 px）时由 `CodecService` 按左上角 1:1 裁切，避免挤压填充带。针对 HEVC，libva `VAEncSequenceParameterBufferHEVC` 不携带一致性窗口裁切字段，当 FFmpeg 向 `vaCreateContext` 传入 CTU 对齐高度（如 `1920×1088`）时编码输出保留该对齐高度（`1920×1088`）。
+  - **时间、CSD 与析构顺序**：`eglPresentationTimeANDROID` 严格单调递增（ns）；GOP 按 `if gop <= 1 { 0 } else { max(1, (gop + fps/2) / fps) }` 换算秒；软件缓存 `BUFFER_FLAG_CODEC_CONFIG`（SPS/PPS/VPS）并前置到每个 IDR 帧。析构严格按「停止并删除 `AMediaCodec` → 销毁 `EGLSurface` → 释放 `ANativeWindow`」执行。
 
 ## 能力边界与快速示例
 

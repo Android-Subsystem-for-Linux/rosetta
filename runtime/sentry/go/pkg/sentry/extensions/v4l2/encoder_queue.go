@@ -32,7 +32,8 @@ func (e *encoderFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostar
 		e.freeOutputSlotsLocked(ctx)
 		e.outMemory = memory
 		if count > 0 {
-			if err := e.allocOutputSlotsLocked(count, memory); err != nil {
+			allocCount := min(max(count, encMinOutputBufs), maxQueueSlots)
+			if err := e.allocOutputSlotsLocked(allocCount, memory); err != nil {
 				return err
 			}
 		}
@@ -47,7 +48,8 @@ func (e *encoderFD) ioctlReqBufs(ctx context.Context, io usermem.IO, addr hostar
 		}
 		e.freeCaptureSlotsLocked(ctx)
 		if count > 0 {
-			if err := e.allocCaptureSlotsLocked(count); err != nil {
+			allocCount := min(max(count, encMinCaptureBufs), maxQueueSlots)
+			if err := e.allocCaptureSlotsLocked(allocCount); err != nil {
 				return err
 			}
 		}

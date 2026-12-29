@@ -26,6 +26,14 @@ pub(crate) const ENCODER_DEV: &CStr = c"/dev/video33";
 const MAX_OUT_BUFS: u32 = 6;
 const MAX_CAP_BUFS: u32 = 32;
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct V4l2Color {
+    pub colorspace: u32,
+    pub ycbcr_enc: u8,
+    pub quantization: u8,
+    pub xfer_func: u8,
+}
+
 #[derive(Default, Clone, Copy)]
 pub(crate) struct V4l2Frame {
     pub cap_index: u32,
@@ -42,6 +50,7 @@ pub(crate) struct V4l2Frame {
     pub crop_w: u32,
     pub crop_h: u32,
     pub fourcc: u32,
+    pub color: V4l2Color,
 }
 
 pub(crate) enum DequeueResult {
@@ -67,6 +76,7 @@ pub(crate) struct V4l2Decoder {
     crop_y: u32,
     crop_w: u32,
     crop_h: u32,
+    cap_color: V4l2Color,
     out_bufs: Vec<OutBuf>,
 }
 
@@ -322,6 +332,7 @@ impl V4l2Decoder {
             crop_y: 0,
             crop_w: width,
             crop_h: height,
+            cap_color: V4l2Color::default(),
             out_bufs,
         };
         dec.refresh_capture_geometry();
@@ -400,6 +411,14 @@ impl V4l2Decoder {
                 mp.width
             };
             self.cap_sizeimage = mp.plane_fmt[0].sizeimage;
+            // SAFETY: `ycbcr_enc` is the video YCbCr encoding view of the UAPI union.
+            let ycbcr_enc = unsafe { mp.__bindgen_anon_1.ycbcr_enc };
+            self.cap_color = V4l2Color {
+                colorspace: mp.colorspace,
+                ycbcr_enc,
+                quantization: mp.quantization,
+                xfer_func: mp.xfer_func,
+            };
         }
         let mut sel: sys::v4l2_selection = zeroed();
         sel.type_ = sys::V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -544,6 +563,7 @@ impl V4l2Decoder {
                         crop_w: self.crop_w,
                         crop_h: self.crop_h,
                         fourcc: self.cap_fourcc,
+                        color: self.cap_color,
                     });
                 }
                 Err(Errno::AGAIN) if timeout.is_zero() => return DequeueResult::WouldBlock,

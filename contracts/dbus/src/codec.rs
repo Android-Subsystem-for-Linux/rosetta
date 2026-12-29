@@ -24,6 +24,8 @@ pub const PIXFMT_ABGR32: u32 = 4;
 pub const PIXFMT_XBGR32: u32 = 5;
 pub const PIXFMT_ARGB32: u32 = 6;
 pub const PIXFMT_XRGB32: u32 = 7;
+pub const PIXFMT_RGBA32: u32 = 8;
+pub const PIXFMT_RGBX32: u32 = 9;
 
 pub const CODEC_FLAG_10BIT_P010: u32 = 1 << 0;
 pub const CODEC_FLAG_LOW_LATENCY: u32 = 1 << 1;

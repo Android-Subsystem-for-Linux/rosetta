@@ -307,7 +307,9 @@ internal class VideoDecoderHost {
 
     private fun buildTunedFormat(binding: CodecBinding, width: Int, height: Int): MediaFormat {
         val format = MediaFormat.createVideoFormat(binding.mimeType, width, height)
-        format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+        // Non-realtime (best-effort) priority lets concurrent decode+encode share VPU clocks
+        // without double-booking strict realtime MB/s admission budgets (e.g. QC2V4l2Codec -ENOMEM).
+        format.setInteger(MediaFormat.KEY_PRIORITY, NON_REALTIME_PRIORITY)
         val operatingRate = if (binding.videoCaps.isSizeSupported(width, height)) {
             try {
                 binding.videoCaps.getSupportedFrameRatesFor(width, height).upper.toInt()
@@ -451,6 +453,7 @@ internal class VideoDecoderHost {
         private const val MIN_DIMENSION = 16
         private const val MIN_ALIGNMENT = 2
         private const val MIN_BITRATE = 64_000
+        private const val NON_REALTIME_PRIORITY = 1
         private const val MIN_TUNED_OPERATING_RATE = 30
         private const val MAX_TUNED_OPERATING_RATE = 60
 

@@ -496,8 +496,20 @@ fn build_format(cfg: &EncoderCreateConfig<'_>, tuned: bool) -> Result<OwnedMedia
     fmt.set_i32(c"i-frame-interval", cfg.i_frame_interval_secs);
     fmt.set_i32(c"bitrate-mode", cfg.bitrate_mode);
 
+    if cfg.color_standard != 0 {
+        fmt.set_i32(c"color-standard", cfg.color_standard as i32);
+    }
+    if cfg.color_transfer != 0 {
+        fmt.set_i32(c"color-transfer", cfg.color_transfer as i32);
+    }
+    if cfg.color_range != 0 {
+        fmt.set_i32(c"color-range", cfg.color_range as i32);
+    }
+
     if tuned {
-        fmt.set_i32(c"priority", 0);
+        // Non-realtime (best-effort) priority lets concurrent decode+encode share the VPU clock
+        // without double-booking strict realtime MB/s admission budgets (e.g. QC2V4l2Codec -ENOMEM).
+        fmt.set_i32(c"priority", 1);
         fmt.set_i32(
             c"operating-rate",
             tuned_operating_rate(cfg.fps, cfg.max_fps),
@@ -505,15 +517,6 @@ fn build_format(cfg: &EncoderCreateConfig<'_>, tuned: bool) -> Result<OwnedMedia
         if let Some((profile, level)) = map_profile_level(cfg.codec, cfg.profile, cfg.level) {
             fmt.set_i32(c"profile", profile);
             fmt.set_i32(c"level", level);
-        }
-        if cfg.color_standard != 0 {
-            fmt.set_i32(c"color-standard", cfg.color_standard as i32);
-        }
-        if cfg.color_transfer != 0 {
-            fmt.set_i32(c"color-transfer", cfg.color_transfer as i32);
-        }
-        if cfg.color_range != 0 {
-            fmt.set_i32(c"color-range", cfg.color_range as i32);
         }
     }
     Ok(fmt)

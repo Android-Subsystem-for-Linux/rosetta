@@ -199,11 +199,12 @@ func (e *encoderFD) ioctlSetOrTryFmt(ctx context.Context, io usermem.IO, addr ho
 	if err != nil {
 		return err
 	}
+	reqColor := readFormatColor(buf[:], bufType)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if isOutputType(bufType) {
-		return e.setOrTryOutputFmtLocked(ctx, io, addr, buf[:], bufType, reqW, reqH, reqFourCC, commit)
+		return e.setOrTryOutputFmtLocked(ctx, io, addr, buf[:], bufType, reqW, reqH, reqFourCC, reqColor, commit)
 	}
 	if isCaptureType(bufType) {
 		return e.setOrTryCaptureFmtLocked(ctx, io, addr, buf[:], bufType, reqW, reqH, reqFourCC, reqSize, commit)
@@ -213,7 +214,7 @@ func (e *encoderFD) ioctlSetOrTryFmt(ctx context.Context, io usermem.IO, addr ho
 
 func (e *encoderFD) setOrTryOutputFmtLocked(
 	ctx context.Context, io usermem.IO, addr hostarch.Addr,
-	buf []byte, bufType, reqW, reqH, reqFourCC uint32, commit bool,
+	buf []byte, bufType, reqW, reqH, reqFourCC uint32, reqColor v4l2Color, commit bool,
 ) error {
 	if commit && e.streamingOutput {
 		return linuxerr.EBUSY
@@ -232,6 +233,12 @@ func (e *encoderFD) setOrTryOutputFmtLocked(
 		return linuxerr.EINVAL
 	}
 	bpl := defaultBytesPerLine(fourcc, w)
+	color := resolveEncoderColor(reqColor, w, h)
+	if !commit && (reqW == 0 || reqH == 0) {
+		// Preserve unspecified colorspace on dimension-less VIDIOC_TRY_FMT probes (e.g. FFmpeg
+		// v4l2_try_raw_format) so probing does not stamp 1080p REC709 before S_FMT sets SD dims.
+		color = reqColor
+	}
 	if commit {
 		if e.sessionCreated && !e.streamingOutput && !e.streamingCap {
 			e.destroyEncoderLocked()
@@ -242,11 +249,12 @@ func (e *encoderFD) setOrTryOutputFmtLocked(
 		e.outStrideUV = ((w + 1) / 2) * 2
 		e.outUVOffset = bpl * h
 		e.outSizeImage = sz
+		e.color = color
 		if !e.streamingCap {
 			e.capWidth, e.capHeight = w, h
 		}
 	}
-	encodePixFmt(buf, bufType, w, h, fourcc, bpl, sz, e.color)
+	encodePixFmt(buf, bufType, w, h, fourcc, bpl, sz, color)
 	return hostdev.CopyOutStruct(ctx, io, addr, buf, len(buf))
 }
 

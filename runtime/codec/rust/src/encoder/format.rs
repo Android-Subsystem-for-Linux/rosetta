@@ -4,9 +4,10 @@
 use asl_media::egl_blitter::{ColorMatrix, CpuRgbaFormat};
 
 use crate::protocol::{
-    ColorMeta, ENC_BITRATE_MODE_CBR, ENC_PARAM_BITRATE, ENC_PARAM_FORCE_KEYFRAME, ENC_PARAM_FPS,
-    EncSetParams, NativeVideoCodec, NativeVideoEncoderCap, PIXFMT_ABGR32, PIXFMT_ARGB32,
-    PIXFMT_XBGR32, PIXFMT_XRGB32,
+    COLOR_RANGE_LIMITED, COLOR_STANDARD_BT601_NTSC, COLOR_STANDARD_BT601_PAL,
+    COLOR_TRANSFER_SDR_VIDEO, ColorMeta, ENC_BITRATE_MODE_CBR, ENC_PARAM_BITRATE,
+    ENC_PARAM_FORCE_KEYFRAME, ENC_PARAM_FPS, EncSetParams, NativeVideoCodec, NativeVideoEncoderCap,
+    PIXFMT_ABGR32, PIXFMT_ARGB32, PIXFMT_RGBA32, PIXFMT_RGBX32, PIXFMT_XBGR32, PIXFMT_XRGB32,
 };
 
 /// Android `MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface`.
@@ -226,6 +227,8 @@ pub fn map_cpu_rgba_format(pixfmt: u32) -> Option<CpuRgbaFormat> {
         PIXFMT_XBGR32 => Some(CpuRgbaFormat::Xbgr32),
         PIXFMT_ARGB32 => Some(CpuRgbaFormat::Argb32),
         PIXFMT_XRGB32 => Some(CpuRgbaFormat::Xrgb32),
+        PIXFMT_RGBA32 => Some(CpuRgbaFormat::Rgba32),
+        PIXFMT_RGBX32 => Some(CpuRgbaFormat::Rgbx32),
         _ => None,
     }
 }
@@ -243,6 +246,56 @@ pub fn color_matrix_for_encoder(
         range: color_range,
     }
     .to_color_matrix(width, height)
+}
+
+/// Returns the truthful BT.601 Limited output colorimetry for `COLOR_FormatSurface`
+/// (`RGBA_8888` -> hardware YUV) encoders.
+///
+/// Qualcomm's `QC2C2DEngine` (as also seen in Android's built-in `screenrecord`) converts
+/// `RGBA8888` input surfaces to `VENUS_NV12` using BT.601 Limited regardless of requested BT.709
+/// VUI. Configuring both `AMediaFormat` VUI and `ANativeWindow` dataspace to BT.601 Limited keeps
+/// encoded pixels and SPS VUI strictly aligned across Qualcomm and dataspace-honoring SoCs while
+/// `EglBlitter` still decodes caller NV12 inputs with their true BT.709/BT.601 matrix.
+pub fn surface_output_color(req_standard: u32) -> ColorMeta {
+    let standard = if req_standard == COLOR_STANDARD_BT601_PAL {
+        COLOR_STANDARD_BT601_PAL
+    } else {
+        COLOR_STANDARD_BT601_NTSC
+    };
+    ColorMeta {
+        standard,
+        transfer: COLOR_TRANSFER_SDR_VIDEO,
+        range: COLOR_RANGE_LIMITED,
+    }
+}
+
+/// Resolves the effective pixel crop rectangle `[left, top, right, bottom]` when blitting a local
+/// decoded AHB frame (`buf_w x buf_h`) into an encoder surface (`dst_w x dst_h`).
+///
+/// When a decoder emits an uncropped macroblock/CTU-padded buffer (e.g. `1920x1088` from VA-API
+/// H.264 decode) and the encoder targets unpadded display dimensions (`1920x1080`, within 64 px),
+/// crops top-left `[0, 0, dst_w, dst_h]` 1:1 instead of scaling the bottom padding band.
+pub fn resolve_local_frame_crop(
+    crop: [i32; 4],
+    buf_w: u32,
+    buf_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+) -> [i32; 4] {
+    let is_full_uncropped =
+        crop[0] <= 0 && crop[1] <= 0 && crop[2] == buf_w as i32 && crop[3] == buf_h as i32;
+    let is_coded_pad = is_full_uncropped
+        && dst_w > 0
+        && dst_h > 0
+        && dst_w <= buf_w
+        && dst_h <= buf_h
+        && (buf_w - dst_w) <= 64
+        && (buf_h - dst_h) <= 64;
+    if is_coded_pad {
+        [0, 0, dst_w as i32, dst_h as i32]
+    } else {
+        crop
+    }
 }
 
 fn align_up(v: u32, align: u32) -> u32 {
@@ -365,6 +418,36 @@ mod tests {
     }
 
     #[test]
+    fn maps_all_supported_32bpp_rgba_formats() {
+        assert_eq!(
+            map_cpu_rgba_format(PIXFMT_ABGR32),
+            Some(CpuRgbaFormat::Abgr32)
+        );
+        assert_eq!(
+            map_cpu_rgba_format(PIXFMT_XBGR32),
+            Some(CpuRgbaFormat::Xbgr32)
+        );
+        assert_eq!(
+            map_cpu_rgba_format(PIXFMT_ARGB32),
+            Some(CpuRgbaFormat::Argb32)
+        );
+        assert_eq!(
+            map_cpu_rgba_format(PIXFMT_XRGB32),
+            Some(CpuRgbaFormat::Xrgb32)
+        );
+        assert_eq!(
+            map_cpu_rgba_format(PIXFMT_RGBA32),
+            Some(CpuRgbaFormat::Rgba32)
+        );
+        assert_eq!(
+            map_cpu_rgba_format(PIXFMT_RGBX32),
+            Some(CpuRgbaFormat::Rgbx32)
+        );
+        assert_eq!(map_cpu_rgba_format(0), None);
+        assert_eq!(map_cpu_rgba_format(99), None);
+    }
+
+    #[test]
     fn resolve_set_params_handles_fps_and_rejects_zero_fraction() {
         let cap = sample_cap();
         let req = EncSetParams {
@@ -415,6 +498,40 @@ mod tests {
                 request_sync: false,
                 operating_rate: Some(30),
             })
+        );
+    }
+
+    #[test]
+    fn surface_output_color_always_aligns_to_bt601_limited() {
+        let hd = surface_output_color(crate::protocol::COLOR_STANDARD_BT709);
+        assert_eq!(
+            hd,
+            ColorMeta {
+                standard: COLOR_STANDARD_BT601_NTSC,
+                transfer: COLOR_TRANSFER_SDR_VIDEO,
+                range: COLOR_RANGE_LIMITED,
+            }
+        );
+        assert_eq!(hd.to_android_dataspace(1920, 1080), 0x10c4_0000);
+
+        let pal = surface_output_color(COLOR_STANDARD_BT601_PAL);
+        assert_eq!(pal.standard, COLOR_STANDARD_BT601_PAL);
+        assert_eq!(pal.to_android_dataspace(720, 576), 0x10c2_0000);
+    }
+
+    #[test]
+    fn resolve_local_frame_crop_strips_coded_pad_only() {
+        assert_eq!(
+            resolve_local_frame_crop([0, 0, 1920, 1088], 1920, 1088, 1920, 1080),
+            [0, 0, 1920, 1080]
+        );
+        assert_eq!(
+            resolve_local_frame_crop([0, 0, 1920, 1080], 1920, 1088, 1920, 1080),
+            [0, 0, 1920, 1080]
+        );
+        assert_eq!(
+            resolve_local_frame_crop([0, 0, 1920, 1088], 1920, 1088, 1280, 720),
+            [0, 0, 1920, 1088]
         );
     }
 }

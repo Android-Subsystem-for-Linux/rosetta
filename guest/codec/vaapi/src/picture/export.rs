@@ -5,7 +5,7 @@ use crate::{
     driver::{CapturePinGuard, CpuSurface, Driver, ExternalSurface, SurfState, get_driver},
     os::RawMmap,
     sys,
-    v4l2::V4l2Frame,
+    v4l2::{V4l2Color, V4l2Frame},
 };
 use rustix::{
     fd::{AsFd, IntoRawFd, OwnedFd},
@@ -81,6 +81,7 @@ fn export_probe_memfd(
             } else {
                 sys::ASL_V4L2_PIX_FMT_NV12
             },
+            color: V4l2Color::default(),
         },
     })
 }
@@ -120,6 +121,7 @@ fn export_cpu_memfd(cpu: &CpuSurface) -> Result<ExportedSurface, sys::VAStatus> 
             crop_w: cpu.width,
             crop_h: cpu.height,
             fourcc: cpu.v4l2_fourcc,
+            color: V4l2Color::default(),
         },
     })
 }
@@ -146,6 +148,7 @@ fn export_external_surface(ext: &ExternalSurface) -> Result<ExportedSurface, sys
             crop_w: ext.width,
             crop_h: ext.height,
             fourcc: ext.v4l2_fourcc,
+            color: V4l2Color::default(),
         },
     })
 }

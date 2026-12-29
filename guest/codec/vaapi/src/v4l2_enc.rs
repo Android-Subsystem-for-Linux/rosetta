@@ -8,7 +8,7 @@ use crate::{
     },
     os::RawMmap,
     sys,
-    v4l2::{ENCODER_DEV, io_err_to_errno, requeue_capture_fd, xioctl, zeroed},
+    v4l2::{ENCODER_DEV, V4l2Color, io_err_to_errno, requeue_capture_fd, xioctl, zeroed},
 };
 use asl_foundation::sync::MutexUnpoisonExt;
 use rustix::{
@@ -24,7 +24,7 @@ use std::{
 };
 
 const MAX_ENC_OUT_BUFS: u32 = 4;
-const MAX_ENC_CAP_BUFS: u32 = 4;
+const MAX_ENC_CAP_BUFS: u32 = 8;
 const ENCODE_TIMEOUT: Duration = Duration::from_secs(3);
 const POLL_SLICE_NS: i64 = 50_000_000;
 
@@ -44,6 +44,7 @@ pub(crate) struct EncOpenConfig {
     pub sizeimage: u32,
     pub mem_mode: EncMemMode,
     pub params: EncSessionParams,
+    pub color: V4l2Color,
 }
 
 pub(crate) struct DmabufInput<'a> {
@@ -78,6 +79,7 @@ pub(crate) struct V4l2Encoder {
     neg_height: u32,
     neg_stride: u32,
     mem_mode: EncMemMode,
+    color: V4l2Color,
     cur_bitrate: u32,
     cur_fps: (u32, u32),
     out_slots: Vec<EncOutSlot>,
@@ -309,6 +311,10 @@ impl V4l2Encoder {
             ofmt.fmt.pix_mp.num_planes = 1;
             ofmt.fmt.pix_mp.plane_fmt[0].bytesperline = cfg.stride;
             ofmt.fmt.pix_mp.plane_fmt[0].sizeimage = cfg.sizeimage;
+            ofmt.fmt.pix_mp.colorspace = cfg.color.colorspace;
+            ofmt.fmt.pix_mp.__bindgen_anon_1.ycbcr_enc = cfg.color.ycbcr_enc;
+            ofmt.fmt.pix_mp.quantization = cfg.color.quantization;
+            ofmt.fmt.pix_mp.xfer_func = cfg.color.xfer_func;
         }
         xioctl(&fd, sys::ASL_VIDIOC_S_FMT, &mut ofmt)?;
         // SAFETY: `ofmt.type_` is `VIDEO_OUTPUT_MPLANE`, selecting `pix_mp`.
@@ -346,6 +352,7 @@ impl V4l2Encoder {
             neg_height,
             neg_stride,
             mem_mode: cfg.mem_mode,
+            color: cfg.color,
             cur_bitrate: cfg.params.bitrate,
             cur_fps: (cfg.params.fps_num, cfg.params.fps_den),
             out_slots,
@@ -361,12 +368,14 @@ impl V4l2Encoder {
         height: u32,
         stride: u32,
         mem_mode: EncMemMode,
+        color: V4l2Color,
     ) -> bool {
         self.in_fourcc == in_fourcc
             && self.req_width == width
             && self.req_height == height
             && self.req_stride == stride
             && self.mem_mode == mem_mode
+            && self.color == color
     }
 
     fn memory_type(&self) -> u32 {

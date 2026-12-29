@@ -190,14 +190,22 @@ const (
 	v4l2CtrlIDMask             = 0x0fffffff
 
 	// V4L2 colorspace / transfer / range constants.
+	v4l2ColorspaceDefault     = 0
 	v4l2ColorspaceSMPTE170M   = 1
 	v4l2ColorspaceRec709      = 3
+	v4l2Colorspace470SystemBG = 6
+	v4l2ColorspaceJPEG        = 7
+	v4l2ColorspaceSRGB        = 8
 	v4l2ColorspaceBT2020      = 10
+	v4l2XferFuncDefault       = 0
 	v4l2XferFunc709           = 1
+	v4l2XferFuncSRGB          = 2
 	v4l2XferFuncNone          = 5
 	v4l2XferFuncSMPTE2084     = 7
+	v4l2QuantizationDefault   = 0
 	v4l2QuantizationFullRange = 1
 	v4l2QuantizationLimRange  = 2
+	v4l2YcbcrEncDefault       = 0
 	v4l2YcbcrEnc601           = 1
 	v4l2YcbcrEnc709           = 2
 	v4l2YcbcrEncBT2020        = 6
@@ -218,6 +226,8 @@ const (
 	pixFmtXBGR32   = 0x34325258 // 'XR24'
 	pixFmtARGB32   = 0x34324142 // 'BA24'
 	pixFmtXRGB32   = 0x34325842 // 'BX24'
+	pixFmtRGBA32   = 0x34324241 // 'AB24'
+	pixFmtRGBX32   = 0x34324258 // 'XB24'
 
 	// Disjoint mmap offset spaces so ConfigureMMap unambiguously distinguishes
 	// OUTPUT and CAPTURE buffer mappings.
@@ -290,6 +300,10 @@ func encPixFmtToWire(fourcc uint32) (uint32, bool) {
 		return pixfmtARGB32, true
 	case pixFmtXRGB32:
 		return pixfmtXRGB32, true
+	case pixFmtRGBA32:
+		return pixfmtRGBA32, true
+	case pixFmtRGBX32:
+		return pixfmtRGBX32, true
 	default:
 		return 0, false
 	}
@@ -348,13 +362,97 @@ func colorMetaToV4L2(std, xfer, rng, width, height uint32) v4l2Color {
 	return c
 }
 
+func resolveEncoderColor(req v4l2Color, width, height uint32) v4l2Color {
+	c := colorMetaToV4L2(0, 0, 0, width, height)
+	switch req.colorspace {
+	case v4l2ColorspaceRec709:
+		c = v4l2Color{
+			colorspace:   v4l2ColorspaceRec709,
+			ycbcrEnc:     v4l2YcbcrEnc709,
+			quantization: v4l2QuantizationLimRange,
+			xferFunc:     v4l2XferFunc709,
+		}
+	case v4l2ColorspaceSMPTE170M:
+		c = v4l2Color{
+			colorspace:   v4l2ColorspaceSMPTE170M,
+			ycbcrEnc:     v4l2YcbcrEnc601,
+			quantization: v4l2QuantizationLimRange,
+			xferFunc:     v4l2XferFunc709,
+		}
+	case v4l2Colorspace470SystemBG:
+		c = v4l2Color{
+			colorspace:   v4l2Colorspace470SystemBG,
+			ycbcrEnc:     v4l2YcbcrEnc601,
+			quantization: v4l2QuantizationLimRange,
+			xferFunc:     v4l2XferFunc709,
+		}
+	case v4l2ColorspaceJPEG:
+		c = v4l2Color{
+			colorspace:   v4l2ColorspaceJPEG,
+			ycbcrEnc:     v4l2YcbcrEnc601,
+			quantization: v4l2QuantizationFullRange,
+			xferFunc:     v4l2XferFuncSRGB,
+		}
+	case v4l2ColorspaceSRGB:
+		// Preserve resolution-derived limited-range video encoding defaults unless explicitly overridden.
+		c.colorspace = v4l2ColorspaceSRGB
+		c.xferFunc = v4l2XferFuncSRGB
+	case v4l2ColorspaceBT2020:
+		c = v4l2Color{
+			colorspace:   v4l2ColorspaceBT2020,
+			ycbcrEnc:     v4l2YcbcrEncBT2020,
+			quantization: v4l2QuantizationLimRange,
+			xferFunc:     v4l2XferFunc709,
+		}
+	}
+	switch req.ycbcrEnc {
+	case v4l2YcbcrEnc601:
+		c.ycbcrEnc = v4l2YcbcrEnc601
+		if req.colorspace == v4l2ColorspaceDefault {
+			c.colorspace = v4l2ColorspaceSMPTE170M
+		}
+	case v4l2YcbcrEnc709:
+		c.ycbcrEnc = v4l2YcbcrEnc709
+		if req.colorspace == v4l2ColorspaceDefault {
+			c.colorspace = v4l2ColorspaceRec709
+		}
+	case v4l2YcbcrEncBT2020:
+		c.ycbcrEnc = v4l2YcbcrEncBT2020
+		if req.colorspace == v4l2ColorspaceDefault {
+			c.colorspace = v4l2ColorspaceBT2020
+		}
+	}
+	if req.quantization == v4l2QuantizationFullRange || req.quantization == v4l2QuantizationLimRange {
+		c.quantization = req.quantization
+	}
+	switch req.xferFunc {
+	case v4l2XferFunc709, v4l2XferFuncSRGB, v4l2XferFuncNone, v4l2XferFuncSMPTE2084:
+		c.xferFunc = req.xferFunc
+	}
+	return c
+}
+
 func v4l2ColorToWire(c v4l2Color) (std, xfer, rng uint32) {
 	switch c.colorspace {
 	case v4l2ColorspaceRec709:
 		std = colorStdBT709
-	case v4l2ColorspaceSMPTE170M:
+	case v4l2ColorspaceSMPTE170M, v4l2ColorspaceJPEG:
 		std = colorStdBT601NTSC
+	case v4l2Colorspace470SystemBG:
+		std = colorStdBT601PAL
 	case v4l2ColorspaceBT2020:
+		std = colorStdBT2020
+	case v4l2ColorspaceSRGB:
+		std = colorStdBT709
+	}
+	switch c.ycbcrEnc {
+	case v4l2YcbcrEnc601:
+		if std != colorStdBT601PAL {
+			std = colorStdBT601NTSC
+		}
+	case v4l2YcbcrEnc709:
+		std = colorStdBT709
+	case v4l2YcbcrEncBT2020:
 		std = colorStdBT2020
 	}
 	switch c.xferFunc {
@@ -362,7 +460,7 @@ func v4l2ColorToWire(c v4l2Color) (std, xfer, rng uint32) {
 		xfer = colorXferLinear
 	case v4l2XferFuncSMPTE2084:
 		xfer = colorXferST2084
-	case v4l2XferFunc709:
+	case v4l2XferFunc709, v4l2XferFuncSRGB:
 		xfer = colorXferSDRVideo
 	}
 	switch c.quantization {
@@ -394,7 +492,7 @@ func calcFrameSizeChecked(fourcc, width, height uint32) (uint32, bool) {
 			return 0, false
 		}
 		bytes = pixels * 2
-	case pixFmtABGR32, pixFmtXBGR32, pixFmtARGB32, pixFmtXRGB32:
+	case pixFmtABGR32, pixFmtXBGR32, pixFmtARGB32, pixFmtXRGB32, pixFmtRGBA32, pixFmtRGBX32:
 		if pixels > math.MaxUint64/4 {
 			return 0, false
 		}
@@ -426,7 +524,7 @@ func defaultBytesPerLine(fourcc, width uint32) uint32 {
 	switch fourcc {
 	case pixFmtYUYV:
 		return width * 2
-	case pixFmtABGR32, pixFmtXBGR32, pixFmtARGB32, pixFmtXRGB32:
+	case pixFmtABGR32, pixFmtXBGR32, pixFmtARGB32, pixFmtXRGB32, pixFmtRGBA32, pixFmtRGBX32:
 		return width * 4
 	default:
 		return width

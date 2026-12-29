@@ -346,18 +346,34 @@ fn build_surface_attribs(
         | sys::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME
         | sys::VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2) as i32;
 
-    let mut out = Vec::with_capacity(8);
+    let mut out = Vec::with_capacity(12);
     if ep.is_encode() {
-        for fourcc in [
-            sys::VA_FOURCC_NV12,
-            sys::VA_FOURCC_BGRA,
-            sys::VA_FOURCC_BGRX,
+        out.push(int_surface_attrib(
+            sys::VASurfaceAttribPixelFormat,
+            get_set,
+            sys::VA_FOURCC_NV12 as i32,
+        ));
+        for (supported, fourcc) in [
+            (
+                caps.enc.inputs.abgr32 || !caps.enc.any(),
+                sys::VA_FOURCC_BGRA,
+            ),
+            (
+                caps.enc.inputs.xbgr32 || !caps.enc.any(),
+                sys::VA_FOURCC_BGRX,
+            ),
+            (caps.enc.inputs.rgba32, sys::VA_FOURCC_RGBA),
+            (caps.enc.inputs.rgbx32, sys::VA_FOURCC_RGBX),
+            (caps.enc.inputs.argb32, sys::VA_FOURCC_ARGB),
+            (caps.enc.inputs.xrgb32, sys::VA_FOURCC_XRGB),
         ] {
-            out.push(int_surface_attrib(
-                sys::VASurfaceAttribPixelFormat,
-                get_set,
-                fourcc as i32,
-            ));
+            if supported {
+                out.push(int_surface_attrib(
+                    sys::VASurfaceAttribPixelFormat,
+                    get_set,
+                    fourcc as i32,
+                ));
+            }
         }
     } else {
         let fourcc = if is_10bit {

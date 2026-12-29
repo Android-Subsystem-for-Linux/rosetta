@@ -226,6 +226,23 @@ func readFormatRequest(ctx context.Context, io usermem.IO, addr hostarch.Addr, b
 	return bufType, w, h, fourcc, sizeImage, nil
 }
 
+func readFormatColor(buf []byte, bufType uint32) v4l2Color {
+	if isMplaneType(bufType) {
+		return v4l2Color{
+			colorspace:   hostdev.U32At(buf, offFormatFmt+16),
+			ycbcrEnc:     buf[offFormatFmt+offMplaneYcbcrEnc],
+			quantization: buf[offFormatFmt+offMplaneQuantization],
+			xferFunc:     buf[offFormatFmt+offMplaneXferFunc],
+		}
+	}
+	return v4l2Color{
+		colorspace:   hostdev.U32At(buf, offFormatFmt+24),
+		ycbcrEnc:     uint8(hostdev.U32At(buf, offFormatFmt+36)),
+		quantization: uint8(hostdev.U32At(buf, offFormatFmt+40)),
+		xferFunc:     uint8(hostdev.U32At(buf, offFormatFmt+44)),
+	}
+}
+
 func writeFmtDesc(ctx context.Context, io usermem.IO, addr hostarch.Addr, buf []byte, flags, fourcc uint32, desc string) error {
 	clear(buf[8:])
 	hostdev.Put32(buf, 8, flags)

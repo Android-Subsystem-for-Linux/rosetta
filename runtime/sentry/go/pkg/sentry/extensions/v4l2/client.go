@@ -26,6 +26,8 @@ const (
 	pixfmtXBGR32 = 5
 	pixfmtARGB32 = 6
 	pixfmtXRGB32 = 7
+	pixfmtRGBA32 = 8
+	pixfmtRGBX32 = 9
 
 	codecFlag10BitP010 = 1 << 0
 

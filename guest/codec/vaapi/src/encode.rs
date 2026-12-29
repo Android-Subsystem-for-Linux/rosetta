@@ -15,7 +15,7 @@ use crate::{
         PlaneRegion, Rgb32Order, convert_rgb32_to_nv12, copy_nv12_region, copy_packed32_region,
     },
     sys,
-    v4l2::{V4l2DecoderHandle, V4l2Frame},
+    v4l2::{V4l2Color, V4l2DecoderHandle, V4l2Frame},
     v4l2_enc::{DmabufInput, EncMemMode, EncOpenConfig, EncodedFrame, V4l2EncoderHandle},
 };
 use rustix::{fd::AsFd, io::Errno};
@@ -248,6 +248,7 @@ fn ensure_encoder(
             open_cfg.height,
             open_cfg.stride,
             open_cfg.mem_mode,
+            open_cfg.color,
         )
     {
         return Ok(handle);
@@ -269,12 +270,33 @@ fn encode_decoded_source(
     let dmabuf_fd = dec
         .export_capture_dmabuf(frame.cap_index)
         .map_err(|_| sys::VA_STATUS_ERROR_ENCODING_ERROR as sys::VAStatus)?;
+    let vis_w = if frame.crop_w > 0 {
+        frame.crop_w
+    } else {
+        frame.width
+    };
+    let vis_h = if frame.crop_h > 0 {
+        frame.crop_h
+    } else {
+        frame.height
+    };
+    let enc_w = if prep.params.width > 0 {
+        prep.params.width
+    } else {
+        vis_w
+    };
+    let enc_h = if prep.params.height > 0 {
+        prep.params.height
+    } else {
+        vis_h
+    };
     let stride = frame.stride_y.max(frame.width);
     let sizeimage = frame.sizeimage.max(nv12_size(stride, frame.height));
     encode_dmabuf_surface(
         prep,
         frame.fourcc,
-        (frame.width, frame.height, stride, sizeimage),
+        (enc_w, enc_h, stride, sizeimage),
+        frame.color,
         &DmabufInput {
             fd: dmabuf_fd.as_fd(),
             bytesused: sizeimage,
@@ -296,6 +318,7 @@ fn encode_external_source(
         prep,
         ext.v4l2_fourcc,
         (ext.width, ext.height, ext.stride_y, ext.size),
+        V4l2Color::default(),
         &DmabufInput {
             fd: ext.fd.as_fd(),
             bytesused: ext.size,
@@ -309,6 +332,7 @@ fn encode_dmabuf_surface(
     prep: &PreparedEncode,
     in_fourcc: u32,
     geom: (u32, u32, u32, u32),
+    color: V4l2Color,
     input: &DmabufInput<'_>,
 ) -> Result<(Arc<V4l2EncoderHandle>, Vec<EncodedFrame>), sys::VAStatus> {
     let (width, height, stride, sizeimage) = geom;
@@ -322,6 +346,7 @@ fn encode_dmabuf_surface(
         sizeimage,
         mem_mode: EncMemMode::Dmabuf,
         params: prep.params,
+        color,
     };
     let enc = ensure_encoder(prep.existing_enc.clone(), &open_cfg)
         .map_err(|_| sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus)?;
@@ -415,6 +440,7 @@ fn encode_cpu_source(
         sizeimage,
         mem_mode: EncMemMode::Mmap,
         params: prep.params,
+        color: V4l2Color::default(),
     };
     let enc = ensure_encoder(prep.existing_enc.clone(), &open_cfg)
         .map_err(|_| sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus)?;
@@ -449,6 +475,7 @@ fn encode_blank_source(
         sizeimage,
         mem_mode: EncMemMode::Mmap,
         params: prep.params,
+        color: V4l2Color::default(),
     };
     let enc = ensure_encoder(prep.existing_enc.clone(), &open_cfg)
         .map_err(|_| sys::VA_STATUS_ERROR_OPERATION_FAILED as sys::VAStatus)?;

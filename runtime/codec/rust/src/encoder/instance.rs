@@ -19,7 +19,7 @@ use crate::ahb_inbox::AhbFrameInbox;
 use crate::encoder::cpu_blit::{CpuFrameLayout, RegisteredOutputSlot};
 use crate::encoder::format::{
     align_clamp_dims, clamp_bitrate, color_matrix_for_encoder, compute_fps, gop_frames_to_seconds,
-    map_bitrate_mode, resolve_set_params,
+    map_bitrate_mode, resolve_set_params, surface_output_color,
 };
 use crate::encoder::gl_worker::{
     EncInputJob, EncInputSource, EncoderGlWorker, GlWorkerCmd, GlWorkerConfig, SendWindow,
@@ -29,7 +29,7 @@ use crate::encoder::output::{
     OutputTaskCmd, QueuedCapture, RegisteredCaptureSlot, run_output_task,
 };
 use crate::protocol::{
-    ENC_INPUT_FLAG_HAS_FENCE, ENC_INPUT_KIND_AHB_POOL, ENC_INPUT_KIND_LOCAL_FRAME,
+    ColorMeta, ENC_INPUT_FLAG_HAS_FENCE, ENC_INPUT_KIND_AHB_POOL, ENC_INPUT_KIND_LOCAL_FRAME,
     ENC_INPUT_KIND_MEMFD, EncCreateParams, EncQueueInputParams, EncSetParams, NativeVideoCodec,
     NativeVideoEncoderCap,
 };
@@ -54,6 +54,8 @@ struct ResolvedCreateParams {
     fps: u32,
     i_frame_interval_secs: i32,
     color_matrix: ColorMatrix,
+    output_color: ColorMeta,
+    dataspace: i32,
 }
 
 fn resolve_create_params(
@@ -72,6 +74,8 @@ fn resolve_create_params(
     let i_frame_interval_secs = gop_frames_to_seconds(req.gop_size, fps);
     let bitrate_mode = map_bitrate_mode(req.bitrate_mode, cap);
     let color_matrix = color_matrix_for_encoder(req.color_standard, req.color_range, width, height);
+    let output_color = surface_output_color(req.color_standard);
+    let dataspace = output_color.to_android_dataspace(width as i32, height as i32);
     Ok(ResolvedCreateParams {
         codec,
         width,
@@ -81,6 +85,8 @@ fn resolve_create_params(
         fps,
         i_frame_interval_secs,
         color_matrix,
+        output_color,
+        dataspace,
     })
 }
 
@@ -118,9 +124,9 @@ impl EncoderInstance {
             i_frame_interval_secs: p.i_frame_interval_secs,
             profile: req.profile,
             level: req.level,
-            color_standard: req.color_standard,
-            color_transfer: req.color_transfer,
-            color_range: req.color_range,
+            color_standard: p.output_color.standard,
+            color_transfer: p.output_color.transfer,
+            color_range: p.output_color.range,
         };
         let (raw_codec, window, cb_rx) =
             OwnedMediaCodec::create_and_start(&create_cfg).map_err(|e| {
@@ -134,6 +140,7 @@ impl EncoderInstance {
             width: p.width,
             height: p.height,
             color_matrix: p.color_matrix,
+            dataspace: p.dataspace,
             codec: Arc::clone(&codec),
             window: SendWindow(window),
             frame_store: deps.frame_store,

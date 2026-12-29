@@ -51,10 +51,8 @@ func (d *DecoderDevice) Register(vfsObj *vfs.VirtualFilesystem) error {
 	return d.register(vfsObj, d)
 }
 
-// Open connects to CodecRole, queries hardware decoder capabilities, and
-// returns a stateful V4L2 M2M decoder file description.
-func (d *DecoderDevice) Open(ctx context.Context, mnt *vfs.Mount, dentry *vfs.Dentry, opts vfs.OpenOptions) (*vfs.FileDescription, error) {
-	v := &videoFD{
+func newVideoFD(d *DecoderDevice) *videoFD {
+	return &videoFD{
 		m2mFDBase: m2mFDBase{
 			allowSourceChange: true,
 			outWidth:          1920,
@@ -64,7 +62,10 @@ func (d *DecoderDevice) Open(ctx context.Context, mnt *vfs.Mount, dentry *vfs.De
 			capWidth:          1920,
 			capHeight:         1080,
 			capSizeImage:      calcFrameSize(pixFmtNV12, 1920, 1080),
-			color:             colorMetaToV4L2(0, 0, 0, 1920, 1080),
+			// Keep V4L2_COLORSPACE_DEFAULT until SourceChange/OutputReady so probing /dev/video32
+			// before /dev/video33 (e.g. FFmpeg v4l2_m2m_enc) does not stamp REC709 into a reused
+			// v4l2_format struct.
+			color: v4l2Color{},
 		},
 		dev:            d,
 		capStrideY:     1920,
@@ -72,6 +73,12 @@ func (d *DecoderDevice) Open(ctx context.Context, mnt *vfs.Mount, dentry *vfs.De
 		cropHeight:     1080,
 		minCaptureBufs: 4,
 	}
+}
+
+// Open connects to CodecRole, queries hardware decoder capabilities, and
+// returns a stateful V4L2 M2M decoder file description.
+func (d *DecoderDevice) Open(ctx context.Context, mnt *vfs.Mount, dentry *vfs.Dentry, opts vfs.OpenOptions) (*vfs.FileDescription, error) {
+	v := newVideoFD(d)
 	client, err := dialCodecClient(ctx, d.socketPath, d.ensureHost, d.broker, v, nil)
 	if err != nil {
 		return nil, err

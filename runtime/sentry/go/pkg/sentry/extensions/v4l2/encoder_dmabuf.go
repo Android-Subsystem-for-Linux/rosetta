@@ -309,7 +309,7 @@ func (e *encoderFD) ensureEncoderLocked() error {
 		if c.codecID == codecHEVC {
 			profile, level = e.hevcProfile, e.hevcLevel
 		}
-		colorStd, colorXfer, colorRange := v4l2ColorToWire(e.color)
+		colorStd, colorXfer, colorRange := v4l2ColorToWire(resolveEncoderColor(e.color, e.outWidth, e.outHeight))
 		uvOff := e.outUVOffset
 		if e.outFourCC == pixFmtNV12M && len(e.outSlots) > 0 && e.outSlots[0].uvMmapOffset > 0 {
 			uvOff = uint32(e.outSlots[0].uvMmapOffset)

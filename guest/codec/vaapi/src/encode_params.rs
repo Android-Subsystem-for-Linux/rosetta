@@ -131,8 +131,17 @@ impl EncSessionParams {
     pub(crate) fn apply_hevc_sequence(&mut self, seq: &HevcSeqInput) {
         let (w, h) = (u32::from(seq.width), u32::from(seq.height));
         if w >= 16 && h >= 16 {
-            self.width = align_even(w);
-            self.height = align_even(h);
+            // `VAEncSequenceParameterBufferHEVC` carries CTU/min-CB padded coded dimensions
+            // without conformance-window crop offsets; keep `vaCreateContext`'s display dimensions
+            // when `seq` is merely an upward pad (<= 64 px) of them.
+            let is_coded_pad = w >= self.width
+                && w <= self.width.saturating_add(64)
+                && h >= self.height
+                && h <= self.height.saturating_add(64);
+            if !is_coded_pad {
+                self.width = align_even(w);
+                self.height = align_even(h);
+            }
         }
         let gop = if seq.intra_idr_period > 0 {
             seq.intra_idr_period
@@ -375,6 +384,21 @@ mod tests {
         });
         assert_eq!((p.width, p.height), (3840, 2160));
         assert_eq!(p.gop_size, 48);
+
+        // Coded-block pad (e.g. 1920x1088 for 1080p) must not overwrite display height 1080.
+        let mut p1080 = EncSessionParams::for_context(Codec::Hevc, 1920, 1080, false);
+        p1080.apply_hevc_sequence(&HevcSeqInput {
+            width: 1920,
+            height: 1088,
+            intra_period: 60,
+            intra_idr_period: 60,
+            bits_per_second: 8_000_000,
+            general_level_idc: 120,
+            timing_info_present: true,
+            num_units_in_tick: 1,
+            time_scale: 60,
+        });
+        assert_eq!((p1080.width, p1080.height), (1920, 1080));
         assert_eq!(p.bitrate, 16_000_000);
         assert_eq!(hevc_level_idc_to_v4l2(p.hevc_level_idc), Some(8));
         assert_eq!((p.fps_num, p.fps_den), (60, 1));

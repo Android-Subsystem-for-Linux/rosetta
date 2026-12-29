@@ -17,6 +17,7 @@ use asl_media::egl_blitter::{AhbCacheKey, BlitTransform, ColorMatrix, EglBlitter
 use asl_media::sync_fence::merge_optional_fences;
 use asl_ndk_compat::ahb::OwnedAhb;
 use asl_ndk_compat::egl::EglSurface;
+use asl_ndk_compat::window::set_buffers_data_space;
 use log::warn;
 use ndk_sys::{ANativeWindow, ANativeWindow_release};
 use rustix::io::fcntl_dupfd_cloexec;
@@ -26,7 +27,7 @@ use crate::ahb_inbox::AhbFrameInbox;
 use crate::encoder::cpu_blit::{
     CpuBlitTarget, CpuFrameLayout, RegisteredOutputSlot, blit_cpu_bytes, blit_transient_memfd,
 };
-use crate::encoder::format::compute_monotonic_pts_ns;
+use crate::encoder::format::{compute_monotonic_pts_ns, resolve_local_frame_crop};
 use crate::encoder::ndk_codec::OwnedMediaCodec;
 use crate::protocol::ENC_INPUT_FLAG_FORCE_KEYFRAME;
 use crate::server::CodecSignal;
@@ -100,6 +101,7 @@ pub struct GlWorkerConfig {
     pub width: u32,
     pub height: u32,
     pub color_matrix: ColorMatrix,
+    pub dataspace: i32,
     pub codec: Arc<OwnedMediaCodec>,
     pub window: SendWindow,
     pub frame_store: Arc<LocalFrameStore>,
@@ -220,6 +222,17 @@ fn init_gl_worker(
             return None;
         }
     };
+    if cfg.dataspace != 0 {
+        // SAFETY: `window` is live and attached to `surface`; applying explicit V0 `ADataSpace`
+        // after `eglCreateWindowSurface` ensures `GraphicBufferSource` and vendor converters
+        // receive standard/transfer/range bitfields rather than legacy `0x104` / `UNKNOWN`.
+        if let Err(rc) = unsafe { set_buffers_data_space(window, cfg.dataspace) } {
+            warn!(
+                "encoder {}: ANativeWindow_setBuffersDataSpace({:#x}) failed (rc={rc})",
+                cfg.encoder_id, cfg.dataspace
+            );
+        }
+    }
     let _ = init_tx.send(Ok(()));
 
     let ctx = GlWorkerCtx {
@@ -415,11 +428,15 @@ impl GlWorkerCtx {
             extra_fence,
             FENCE_FALLBACK_TIMEOUT_MS,
         );
-        let transform = BlitTransform::default().with_pixel_crop(
+        let crop = resolve_local_frame_crop(
             frame.meta.crop,
             frame.meta.width,
             frame.meta.height,
+            self.width,
+            self.height,
         );
+        let transform =
+            BlitTransform::default().with_pixel_crop(crop, frame.meta.width, frame.meta.height);
         // SAFETY: `self.surface` is a live `EGLSurface` owned by this thread on `self.blitter`.
         match unsafe {
             self.blitter.blit_ahb_to_surface(

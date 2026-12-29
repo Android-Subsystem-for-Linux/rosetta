@@ -20,7 +20,9 @@ const (
 	encMinBitrate     = 64_000
 	encMaxBitrateFall = 100_000_000
 	encMinOutputBufs  = 2
-	encMinCaptureBufs = 4
+	// Cover hardware output delay plus multi-threaded FFmpeg encoder-to-muxer packet FIFO
+	// headroom so default `h264_v4l2m2m`/`hevc_v4l2m2m` runs never starve capture slots.
+	encMinCaptureBufs = 16
 )
 
 type encRawFmtDesc struct {
@@ -36,6 +38,8 @@ var encInputFormats = []encRawFmtDesc{
 	{fourcc: pixFmtXBGR32, desc: "32-bit BGRX 8-8-8-8"},
 	{fourcc: pixFmtARGB32, desc: "32-bit ARGB 8-8-8-8"},
 	{fourcc: pixFmtXRGB32, desc: "32-bit XRGB 8-8-8-8"},
+	{fourcc: pixFmtRGBA32, desc: "32-bit RGBA 8-8-8-8"},
+	{fourcc: pixFmtRGBX32, desc: "32-bit RGBX 8-8-8-8"},
 }
 
 // EncoderDevice registers /dev/video33 (char 81:33) in one Kernel's VFS and
@@ -103,7 +107,6 @@ func newEncoderFD(d *EncoderDevice) *encoderFD {
 		m2mFDBase: m2mFDBase{
 			outFourCC:    pixFmtNV12,
 			capSizeImage: defaultOutBufSz,
-			color:        colorMetaToV4L2(0, 0, 0, 1920, 1080),
 		},
 		dev:           d,
 		outMemory:     v4l2MemoryMmap,
@@ -133,6 +136,10 @@ func (e *encoderFD) initFromCap(cap0 encCap) {
 	e.outUVOffset = e.outStrideY * h
 	e.outSizeImage = calcFrameSize(e.outFourCC, w, h)
 	e.capWidth, e.capHeight = w, h
+	// Keep colorspace at V4L2_COLORSPACE_DEFAULT until S_FMT(OUTPUT) configures the stream so
+	// callers that read G_FMT before S_FMT (e.g. FFmpeg v4l2_m2m_enc) do not echo HD REC709 into
+	// SD formats.
+	e.color = v4l2Color{}
 	e.bitrate = min(encDefaultBitrate, e.maxBitrateLocked())
 	if cap0.flags != 0 && cap0.flags&encCapFlagVBR == 0 && cap0.flags&encCapFlagCBR != 0 {
 		e.bitrateMode = encBitrateModeCBR
