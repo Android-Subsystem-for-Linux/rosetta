@@ -178,6 +178,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "asl-bhook"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "cxx-build",
+]
+
+[[package]]
 name = "asl-bluetooth"
 version = "0.1.0"
 dependencies = [
@@ -415,9 +423,11 @@ name = "asl-inference"
 version = "0.1.0"
 dependencies = [
  "android_logger",
+ "asl-bhook",
  "asl-dbus",
  "asl-dbus-contracts",
  "asl-foundation",
+ "asl-zstd",
  "async-trait",
  "half",
  "hyper-util",
@@ -429,6 +439,7 @@ dependencies = [
  "prost-reflect",
  "rust-build-support",
  "rustix",
+ "tar",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",

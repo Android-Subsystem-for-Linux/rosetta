@@ -1,0 +1,166 @@
+load("@rules_cc//cc:defs.bzl", "cc_import")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
+load("//bazel/rules:aar_jni.bzl", "aar_jni_libs")
+load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+filegroup(
+    name = "cpp_srcs",
+    srcs = [
+        "src/bridge.cc",
+        "src/bridge.hpp",
+    ],
+)
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+aar_jni_libs(
+    name = "bytehook_aar_jni",
+    aar = "@android_maven//:com_bytedance_bytehook_aar_1_1_2_extension",
+    abi = "arm64-v8a",
+    extra_files = {
+        "prefab/modules/bytehook/include/bytehook.h": "bytehook.h",
+    },
+    libs = ["libbytehook.so"],
+)
+
+filegroup(
+    name = "raw_libbytehook_so",
+    srcs = [":bytehook_aar_jni"],
+    output_group = "libbytehook.so",
+)
+
+filegroup(
+    name = "bytehook_h",
+    srcs = [":bytehook_aar_jni"],
+    output_group = "bytehook.h",
+)
+
+aar_jni_libs(
+    name = "shadowhook_aar_jni",
+    aar = "@android_maven//:com_bytedance_android_shadowhook_aar_2_0_1_extension",
+    abi = "arm64-v8a",
+    libs = [
+        "libshadowhook.so",
+        "libshadowhook_nothing.so",
+    ],
+)
+
+filegroup(
+    name = "raw_libshadowhook_so",
+    srcs = [":shadowhook_aar_jni"],
+    output_group = "libshadowhook.so",
+)
+
+filegroup(
+    name = "raw_libshadowhook_nothing_so",
+    srcs = [":shadowhook_aar_jni"],
+    output_group = "libshadowhook_nothing.so",
+)
+
+android_elf_audit(
+    name = "libshadowhook_so",
+    out = "libshadowhook.so",
+    elf = ":raw_libshadowhook_so",
+    required_exports = [
+        "shadowhook_register_dl_fini_callback",
+        "shadowhook_register_dl_init_callback",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libshadowhook_nothing_so",
+    out = "libshadowhook_nothing.so",
+    elf = ":raw_libshadowhook_nothing_so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+android_elf_audit(
+    name = "libbytehook_so",
+    out = "libbytehook.so",
+    elf = ":raw_libbytehook_so",
+    extra_providers = [":libshadowhook_so"],
+    required_exports = [
+        "bytehook_get_mode",
+        "bytehook_get_prev_func",
+        "bytehook_hook_partial",
+        "bytehook_pop_stack",
+        "bytehook_unhook",
+    ],
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cc_import(
+    name = "bytehook_import",
+    shared_library = ":libbytehook_so",
+    target_compatible_with = _ANDROID_ARM64,
+)
+
+cargo_build_script(
+    name = "bhook_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "BYTEHOOK_HEADER": "$(execpath :bytehook_h)",
+    },
+    crate_name = "build_script_build",
+    data = [
+        "src/bridge.cc",
+        "src/bridge.hpp",
+        "src/lib.rs",
+        ":bytehook_h",
+    ],
+    edition = "2024",
+    rundir = ".",
+    target_compatible_with = _ANDROID_ARM64,
+    deps = ["@crates//:cxx-build"],
+)
+
+rust_library(
+    name = "asl_bhook",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "asl_bhook",
+    edition = "2024",
+    link_deps = select({
+        "@platforms//os:android": [":bytehook_import"],
+        "//conditions:default": [],
+    }),
+    deps = select({
+        "@platforms//os:android": [
+            ":bhook_build_script",
+            "@crates//:cxx",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+rust_test(
+    name = "bhook_unit_test",
+    crate = ":asl_bhook",
+)
+
+rust_clippy_test(
+    name = "bhook_clippy_host_test",
+    targets = [
+        ":asl_bhook",
+        ":bhook_unit_test",
+    ],
+)
+
+rust_clippy_test(
+    name = "bhook_clippy_android_test",
+    platform = "//bazel/platforms:android_arm64_api29",
+    targets = [":asl_bhook"],
+)

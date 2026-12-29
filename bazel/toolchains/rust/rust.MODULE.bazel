@@ -343,6 +343,7 @@ crate.from_cargo(
         "//contracts/abi/rust/shim:Cargo.toml",
         "//contracts/dbus:Cargo.toml",
         "//bindings/adrenotools:Cargo.toml",
+        "//bindings/bhook:Cargo.toml",
         "//bindings/bluez/rust:Cargo.toml",
         "//framework/ndk:Cargo.toml",
         "//framework/dbus:Cargo.toml",

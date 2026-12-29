@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "bindings/adrenotools",
+    "bindings/bhook",
     "bindings/bluez/rust",
     "bindings/game-activity",
     "bindings/libtpms",
@@ -48,6 +49,7 @@ asl-abi-input = { path = "contracts/abi/rust/input" }
 asl-abi-kms = { path = "contracts/abi/rust/kms" }
 asl-abi-shim = { path = "contracts/abi/rust/shim" }
 asl-adrenotools = { path = "bindings/adrenotools" }
+asl-bhook = { path = "bindings/bhook" }
 asl-bluez = { path = "bindings/bluez/rust" }
 asl-dbus = { path = "framework/dbus" }
 asl-dbus-contracts = { path = "contracts/dbus" }

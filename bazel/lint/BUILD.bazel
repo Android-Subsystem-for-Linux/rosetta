@@ -88,6 +88,7 @@ py_test(
 _RUST_2024_TARGETS = [
     "//bazel/toolchains/smoke:rust_srcs",
     "//bindings/adrenotools:rust_srcs",
+    "//bindings/bhook:rust_srcs",
     "//bindings/bluez/rust:rust_srcs",
     "//bindings/game-activity:rust_srcs",
     "//bindings/libtpms:rust_srcs",
@@ -165,6 +166,7 @@ workspace_formatter(
 
 _CPP_FORMAT_TARGETS = [
     "//bazel/toolchains/smoke:cpp_srcs",
+    "//bindings/bhook:cpp_srcs",
     "//bindings/bluez/cpp:cpp_srcs",
     "//bindings/bluez/rust:cpp_srcs",
     "//bindings/oboe:cpp_srcs",

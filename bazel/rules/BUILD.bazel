@@ -71,6 +71,8 @@ exports_files([
     "extract_gvisor_descriptor.py",
     "extract_status_key.py",
     "fgs_manifest.bzl",
+    "file_size_manifest.bzl",
+    "file_size_manifest_codegen.py",
     "go_proto.bzl",
     "go_stateify.bzl",
     "gobind.bzl",
@@ -147,4 +149,16 @@ py_test(
     size = "small",
     srcs = ["process_manifest_test.py"],
     deps = [":process_manifest_codegen_lib"],
+)
+
+py_library(
+    name = "file_size_manifest_codegen_lib",
+    srcs = ["file_size_manifest_codegen.py"],
+)
+
+py_test(
+    name = "file_size_manifest_test",
+    size = "small",
+    srcs = ["file_size_manifest_test.py"],
+    deps = [":file_size_manifest_codegen_lib"],
 )

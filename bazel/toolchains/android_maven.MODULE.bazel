@@ -62,6 +62,7 @@ maven.install(
         "androidx.test:runner:1.7.0",
         "androidx.webkit:webkit:1.18.0",
         "androidx.window:window:1.5.1",
+        "com.bytedance:bytehook:1.1.2",
         "com.google.auto.service:auto-service-annotations:1.1.1",
         "com.google.dagger:hilt-android:2.61",
         "com.google.devtools.ksp:symbol-processing-aa-embeddable:2.3.16",

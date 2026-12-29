@@ -16,6 +16,9 @@ kt_android_module(
     srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.sys.inference.qnn",
     enable_hilt = False,
+    extra_srcjars = [
+        "//bindings/qnn:qnn_skel_manifest_srcjar",
+    ],
     ksp_plugins = [
         "@build_tools_maven//:dev_zacsweers_autoservice_auto_service_ksp",
     ],

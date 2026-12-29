@@ -1,5 +1,6 @@
 load("//bazel/rules:aar_jni.bzl", "aar_jni_libs")
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/rules:file_size_manifest.bzl", "file_size_manifest_srcjar")
 load("//bazel/rules:vendor_stub.bzl", "vendor_native_stub")
 load("//bazel/rules:zstd_tar.bzl", "zstd_tar")
 
@@ -163,4 +164,14 @@ zstd_tar(
     },
     level = 19,
     long_log = 25,
+)
+
+file_size_manifest_srcjar(
+    name = "qnn_skel_manifest_srcjar",
+    package_name = "com.github.asl.sys.inference.qnn",
+    files = {
+        ":raw_libqnnhtpv%sskel" % arch: "libQnnHtpV%sSkel.so" % arch
+        for arch in _HTP_ARCHS
+    },
+    object_name = "QnnSkelManifest",
 )

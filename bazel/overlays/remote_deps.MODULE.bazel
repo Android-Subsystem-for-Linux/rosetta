@@ -325,6 +325,16 @@ remote_deps.file(
     url = "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.32.0/LICENSE",
 )
 remote_deps.file(
+    name = "bytehook_license",
+    downloaded_file_path = "LICENSE",
+    url = "https://raw.githubusercontent.com/bytedance/bhook/v1.1.2/LICENSE",
+)
+remote_deps.file(
+    name = "shadowhook_license",
+    downloaded_file_path = "LICENSE",
+    url = "https://raw.githubusercontent.com/bytedance/android-inline-hook/v2.0.1/LICENSE",
+)
+remote_deps.file(
     name = "onnxruntime_android_qnn_aar",
     downloaded_file_path = "onnxruntime-android-qnn-2.9.0.aar",
     url = "https://repo1.maven.org/maven2/com/qualcomm/qti/onnxruntime-android-qnn/2.9.0/onnxruntime-android-qnn-2.9.0.aar",
@@ -447,6 +457,7 @@ use_repo(
     "bench_sqlite_speedtest1",
     "bluez",
     "box64_src",
+    "bytehook_license",
     "cosmo_python",
     "expat",
     "glm",
@@ -483,6 +494,7 @@ use_repo(
     "qodana_jvm_community_windows_amd64",
     "qodana_jvm_community_windows_arm64",
     "radv_xclipse_driver",
+    "shadowhook_license",
     "speexdsp",
     "test_mobilenetv2_fp32",
     "test_mobilenetv2_int8",

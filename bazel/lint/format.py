@@ -275,6 +275,7 @@ def main() -> int:
         ws,
         [
             "bazel/toolchains/smoke",
+            "bindings/bhook",
             "bindings/bluez",
             "bindings/oboe",
             "bindings/pulseaudio",

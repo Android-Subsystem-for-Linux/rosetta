@@ -163,20 +163,30 @@ FEATURE_SPLITS = [
         "include_in_monolithic": True,
         "feature_deps": ["//runtime/inference/kotlin/core"],
         "native_libs": {
+            "//bindings/bhook:libbytehook_so": "arm64-v8a/libbytehook.so",
+            "//bindings/bhook:libshadowhook_nothing_so": "arm64-v8a/libshadowhook_nothing.so",
+            "//bindings/bhook:libshadowhook_so": "arm64-v8a/libshadowhook.so",
             "//bindings/onnxruntime:libonnxruntime_so": "arm64-v8a/libonnxruntime.so",
             "//guest/inference:inference_erofs_so": "arm64-v8a/libasl.erofs.features.inference.so",
             "//runtime/inference/rust:libasl_inference_so": "arm64-v8a/libasl.inference.so",
         },
         "stored_asset_files": {},
         "compressed_asset_files": {
+            "@bytehook_license//file": "licenses/inference/bytehook-LICENSE.txt",
             "@onnxruntime_license//file": "licenses/inference/onnxruntime-LICENSE.txt",
+            "@shadowhook_license//file": "licenses/inference/shadowhook-LICENSE.txt",
             "@triton_common//:LICENSE": "licenses/inference/triton-common-LICENSE.txt",
         },
         "stored_asset_dirs": {},
         "required_entries": [
             "assets/asl-services/inference/com.github.asl.process.EmployeeFactory",
             "assets/asl-services/inference/com.github.asl.container.ContainerDriver",
+            "assets/licenses/inference/bytehook-LICENSE.txt",
+            "assets/licenses/inference/shadowhook-LICENSE.txt",
             "lib/arm64-v8a/libasl.erofs.features.inference.so",
+            "lib/arm64-v8a/libbytehook.so",
+            "lib/arm64-v8a/libshadowhook.so",
+            "lib/arm64-v8a/libshadowhook_nothing.so",
         ],
     },
     {
@@ -206,7 +216,6 @@ FEATURE_SPLITS = [
         },
         "stored_asset_dirs": {},
         "required_entries": [
-            "assets/asl-services/inference_qnn/com.github.asl.foundation.io.ZstdBundle",
             "assets/asl-services/inference_qnn/com.github.asl.sys.inference.backend.InferenceBackendProvider",
             "assets/inference/qnn/skel.tar.zst",
             "assets/licenses/inference/qnn/LICENSE.pdf",

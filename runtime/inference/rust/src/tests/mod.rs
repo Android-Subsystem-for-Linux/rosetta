@@ -3,6 +3,7 @@
 mod e2e;
 mod stream;
 mod unit;
+mod virtual_dir;
 
 use std::{
     collections::HashMap,

@@ -41,6 +41,8 @@ cargo_build_script(
 
 _COMMON_DEPS = [
     ":inference_build_script",
+    "//bindings/bhook:asl_bhook",
+    "//bindings/zstd:asl_zstd",
     "//contracts/dbus:asl_dbus_contracts",
     "//framework/dbus:asl_dbus",
     "//framework/foundation/rust/core:asl_foundation",
@@ -52,6 +54,7 @@ _COMMON_DEPS = [
     "@crates//:prost",
     "@crates//:prost-reflect",
     "@crates//:rustix",
+    "@crates//:tar",
     "@crates//:thiserror",
     "@crates//:tokio",
     "@crates//:tokio-stream",
@@ -96,6 +99,9 @@ android_elf_audit(
     elf = ":asl_inference",
     extra_providers = [
         "//bazel/toolchains/ndk:libc++_shared_so",
+        "//bindings/bhook:libbytehook_so",
+        "//bindings/bhook:libshadowhook_so",
+        "//bindings/zstd:libzstd_so",
     ],
     target_compatible_with = _ANDROID_ARM64,
 )
@@ -120,6 +126,10 @@ rust_library(
 rust_test(
     name = "inference_host_test",
     crate = ":asl_inference_host",
+    data = ["@zstd//:zstd_cli"],
+    env = {
+        "ZSTD_CLI": "$(rootpath @zstd//:zstd_cli)",
+    },
     proc_macro_deps = _COMMON_PROC_MACRO_DEPS,
     deps = _COMMON_DEPS + [
         "@crates//:hyper-util",
