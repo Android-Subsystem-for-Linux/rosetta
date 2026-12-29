@@ -280,6 +280,457 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
         self.assertEqual(len(bad_errors), 1, bad_errors)
         self.assertIn("0.27.9", bad_errors[0])
 
+    @staticmethod
+    def _run_module_boundaries(
+        all_dirs: set[str],
+        builds: dict[str, str],
+    ) -> list[str]:
+        build_trees: dict[str, tuple[str, ast.Module]] = {}
+        for pkg, content in builds.items():
+            rel = f"{pkg}/BUILD.bazel" if pkg else "BUILD.bazel"
+            build_trees[pkg] = (rel, ast.parse(content, filename=rel))
+        errors: list[str] = []
+        repo_layout_test._check_module_boundaries(
+            all_dirs,
+            set(build_trees.keys()),
+            build_trees,
+            errors,
+        )
+        return errors
+
+    def test_m1_kotlin_android_jvm_single_module_per_dir(self) -> None:
+        # Allowed: kt_android_module (no srcs kw) + testonly kt_jvm_library + thin java_binary
+        # + manifest-only android_library wrappers.
+        ok_errors = self._run_module_boundaries(
+            {"runtime", "runtime/demo", "runtime/demo/kotlin", "tools", "tools/cli"},
+            {
+                "runtime/demo/kotlin": (
+                    'kt_android_module(name = "demo", custom_package = "com.example.demo")\n'
+                    'android_library(name = "demo_res", manifest = "src/main/AndroidManifest.xml")\n'
+                    'kt_jvm_library(name = "unit_tests_lib", testonly = True, srcs = glob(["src/test/kotlin/**/*.kt"]))\n'
+                ),
+                "tools/cli": (
+                    'kt_jvm_library(name = "cli_lib", srcs = glob(["src/main/kotlin/**/*.kt"]))\n'
+                    'java_binary(name = "cli_a", main_class = "a.Main", runtime_deps = [":cli_lib"])\n'
+                    'java_binary(name = "cli_b", main_class = "b.Main", runtime_deps = [":cli_lib"])\n'
+                ),
+            },
+        )
+        self.assertEqual(ok_errors, [])
+
+        # Rejected:
+        # 1) kt_android_module without explicit srcs + non-testonly kt_jvm_library with srcs
+        # 2) kt_android_module passing explicit srcs =
+        # 3) testonly dual kt_android_library (e.g. tests/hilt pattern)
+        # 4) glob(..., exclude = ...) slicing src/main/kotlin via _CONST
+        bad_errors = self._run_module_boundaries(
+            {"pkg", "pkg/a", "pkg/b", "pkg/c", "pkg/d"},
+            {
+                "pkg/a": (
+                    'kt_android_module(name = "mod_a", custom_package = "com.example.a")\n'
+                    'kt_jvm_library(name = "extra_jvm", srcs = ["src/main/kotlin/Extra.kt"])\n'
+                ),
+                "pkg/b": (
+                    'kt_android_module(name = "mod_b", srcs = glob(["src/main/kotlin/**/*.kt"]), custom_package = "com.example.b")\n'
+                ),
+                "pkg/c": (
+                    'kt_android_library(name = "base_impl", testonly = True, srcs = ["src/main/kotlin/Base.kt"])\n'
+                    'kt_android_library(name = "split_impl", testonly = True, srcs = ["src/main/kotlin/Split.kt"])\n'
+                ),
+                "pkg/d": (
+                    '_EXCL = ["src/main/kotlin/Api.kt"]\n'
+                    '_SRCS = glob(["src/main/kotlin/**/*.kt"], exclude = _EXCL)\n'
+                    'kt_jvm_library(name = "sliced", srcs = _SRCS)\n'
+                ),
+            },
+        )
+        self.assertTrue(
+            any("pkg/a/BUILD.bazel" in e and "non-testonly JVM/Android" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("pkg/b/BUILD.bazel" in e and "must not pass 'srcs ='" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any(
+                "pkg/c/BUILD.bazel" in e and "kt_android_library:base_impl" in e for e in bad_errors
+            ),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("pkg/d/BUILD.bazel" in e and "exclude" in e for e in bad_errors),
+            bad_errors,
+        )
+
+    def test_m2_container_leaf_separation_and_cross_subdir_srcs(self) -> None:
+        # Allowed: standard internal roots, labels, and pure container with child packages.
+        ok_errors = self._run_module_boundaries(
+            {
+                "tools",
+                "tools/box",
+                "tools/box/sub",
+                "tools/box/sub/src",
+                "tools/box/sub/src/main",
+                "tools/box/sub/src/main/kotlin",
+                "contracts",
+                "contracts/proto",
+            },
+            {
+                "tools/box": 'java_binary(name = "wrapper", main_class = "x.Main")\n',
+                "tools/box/sub": (
+                    'kt_jvm_library(name = "sub", srcs = glob(["src/main/kotlin/**/*.kt"]))\n'
+                    'rust_binary(name = "probe", srcs = ["examples/probe.rs", "tests/helper.rs", "//other:gen.rs"])\n'
+                ),
+                "contracts/proto": (
+                    'go_library(name = "p1", srcs = ["asl/hosted/a.pb.go"])\n'
+                    'go_library(name = "p2", srcs = ["gobind/ir.pb.go"])\n'
+                ),
+            },
+        )
+        self.assertEqual(ok_errors, [])
+
+        # Rejected: container with both src/main/kotlin and child pkg, plus cross-subdir srcs
+        # (including via module-level const and select).
+        bad_errors = self._run_module_boundaries(
+            {
+                "tools",
+                "tools/mix",
+                "tools/mix/src",
+                "tools/mix/src/main",
+                "tools/mix/src/main/kotlin",
+                "tools/mix/child",
+                "tests",
+                "tests/gpu",
+            },
+            {
+                "tools/mix": 'kt_jvm_library(name = "top", srcs = ["src/main/kotlin/Top.kt"])\n',
+                "tools/mix/child": 'kt_jvm_library(name = "child", srcs = ["src/main/kotlin/Child.kt"])\n',
+                "tests/gpu": (
+                    '_GEN = ["build_tools/gen.rs"]\n'
+                    'rust_binary(name = "gen", srcs = _GEN)\n'
+                    'cc_binary(name = "vk", srcs = select({"@platforms//os:android": ["vkmark/stub.c"], "//conditions:default": []}))\n'
+                    'py_binary(name = "pack", srcs = ["gfxbench/pack.py"])\n'
+                ),
+            },
+        )
+        self.assertTrue(
+            any("tools/mix" in e and "child Bazel package" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("build_tools/gen.rs" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("vkmark/stub.c" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("gfxbench/pack.py" in e for e in bad_errors),
+            bad_errors,
+        )
+
+    def test_m3_gradle_ide_sync_parity(self) -> None:
+        # Allowed: flat kotlin/<child> layout with existing parents; manual/no-ide targets ignored.
+        ok_errors = self._run_module_boundaries(
+            {
+                "runtime",
+                "runtime/graphics",
+                "runtime/graphics/kotlin",
+                "runtime/graphics/kotlin/api",
+                "runtime/graphics/kotlin/turnip",
+                "runtime/graphics/kotlin/drivers",
+                "runtime/graphics/kotlin/drivers/ignored",
+            },
+            {
+                "runtime/graphics/kotlin/api": (
+                    'kt_android_module(name = "api", custom_package = "com.example.api")\n'
+                ),
+                "runtime/graphics/kotlin/turnip": (
+                    'kt_android_module(name = "turnip", custom_package = "com.example.turnip")\n'
+                ),
+                "runtime/graphics/kotlin/drivers/ignored": (
+                    'kt_jvm_library(name = "manual_only", tags = ["manual"], srcs = ["src/main/kotlin/M.kt"])\n'
+                    'android_library(name = "manifest_only", manifest = "src/main/AndroidManifest.xml")\n'
+                ),
+            },
+        )
+        self.assertEqual(ok_errors, [])
+
+        # Rejected: missing intermediate parent dir, depth after kotlin/ > 1, and duplicate Gradle path.
+        bad_errors = self._run_module_boundaries(
+            {
+                "runtime",
+                "runtime/graphics",
+                "runtime/graphics/kotlin",
+                "runtime/graphics/kotlin/drivers",
+                "runtime/graphics/kotlin/drivers/turnip",
+                "dup",
+                "dup/bar",
+                "dup/kotlin",
+                "dup/kotlin/bar",
+            },
+            {
+                "runtime/graphics/kotlin/drivers/turnip": (
+                    'kt_android_module(name = "turnip", custom_package = "com.example.turnip")\n'
+                ),
+                "dup/bar": 'kt_jvm_library(name = "bar1", srcs = ["src/main/kotlin/A.kt"])\n',
+                "dup/kotlin/bar": 'kt_jvm_library(name = "bar2", srcs = ["src/main/kotlin/B.kt"])\n',
+            },
+        )
+        self.assertTrue(
+            any("runtime/graphics/drivers" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("depth after 'kotlin/' is 2" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("duplicate Gradle path ':dup:bar'" in e for e in bad_errors),
+            bad_errors,
+        )
+
+    def test_m4_rust_go_python_single_module_per_dir(self) -> None:
+        # Allowed: Rust shared crate_name across cdylib + rlib; Go generated .pb.go; single go_library + go_binary; single py_library.
+        ok_errors = self._run_module_boundaries(
+            {"rust_ok", "go_proto", "go_ok", "py_ok"},
+            {
+                "rust_ok": (
+                    'rust_shared_library(name = "foo_so", crate_name = "foo", srcs = ["src/lib.rs"])\n'
+                    'rust_library(name = "foo_host", crate_name = "foo", srcs = ["src/lib.rs"])\n'
+                ),
+                "go_proto": (
+                    'go_library(name = "a_go", srcs = ["asl/a.pb.go"])\n'
+                    'go_library(name = "b_go", srcs = ["asl/b.pb.go", "asl/b_grpc.pb.go"])\n'
+                ),
+                "go_ok": (
+                    'go_library(name = "pkg_lib", srcs = ["pkg.go"])\n'
+                    'go_binary(name = "pkg_bin", embed = [":pkg_lib"])\n'
+                ),
+                "py_ok": 'py_library(name = "only_lib", srcs = ["mod.py"])\n',
+            },
+        )
+        self.assertEqual(ok_errors, [])
+
+        # Rejected: distinct Rust crate_names, dual handwritten go_library, Go subdir .go, dual py_library.
+        bad_errors = self._run_module_boundaries(
+            {"rust_bad", "go_bad", "go_sub", "py_bad"},
+            {
+                "rust_bad": (
+                    'rust_library(name = "core", srcs = ["src/lib.rs"])\n'
+                    'rust_static_library(name = "other_raw", crate_name = "other", srcs = ["src/other.rs"])\n'
+                ),
+                "go_bad": (
+                    'go_library(name = "lib_a", srcs = ["a.go"])\n'
+                    'go_library(name = "lib_b", srcs = ["b.go"])\n'
+                ),
+                "go_sub": (
+                    'go_library(name = "overlay", srcs = ["overlay/cases.go"])\n'
+                    'go_binary(name = "runner", srcs = ["src/main.go"])\n'
+                ),
+                "py_bad": (
+                    'py_library(name = "lib_one", srcs = ["one.py"])\n'
+                    'py_library(name = "lib_two", srcs = ["two.py"])\n'
+                ),
+            },
+        )
+        self.assertTrue(
+            any("rust_bad/BUILD.bazel" in e and "crate_name" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("go_bad/BUILD.bazel" in e and "non-generated go_library" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("overlay/cases.go" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("src/main.go" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("py_bad/BUILD.bazel" in e and "py_library" in e for e in bad_errors),
+            bad_errors,
+        )
+
+    def test_module_boundaries_bypass_hardening_regressions(self) -> None:
+        # Allowed: Rust hyphenated target name defaults to underscored crate_name matching explicit
+        # crate_name; filtered list comp over src/test/kotlin is allowed; manifest-only android_library
+        # alongside kt_android_module is allowed.
+        ok_errors = self._run_module_boundaries(
+            {"rust_norm", "kt_test_filter", "contracts", "contracts/proto"},
+            {
+                "rust_norm": (
+                    'rust_library(name = "foo-bar", srcs = ["src/lib.rs"])\n'
+                    'rust_shared_library(name = "foo_bar_so", crate_name = "foo_bar", srcs = ["src/lib.rs"])\n'
+                ),
+                "kt_test_filter": (
+                    'kt_android_module(name = "mod", custom_package = "com.example.mod")\n'
+                    'android_library(name = "res_only", manifest = "src/main/AndroidManifest.xml")\n'
+                    'kt_jvm_library(name = "t", testonly = True, srcs = [f for f in glob(["src/test/kotlin/**/*.kt"]) if "Slow" not in f])\n'
+                ),
+                "contracts/proto": ('jvm_proto_library(name = "p_jvm", deps = [":p"])\n'),
+            },
+        )
+        self.assertEqual(ok_errors, [])
+
+        # Rejected regressions covering all 6 review findings:
+        # 1) android_library/android_binary with srcs alongside kt_android_module
+        # 2) broad glob exclude ("src/main/**/*.kt", "**/*.kt") & ListComp filtering src/main/kotlin
+        # 3) load(...) rule aliasing & loop-instantiated modules + dynamic Rust crate_names
+        # 4) select(_VAR) dict variable indirection hiding cross-subdir srcs
+        # 5) M3 IDE macro parity (gobind_android_library / jvm_proto_library under kotlin/a/b)
+        # 6) test rules (go_test, rust_test, cc_test, py_test) & android_binary cross-subdir srcs
+        #    plus rust_proc_macro conflicting crate_name
+        bad_errors = self._run_module_boundaries(
+            {
+                "r1_and",
+                "r2_broad",
+                "r2_comp",
+                "r3_alias",
+                "r3_loop",
+                "r3_rust_dyn",
+                "r4_sel",
+                "r5",
+                "r5/kotlin",
+                "r5/kotlin/deep",
+                "r5/kotlin/deep/mod",
+                "r6_tests",
+                "r6_macro",
+            },
+            {
+                "r1_and": (
+                    'kt_android_module(name = "m", custom_package = "com.example.r1")\n'
+                    'android_library(name = "extra_java", srcs = ["src/main/java/Extra.java"])\n'
+                ),
+                "r2_broad": (
+                    'kt_jvm_library(name = "broad", srcs = glob(["src/main/**/*.kt"], exclude = ["src/main/kotlin/Api.kt"]))\n'
+                    'kt_jvm_test(name = "star", srcs = glob(["**/*.kt"], exclude = ["Foo.kt"]))\n'
+                ),
+                "r2_comp": (
+                    'kt_jvm_library(name = "lc", srcs = [f for f in glob(["src/main/kotlin/**/*.kt"]) if "Api" not in f])\n'
+                ),
+                "r3_alias": (
+                    'load("@rules_kotlin//kotlin:android.bzl", klib = "kt_android_library")\n'
+                    'klib(name = "a", srcs = ["src/main/kotlin/A.kt"])\n'
+                    'klib(name = "b", srcs = ["src/main/kotlin/B.kt"])\n'
+                ),
+                "r3_loop": (
+                    'for n in ["a", "b"]:\n'
+                    '    py_library(name = n, srcs = [n + ".py"])\n'
+                    '    kt_android_module(name = "kt_" + n, custom_package = "com.example." + n)\n'
+                ),
+                "r3_rust_dyn": (
+                    'rust_library(name = "a_" + X, srcs = ["src/a.rs"])\n'
+                    'rust_library(name = "b_" + Y, srcs = ["src/b.rs"])\n'
+                ),
+                "r4_sel": (
+                    '_SEL = {"@platforms//os:android": ["vkmark/stub.c"], "//conditions:default": []}\n'
+                    '_GO_SEL = {"@platforms//os:linux": ["overlay/a.go"], "//conditions:default": []}\n'
+                    'cc_binary(name = "vk", srcs = select(_SEL))\n'
+                    'go_library(name = "g", srcs = select(_GO_SEL))\n'
+                ),
+                "r5/kotlin/deep/mod": ('gobind_android_library(name = "g", ir = ":ir")\n'),
+                "r6_tests": (
+                    'go_test(name = "gt", srcs = ["sub/x_test.go"])\n'
+                    'rust_test(name = "rt", srcs = ["build_tools/t.rs"])\n'
+                    'cc_test(name = "ct", srcs = ["vkmark/t.cc"])\n'
+                    'py_test(name = "pt", srcs = ["gfxbench/t.py"])\n'
+                    'android_binary(name = "ab", srcs = ["extra/App.java"])\n'
+                ),
+                "r6_macro": (
+                    'rust_library(name = "core", srcs = ["src/lib.rs"])\n'
+                    'rust_proc_macro(name = "derive", srcs = ["src/derive.rs"])\n'
+                ),
+            },
+        )
+        self.assertTrue(
+            any(
+                "r1_and/BUILD.bazel" in e and "android_library:extra_java" in e for e in bad_errors
+            ),
+            bad_errors,
+        )
+        self.assertTrue(
+            any(
+                "r2_broad/BUILD.bazel" in e and "broad" in e and "exclude" in e for e in bad_errors
+            ),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("r2_broad/BUILD.bazel" in e and "star" in e and "exclude" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any(
+                "r2_comp/BUILD.bazel" in e and "filtered list comprehension" in e
+                for e in bad_errors
+            ),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("r3_alias/BUILD.bazel" in e and "kt_android_library:a" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any(
+                "r3_loop/BUILD.bazel" in e and "py_library" in e and "loop" in e for e in bad_errors
+            ),
+            bad_errors,
+        )
+        self.assertTrue(
+            any(
+                "r3_loop/BUILD.bazel" in e and "kt_android_module" in e and "loop" in e
+                for e in bad_errors
+            ),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("r3_rust_dyn/BUILD.bazel" in e and "crate_name" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("r4_sel/BUILD.bazel" in e and "vkmark/stub.c" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("r4_sel/BUILD.bazel" in e and "overlay/a.go" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any(
+                "r5/kotlin/deep/mod" in e and "depth after 'kotlin/' is 2" in e for e in bad_errors
+            ),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("r6_tests/BUILD.bazel" in e and "sub/x_test.go" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("r6_tests/BUILD.bazel" in e and "build_tools/t.rs" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("r6_tests/BUILD.bazel" in e and "vkmark/t.cc" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("r6_tests/BUILD.bazel" in e and "gfxbench/t.py" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("r6_tests/BUILD.bazel" in e and "extra/App.java" in e for e in bad_errors),
+            bad_errors,
+        )
+        self.assertTrue(
+            any("r6_macro/BUILD.bazel" in e and "rust_proc_macro:derive" in e for e in bad_errors),
+            bad_errors,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

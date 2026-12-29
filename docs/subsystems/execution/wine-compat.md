@@ -21,24 +21,24 @@ flowchart TB
 
 ## 双 PE DLL 接口与契约
 
-两个 DLL 均以 `#![no_std]`、`-Cpanic=abort` 与 `/NOENTRY` 构建，不链接任何 CRT 或第三方运行库；Windows/Wine 导入签名由 `bindgen` 从 `interop/wine_imports.h` 生成，全部 POD 结构体尺寸与偏移由 `src/abi.rs` 编译期 `size_of!`/`offset_of!` 断言锁死。
+两个 DLL 均以 `#![no_std]`、`-Cpanic=abort` 与 `/NOENTRY` 构建，不链接任何 CRT 或第三方运行库；源码按单 crate 单目录拆为平级子包 `core/`（`xta64_wine`）、`xtajit64/`（`asl_xtajit64`）与 `xtajit/`（`asl_xtajit`）；Windows/Wine 导入签名由 `bindgen` 从 `core/interop/wine_imports.h` 生成，全部 POD 结构体尺寸与偏移由 `core/src/abi.rs` 编译期 `size_of!`/`offset_of!` 断言锁死。
 
 | 维度 | `asl.xtajit64.dll`（64 位 ARM64EC） | `asl.xtajit.dll`（32 位 WoW64） |
 |---|---|---|
 | 目标架构 | ARM64EC（CHPE v2 混合镜像） | ARM64（`IMAGE_FILE_MACHINE_ARM64`） |
 | 导出数量 | 20 项：3 个 `DATA` 汇编入口（`ExitToX64`、`DispatchJump`、`RetToEntryThunk`）+ 17 个函数导出 | 23 项：22 个 `BTCpu*` 函数导出（含 `BTCpuSuspendLocalThread`）+ `__wine_get_unix_opcode` |
 | 导入白名单 | 仅 `ntdll.dll` | 仅 `ntdll.dll` 与 `wow64.dll` |
-| PE 元数据 | 328 B `LoadConfig`（`_load_config_used`）、116 B CHPE v2（`__chpe_metadata`，29 字段）、`.00cfg` 分派指针与 `RedirectionMetadata` | 标准 ARM64 PE32+（含栈探测 `asm/chkstk_arm64.S`） |
+| PE 元数据 | 328 B `LoadConfig`（`_load_config_used`）、116 B CHPE v2（`__chpe_metadata`，29 字段）、`.00cfg` 分派指针与 `RedirectionMetadata` | 标准 ARM64 PE32+（含栈探测 `xtajit/asm/chkstk_arm64.S`） |
 | 线程私有状态 | `Arm64EcThreadState` 存于 `TEB->ChpeV2CpuAreaInfo->emulator_data[0]` | `Wow64ThreadState` 存于 `TEB->TlsSlots[WOW64_TLS_EMU]`（slot 17），不覆写 Wine 的 `WOW64_TLS_CPURESERVED`（slot 1） |
 | `/dev/xta64` 模式 | `EXECUTION_ISA_X64` + `PEB->EcCodeBitMap`，经 `EXECUTION_ENTER_PACKED` 零拷贝入场 | `EXECUTION_ISA_X86`，经 `EXECUTION_ENTER` 带 `MODE_X86 \| DISABLE_DIRECT_SYSCALL` 入场 |
 
-`src/xta64.rs` 仅在进程初始化与终止期使用原始 `svc #0`（`openat`/`ioctl`/`mmap`/`close`/`munmap`）管理只读执行映像并立即关闭 FD。辅助读写内存与桩代码页（`alloc_rw_page`、`alloc_rx_stub_page`）统一按 16 KiB 提交，在 4 KiB 与 16 KiB 宿主上均保持 `Uniform` 直映（见[双宿主页虚拟化](subpage-virtualization.md#layer-3-dbt-soft-mmu-与故障恢复)）。
+`core/src/xta64.rs` 仅在进程初始化与终止期使用原始 `svc #0`（`openat`/`ioctl`/`mmap`/`close`/`munmap`）管理只读执行映像并立即关闭 FD。辅助读写内存与桩代码页（`alloc_rw_page`、`alloc_rx_stub_page`）统一按 16 KiB 提交，在 4 KiB 与 16 KiB 宿主上均保持 `Uniform` 直映（见[双宿主页虚拟化](subpage-virtualization.md#layer-3-dbt-soft-mmu-与故障恢复)）。
 
 ---
 
 ## ARM64EC 热路径、协作挂起与异常恢复
 
-`src/arm64ec.rs` 与 `asm/arm64ec_entry.S` 实现 ARM64EC 原生代码与 x64 模拟代码之间的零拷贝跨界调度与零客体栈占用挂起：
+`xtajit64/src/lib.rs` 与 `xtajit64/asm/arm64ec_entry.S` 实现 ARM64EC 原生代码与 x64 模拟代码之间的零拷贝跨界调度与零客体栈占用挂起：
 
 ```mermaid
 flowchart TB
@@ -64,7 +64,7 @@ flowchart TB
 
 ## WoW64 32 位执行与上下文同步
 
-`src/wow64.rs` 承接 Wine 10/11 32 位 WoW64 CPU 仿真接口：
+`xtajit/src/lib.rs` 承接 Wine 10/11 32 位 WoW64 CPU 仿真接口：
 
 | 机制 | 设计契约与不变量 |
 |---|---|

@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [显示与图形总体架构](architecture.md) · [原生桌面与输入法接入](desktop.md) · [第三方依赖](../../development/third-party.md) · [真机性能](../../results/graphics-and-desktop.md)
 
-> 对应代码：`guest/graphics/` · `runtime/graphics/rust/server/` · `runtime/graphics/kotlin/driver-api/` · `runtime/graphics/kotlin/drivers/` · `runtime/graphics/assets/` · `bindings/adrenotools/`
+> 对应代码：`guest/graphics/` · `runtime/graphics/rust/server/` · `runtime/graphics/kotlin/api/` · `runtime/graphics/kotlin/turnip/` · `runtime/graphics/kotlin/panvk/` · `runtime/graphics/kotlin/radv/` · `runtime/graphics/assets/` · `bindings/adrenotools/`
 
 **客体图形包 `/mnt/asl/opt/graphics/` 通过标准 Linux SONAME 提供完整的硬件加速渲染栈，覆盖硬件 Vulkan 1.1–1.4、桌面 OpenGL 双后端（默认 MobileGlues GL 4.0 / 按需 Mesa 27.0-devel Zink GL 4.6）、OpenGL ES 3.2/3.1/2.0/1.1、EGL 1.5、GBM 以及 Box64/Box32 x86/x64 隔离桥接。** 容器接入契约、分层呈现与显式同步见[显示与图形总体架构](architecture.md#容器接入与接口契约)。
 

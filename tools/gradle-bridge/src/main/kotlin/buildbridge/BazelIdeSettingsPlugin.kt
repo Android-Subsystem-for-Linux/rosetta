@@ -36,6 +36,7 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
         val versions = AndroidVersions.load(File(workspaceDir, ext.versionsFile))
         val bazelExe = BazelBootstrap.resolve(settings, workspaceDir)
         val syncModel = BazelIdeSync.syncOrLoad(settings, workspaceDir, bazelExe, versions, ext)
+        BazelIdeSync.validateParentDirectories(workspaceDir, syncModel.modules)
         val modulesByPath = syncModel.modules.associateBy { it.gradlePath }
         val execRoot = File(syncModel.execRoot)
 

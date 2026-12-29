@@ -4,7 +4,7 @@
 
 ## 模块边界
 
-- `runtime/camera/kotlin`（包 `com.github.asl.sys.camera`，归属可选 `split_camera` Split APK，同包打包 `libasl.camera.so` 与 CameraX 1.7.0 两个 JNI `.so`）只依赖 `//framework/{foundation/kotlin,process/api}`、`//contracts/parcel/process`、`//framework/container/kotlin:driver`、同域 UniFFI 绑定 `:camera_uniffi` 与 CameraX 1.7.0（复用默认空令牌 `Binder`，零 `@BinderService` 依赖），**不依赖**任何其他 `runtime/*` 兄弟模块或 `//app`：
+- `runtime/camera/kotlin`（包 `com.github.asl.sys.camera`，归属可选 `split_camera` Split APK，同包打包 `libasl.camera.so` 与 CameraX 1.7.0 两个 JNI `.so`）只依赖 `//framework/{foundation/kotlin,process/api}`、`//contracts/parcel/process`、`//framework/container/kotlin/driver`、同域 UniFFI 绑定 `:camera_uniffi` 与 CameraX 1.7.0（复用默认空令牌 `Binder`，零 `@BinderService` 依赖），**不依赖**任何其他 `runtime/*` 兄弟模块或 `//app`：
   - 以 `@AutoService(EmployeeFactory::class)` 注册按需共享顶层服务 `EmployeeType("camera")`（`CameraService`，继承 `ManagedSessionService`、`EmployeeLaunchPolicy.SharedSingleton(EmptyArgument, idleTimeout = 60.seconds)`，`retainSelf = true`），并以 `@AutoService(ContainerDriver::class)` 注册 `CameraDriver`（未装 `split_camera` 时请求 `dev.asl.camera=true` 抛出 `FeatureNotInstalledException`），监听 `<dataDir>/run/camera/camera`（P2P D-Bus `dev.asl.Camera1`）。
   - 以 `@AutoService(RuntimePermission::class)` 注册 `CameraPermission`（`id = "camera"`、`order = 400`、`Manifest.permission.CAMERA`），并在 `BUILD.bazel` 导出 `src/main/AndroidManifest.xml` 供 `base` 聚合权限。
   - 在 `BUILD.bazel` 通过 `service_fgs_types = {"com.github.asl.process.SupervisorService": ["camera"]}` 向 `SupervisorService` 贡献 `camera` 前台服务类型，且**必须保持 `enable_hilt = False`**，防止 Hilt 变换剥离 CameraX 1.7.0 的 16 KB 对齐 JNI 库（`libimage_processing_util_jni.so`、`libsurface_util_jni.so`）。

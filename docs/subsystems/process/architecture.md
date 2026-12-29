@@ -99,7 +99,7 @@ sealed interface EmployeeLaunchPolicy<out Arguments : Parcelable> {
 |---|---|
 | 1:1 不可变出生绑定 | 每个活 Employee 进程经 `EmployeeBirthStore.claimOnce` 终生仅绑定一个 `EmployeeService`；同组件重复绑定核对 `asl.employee.id` 返回活实例，不匹配返回 `null` 绑定；二次实例化或交接缺失/损坏/缺包由 `RejectedEmployeeService` 自杀。恢复前 `EmployeeTree.recover()` 先调用 `purgeUnknownTypes()` 与 `pruneSlotHandoffs()` 清理已卸载 Split 残留 |
 | 双路 SPI 扫描（`ApkServiceLoader`） | 在 `isolatedSplits="false"` 下合并 `META-INF/services/{fqcn}` 与各 Split 独占的 `assets/asl-services/{module}/{fqcn}`，按模块名排序并按实现类名去重，兼容多 Split 与 universal 单包 |
-| 按指纹热刷新（`SplitServiceCache`） | `EmployeeFactoryRegistry`、`RuntimePermissionRegistry`、`FeatureHiltBridge`、`ActivityOverride`、`ServiceOverride`，以及 `framework/container/kotlin:driver` 提供的两个平级注册表 `ContainerDriverRegistry` 与 `HostFontImageRegistry`，统一按 `splitSourceDirs` 指纹缓存并在变化时刷新；缺失可选 Split 抛出 `FeatureNotInstalledException` |
+| 按指纹热刷新（`SplitServiceCache`） | `EmployeeFactoryRegistry`、`RuntimePermissionRegistry`、`FeatureHiltBridge`、`ActivityOverride`、`ServiceOverride`，以及 `framework/container/kotlin/driver` 提供的两个平级注册表 `ContainerDriverRegistry` 与 `HostFontImageRegistry`，统一按 `splitSourceDirs` 指纹缓存并在变化时刷新；缺失可选 Split 抛出 `FeatureNotInstalledException` |
 | Release 混淆保留 | 混淆规则保留 `EmployeeFactory`、`ContainerDriver`、`HostFontImage`、`ServiceOverride`、`ActivityOverride` 与 `FeatureHiltContributor` 实现类及无参构造器 |
 
 ---

@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [构建指南](building.md) · [第三方依赖](third-party.md) · [测试索引](../testing/overview.md) · [术语表](../guide/glossary.md)
 
-**提交前运行全仓唯一质量门：`bazel test --build_tests_only //...` 与 `bazel build //app:rosetta_debug //app:rosetta_release`。** 它涵盖 7 种语言的格式/静态分析、宿主与 QEMU 单测、ELF 16 KiB / PE / APK / AAB 契约审计、外部依赖单一来源与仓库布局 DAG 门禁；需设备执行的验证见[测试索引](../testing/overview.md#测试层次)。
+**提交前运行全仓唯一质量门：`bazel test --build_tests_only //...`、`bazel build //app:rosetta_debug //app:rosetta_release` 与 `./gradlew help -Pbazel.ide.sync=true`（涉及目录、`BUILD.bazel`、`android_versions.bzl`、`bazel/ide` 或 `tools/gradle-bridge` 改动时必跑）。** 它涵盖 7 种语言的格式/静态分析、宿主与 QEMU 单测、ELF 16 KiB / PE / APK / AAB 契约审计、外部依赖单一来源、全语言单目录单模块 AST 门禁与仓库布局 DAG 门禁；需设备执行的验证见[测试索引](../testing/overview.md#测试层次)。
 
 ```mermaid
 flowchart TB
@@ -38,7 +38,7 @@ flowchart TB
 | `guest_elf_audit` | 审计 `guest/{graphics,codec,xta64}`：GLIBC ≤ 2.38、零 `DF_STATIC_TLS`/`DT_RUNPATH`、合规 `DT_RPATH`、Zink `NT_GNU_BUILD_ID` 与零 `libc++.so.1` |
 | `//app:rosetta_*_audit_test` · `//tests/split-smoke:*` | 审计单体 APK、`base` + 13 Split APK 与 14 模块 AAB（`bundletool validate` + `build-apks`）：16 KiB `zipalign`、v3 签名、16 KiB ELF64 `PT_NOTE` EROFS `.so`（零 `assets/**/*.erofs` 残留）、`ZIP_STORED` 固件包与 `ZIP_DEFLATED` WebUI 资产、512 槽位与聚合 FGS 清单、Split 零重复 DEX、`assets/asl-services/` SPI 隔离，以及 `forbidden_monolithic_entries`（可选驱动与专有厂商分包不进单体 APK） |
 | `//bazel/lint:no_duplicate_deps` | 外部依赖单一来源、唯一宿主 CPython、`cosmo-python` 纯 Python wheel 闭包、`Cargo.lock` 禁 `protoc-bin-vendored`/`buf`/`cmake` 与 `android_versions.bzl` ↔ `MODULE.bazel` 零漂移 |
-| `//bazel/lint:repo_layout_test` | 12 顶层目录、二级标准语言目录、Kotlin `src/*/kotlin/`、`docs/` 零构建文件与 `对应代码：` 存活、`AGENTS.md` ↔ `CLAUDE.md` 双射与顶层依赖无环 DAG |
+| `//bazel/lint:repo_layout_test` | 12 顶层目录、二级标准语言目录、Kotlin `src/*/kotlin/`、`docs/` 零构建文件与 `对应代码：` 存活、`AGENTS.md` ↔ `CLAUDE.md` 双射、顶层依赖无环 DAG，以及全语言零例外单目录单模块 AST 门禁（M1 Kotlin/Android/JVM 单模块与 `kt_android_module` / `exclude` 禁令、M2 容器/叶模块分离与禁跨子目录 `srcs`、M3 Gradle 9 中间父目录与 `kotlin/` 深度 ≤ 1、M4 Rust/Go/Python 单包单模块）；配套 `kt_android_module` loading-phase 物理哨兵 `_single_kt_android_module_guard` |
 
 常用命令：
 
@@ -46,9 +46,11 @@ flowchart TB
 # 一键格式化全仓（Go / Rust / Python / C++ / Kotlin / Starlark）
 bazel run --config=local //bazel/lint:format
 
-# 完整质量门与产物构建
+# 完整质量门、产物构建与 Gradle 9 IDE Sync 验证
 bazel test --build_tests_only //...
 bazel build //app:rosetta_debug //app:rosetta_release //app:rosetta_android_test //app/benchmark:benchmark_apk
+./gradlew -p tools/gradle-bridge check --no-daemon
+./gradlew help -Pbazel.ide.sync=true --no-daemon --stacktrace
 
 # 定点门禁子集
 bazel test //bazel/lint/... //app:all //runtime/executor/rust/...
@@ -60,8 +62,9 @@ bazel test //bazel/lint/... //app:all //runtime/executor/rust/...
 
 GitHub Actions（`.github/workflows/ci.yml`）在 `main` 推送、PR 与手动触发时运行 `bazel-ci`：
 
-1. **执行后端**：配置 `secrets.BUILDBUDDY_API_KEY` 时生成临时 `.bazelrc.user` 启用 RBE（`--config=rbe` + `--remote_download_outputs=minimal`），跳过本机 JDK/SDK/NDK 安装；外部 fork PR 或未配置密钥时回退 runner 本地执行。
-2. **门禁与构建矩阵**：运行 `bazel test --build_tests_only --test_output=errors //...`（含 QEMU ARM64 单测与全量审计），构建 `//app:rosetta_{debug,release}{,_aab}`、`rosetta_android_test`、`benchmark_apk`，并交叉编译回归 `//tests/device:device`、`//tests/ntsync:all_bins`、`//tests/bench/cpu:all`、`@box64_src//:box64_native`、`@box64_src//:official_tests_manifest` 与 `//tests/upstream:policy_json`（RBE 下同步校验 `bundle_{arm64,x86_64}`）。
+1. **执行后端与工具缓存**：配置 `secrets.BUILDBUDDY_API_KEY` 时生成临时 `.bazelrc.user` 启用 RBE（`--config=rbe` + `--remote_download_outputs=minimal`），跳过本机 Android SDK/NDK 安装；外部 fork PR 或未配置密钥时回退 runner 本地执行。`actions/setup-java`（JDK 21）与 `~/.gradle/{caches,wrapper}` 缓存无条件启用以支撑 Gradle Sync 校验。
+2. **Bazel 门禁与构建矩阵**：运行 `bazel test --build_tests_only --test_output=errors //...`（含 QEMU ARM64 单测与全量审计），构建 `//app:rosetta_{debug,release}{,_aab}`、`rosetta_android_test`、`benchmark_apk`，并交叉编译回归 `//tests/device:device`、`//tests/ntsync:all_bins`、`//tests/bench/cpu:all`、`@box64_src//:box64_native`、`@box64_src//:official_tests_manifest` 与 `//tests/upstream:policy_json`（RBE 下同步校验 `bundle_{arm64,x86_64}`）。
+3. **Gradle IDE Sync 与 AS 委托出包验证**：依次运行 `./gradlew -p tools/gradle-bridge check --no-daemon`（编译插件 `allWarningsAsErrors` + JUnit 单测）、`./gradlew help -Pbazel.ide.sync=true --no-daemon --stacktrace`（真跑 `bazel/ide/project_info.bzl` Aspect 并校验 `.ide/sync-model.json` 非空与 Gradle 9 全模块配置）、`./gradlew :app:base:assembleDebug --no-daemon --stacktrace`（校验 `build/outputs/apk/debug/rosetta-debug.apk` 落盘）及 `:app:base:{assembleRelease,bundleDebug,bundleRelease,assembleDebugAndroidTest} --dry-run`。
 
 同一 PR 有新提交时自动取消旧检查；`main` 已启动的运行保持跑完。
 
@@ -72,7 +75,7 @@ GitHub Actions（`.github/workflows/ci.yml`）在 `main` 推送、PR 与手动�
 | 检查 | 范围与核心规则 |
 |---|---|
 | **Kotlin 编译器** | 手写源码与 `gobind` 纯 Kotlin 绑定启用 `-Wextra -Werror`；纯 UniFFI/gRPC 绑定启用 `-Werror` |
-| **Qodana K2** | `kotlin_inspect_test`（[qodana.yaml](../../bazel/lint/qodana.yaml)）经 6 平台工具链 `--air-gapped` 离线运行，强制 `sanity == 0` 且零发现；`tools/gradle-bridge` 由 Gradle 自身开启 `allWarningsAsErrors` 与 `ktlint_test` |
+| **Qodana K2** | `kotlin_inspect_test`（[qodana.yaml](../../bazel/lint/qodana.yaml)）经 6 平台工具链 `--air-gapped` 离线运行，强制 `sanity == 0` 且零发现；`tools/gradle-bridge` 由 Gradle 开启 `allWarningsAsErrors` 与 `check`（含 `:validatePlugins` 与 `BazelIdeSyncTest`）及 `ktlint_test` 共同门禁 |
 | **未使用符号** | `kotlin_unused_symbols_test` 结合 Kotlin Analysis API 与 ASM 全仓检测未引用声明与只写不读 `var` |
 | **Android Lint** | `-Wall -Werror --exitcode`，校验 SDK `api-versions.xml` 保障 `minSdk=29` 下 `NewApi` 生效；启用自定义 `KotlinPolicyDetector` 11 条规则（含生产禁私建 `HandlerThread`/线程池、`!!`、`SwallowedException`、`GlobalCoroutineUsage`、`SleepInsteadOfDelay` 等，见 [KotlinPolicyDetector.kt](../../tools/lint-bridge/checks/src/main/kotlin/buildtools/lint/checks/KotlinPolicyDetector.kt)）及内置 `DefaultLocale`/`StopShip`/`UnusedIds` |
 

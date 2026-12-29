@@ -98,10 +98,18 @@ jobs:
           fi
           bazel --version
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        if: steps.bazel-rbe.outputs.rbe != 'true'
         with:
           distribution: temurin
           java-version: "21"
+      - name: 缓存 Gradle 依赖与 Wrapper
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties', 'tools/gradle-bridge/build.gradle.kts', 'bazel/toolchains/android_versions.bzl') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
       - name: 安装 Android SDK 平台、Build-Tools 与 NDK（仅本地模式需要）
         if: steps.bazel-rbe.outputs.rbe != 'true'
         run: |
@@ -129,6 +137,18 @@ jobs:
             bazel build //tests/upstream:bundle_arm64 //tests/upstream:bundle_x86_64
           fi
           df -h /
+      - name: Gradle IDE Sync 与 Android Studio 委托打包验证
+        run: |
+          if [[ -z "${ANDROID_HOME:-}" || ! -d "${ANDROID_HOME}" ]]; then
+            export ANDROID_HOME="${RUNNER_TEMP:-/tmp}/android-sdk"
+            mkdir -p "$ANDROID_HOME"
+          fi
+          ./gradlew -p tools/gradle-bridge check --no-daemon
+          ./gradlew help -Pbazel.ide.sync=true --no-daemon --stacktrace
+          test -s .ide/sync-model.json
+          ./gradlew :app:base:assembleDebug --no-daemon --stacktrace
+          test -s build/outputs/apk/debug/rosetta-debug.apk
+          ./gradlew :app:base:assembleRelease :app:base:bundleDebug :app:base:bundleRelease :app:base:assembleDebugAndroidTest --dry-run --no-daemon
       - name: 停止 Bazel 服务以备缓存归档
         if: runner.environment == 'github-hosted' && steps.bazel-cache.outputs.cache-hit != 'true'
         run: bazel shutdown

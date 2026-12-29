@@ -54,6 +54,9 @@
   - **多语言模块**（同时含 ≥ 2 种语言，如 `runtime/*`、`devtools/`、`framework/{foundation,container,gobind,grpcjsb}/`、`bindings/bluez/`、`contracts/abi/`、`tools/gobind/`、`tests/gobind/`）必须在模块下按**完整小写标准语言名**分子目录：`kotlin/`、`rust/`、`go/`、`python/`、`cpp/`、`c/`、`js/`、`ts/`（可选 `assets/` 承载纯非代码静态资源）。
   - **单语言模块**（如 `framework/{binder,hilt,startup,process,decorfs,netstack,dbus,media,ndk}/`、大部分 `bindings/*` 与 `tools/*`）直接在模块根放置该语言源码与子包，不套多余的 `<lang>/` 外壳；仅含 1–2 个薄 `cgo`/`cxx`/`bindgen`/汇编胶水文件的桥接层归属主语言目录，不单拆 `c/`/`cpp/`。
   - **语言内部自由与 Kotlin 源根铁律**：语言目录内部按该语言惯例组织（Rust crate/workspace、Go 包、Kotlin 子模块、Python `src/`）；全仓所有非 `.kts` 的 `.kt` 源码必须位于 `src/{main,test,androidTest}/kotlin/` 下，禁止 `src/*/java/**/*.kt` 或目录根直放 `.kt`。
+  - **全语言单目录单模块与 Gradle 9 扁平度硬约束（全仓零例外）**：
+    - `kt_android_module` 规则源头物理封死（`bazel/rules/kt_android.bzl`）：内置固定名哨兵 `_single_kt_android_module_guard`（同目录声明第 2 个在 Bazel loading phase 立即报重复目标冲突），并收口源码为默认 `glob(["src/main/kotlin/**/*.kt"])`（无自定义 `srcs` 参数）。
+    - 全语言 CI AST 门禁（`//bazel/lint:repo_layout_test`）：**M1** 单 `BUILD` 内 `kt_android_*` 总数 ≤ 1（含 `testonly`）、带 `srcs` 非 `testonly` JVM/Android 模块总数 ≤ 1，且禁止对 `src/main/kotlin` 使用 `exclude`；**M2** 严禁同目录同时含 `src/main/kotlin/` 与子 Bazel 包，严禁父 `BUILD` 越界直引独立子目录源码；**M3** 对纳入 IDE 索引的包按 `BazelIdeSync.toGradlePath` 剔除 `kotlin` 段校验：每层中间父目录须真实存在、Gradle 路径全局唯一且 `kotlin/` 下子目录深度 ≤ 1；**M4** Rust 单包唯一 `crate_name`、Go 单包至多 1 个手写 `go_library` 且禁越界引子目录 `.go`、Python 单包 `py_library ≤ 1`。
 - **文档与规则双向同步**：`docs/` 保持 6 层读者视角目录，禁止放置 `BUILD.bazel` / `.bzl` 或被任何构建目标引用（构建期引用的设计源文件归 `app/artwork/`，其余品牌与文档展示图归 `docs/assets/`）；全部 `docs/subsystems/**/*.md` 顶部须维护受门禁校验的 `对应代码：` 声明；`3rdparty/*/` 之外的每个 `AGENTS.md` 必须配同目录 `CLAUDE.md -> AGENTS.md` 符号链接，并与本文件顶部的模块规则索引表一一对应。
 
 ### 构建与依赖
@@ -96,7 +99,7 @@
 - 所有模型参与完成的提交，必须在提交说明末尾追加 `Co-Authored-By: <实际模型名称> <署名邮箱>`。名称使用当前会话明确提供的模型名及已知版本，不以工具名或系列名替代已知的具体型号，不猜测未知型号或版本。
 - 署名邮箱沿用所用工具或模型提供方的既有约定（OpenAI/Codex 使用 `codex@openai.com`）。同一提交由多个模型实际贡献时分别署名，并保留已有贡献者署名。
 - 只暂存本次要提交的路径，用 `git diff --cached --stat` 核对暂存内容，排除临时文件、日志、缓存与本机路径。
-- 提交前运行统一质量门：`bazel test --build_tests_only //...` 与 `bazel build //app:rosetta_debug //app:rosetta_release`。
+- 提交前运行统一质量门：`bazel test --build_tests_only //...`、`bazel build //app:rosetta_debug //app:rosetta_release` 与 `./gradlew help -Pbazel.ide.sync=true`（涉及目录、`BUILD.bazel`、`android_versions.bzl`、`bazel/ide` 或 `tools/gradle-bridge` 改动时必跑）。
 - 子模块（fork）里的提交用英文、遵循上游风格，见 [3rdparty/AGENTS.md](3rdparty/AGENTS.md)。
 
 ## 3. 代码规则
@@ -125,7 +128,7 @@
 
 ## 4. 质量
 
-- `bazel test --build_tests_only //...` 是全仓库唯一质量门：覆盖 Go（`golangci-lint` 与宿主单测）、Rust（`rustfmt_test`、全量 Clippy `-Dwarnings`、`//bazel/lint:no_handwritten_c_ffi` 手写 C FFI 门禁与宿主单测）、C/C++（`clang_format_test` 与宿主单测）、Starlark（`buildifier_test`）、Python（全仓 `ruff_check_test` / `ruff_format_test`、`mypy --strict` 覆盖 `devtools/python/common`、`devtools/python/cli`、`tests/device` 与全部独立脚本，以及 `pytest` 与 Fat APE 宿主测试）、Kotlin 与 Android（`kotlinc -Wextra -Werror`、KSP2/Hilt/Room 编译期检查、全仓 Qodana JVM Community K2 语义与数据流分析门禁 `//bazel/lint:kotlin_inspect_test`、全仓未使用符号与只写属性门禁 `//bazel/lint:kotlin_unused_symbols_test`、ktlint、Android Lint `-Wall -Werror` 含自定义团队策略检查、JVM 单元测试与 `gobind` JNA 端到端宿主集成测试）、全部 Android 与客体 ELF 审计、Debug/Release APK/AAB 产物与签名/对齐审计（`//app:rosetta_*_audit_test`）、外部依赖单一来源门禁（`//bazel/lint:no_duplicate_deps`）以及仓库目录布局与依赖无环门禁（`//bazel/lint:repo_layout_test`）。统一代码格式化入口为 `bazel run --config=local //bazel/lint:format`。
+- `bazel test --build_tests_only //...` 是全仓库唯一质量门：覆盖 Go（`golangci-lint` 与宿主单测）、Rust（`rustfmt_test`、全量 Clippy `-Dwarnings`、`//bazel/lint:no_handwritten_c_ffi` 手写 C FFI 门禁与宿主单测）、C/C++（`clang_format_test` 与宿主单测）、Starlark（`buildifier_test`）、Python（全仓 `ruff_check_test` / `ruff_format_test`、`mypy --strict` 覆盖 `devtools/python/common`、`devtools/python/cli`、`tests/device` 与全部独立脚本，以及 `pytest` 与 Fat APE 宿主测试）、Kotlin 与 Android（`kotlinc -Wextra -Werror`、KSP2/Hilt/Room 编译期检查、全仓 Qodana JVM Community K2 语义与数据流分析门禁 `//bazel/lint:kotlin_inspect_test`、全仓未使用符号与只写属性门禁 `//bazel/lint:kotlin_unused_symbols_test`、ktlint、Android Lint `-Wall -Werror` 含自定义团队策略检查、JVM 单元测试与 `gobind` JNA 端到端宿主集成测试）、全部 Android 与客体 ELF 审计、Debug/Release APK/AAB 产物与签名/对齐审计（`//app:rosetta_*_audit_test`）、外部依赖单一来源门禁（`//bazel/lint:no_duplicate_deps`）以及仓库目录布局、依赖无环与全语言单目录单模块 AST 硬门禁（`//bazel/lint:repo_layout_test`，覆盖 M1–M4）；CI 另执行 `tools/gradle-bridge` 插件单测、真实 Gradle 9 IDE Sync（`./gradlew help -Pbazel.ide.sync=true`）与 AS 委托出包验证。统一代码格式化入口为 `bazel run --config=local //bazel/lint:format`。
 - 手写源码的编译与 Lint 警告必须修复；不得用 baseline 文件或大范围抑制清空质量问题，局部例外就地写明原因。
 - 生成代码与 `3rdparty` 不格式化、不手改。
 

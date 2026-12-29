@@ -127,6 +127,7 @@ internal object BazelIdeSync {
             gson.fromJson(Files.readString(path, StandardCharsets.UTF_8), TargetInfo::class.java)
         }
         val modules = aggregateModules(targets, ext.appPackage)
+        validateParentDirectories(workspaceDir, modules)
         val mavenRepos = targets.flatMap { it.mavenRepos }.toSortedSet().toList()
         materializeGenerated(execRoot, ideDir.toPath().resolve("generated"), modules)
 
@@ -243,10 +244,7 @@ internal object BazelIdeSync {
         }
     }
 
-    private fun aggregateModules(
-        targets: List<TargetInfo>,
-        appPackage: String,
-    ): List<ModuleModel> {
+    fun aggregateModules(targets: List<TargetInfo>, appPackage: String): List<ModuleModel> {
         val globalJarToCoord = HashMap<String, String>()
         val globalPrebuiltJars = HashSet<String>()
         for (t in targets) {
@@ -522,7 +520,31 @@ internal object BazelIdeSync {
         }
     }
 
-    private fun toGradlePath(pkg: String): String {
+    fun validateParentDirectories(workspaceDir: File, modules: List<ModuleModel>) {
+        val explicitPaths = modules.mapTo(HashSet()) { it.gradlePath }
+        val missing = LinkedHashMap<String, MutableList<String>>()
+        for (mod in modules) {
+            val segments = mod.gradlePath.trimStart(':').split(':').filter { it.isNotEmpty() }
+            for (i in 1 until segments.size) {
+                val parentGradlePath = ":" + segments.subList(0, i).joinToString(":")
+                if (parentGradlePath in explicitPaths) continue
+                val parentRelDir = segments.subList(0, i).joinToString("/")
+                if (!File(workspaceDir, parentRelDir).isDirectory) {
+                    missing.computeIfAbsent(parentRelDir) { mutableListOf() }.add(
+                        "${mod.pkg} (${mod.gradlePath})",
+                    )
+                }
+            }
+        }
+        require(missing.isEmpty()) {
+            val details = missing.entries.joinToString("; ") { (dir, mods) ->
+                "missing intermediate directory '$dir' required by ${mods.joinToString(", ")}"
+            }
+            "Gradle 9 requires existing directories for all intermediate projects: $details"
+        }
+    }
+
+    fun toGradlePath(pkg: String): String {
         val segments = pkg.split('/').filter { it.isNotEmpty() && it != "kotlin" }
         return ":" + segments.joinToString(":")
     }

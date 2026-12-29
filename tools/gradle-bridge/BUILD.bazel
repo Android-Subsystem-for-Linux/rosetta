@@ -2,5 +2,8 @@ load("//bazel/rules:android_lint.bzl", "ktlint_test")
 
 ktlint_test(
     name = "ktlint_test",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    srcs = glob([
+        "src/main/kotlin/**/*.kt",
+        "src/test/kotlin/**/*.kt",
+    ]),
 )

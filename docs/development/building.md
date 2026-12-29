@@ -77,8 +77,9 @@ bazel run --config=local //tests/device -- install --serial <序列号>
 # 在真机重新采集 Baseline / Startup Profile
 bazel run --config=local //tests/device -- baseline-profile --serial <序列号>
 
-# 经 Gradle IDE 桥接同步或委托 Bazel 出包
-./gradlew bazelSync
+# 经 Gradle IDE 桥接同步、校验插件或委托 Bazel 出包
+./gradlew -p tools/gradle-bridge check
+./gradlew help -Pbazel.ide.sync=true
 ./gradlew :app:base:assembleDebug
 ./gradlew :app:base:bundleRelease
 ```
@@ -105,8 +106,8 @@ bazel run --config=local //tests/device -- baseline-profile --serial <序列号>
 直接用 Android Studio 打开仓库根目录即可开发，零子模块 `build.gradle.kts`：
 
 - **自包含 Bazel 引导**：按 `bazel.bin`/`BAZEL_BIN`/`local.properties` → 本机匹配 `.bazelversion` 的 `bazel`/`bazelisk` 顺序查找，缺失时自动下载并校验 `.sha256` 至 `~/.gradle/bazel-toolchains/`。
-- **自动发现与生成源码**：Gradle Sync 经 `bazel query` 发现 `//...` 下的 Kotlin/Android 目标，经 `//bazel/ide:project_info.bzl` Aspect 将 AIDL/KSP2/Hilt/Room/Proto/GoBind/UniFFI 生成源码展开至 `.ide/generated/`；Gradle 输出重定向至 `.ide/build/` 并排除 `bazel-*` 防重索引。
-- **100% Bazel 出包与本地重签**：`assemble{Debug,Release,DebugAndroidTest}` 与 `bundle{Debug,Release}` 委托 Bazel 构建并硬链镜像至 `build/outputs/`；签名向导仅在本地重签，不向 Bazel/RBE 缓存泄露私钥。
+- **自动发现与生成源码**：Gradle Sync 经 `bazel query` 发现 `//...` 下的 Kotlin/Android 目标，经 `//bazel/ide:project_info.bzl` Aspect 将 AIDL/KSP2/Hilt/Room/Proto/GoBind/UniFFI 生成源码展开至 `.ide/generated/`；`BazelIdeSync` 在 Sync 与缓存加载阶段强制校验 Gradle 路径唯一性与 Gradle 9 中间父目录存在性，Gradle 输出重定向至 `.ide/build/` 并排除 `bazel-*` 防重索引。
+- **100% Bazel 出包、本地重签与 CI 守护**：`assemble{Debug,Release,DebugAndroidTest}` 与 `bundle{Debug,Release}` 委托 Bazel 构建并硬链镜像至 `build/outputs/`；签名向导仅在本地重签，不向 Bazel/RBE 缓存泄露私钥。CI 每次运行均端到端执行 `./gradlew -p tools/gradle-bridge check`、`./gradlew help -Pbazel.ide.sync=true` 与 `:app:base:assembleDebug`（及全变体 `--dry-run`），防止目录结构或构建规则改动击穿 Android Studio Sync。
 
 ---
 
