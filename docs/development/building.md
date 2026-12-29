@@ -46,7 +46,7 @@ git submodule update --init --recursive
 
 ```text
 build --config=rbe
-build --remote_download_minimal
+build --remote_download_outputs=minimal
 build:rbe --remote_header=x-buildbuddy-api-key=<你的 API Key>
 build:rbe --bes_header=x-buildbuddy-api-key=<你的 API Key>
 ```
@@ -87,7 +87,7 @@ bazel run --config=local //tests/device -- baseline-profile --serial <序列号>
 
 ### 关键产物固定位置
 
-开启 `--remote_download_minimal` 时，直接 `bazel build` 需加 `--remote_download_toplevel` 才会把顶层包拉回 `bazel-bin/`；使用 `//app:export*` 或 Gradle 任务会自动下载并导出至 `build/outputs/`：
+开启 `--remote_download_outputs=minimal` 时，直接 `bazel build` 需加 `--remote_download_outputs=toplevel` 才会把顶层包拉回 `bazel-bin/`；使用 `//app:export*` 或 Gradle 任务会自动下载并导出至 `build/outputs/`：
 
 | 产物 | `bazel build` 固定路径 | `//app:export*` 与 Gradle/AS 路径 |
 |---|---|---|

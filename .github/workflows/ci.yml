@@ -64,7 +64,7 @@ jobs:
             echo "common --repository_cache=$HOME/.cache/bazel-repo"
             if [[ -n "${BUILDBUDDY_API_KEY:-}" ]]; then
               echo "build --config=rbe"
-              echo "build --remote_download_minimal"
+              echo "build --remote_download_outputs=minimal"
               echo "build --remote_header=x-buildbuddy-api-key=${BUILDBUDDY_API_KEY}"
               echo "build --bes_header=x-buildbuddy-api-key=${BUILDBUDDY_API_KEY}"
               echo "build --build_metadata=ROLE=CI"
@@ -88,7 +88,7 @@ jobs:
           chmod 600 .bazelrc.user
           if [[ -n "${BUILDBUDDY_API_KEY:-}" ]]; then
             echo "rbe=true" >> "$GITHUB_OUTPUT"
-            echo "Bazel execution mode: BuildBuddy RBE (rbe_linux_x86_64, --remote_download_minimal)"
+            echo "Bazel execution mode: BuildBuddy RBE (rbe_linux_x86_64, --remote_download_outputs=minimal)"
           elif [[ -n "${BAZEL_REMOTE_CACHE:-}" ]]; then
             echo "rbe=false" >> "$GITHUB_OUTPUT"
             echo "Bazel execution mode: local runner + remote cache"

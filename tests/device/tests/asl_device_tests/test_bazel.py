@@ -60,7 +60,7 @@ def test_bazel_build_args() -> None:
         "build",
         "--config=rbe",
         "--config=android_release",
-        "--remote_download_toplevel",
+        "--remote_download_outputs=toplevel",
         "--build_event_json_file=/tmp/bep.json",
         "//app:rosetta_release",
     ]

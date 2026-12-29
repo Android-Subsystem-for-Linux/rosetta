@@ -116,11 +116,12 @@ def bazel_build_args(
         args.append(f"--config={base_config}")
     if target_config and target_config != base_config:
         args.append(f"--config={target_config}")
-    # Place --remote_download_toplevel after all --config flags so it overrides
-    # --remote_download_minimal in developer-local RBE configs.
+    # Use --remote_download_outputs=toplevel (not the --remote_download_toplevel expansion flag)
+    # after all --config flags so it overrides minimal download configs without Bazel's
+    # dual-expansion warning.
     args.extend(
         [
-            "--remote_download_toplevel",
+            "--remote_download_outputs=toplevel",
             f"--build_event_json_file={bep_path}",
             *targets,
         ]

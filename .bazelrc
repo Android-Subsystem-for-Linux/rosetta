@@ -83,7 +83,7 @@ build:rbe --@rules_android//tools/jdk:core_for_system_modules_jar=@android_sdk_l
 # on RBE and download top-level outputs so `bazel run --config=rbe_run ...` avoids local recompilation.
 build:rbe_run --config=rbe
 build:rbe_run --platforms=@platforms//host
-build:rbe_run --remote_download_toplevel
+build:rbe_run --remote_download_outputs=toplevel
 
 # Force local host execution (useful for local-only tools like `//bazel/lint:format` or offline builds).
 build:local --remote_executor=

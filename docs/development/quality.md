@@ -60,7 +60,7 @@ bazel test //bazel/lint/... //app:all //runtime/executor/rust/...
 
 GitHub Actions（`.github/workflows/ci.yml`）在 `main` 推送、PR 与手动触发时运行 `bazel-ci`：
 
-1. **执行后端**：配置 `secrets.BUILDBUDDY_API_KEY` 时生成临时 `.bazelrc.user` 启用 RBE（`--config=rbe` + `--remote_download_minimal`），跳过本机 JDK/SDK/NDK 安装；外部 fork PR 或未配置密钥时回退 runner 本地执行。
+1. **执行后端**：配置 `secrets.BUILDBUDDY_API_KEY` 时生成临时 `.bazelrc.user` 启用 RBE（`--config=rbe` + `--remote_download_outputs=minimal`），跳过本机 JDK/SDK/NDK 安装；外部 fork PR 或未配置密钥时回退 runner 本地执行。
 2. **门禁与构建矩阵**：运行 `bazel test --build_tests_only --test_output=errors //...`（含 QEMU ARM64 单测与全量审计），构建 `//app:rosetta_{debug,release}{,_aab}`、`rosetta_android_test`、`benchmark_apk`，并交叉编译回归 `//tests/device:device`、`//tests/ntsync:all_bins`、`//tests/bench/cpu:all`、`@box64_src//:box64_native`、`@box64_src//:official_tests_manifest` 与 `//tests/upstream:policy_json`（RBE 下同步校验 `bundle_{arm64,x86_64}`）。
 
 同一 PR 有新提交时自动取消旧检查；`main` 已启动的运行保持跑完。

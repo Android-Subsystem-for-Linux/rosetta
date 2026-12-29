@@ -35,7 +35,7 @@ internal object BazelExec {
             val cmd = buildList {
                 add(bazelExe)
                 add("build")
-                add("--remote_download_toplevel")
+                add("--remote_download_outputs=toplevel")
                 add("--build_event_json_file=$bepFile")
                 addAll(buildArgs)
             }
