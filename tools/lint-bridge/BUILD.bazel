@@ -1,57 +1,6 @@
-load("@rules_java//java:defs.bzl", "java_binary", "java_import", "java_test")
-load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary", "kt_jvm_library")
-load("//bazel/rules:android_lint.bzl", "ktlint_test")
-load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
+load("@rules_java//java:defs.bzl", "java_binary", "java_import")
 
 package(default_visibility = ["//visibility:public"])
-
-kt_jvm_binary(
-    name = "mockable_jar",
-    srcs = ["src/main/kotlin/buildtools/lint/MockableJarMain.kt"],
-    main_class = "buildtools.lint.MockableJarMain",
-    deps = [
-        "@build_tools_maven//:com_android_tools_build_builder",
-    ],
-)
-
-kt_jvm_binary(
-    name = "lint_bridge",
-    srcs = ["src/main/kotlin/buildtools/lint/LintBridgeMain.kt"],
-    main_class = "buildtools.lint.LintBridgeMain",
-    deps = [
-        "//tools/bridge-common:bridge_common",
-        "@build_tools_maven//:com_android_tools_lint_lint",
-        "@build_tools_maven//:org_jetbrains_kotlin_kotlin_reflect",
-    ],
-)
-
-kt_jvm_library(
-    name = "qodana_bridge_lib",
-    srcs = ["src/main/kotlin/buildtools/lint/QodanaBridgeMain.kt"],
-    plugins = ["//bazel/toolchains/kotlin:serialization_plugin"],
-    deps = [
-        "//tools/bridge-common:bridge_common",
-        "@build_tools_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
-        "@build_tools_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
-    ],
-)
-
-kt_jvm_library(
-    name = "qodana_bridge_tests_lib",
-    testonly = True,
-    srcs = ["src/test/kotlin/buildtools/lint/QodanaBridgeTest.kt"],
-    associates = [":qodana_bridge_lib"],
-    deps = [
-        "@build_tools_maven//:junit_junit",
-    ],
-)
-
-java_test(
-    name = "qodana_bridge_test",
-    size = "small",
-    test_class = "buildtools.lint.QodanaBridgeTest",
-    runtime_deps = [":qodana_bridge_tests_lib"],
-)
 
 java_import(
     name = "ktlint_all_jar",
@@ -62,34 +11,4 @@ java_binary(
     name = "ktlint_cli",
     main_class = "io.github.ktlint.core.Main",
     runtime_deps = [":ktlint_all_jar"],
-)
-
-ktlint_test(
-    name = "ktlint_test",
-    srcs = [
-        "src/main/kotlin/buildtools/lint/LintBridgeMain.kt",
-        "src/main/kotlin/buildtools/lint/MockableJarMain.kt",
-        "src/main/kotlin/buildtools/lint/QodanaBridgeMain.kt",
-        "src/test/kotlin/buildtools/lint/QodanaBridgeTest.kt",
-    ],
-)
-
-kotlin_analysis_target(
-    name = "lint_bridge_kotlin_analysis",
-    targets = [":lint_bridge"],
-)
-
-kotlin_analysis_target(
-    name = "mockable_jar_kotlin_analysis",
-    targets = [":mockable_jar"],
-)
-
-kotlin_analysis_target(
-    name = "qodana_bridge_kotlin_analysis",
-    targets = [":qodana_bridge_lib"],
-)
-
-kotlin_analysis_target(
-    name = "qodana_bridge_tests_kotlin_analysis",
-    targets = [":qodana_bridge_tests_lib"],
 )

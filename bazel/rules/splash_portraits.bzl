@@ -36,7 +36,7 @@ splash_portraits_res = rule(
         "portrait": attr.label(allow_single_file = [".png"], mandatory = True),
         "drawable_name": attr.string(mandatory = True),
         "_tool": attr.label(
-            default = Label("//tools/apk-packer:splash_portraits"),
+            default = Label("//tools/splash-portraits:splash_portraits"),
             executable = True,
             cfg = "exec",
         ),

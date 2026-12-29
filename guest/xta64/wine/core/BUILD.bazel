@@ -1,0 +1,89 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.toml",
+    "asm/chkstk_macro.S",
+])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["**/*.rs"]),
+)
+
+filegroup(
+    name = "cpp_srcs",
+    srcs = glob(["interop/*.h"]),
+)
+
+filegroup(
+    name = "asm_srcs",
+    srcs = ["asm/chkstk_macro.S"],
+)
+
+_PE_RUSTC_FLAGS = [
+    "-Cpanic=abort",
+    "-Cdefault-linker-libraries=no",
+]
+
+cargo_build_script(
+    name = "wine_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+    },
+    crate_name = "build_script_build",
+    data = [
+        "interop/wine_imports.h",
+        "//bazel/toolchains/ndk:clang",
+        "//bazel/toolchains/ndk:libclang_files",
+        "//bazel/toolchains/ndk:libclang_runtime_files",
+    ],
+    edition = "2024",
+    rundir = ".",
+    tags = ["manual"],
+    deps = [
+        "//tools/rust-build-support:rust_build_support_bindgen",
+        "@crates//:bindgen",
+    ],
+)
+
+rust_library(
+    name = "xta64_wine",
+    srcs = [
+        "src/abi.rs",
+        "src/convert.rs",
+        "src/lib.rs",
+        "src/pe.rs",
+        "src/xta64.rs",
+    ],
+    crate_name = "xta64_wine",
+    edition = "2024",
+    rustc_flags = select({
+        "@platforms//os:windows": _PE_RUSTC_FLAGS,
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//contracts/abi/rust/shim:asl_abi_shim",
+    ] + select({
+        "@platforms//os:windows": [":wine_build_script"],
+        "//conditions:default": [],
+    }),
+)
+
+rust_test(
+    name = "xta64_wine_test",
+    size = "small",
+    crate = ":xta64_wine",
+)
+
+rust_clippy_test(
+    name = "xta64_wine_clippy_test",
+    targets = [
+        ":xta64_wine",
+        ":xta64_wine_test",
+    ],
+)

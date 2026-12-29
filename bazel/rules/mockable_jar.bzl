@@ -22,7 +22,7 @@ mockable_android_jar = rule(
     implementation = _mockable_android_jar_impl,
     attrs = {
         "_mockable_jar": attr.label(
-            default = Label("//tools/lint-bridge:mockable_jar"),
+            default = Label("//tools/lint-bridge/mockable-jar:mockable_jar"),
             executable = True,
             cfg = "exec",
         ),

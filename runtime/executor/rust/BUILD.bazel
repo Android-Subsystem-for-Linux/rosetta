@@ -17,7 +17,12 @@ exports_files([
 
 filegroup(
     name = "rust_srcs",
-    srcs = glob(["**/*.rs"]),
+    srcs = glob([
+        "*.rs",
+        "examples/**/*.rs",
+        "src/**/*.rs",
+        "tests/**/*.rs",
+    ]),
 )
 
 filegroup(
@@ -89,45 +94,23 @@ hosted_abi_rs(
     wire = "//contracts/abi/go/hosted",
 )
 
-rust_binary(
-    name = "shim_proto_gen",
-    srcs = ["build_tools/proto_gen.rs"],
-    edition = "2024",
-    visibility = ["//visibility:private"],
-    deps = ["//tools/rust-build-support:rust_build_support_prost"],
-)
-
 genrule(
     name = "asl_hosted_proto_rs",
     srcs = ["//contracts/proto:asl/hosted/executor.proto"],
     outs = ["asl.hosted.rs"],
-    cmd = "env OUT_DIR=\"$$PWD/$(@D)\" CARGO_MANIFEST_DIR=\"$$PWD\" PROTOC=\"$(execpath //bazel/rules:protoc)\" ASL_PROTO_ROOT=\"contracts/proto\" ASL_EXECUTOR_PROTO=\"$(execpath //contracts/proto:asl/hosted/executor.proto)\" $(execpath :shim_proto_gen) > /dev/null",
+    cmd = "env OUT_DIR=\"$$PWD/$(@D)\" CARGO_MANIFEST_DIR=\"$$PWD\" PROTOC=\"$(execpath //bazel/rules:protoc)\" ASL_PROTO_ROOT=\"contracts/proto\" ASL_EXECUTOR_PROTO=\"$(execpath //contracts/proto:asl/hosted/executor.proto)\" $(execpath //runtime/executor/rust/build_tools:shim_proto_gen) > /dev/null",
     tools = [
-        ":shim_proto_gen",
         "//bazel/rules:protoc",
+        "//runtime/executor/rust/build_tools:shim_proto_gen",
     ],
-)
-
-rust_binary(
-    name = "shim_fingerprint_gen",
-    srcs = ["build_tools/fingerprint_gen.rs"],
-    edition = "2024",
-    visibility = ["//visibility:private"],
-    deps = ["@crates//:xxhash-rust"],
-)
-
-rust_test(
-    name = "shim_fingerprint_gen_test",
-    size = "small",
-    crate = ":shim_fingerprint_gen",
 )
 
 _SHIM_FINGERPRINT_INPUTS = [
     "Cargo.toml",
-    "build_tools/fingerprint_gen.rs",
     "fingerprint.bzl",
     "//contracts/abi/rust/shim:Cargo.toml",
     "//contracts/abi/rust/shim:sources",
+    "//runtime/executor/rust/build_tools:fingerprint_gen.rs",
 ] + _SHIM_FINGERPRINT_SRCS
 
 _SHIM_FINGERPRINT_NAMED_FILES = {

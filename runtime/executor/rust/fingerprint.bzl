@@ -64,7 +64,7 @@ shim_fingerprint_env = rule(
         "_extra_rustc_flags": attr.label(default = Label("@rules_rust//rust/settings:extra_rustc_flags")),
         "_extra_rustc_flag": attr.label(default = Label("@rules_rust//rust/settings:extra_rustc_flag")),
         "_tool": attr.label(
-            default = Label("//runtime/executor/rust:shim_fingerprint_gen"),
+            default = Label("//runtime/executor/rust/build_tools:shim_fingerprint_gen"),
             executable = True,
             cfg = "exec",
         ),

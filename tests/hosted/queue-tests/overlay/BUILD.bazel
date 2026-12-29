@@ -1,0 +1,50 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
+
+package(default_visibility = ["//visibility:public"])
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+# Combines asl platform sources with dispatchQueue/ContextSlot probe helpers directly in Bazel.
+go_library(
+    name = "asl_queue_probe",
+    srcs = [
+        "cases.go",
+        "events.go",
+        "layout.go",
+        "prepare.go",
+        "session.go",
+        "//runtime/sentry/go/pkg/sentry/platform/asl:asl_srcs",
+        "//tests/hosted:peer_runner.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/platform/asl",
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        "//contracts/abi/go/hosted",
+        "//contracts/proto:hosted_go",
+        "//runtime/sentry/go/pkg/hosted/files",
+        "//runtime/sentry/go/pkg/hosted/host",
+        "@dev_gvisor_gvisor//pkg/abi/linux",
+        "@dev_gvisor_gvisor//pkg/context",
+        "@dev_gvisor_gvisor//pkg/cpuid",
+        "@dev_gvisor_gvisor//pkg/hostarch",
+        "@dev_gvisor_gvisor//pkg/log",
+        "@dev_gvisor_gvisor//pkg/sentry/arch",
+        "@dev_gvisor_gvisor//pkg/sentry/hostmm",
+        "@dev_gvisor_gvisor//pkg/sentry/memmap",
+        "@dev_gvisor_gvisor//pkg/sentry/pgalloc",
+        "@dev_gvisor_gvisor//pkg/sentry/platform",
+        "@dev_gvisor_gvisor//pkg/sentry/platform/interrupt",
+        "@dev_gvisor_gvisor//pkg/sentry/usage",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    targets = [":asl_queue_probe"],
+)

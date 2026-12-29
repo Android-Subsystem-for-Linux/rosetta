@@ -1,5 +1,5 @@
 load("@rules_java//java:defs.bzl", "java_binary", "java_plugin", "java_test")
-load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary", "kt_jvm_library")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
@@ -16,69 +16,35 @@ java_plugin(
 
 kt_jvm_library(
     name = "hilt_bridge_lib",
-    srcs = [
-        "src/main/kotlin/buildtools/hilt/ClasspathIndex.kt",
-        "src/main/kotlin/buildtools/hilt/FeatureBridgeModel.kt",
-        "src/main/kotlin/buildtools/hilt/FeatureBridgeScanner.kt",
-        "src/main/kotlin/buildtools/hilt/FeatureComponentCodegen.kt",
-        "src/main/kotlin/buildtools/hilt/FeatureContributorCodegen.kt",
-        "src/main/kotlin/buildtools/hilt/FeatureHiltBytecodeRewriter.kt",
-        "src/main/kotlin/buildtools/hilt/FeatureModuleCodegen.kt",
-        "src/main/kotlin/buildtools/hilt/HiltTier.kt",
-        "src/main/kotlin/buildtools/hilt/HookSpec.kt",
-        "src/main/kotlin/buildtools/hilt/JvmSignatureParser.kt",
-    ],
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
     deps = [
+        "//tools/bridge-common:bridge_common",
+        "@build_tools_maven//:com_android_tools_build_gradle_api",
         "@build_tools_maven//:com_google_dagger_hilt_android_gradle_plugin",
         "@build_tools_maven//:com_squareup_javapoet",
         "@build_tools_maven//:org_ow2_asm_asm",
+        "@build_tools_maven//:org_ow2_asm_asm_commons",
         "@build_tools_maven//:org_ow2_asm_asm_tree",
         "@build_tools_maven//:org_slf4j_slf4j_api",
     ],
 )
 
-kt_jvm_binary(
+java_binary(
     name = "hilt_aggregate",
-    srcs = ["src/main/kotlin/buildtools/hilt/HiltAggregateMain.kt"],
     jvm_flags = [
         "-Dorg.slf4j.simpleLogger.defaultLogLevel=warn",
     ],
     main_class = "buildtools.hilt.HiltAggregateMain",
     runtime_deps = [
+        ":hilt_bridge_lib",
         "@build_tools_maven//:org_slf4j_slf4j_simple",
     ],
-    deps = [
-        ":hilt_bridge_lib",
-        "//tools/bridge-common:bridge_common",
-        "@build_tools_maven//:com_google_dagger_hilt_android_gradle_plugin",
-        "@build_tools_maven//:com_squareup_javapoet",
-        "@build_tools_maven//:org_slf4j_slf4j_api",
-    ],
 )
 
-kt_jvm_binary(
+java_binary(
     name = "hilt_transform",
-    srcs = ["src/main/kotlin/buildtools/hilt/HiltTransformMain.kt"],
     main_class = "buildtools.hilt.HiltTransformMain",
-    deps = [
-        ":hilt_bridge_lib",
-        "//tools/bridge-common:bridge_common",
-        "@build_tools_maven//:com_android_tools_build_gradle_api",
-        "@build_tools_maven//:com_google_dagger_hilt_android_gradle_plugin",
-        "@build_tools_maven//:org_ow2_asm_asm",
-        "@build_tools_maven//:org_ow2_asm_asm_commons",
-    ],
-)
-
-kt_jvm_library(
-    name = "hilt_feature_bridge_lib",
-    srcs = ["src/main/kotlin/buildtools/hilt/HiltFeatureBridgeMain.kt"],
-    deps = [
-        ":hilt_bridge_lib",
-        "//tools/bridge-common:bridge_common",
-        "@build_tools_maven//:com_squareup_javapoet",
-        "@build_tools_maven//:org_slf4j_slf4j_api",
-    ],
+    runtime_deps = [":hilt_bridge_lib"],
 )
 
 java_binary(
@@ -88,7 +54,7 @@ java_binary(
     ],
     main_class = "buildtools.hilt.HiltFeatureBridgeMain",
     runtime_deps = [
-        ":hilt_feature_bridge_lib",
+        ":hilt_bridge_lib",
         "@build_tools_maven//:org_slf4j_slf4j_simple",
     ],
 )
@@ -99,7 +65,6 @@ kt_jvm_library(
     srcs = glob(["src/test/kotlin/**/*.kt"]),
     deps = [
         ":hilt_bridge_lib",
-        ":hilt_feature_bridge_lib",
         "@build_tools_maven//:com_google_dagger_hilt_android_gradle_plugin",
         "@build_tools_maven//:com_squareup_javapoet",
         "@build_tools_maven//:junit_junit",
@@ -147,21 +112,6 @@ ktlint_test(
 kotlin_analysis_target(
     name = "hilt_bridge_lib_kotlin_analysis",
     targets = [":hilt_bridge_lib"],
-)
-
-kotlin_analysis_target(
-    name = "hilt_aggregate_kotlin_analysis",
-    targets = [":hilt_aggregate"],
-)
-
-kotlin_analysis_target(
-    name = "hilt_transform_kotlin_analysis",
-    targets = [":hilt_transform"],
-)
-
-kotlin_analysis_target(
-    name = "hilt_feature_bridge_kotlin_analysis",
-    targets = [":hilt_feature_bridge_lib"],
 )
 
 kotlin_analysis_target(

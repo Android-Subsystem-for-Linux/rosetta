@@ -1,0 +1,31 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+package(default_visibility = ["//runtime/executor/rust:__pkg__"])
+
+exports_files(["fingerprint_gen.rs"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["*.rs"]),
+    visibility = ["//visibility:public"],
+)
+
+rust_binary(
+    name = "shim_proto_gen",
+    srcs = ["proto_gen.rs"],
+    edition = "2024",
+    deps = ["//tools/rust-build-support:rust_build_support_prost"],
+)
+
+rust_binary(
+    name = "shim_fingerprint_gen",
+    srcs = ["fingerprint_gen.rs"],
+    edition = "2024",
+    deps = ["@crates//:xxhash-rust"],
+)
+
+rust_test(
+    name = "shim_fingerprint_gen_test",
+    size = "small",
+    crate = ":shim_fingerprint_gen",
+)

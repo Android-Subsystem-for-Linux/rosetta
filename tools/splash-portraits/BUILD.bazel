@@ -1,0 +1,27 @@
+load("@rules_java//java:defs.bzl", "java_binary")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_jvm_library(
+    name = "splash_portraits_lib",
+    srcs = ["src/main/kotlin/buildtools/apk/SplashPortraitsMain.kt"],
+)
+
+java_binary(
+    name = "splash_portraits",
+    main_class = "buildtools.apk.SplashPortraitsMain",
+    runtime_deps = [":splash_portraits_lib"],
+)
+
+ktlint_test(
+    name = "ktlint_test",
+    srcs = ["src/main/kotlin/buildtools/apk/SplashPortraitsMain.kt"],
+)
+
+kotlin_analysis_target(
+    name = "splash_portraits_kotlin_analysis",
+    targets = [":splash_portraits_lib"],
+)

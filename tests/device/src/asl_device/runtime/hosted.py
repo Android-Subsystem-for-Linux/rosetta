@@ -143,7 +143,9 @@ def prepare_hosted(
         else "//runtime/executor/rust:hosted_peer"
     )
     peer = bazel_build_single(ctx, "android_release", peer_target)
-    driver = bazel_build_single(ctx, "android_release", "//tests/hosted/hosted-tests:hosted_probe")
+    driver = bazel_build_single(
+        ctx, "android_release", "//tests/hosted/hosted-tests/cmd:hosted_probe"
+    )
     ctx.record_digests(peer, driver)
     ws = DeviceWorkspace.reuse(ctx, remote_dir) if remote_dir else DeviceWorkspace.open(ctx)
     try:

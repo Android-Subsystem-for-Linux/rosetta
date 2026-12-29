@@ -133,7 +133,7 @@ android_lint_test = rule(
             providers = [JavaInfo],
         ),
         "_lint_bridge": attr.label(
-            default = Label("//tools/lint-bridge:lint_bridge"),
+            default = Label("//tools/lint-bridge/android-lint:lint_bridge"),
             executable = True,
             cfg = "exec",
         ),

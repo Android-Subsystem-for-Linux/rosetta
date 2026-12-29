@@ -91,6 +91,6 @@ def kotlin_inspect_test(name, analysis_targets, config = "//bazel/lint:qodana.ya
         main_class = "buildtools.lint.QodanaBridgeMain",
         size = size,
         use_testrunner = False,
-        runtime_deps = ["//tools/lint-bridge:qodana_bridge_lib"],
+        runtime_deps = ["//tools/lint-bridge/qodana:qodana_bridge_lib"],
         **kwargs,
     )

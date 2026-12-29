@@ -283,7 +283,7 @@ def main() -> int:
             "guest/codec/vaapi",
             "guest/graphics",
             "guest/xta64/linux/interop",
-            "guest/xta64/wine/interop",
+            "guest/xta64/wine/core/interop",
             "guest/xta64/wine/tests",
             "runtime/graphics/rust/server/bridge",
             "runtime/executor",

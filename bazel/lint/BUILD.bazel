@@ -45,10 +45,12 @@ py_test(
 )
 
 py_library(
-    name = "dep_lint_lib",
+    name = "lint_scripts_lib",
     srcs = [
         "android_versions_sync.py",
         "dep_policy.py",
+        "no_duplicate_deps.py",
+        "repo_layout_test.py",
     ],
 )
 
@@ -82,7 +84,7 @@ py_test(
         "//bazel/toolchains:go.MODULE.bazel",
         "//bazel/toolchains/rust:rust.MODULE.bazel",
     ],
-    deps = [":dep_lint_lib"],
+    deps = [":lint_scripts_lib"],
 )
 
 _RUST_2024_TARGETS = [
@@ -113,13 +115,17 @@ _RUST_2024_TARGETS = [
     "//guest/graphics/gbm:rust_srcs",
     "//guest/xta64/linux:rust_srcs",
     "//guest/xta64/wine:rust_srcs",
+    "//guest/xta64/wine/core:rust_srcs",
+    "//guest/xta64/wine/xtajit:rust_srcs",
+    "//guest/xta64/wine/xtajit64:rust_srcs",
     "//runtime/audio/rust:rust_srcs",
     "//runtime/bluetooth/rust:rust_srcs",
     "//runtime/camera/rust:rust_srcs",
     "//runtime/codec/rust:rust_srcs",
+    "//runtime/executor/rust:rust_srcs",
+    "//runtime/executor/rust/build_tools:rust_srcs",
     "//runtime/graphics/rust/client:rust_srcs",
     "//runtime/graphics/rust/server:rust_srcs",
-    "//runtime/executor/rust:rust_srcs",
     "//runtime/inference/rust:rust_srcs",
     "//runtime/tpm/rust:rust_srcs",
     "//tests/graphics:rust_srcs",
@@ -155,7 +161,9 @@ rust_ffi_lint_test(
     srcs = _RUST_2024_TARGETS,
     allow_files = ["bindings/mimalloc/src/lib.rs"],
     data = [
-        "//guest/xta64/wine:asm_srcs",
+        "//guest/xta64/wine/core:asm_srcs",
+        "//guest/xta64/wine/xtajit:asm_srcs",
+        "//guest/xta64/wine/xtajit64:asm_srcs",
         "//runtime/executor/rust:asm_srcs",
     ],
 )
@@ -177,10 +185,12 @@ _CPP_FORMAT_TARGETS = [
     "//guest/graphics/egl:cpp_srcs",
     "//guest/xta64/linux:cpp_srcs",
     "//guest/xta64/wine:cpp_srcs",
-    "//runtime/graphics/rust/server:cpp_srcs",
+    "//guest/xta64/wine/core:cpp_srcs",
     "//runtime/executor/rust:cpp_srcs",
+    "//runtime/graphics/rust/server:cpp_srcs",
     "//runtime/sentry/go/pkg/hosted/host:cpp_srcs",
-    "//tests/bench/gpu:cpp_srcs",
+    "//tests/bench/gpu/gfxbench:cpp_srcs",
+    "//tests/bench/gpu/vkmark:cpp_srcs",
     "//tests/graphics:cpp_srcs",
     "//tests/ntsync:cpp_srcs",
     "//tests/wine:cpp_srcs",
@@ -215,16 +225,6 @@ golangci_lint_test(
     ],
 )
 
-py_library(
-    name = "lint_scripts_lib",
-    srcs = [
-        "android_versions_sync.py",
-        "dep_policy.py",
-        "no_duplicate_deps.py",
-        "repo_layout_test.py",
-    ],
-)
-
 py_test(
     name = "lint_scripts_test",
     size = "small",
@@ -255,7 +255,7 @@ _PY_SCRIPT_TARGETS = [
     "//bindings/bluez:py_srcs",
     "//guest/graphics:py_srcs",
     "//guest/xta64/linux:py_srcs",
-    "//tests/bench/gpu:py_srcs",
+    "//tests/bench/gpu/gfxbench:py_srcs",
     "//tests/inference:py_script_srcs",
 ]
 

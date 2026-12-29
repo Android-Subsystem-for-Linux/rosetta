@@ -1,0 +1,36 @@
+load("@rules_rust//rust:defs.bzl", "rust_static_library")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+filegroup(
+    name = "asm_srcs",
+    srcs = glob(["asm/*.S"]),
+)
+
+_PE_RUSTC_FLAGS = [
+    "-Cpanic=abort",
+    "-Cdefault-linker-libraries=no",
+]
+
+rust_static_library(
+    name = "asl_xtajit64_rust",
+    srcs = ["src/lib.rs"],
+    compile_data = [
+        "asm/arm64ec_entry.S",
+        "asm/load_config_arm64ec.S",
+        "//guest/xta64/wine/core:asm/chkstk_macro.S",
+    ],
+    crate_name = "asl_xtajit64",
+    edition = "2024",
+    rustc_flags = _PE_RUSTC_FLAGS,
+    tags = ["manual"],
+    deps = [
+        "//contracts/abi/rust/shim:asl_abi_shim",
+        "//guest/xta64/wine/core:xta64_wine",
+    ],
+)

@@ -128,37 +128,31 @@ filegroup(
 )
 
 py_library(
-    name = "pack_tar_lib",
-    srcs = ["pack_tar.py"],
+    name = "rules_py_lib",
+    srcs = [
+        "file_size_manifest_codegen.py",
+        "pack_tar.py",
+        "process_manifest_codegen.py",
+    ],
 )
 
 py_test(
     name = "pack_tar_test",
     size = "small",
     srcs = ["pack_tar_test.py"],
-    deps = [":pack_tar_lib"],
-)
-
-py_library(
-    name = "process_manifest_codegen_lib",
-    srcs = ["process_manifest_codegen.py"],
+    deps = [":rules_py_lib"],
 )
 
 py_test(
     name = "process_manifest_test",
     size = "small",
     srcs = ["process_manifest_test.py"],
-    deps = [":process_manifest_codegen_lib"],
-)
-
-py_library(
-    name = "file_size_manifest_codegen_lib",
-    srcs = ["file_size_manifest_codegen.py"],
+    deps = [":rules_py_lib"],
 )
 
 py_test(
     name = "file_size_manifest_test",
     size = "small",
     srcs = ["file_size_manifest_test.py"],
-    deps = [":file_size_manifest_codegen_lib"],
+    deps = [":rules_py_lib"],
 )

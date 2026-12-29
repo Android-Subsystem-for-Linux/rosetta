@@ -25,7 +25,7 @@ members = [
     "guest/graphics/egl",
     "guest/graphics/gbm",
     "guest/xta64/linux",
-    "guest/xta64/wine",
+    "guest/xta64/wine/core",
     "runtime/audio/rust",
     "runtime/bluetooth/rust",
     "runtime/camera/rust",

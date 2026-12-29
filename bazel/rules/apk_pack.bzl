@@ -180,7 +180,7 @@ _pack_apk_raw = rule(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
         ),
         "_apk_packer": attr.label(
-            default = Label("//tools/apk-packer:apk_packer"),
+            default = Label("//tools/apk-packer/apk:apk_packer"),
             executable = True,
             cfg = "exec",
         ),
@@ -339,7 +339,7 @@ _pack_feature_split_raw = rule(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
         ),
         "_feature_split_packer": attr.label(
-            default = Label("//tools/apk-packer:feature_split_packer"),
+            default = Label("//tools/apk-packer/feature-split:feature_split_packer"),
             executable = True,
             cfg = "exec",
         ),
@@ -413,7 +413,7 @@ _link_feature_resources_rule = rule(
         "target_sdk": attr.int(default = ANDROID_TARGET_SDK),
         "title_resource": attr.string(mandatory = True),
         "_feature_split_resources": attr.label(
-            default = Label("//tools/apk-packer:feature_split_resources"),
+            default = Label("//tools/apk-packer/feature-split:feature_split_resources"),
             executable = True,
             cfg = "exec",
         ),
@@ -597,7 +597,7 @@ pack_aab = rule(
         "out": attr.string(default = ""),
         "store_pass": attr.string(default = ""),
         "_aab_packer": attr.label(
-            default = Label("//tools/apk-packer:aab_packer"),
+            default = Label("//tools/apk-packer/aab:aab_packer"),
             executable = True,
             cfg = "exec",
         ),

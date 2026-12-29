@@ -1,5 +1,5 @@
-load("@rules_java//java:defs.bzl", "java_test")
-load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary", "kt_jvm_library")
+load("@rules_java//java:defs.bzl", "java_binary", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
@@ -7,13 +7,7 @@ package(default_visibility = ["//visibility:public"])
 
 kt_jvm_library(
     name = "codegen_lib",
-    srcs = [
-        "src/main/kotlin/buildtools/gobind/codegen/CallbackModuleEmitter.kt",
-        "src/main/kotlin/buildtools/gobind/codegen/KotlinEmitterHelpers.kt",
-        "src/main/kotlin/buildtools/gobind/codegen/KotlinPoetEmitter.kt",
-        "src/main/kotlin/buildtools/gobind/codegen/NativeCallEmitter.kt",
-        "src/main/kotlin/buildtools/gobind/codegen/WireCodecEmitter.kt",
-    ],
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
     visibility = ["//visibility:private"],
     deps = [
         "//contracts/proto:gobind_ir_java",
@@ -22,15 +16,10 @@ kt_jvm_library(
     ],
 )
 
-kt_jvm_binary(
+java_binary(
     name = "gobind_codegen",
-    srcs = ["src/main/kotlin/buildtools/gobind/codegen/GobindCodegenMain.kt"],
     main_class = "buildtools.gobind.codegen.GobindCodegenMain",
-    deps = [
-        ":codegen_lib",
-        "//contracts/proto:gobind_ir_java",
-        "//tools/bridge-common:bridge_common",
-    ],
+    runtime_deps = [":codegen_lib"],
 )
 
 kt_jvm_library(
@@ -54,23 +43,15 @@ java_test(
 
 ktlint_test(
     name = "ktlint_test",
-    srcs = [
-        "src/main/kotlin/buildtools/gobind/codegen/CallbackModuleEmitter.kt",
-        "src/main/kotlin/buildtools/gobind/codegen/GobindCodegenMain.kt",
-        "src/main/kotlin/buildtools/gobind/codegen/KotlinEmitterHelpers.kt",
-        "src/main/kotlin/buildtools/gobind/codegen/KotlinPoetEmitter.kt",
-        "src/main/kotlin/buildtools/gobind/codegen/NativeCallEmitter.kt",
-        "src/main/kotlin/buildtools/gobind/codegen/WireCodecEmitter.kt",
-        "src/test/kotlin/buildtools/gobind/codegen/KotlinPoetEmitterTest.kt",
-    ],
+    srcs = glob([
+        "src/main/kotlin/**/*.kt",
+        "src/test/kotlin/**/*.kt",
+    ]),
 )
 
 kotlin_analysis_target(
     name = "codegen_kotlin_analysis",
-    targets = [
-        ":codegen_lib",
-        ":gobind_codegen",
-    ],
+    targets = [":codegen_lib"],
 )
 
 kotlin_analysis_target(

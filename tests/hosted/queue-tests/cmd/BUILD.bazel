@@ -1,0 +1,23 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary")
+load("//bazel/rules:golangci.bzl", "golangci_lint_test")
+
+package(default_visibility = ["//visibility:public"])
+
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+go_binary(
+    name = "queue_probe",
+    srcs = ["main.go"],
+    cgo = True,
+    target_compatible_with = _ANDROID_ARM64,
+    deps = ["//tests/hosted/queue-tests/overlay:asl_queue_probe"],
+)
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    config = "//:.golangci.yml",
+    targets = [":queue_probe"],
+)

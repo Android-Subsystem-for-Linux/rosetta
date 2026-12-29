@@ -1,5 +1,4 @@
-load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_static_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
 load("//bazel/rules:pe.bzl", "pe_c_exe", "pe_dll", "pe_import_lib")
 load("//bazel/rules:pe_audit.bzl", "pe_audit")
 load("//bazel/rules:platform_transition.bzl", "platform_binary")
@@ -7,84 +6,17 @@ load("//bazel/rules:transitions.bzl", "windows_arm64_pe_artifact", "windows_arm6
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["Cargo.toml"])
-
 filegroup(
     name = "rust_srcs",
-    srcs = glob(["**/*.rs"]),
+    srcs = glob(["tests/*.rs"]),
 )
 
 filegroup(
     name = "cpp_srcs",
     srcs = glob(
-        [
-            "interop/*.h",
-            "tests/*.c",
-        ],
+        ["tests/*.c"],
         allow_empty = True,
     ),
-)
-
-filegroup(
-    name = "asm_srcs",
-    srcs = glob(["asm/*.S"]),
-)
-
-_PE_RUSTC_FLAGS = [
-    "-Cpanic=abort",
-    "-Cdefault-linker-libraries=no",
-]
-
-cargo_build_script(
-    name = "wine_build_script",
-    srcs = ["build.rs"],
-    build_script_env = {
-        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
-        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
-    },
-    crate_name = "build_script_build",
-    data = [
-        "interop/wine_imports.h",
-        "//bazel/toolchains/ndk:clang",
-        "//bazel/toolchains/ndk:libclang_files",
-        "//bazel/toolchains/ndk:libclang_runtime_files",
-    ],
-    edition = "2024",
-    rundir = ".",
-    tags = ["manual"],
-    deps = [
-        "//tools/rust-build-support:rust_build_support_bindgen",
-        "@crates//:bindgen",
-    ],
-)
-
-rust_library(
-    name = "xta64_wine",
-    srcs = [
-        "src/abi.rs",
-        "src/convert.rs",
-        "src/lib.rs",
-        "src/pe.rs",
-        "src/xta64.rs",
-    ],
-    crate_name = "xta64_wine",
-    edition = "2024",
-    rustc_flags = select({
-        "@platforms//os:windows": _PE_RUSTC_FLAGS,
-        "//conditions:default": [],
-    }),
-    deps = [
-        "//contracts/abi/rust/shim:asl_abi_shim",
-    ] + select({
-        "@platforms//os:windows": [":wine_build_script"],
-        "//conditions:default": [],
-    }),
-)
-
-rust_test(
-    name = "xta64_wine_test",
-    size = "small",
-    crate = ":xta64_wine",
 )
 
 # --- 64-bit ARM64EC emulator DLL (`asl.xtajit64.dll`) ---
@@ -96,32 +28,13 @@ pe_import_lib(
     tags = ["manual"],
 )
 
-rust_static_library(
-    name = "asl_xtajit64_rust",
-    srcs = ["src/arm64ec.rs"],
-    compile_data = [
-        "asm/arm64ec_entry.S",
-        "asm/chkstk_macro.S",
-        "asm/load_config_arm64ec.S",
-    ],
-    crate_name = "asl_xtajit64",
-    crate_root = "src/arm64ec.rs",
-    edition = "2024",
-    rustc_flags = _PE_RUSTC_FLAGS,
-    tags = ["manual"],
-    deps = [
-        ":xta64_wine",
-        "//contracts/abi/rust/shim:asl_abi_shim",
-    ],
-)
-
 pe_dll(
     name = "asl_xtajit64_raw",
     out = "asl.xtajit64.dll",
     def_file = "def/asl.xtajit64.def",
     import_libs = [":ntdll_arm64ec_lib"],
     machine = "ARM64EC",
-    rust_libs = [":asl_xtajit64_rust"],
+    rust_libs = ["//guest/xta64/wine/xtajit64:asl_xtajit64_rust"],
     tags = ["manual"],
 )
 
@@ -163,24 +76,6 @@ pe_import_lib(
     tags = ["manual"],
 )
 
-rust_static_library(
-    name = "asl_xtajit_rust",
-    srcs = ["src/wow64.rs"],
-    compile_data = [
-        "asm/chkstk_arm64.S",
-        "asm/chkstk_macro.S",
-    ],
-    crate_name = "asl_xtajit",
-    crate_root = "src/wow64.rs",
-    edition = "2024",
-    rustc_flags = _PE_RUSTC_FLAGS,
-    tags = ["manual"],
-    deps = [
-        ":xta64_wine",
-        "//contracts/abi/rust/shim:asl_abi_shim",
-    ],
-)
-
 pe_dll(
     name = "asl_xtajit_raw",
     out = "asl.xtajit.dll",
@@ -190,7 +85,7 @@ pe_dll(
         ":wow64_arm64_lib",
     ],
     machine = "ARM64",
-    rust_libs = [":asl_xtajit_rust"],
+    rust_libs = ["//guest/xta64/wine/xtajit:asl_xtajit_rust"],
     tags = ["manual"],
 )
 
@@ -223,8 +118,8 @@ rust_binary(
         "@platforms//cpu:aarch64",
     ],
     deps = [
-        ":xta64_wine",
         "//contracts/abi/rust/shim:asl_abi_shim",
+        "//guest/xta64/wine/core:xta64_wine",
     ],
 )
 

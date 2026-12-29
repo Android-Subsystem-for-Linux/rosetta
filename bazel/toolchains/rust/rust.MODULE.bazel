@@ -363,7 +363,7 @@ crate.from_cargo(
         "//guest/graphics/egl:Cargo.toml",
         "//guest/graphics/gbm:Cargo.toml",
         "//guest/xta64/linux:Cargo.toml",
-        "//guest/xta64/wine:Cargo.toml",
+        "//guest/xta64/wine/core:Cargo.toml",
         "//runtime/audio/rust:Cargo.toml",
         "//runtime/bluetooth/rust:Cargo.toml",
         "//runtime/camera/rust:Cargo.toml",
