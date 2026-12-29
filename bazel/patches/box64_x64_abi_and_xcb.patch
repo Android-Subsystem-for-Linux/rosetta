@@ -1,0 +1,133 @@
+diff --git a/src/tools/box64stack.c b/src/tools/box64stack.c
+--- a/src/tools/box64stack.c
++++ b/src/tools/box64stack.c
+@@ -99,6 +99,11 @@ void SetupInitialStack(x64emu_t *emu)
+     tmp = (R_RSP)&~(emu->context->stackalign-1);
+     memset((void*)tmp, 0, R_RSP-tmp);
+     R_RSP=tmp;
++    // SysV AMD64 ABI §3.4.1: ensure final R_RSP is 16-byte aligned after
++    // pushing the 20-pair auxv + NULL + envv[envc] + NULL + argv[argc] + argc.
++    if((emu->context->argc + emu->context->envc + 3) & 1) {
++        Push64(emu, 0);
++    }
+ 
+     // push the AuxVector themselves
+     /* Actual sample:
+diff --git a/src/tools/callback.c b/src/tools/callback.c
+--- a/src/tools/callback.c
++++ b/src/tools/callback.c
+@@ -44,6 +44,7 @@ uint64_t RunFunction(uintptr_t fnc, int nargs, ...)
+ 
+         Push64(emu, R_RBP); // push rbp
+         R_RBP = R_RSP;      // mov rbp, rsp
++        R_RSP &= ~0xFULL;   // SysV AMD64 ABI: 16-byte align before even stackn & DynaCall
+ 
+         R_RSP -= stackn*sizeof(void*);   // need to push in reverse order
+ 
+@@ -147,6 +148,7 @@ uint64_t RunFunctionFmt(uintptr_t fnc, const char* fmt, ...)
+     {
+         Push64(emu, R_RBP); // push rbp
+         R_RBP = R_RSP;      // mov rbp, rsp
++        R_RSP &= ~0xFULL;
+     }
+ 
+     R_RSP -= stackn*sizeof_ptr;   // need to push in reverse order
+@@ -313,6 +315,7 @@ uint64_t RunFunctionFmtNoAlt(uintptr_t fnc, const char* fmt, ...)
+     {
+         Push64(emu, R_RBP); // push rbp
+         R_RBP = R_RSP;      // mov rbp, rsp
++        R_RSP &= ~0xFULL;
+     }
+ 
+     R_RSP -= stackn*sizeof_ptr;   // need to push in reverse order
+@@ -479,6 +482,7 @@ double RunFunctionFmtD(uintptr_t fnc, const char* fmt, ...)
+     {
+         Push64(emu, R_RBP); // push rbp
+         R_RBP = R_RSP;      // mov rbp, rsp
++        R_RSP &= ~0xFULL;
+     }
+ 
+     R_RSP -= stackn*sizeof_ptr;   // need to push in reverse order
+@@ -615,6 +619,8 @@ uint64_t RunSafeFunction(uintptr_t fnc, int nargs, ...)
+     deferred_flags_t old_df = emu->df;
+     multiuint_t old_op1 = emu->op1;
+     multiuint_t old_op2 = emu->op2;
+     multiuint_t old_res = emu->res;
+ 
++    uintptr_t saved_regs_rsp = R_RSP;
++    R_RSP &= ~0xFULL;
+     R_RSP -= stackn*sizeof(void*);   // need to push in reverse order
+@@ -639,6 +645,7 @@ uint64_t RunSafeFunction(uintptr_t fnc, int nargs, ...)
+     uint64_t ret = R_RAX;
+     R_RIP = oldip;
+ 
++    R_RSP = saved_regs_rsp;
+     R_RAX = Pop64(emu);
+     R_R11 = Pop64(emu);
+     R_R10 = Pop64(emu);
+@@ -688,6 +695,7 @@ uint64_t RunFunctionWithEmu(x64emu_t *emu, int QuitOnLongJump, uintptr_t fnc, in
+ 
+         Push64(emu, R_RBP); // push rbp
+         R_RBP = R_RSP;      // mov rbp, rsp
++        R_RSP &= ~0xFULL;
+ 
+         R_RSP -= stackn*sizeof(void*);   // need to push in reverse order
+ 
+@@ -746,6 +754,7 @@ uint64_t RunFunctionWindows(uintptr_t fnc, int nargs, ...)
+ 
+     Push64(emu, R_RBP); // push rbp
+     R_RBP = R_RSP;      // mov rbp, rsp
++    R_RSP &= ~0xFULL;
+ 
+     R_RSP -= stackn*sizeof(void*);   // need to push in reverse order
+ 
+diff --git a/src/emu/x64emu.c b/src/emu/x64emu.c
+--- a/src/emu/x64emu.c
++++ b/src/emu/x64emu.c
+@@ -611,7 +611,10 @@ void EmuCall(x64emu_t* emu, uintptr_t addr)
+     if(box64_is32bits)
+         PushExit_32(emu);
+     else
+     #endif
++    {
++        R_RSP &= ~0xFULL;
+         PushExit(emu);
++    }
+     R_RIP = addr;
+     emu->df = d_none;
+     if(emu->flags.quitonlongjmp)
+diff --git a/src/libtools/signals.c b/src/libtools/signals.c
+--- a/src/libtools/signals.c
++++ b/src/libtools/signals.c
+@@ -106,6 +106,8 @@ uint64_t RunFunctionHandler(x64emu_t* emu, int* exit, int dynarec, x64_ucontext_
+         emu->test.test = 0;
+     #endif
+ 
++    uintptr_t old_rsp = R_RSP;
++    R_RSP &= ~0xFULL;
+     int align = nargs&1;
+ 
+     if(nargs>6)
+@@ -137,8 +139,8 @@ uint64_t RunFunctionHandler(x64emu_t* emu, int* exit, int dynarec, x64_ucontext_
+     else
+         EmuCall(emu, fnc);
+ 
+-    if(nargs>6 && !emu->flags.longjmp)
+-        R_RSP+=((nargs-6+align)*sizeof(void*));
++    if(!emu->flags.longjmp)
++        R_RSP = old_rsp;
+ 
+     if(!emu->flags.longjmp && R_CS==0x33)
+         R_CS = old_cs;
+diff --git a/src/wrapped/wrappedlibxcb_private.h b/src/wrapped/wrappedlibxcb_private.h
+--- a/src/wrapped/wrappedlibxcb_private.h
++++ b/src/wrapped/wrappedlibxcb_private.h
+@@ -174,7 +174,7 @@ GO(xcb_destroy_window, UFbu)
+ GO(xcb_destroy_window_checked, UFbu)
+ GO(xcb_discard_reply, vFbu)
+ GO(xcb_discard_reply64, vFbU)
+-GOM(xcb_disconnect, vFEb)
++GOM(xcb_disconnect, vFEp)
+ //GO(xcb_drawable_end, 
+ GO(xcb_drawable_next, vFp)
+ GO(xcb_fill_poly, UFbuuCCup)

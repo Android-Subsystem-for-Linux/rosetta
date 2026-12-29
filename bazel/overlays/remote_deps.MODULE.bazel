@@ -18,6 +18,7 @@ remote_deps.file(
 remote_deps.archive(
     name = "box64_src",
     build_file = "//bazel/overlays:box64.BUILD.bazel",
+    patches = ["//bazel/patches:box64_x64_abi_and_xcb.patch"],
     strip_prefix = "box64-0.4.4",
     url = "https://github.com/ptitSeb/box64/archive/refs/tags/v0.4.4.tar.gz",
 )

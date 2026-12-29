@@ -2,6 +2,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "acfs_android_seccomp_openat2.patch",
+    "box64_x64_abi_and_xcb.patch",
     "dbus_codegen_go_signal_store.patch",
     "francis_sqlite3.patch",
     "go_sqlite3_shared_lib.patch",

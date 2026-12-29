@@ -33,7 +33,7 @@
 | 仓库 / 坐标 | 版本 | 产物与许可边界 |
 |---|---|---|
 | `@bluez` | `5.88` | 仅编译 7 份 `LGPL-2.1-or-later` `src/shared/*` 产独立 `libbluez_shared.so`（受 `bluez_license_audit_test` 门禁） |
-| `@box64_src` | `v0.4.4`（`2f130fab`） | 原版 `ptitSeb/box64`（启用 `BOX32`），供 `guest/xta64` 构建与官方 34+24 项一致性测试共用 |
+| `@box64_src` | `v0.4.4`（`2f130fab`） | `ptitSeb/box64`（启用 `BOX32`，附最小上游缺陷补丁 `bazel/patches/box64_x64_abi_and_xcb.patch`），供 `guest/xta64` 构建与官方 34+24 项一致性测试共用 |
 | `@oboe` | `1.11.2` | Google Oboe（`bazel/patches/oboe.patch`）编为独立 `liboboe.so`，经 `cxx.rs` 供音频域调用 |
 | `@pulseaudio` | `17.0` | 纯 Bazel 编为 4 个独立 `.so`（`libpulse`/`pulsecommon`/`pulsecore`/`protocol-native`），禁用 NLS 与动态模块 |
 | `@libsndfile` / `@speexdsp` | `1.2.2` / `1.2.1` | 独立 `libsndfile.so` 与 `libspeexdsp.so` 供 PulseAudio 复用 |
