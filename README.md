@@ -20,7 +20,7 @@ Unlike [Termux](https://github.com/termux/termux-app), [Winlator](https://github
 
 ## Quick start
 
-Requires an **arm64 Android 10+ (API 29)** device with a **4 KiB or 16 KiB** host kernel page size (`adb shell getconf PAGE_SIZE` prints `4096` or `16384`; guest virtual pages stay fixed at 4 KiB).
+Requires an **arm64 Android 10+ (API 29)** device (works out of the box on both 4 KiB and 16 KiB Android kernels).
 
 Clone with submodules and install with Bazel (see [building from source](#building-from-source) for toolchain and RBE setup):
 
@@ -66,7 +66,7 @@ See the [running guide](docs/guide/running.md) and [troubleshooting](docs/guide/
 
 | | **Rosetta (ASL)** | **[Oronix](https://github.com/qrzbing/oronix)** | **[Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)** | **[Termux](https://github.com/termux/termux-app) / [`proot`](https://github.com/proot-me/proot) / [Winlator](https://github.com/brunodev85/winlator) / [DroidDesk](https://github.com/orailnoor/DroidDesk)** | **[Android Linux Terminal (AVF)](https://source.android.com/docs/core/virtualization)** |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Prerequisites & SDK** | **Zero root, zero KVM, zero ADB/Developer Options** on-device; modern `minSdk 29` · `targetSdk 37` (4 KiB & 16 KiB host page kernels) | Zero root, zero VM (Android 10+, `arm64-v8a`); recommends lifting Android 12+ Phantom Process Limit via ADB/Settings | **Root required** (KernelSU / Magisk / APatch) + **custom kernel** with namespaces/cgroups enabled | Zero root; Android 12+ requires Developer Options / ADB to lift the 32-process cap; typically pins `targetSdk ≤ 28` for Android 10+ W^X (`execve` ban) | Zero root; requires **pKVM-capable devices** (Pixel / select Android 15+ hardware) |
+| **Prerequisites & SDK** | **Zero root, zero KVM, zero ADB/Developer Options** on-device; modern `minSdk 29` · `targetSdk 37` (4 KiB / 16 KiB kernels) | Zero root, zero VM (Android 10+, `arm64-v8a`); recommends lifting Android 12+ Phantom Process Limit via ADB/Settings | **Root required** (KernelSU / Magisk / APatch) + **custom kernel** with namespaces/cgroups enabled | Zero root; Android 12+ requires Developer Options / ADB to lift the 32-process cap; typically pins `targetSdk ≤ 28` for Android 10+ W^X (`execve` ban) | Zero root; requires **pKVM-capable devices** (Pixel / select Android 15+ hardware) |
 | **Execution & process model** | User-space Linux kernel (gVisor `Sentry`) + in-memory Rust DBT (`shim`) inside AMS-managed `Service` workers (`:employee0..511`, zero host `execve`, **immune to Phantom Process Killer**) | In-process `janux` (`seccomp-bpf` + `SIGSYS` + userspace `exec`); hot syscalls run natively on host kernel (6–30× faster than `proot`) | Native host kernel containers (PID/Mount/Net/IPC/UTS/User namespaces + cgroups v1/v2); runs outside app lifecycle | Native Bionic (`Termux`) or `ptrace`-based `proot` syscall interception; unmanaged `fork()`/`execve()` child processes | Full Linux guest kernel inside a hardware-backed **pKVM** virtual machine |
 | **Containers, init & ecosystem** | Embedded **`dockerd` + `containerd` + BuildKit** + `runsc` OCI, namespaces, cgroups, `/dev/ntsync`, live checkpoint/restore, native host WebUI | Shared `/nix` multi-instance ecosystem + Nix Store & presets; no kernel containers, `systemd`, Docker, or `/dev/fuse` | Full distros (Ubuntu/Debian/Arch/Alpine/NixOS/OpenWrt) with **real `systemd`/OpenRC (PID 1)** & nested Docker/Podman | `pkg`/`apt`, `proot` distro rootfs, or Wine containers; no real Docker Engine or kernel namespaces | Full Debian VM with real kernel, `systemd`, Docker, and FUSE |
 | **x86 / x64 & Windows** | Built-in **single-layer `shim` (A64/x86/x64)** via `/dev/xta64` for Linux Box64/Box32 & native ARM64 Wine 10/11 (ARM64EC/WoW64); multi-arch `containerd` | ARM64 native; optional Box64 + Wine + DXVK preset via Nix | Multi-arch binary matching host CPU (no built-in ISA translation); x86 on ARM relies on guest Box64/QEMU | ARM64 native; Winlator bundles Box64/FEX + Wine for Windows apps & games | ARM64 guest kernel; x86 relies on guest `binfmt`/Box64/QEMU |
@@ -157,7 +157,7 @@ See also [shim.md](docs/results/shim.md) (syscalls, library calls, PMU) and [acc
 ## How it works
 
 - **Why DBT & AMS Services (immune to Phantom Process Killer)** — Android 10+ blocks `execve()` in writable app data directories (SELinux W^X) and Android 12+ kills unmanaged `fork()` children past 32. Rosetta eliminates both at the root: workers run in a 512-slot AMS-managed `Service` pool (`:employee0..511`), and Rust `shim` translates `arm64`, Linux `x86`/`x86_64`, and Wine ARM64EC/WoW64 binaries in memory to A64 over a `platform/asl` shared-memory doorbell — with zero host `execve()`.
-- **User-space Linux kernel (`Sentry`) & dual host page support** — Each container runs its own gVisor `Sentry` with in-process `decorfs` v2 storage, zero-relay `usbdevfs` passthrough, and 16 KiB EROFS guest payloads under `/mnt/asl/`. On 16 KiB host kernels, a 3-layer [hybrid sub-page virtualization](docs/subsystems/execution/subpage-virtualization.md) stack transparently preserves fixed 4 KiB guest pages.
+- **User-space Linux kernel (`Sentry`)** — Each container runs its own gVisor `Sentry` with in-process `decorfs` v2 storage, zero-relay `usbdevfs` passthrough, and 16 KiB EROFS guest payloads under `/mnt/asl/`. On 16 KiB Android kernels, [sub-page virtualization](docs/subsystems/execution/subpage-virtualization.md) keeps standard 4 KiB Linux and Wine binaries working transparently.
 - **Modular process tree & dynamic splits** — A single `:supervisor` process orchestrates **10 SPI-pluggable Employee roles** (`engine`, `sentry`, `executor`, `graphics`, `audio`, `codec`, `camera`, `bluetooth`, `tpm`, `inference`) across **11 App Bundle modules** (`base` + 10 optional splits including `split_devtools` and vendor NPU splits), connected via `@BinderService`, `gobind`, `UniFFI`, NDK Binder, and brokerless P2P D-Bus. See [overview.md](docs/architecture/overview.md) and [modules.md](docs/architecture/modules.md).
 
 [![Rosetta architecture: SupervisorService orchestrating core execution (engine, sentry, executor) over platform/asl shared memory and on-demand hardware virtualization splits](docs/assets/architecture.svg)](docs/assets/architecture.svg)
@@ -175,9 +175,8 @@ All host virtualization extensions are **disabled by default** and enabled decla
 
 ## Limitations
 
-- **Host page size** — Supports **4 KiB** and **16 KiB** host kernels (16 KiB hosts run 4 KiB guest pages transparently via [sub-page virtualization](docs/subsystems/execution/subpage-virtualization.md)); 64 KiB host kernels are unsupported.
 - **Same-UID security model** — All Employee processes share the app's unprivileged UID; only `a64-exec-*` threads install a lightweight seccomp denylist. Only run trusted images. See [security model](docs/architecture/security.md).
-- **Kernel & checkpoint scope** — Guest VA window is capped at **312 GiB** (`io_uring` and `nftables` disabled; no TTY downgrade). Checkpoint is unsupported when non-TPM hardware extensions, `--network host`, or multi-container pods are enabled.
+- **Kernel & checkpoint scope** — Guest VA window is capped at **312 GiB** (`64 KiB` host kernels, `io_uring`, and `nftables` unsupported; no TTY downgrade). Checkpoint is unsupported when non-TPM hardware extensions, `--network host`, or multi-container pods are enabled.
 - **Full boundary list** — See [known limitations](docs/architecture/overview.md#已知限制).
 
 ## Building from source

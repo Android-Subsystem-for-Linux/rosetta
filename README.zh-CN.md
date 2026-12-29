@@ -20,7 +20,7 @@
 
 ## 快速上手
 
-需要一台 **arm64、Android 10（API 29）及以上、宿主机页大小为 4 KiB 或 16 KiB** 的设备（`adb shell getconf PAGE_SIZE` 返回 `4096` 或 `16384`；容器内客体页大小固定为 4 KiB）。
+需要一台 **arm64、Android 10（API 29）及以上**的设备（原生兼容 4 KiB 与 16 KiB Android 内核，开箱即用）。
 
 递归克隆子模块并通过 Bazel 一键编译安装（工具链与 BuildBuddy RBE 详见[从源码构建](#从源码构建)）：
 
@@ -66,7 +66,7 @@ Split APK 按需安装、完整能力标签与底层 `devtools runsc` 用法见[
 
 | 维度 | **Rosetta（ASL）** | **[Oronix](https://github.com/qrzbing/oronix)** | **[Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)** | **[Termux](https://github.com/termux/termux-app) / [`proot`](https://github.com/proot-me/proot) / [Winlator](https://github.com/brunodev85/winlator) / [DroidDesk](https://github.com/orailnoor/DroidDesk)** | **[Android Linux Terminal (AVF)](https://source.android.com/docs/core/virtualization)** |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **前置要求与 SDK** | **零 Root、零 KVM、手机端免 ADB/开发者选项**；现代 `minSdk 29` · `targetSdk 37`（支持 4 KiB 与 16 KiB 宿主页内核） | 免 Root、免 VM（Android 10+，`arm64-v8a`）；Android 12+ 建议经 ADB/设置解除幻影进程限制 | **必须 Root**（KernelSU / Magisk / APatch）+ **开启命名空间/cgroup 的定制内核** | 免 Root；Android 12+ 需开发者选项/ADB 解除 32 进程限制；为绕过 Android 10+ W^X（`execve` 禁令）通常将 `targetSdk` 锁死在 `≤ 28` | 免 Root；仅限支持 **pKVM** 的设备（Pixel 及部分 Android 15+ 机型） |
+| **前置要求与 SDK** | **零 Root、零 KVM、手机端免 ADB/开发者选项**；现代 `minSdk 29` · `targetSdk 37`（支持 4 KiB / 16 KiB 内核） | 免 Root、免 VM（Android 10+，`arm64-v8a`）；Android 12+ 建议经 ADB/设置解除幻影进程限制 | **必须 Root**（KernelSU / Magisk / APatch）+ **开启命名空间/cgroup 的定制内核** | 免 Root；Android 12+ 需开发者选项/ADB 解除 32 进程限制；为绕过 Android 10+ W^X（`execve` 禁令）通常将 `targetSdk` 锁死在 `≤ 28` | 免 Root；仅限支持 **pKVM** 的设备（Pixel 及部分 Android 15+ 机型） |
 | **执行引擎与进程模型** | 用户态 Linux 内核（gVisor `Sentry`）+ 内存内单层 Rust DBT（`shim`），运行于 AMS 托管 `Service` 进程池（`:employee0..511`，零宿主 `execve`，**天生免疫幻影进程杀手**） | 进程内 `janux`（`seccomp-bpf` + `SIGSYS` + 用户态 `exec`）；热路径 syscall 直通宿主内核（较 `proot` 快 6–30×） | 原生宿主内核容器（PID/Mount/Net/IPC/UTS/User 命名空间 + cgroup v1/v2）；独立于 App 生命周期运行 | 原生 Bionic（`Termux`）或基于 `ptrace` 的 `proot` 拦截；直接 `fork()`/`execve()` 无托管子进程 | 硬件级 **pKVM** 虚拟机内运行完整独立 Linux 客体内核 |
 | **容器引擎、Init 与生态** | 内嵌 **`dockerd` + `containerd` + BuildKit** + `runsc` OCI、命名空间、cgroup、`/dev/ntsync`、热快照与宿主原生 WebUI | 共享 `/nix` 多实例生态 + Nix Store 与预设；无内核容器、不支持 `systemd`、Docker 或 `/dev/fuse` | 完整发行版（Ubuntu/Debian/Arch/Alpine/NixOS/OpenWrt），原生 **`systemd`/OpenRC（PID 1）** 与嵌套 Docker/Podman | `pkg`/`apt`、`proot` 发行版 rootfs 或 Wine 容器；无法运行真实 Docker Engine 与内核命名空间 | 完整 Debian 虚拟机，原生支持真内核、`systemd`、Docker 与 FUSE |
 | **跨架构与 Windows 兼容** | 内置**单层 `shim`（A64/x86/x64）** 经 `/dev/xta64` 统一驱动 Linux Box64/Box32 与原生 ARM64 Wine 10/11（ARM64EC/WoW64）；`containerd` 原生多架构 | ARM64 原生；通过 Nix 预设可选叠加 Box64 + Wine + DXVK | 同二进制编译适配宿主架构（无内置 ISA 翻译）；ARM 跑 x86 需容器内自装 Box64/QEMU | ARM64 原生；Winlator 集成 Box64/FEX + Wine 运行 Windows 应用与游戏 | ARM64 客体内核；x86 需在客体内借助 `binfmt`/Box64/QEMU |
@@ -157,7 +157,7 @@ Split APK 按需安装、完整能力标签与底层 `devtools runsc` 用法见[
 ## 工作原理
 
 - **DBT + AMS Service 进程池（免幻影进程查杀）** — Android 10+ 禁止从应用可写目录执行 `execve()`，Android 12+ 查杀超过 32 个的无托管 `fork()` 子进程。Rosetta 让全部工作端运行在 512 槽位 AMS 托管 `Service` 进程池（`:employee0..511`）中，由 Rust `shim` 经 `platform/asl` 共享协议区在内存内单层翻译 `arm64`、Linux `x86`/`x86_64` 与 Wine ARM64EC/WoW64，零宿主 `execve()`。
-- **用户态 Linux 内核（`Sentry`）与双宿主页兼容** — 每容器运行独立 gVisor `Sentry`，承载同进程 `decorfs` v2、零中转 `usbdevfs` 直通与 `/mnt/asl/` 16 KiB EROFS 载荷。在 16 KiB 宿主页内核上，三层[混合子页虚拟化](docs/subsystems/execution/subpage-virtualization.md)透明维持 4 KiB 客体页语义。
+- **用户态 Linux 内核（`Sentry`）** — 每容器运行独立 gVisor `Sentry`，承载同进程 `decorfs` v2、零中转 `usbdevfs` 直通与 `/mnt/asl/` 16 KiB EROFS 载荷。在 16 KiB 内核设备上，[子页虚拟化](docs/subsystems/execution/subpage-virtualization.md)透明兼容现有 4 KiB Linux 与 Wine 程序。
 - **模块化进程树与 11 模块动态分包** — 单一 `:supervisor` 编排 **10 类 SPI 角色**（`engine`、`sentry`、`executor`、`graphics`、`audio`、`codec`、`camera`、`bluetooth`、`tpm`、`inference`）与 **11 个 App Bundle 模块**（`base` + 10 个可选 Split，含 `split_devtools` 与厂商 NPU 分包），跨语言以 `@BinderService`、`gobind`、`UniFFI`、NDK Binder 与无 Broker P2P D-Bus 协作。详见[总体架构](docs/architecture/overview.md)与[模块职责](docs/architecture/modules.md)。
 
 [![Rosetta 系统架构：SupervisorService 编排核心执行进程树（engine、sentry、executor）经 platform/asl 共享内存协作，并按需拉起硬件虚拟化动态分包](docs/assets/architecture-zh.svg)](docs/assets/architecture-zh.svg)
@@ -175,9 +175,8 @@ Split APK 按需安装、完整能力标签与底层 `devtools runsc` 用法见[
 
 ## 已知边界
 
-- **宿主页大小** — 支持 **4 KiB** 与 **16 KiB** 宿主页内核（16 KiB 宿主经[子页虚拟化](docs/subsystems/execution/subpage-virtualization.md)透明兼容 4 KiB 客体页）；暂不支持 64 KiB 宿主页。
 - **同 UID 安全模型** — 全部 Employee 共用应用 UID；仅 `a64-exec-*` 线程安装轻量 seccomp 拒绝表，请仅运行可信镜像，见[安全模型](docs/architecture/security.md)。
-- **内核与 Checkpoint 范围** — 客体虚拟地址窗口上限 **312 GiB**（关闭 `io_uring`/`nftables`，不做 TTY 降级）；开启非 TPM 硬件扩展、`--network host` 或多容器沙箱时不支持 checkpoint。
+- **内核与 Checkpoint 范围** — 客体虚拟地址窗口上限 **312 GiB**（不支持 64 KiB 宿主页内核，关闭 `io_uring`/`nftables`，不做 TTY 降级）；开启非 TPM 硬件扩展、`--network host` 或多容器沙箱时不支持 checkpoint。
 - **完整限制清单** — 详见[总体架构 — 已知限制](docs/architecture/overview.md#已知限制)。
 
 ## 从源码构建

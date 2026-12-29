@@ -19,16 +19,15 @@ flowchart TB
 
 | 项目 | 要求 |
 |---|---|
-| 设备 | arm64 Android 10.0（API 29）及以上，宿主页大小为 **4 KiB 或 16 KiB**（容器内客体虚拟页固定为 4 KiB，机制见[子页虚拟化](../subsystems/execution/subpage-virtualization.md)；64 KiB 等宿主页暂不支持）。当前已测试范围见[验收结果](../results/acceptance.md) |
+| 设备 | arm64 Android 10.0（API 29）及以上，开箱支持 4 KiB 与 16 KiB 内核（已测试范围见[验收结果](../results/acceptance.md)） |
 | 宿主机（可选） | macOS、Linux 或 Windows（x86_64 / arm64），需 `adb`；从源码编译另需[构建环境](../development/building.md#环境) |
 | 容器输入 | Docker 镜像（经 App 或 `devtools docker`）或自备 Linux rootfs 目录（经 `devtools runsc`） |
 
-检查设备序列号与宿主页大小（最后一条须返回 `4096` 或 `16384`）：
+确认已连接设备的序列号：
 
 ```sh
 adb devices -l
 DEVICE_SERIAL=<设备序列号>
-adb -s "$DEVICE_SERIAL" shell getconf PAGE_SIZE
 ```
 
 ### 安装与提取宿主 CLI

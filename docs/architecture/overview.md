@@ -130,7 +130,7 @@ guest 系统调用、缺页与信号交由 Sentry 处理；代码写保护、暂
 
 | 限制 | 影响 |
 |---|---|
-| 宿主页大小 | 支持 **4 KiB** 与 **16 KiB** 宿主页内核（客体页恒为 4 KiB，16 KiB 宿主经[子页虚拟化](../subsystems/execution/subpage-virtualization.md)透明兼容）；暂不支持 64 KiB 等其他宿主页 |
+| 宿主页大小 | 支持 4 KiB 与 16 KiB 宿主页内核（详见[子页虚拟化](../subsystems/execution/subpage-virtualization.md)），暂不支持 64 KiB 宿主页 |
 | 不做 TTY 降级 | 宿主拒绝的终端 ioctl 原样返回错误 |
 | 地址窗口与内核特性 | 客体虚拟地址窗口上限 **312 GiB**（预留 320 GiB 含上下各 4 GiB 守卫），不支持 48 TiB `MAP_FIXED`；`io_uring` 与 `nftables` 关闭 |
 | 安全模型 | 全部 Employee 共用应用 UID；native 代码被攻破后不提供跨容器或 App 数据隔离，见[安全模型](security.md) |
