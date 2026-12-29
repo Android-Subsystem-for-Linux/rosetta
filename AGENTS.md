@@ -36,6 +36,7 @@
 ### 工程原则
 
 - 以已经落地的成熟工程为参照，说明适用条件和差异；设计必须可实现、职责清楚、易于维护。Rosetta 2 等未公开的内部实现不凭猜测补齐。
+- **优先复用成熟开源库与官方预编译产物（全语言通用）**：适用于 Rust、Kotlin/Java、Go、Python、TypeScript 与 C/C++ 全仓所有语言——凡存在成熟、维护良好且许可兼容的开源库（crates.io、Maven Central、Go module、PyPI、npm 等）或官方预编译产物（如满足 16 KiB 对齐与 ABI 审计的 Android Maven AAR / Prefab、官方发布包），一律优先直接复用，严禁重复造轮子手写标准格式/协议/底层基础设施（如 ZIP/Tar/ELF/JSON/YAML/Protobuf/HTTP/加密/压缩/Hook 等），也不得绕过可用的官方 Maven AAR 或预编译包私自改成 Bazel 源码编译。不得以「代码量不大」「减少依赖面」「避免改锁文件」「只需要子集功能」为由规避复用；凡涉及引入第三方原生库，或拟手写超过 30 行的格式解析、协议编解码及通用基础设施，方案与审查必须先列出候选开源库/官方产物的复用核查结论，只有给出明确硬障碍（如必须打业务补丁、缺少 16 KiB 对齐、存在 GPL 等许可证冲突、无目标平台支持）时才允许自编或手写。
 - 正确性、性能与可维护性共同决定方案。接近原生是目标，但不能成为过度设计、正确性妥协或不公平对照的理由；既有优化同样接受简化、撤回与重新验证。
 - 不做过度防御式编程。额外的校验、同步、状态、副本、包装和回退必须对应明确的契约或实际问题，并说明必要性与成本；能在构造或发布时解决的，不放进执行热路径。已有的冗余机制应删除，不以继续加校验代替解决设计问题。
 - 诚实研究、主动尝试有依据的创造性方案，允许选择激进路线并犯可纠正的错误。
@@ -61,7 +62,7 @@
 - **RBE 不可用时禁止私自退回本地编译**：构建与测试默认走 BuildBuddy RBE；若 RBE 不可用或连接失败，必须立刻停止并报告错误、征询用户意见，**严禁**未经用户明确允许私自改传 `--config=local` 跑本地编译或全量测试（仅 `bazel run --config=local //bazel/lint:format` 等明确要求本机写工作区的本地工具命令除外）。
 - **外部依赖单一来源铁律**：同一类工具链或第三方原生库在整个依赖图中只允许一份来源，禁止出现重复的 LLVM/Clang、宿主 CPython（`rules_python` `python.toolchain(...)` 全仓只允许声明唯一一个版本；产品分发底座 `cosmo-python` 专供 `devtools` Fat APE，与宿主脚本/测试 CPython 属不同职责）、CMake、Ninja、Make、Vulkan-Headers、bindgen、protoc（含 `protoc-bin-vendored`）、Meson、pkgconf 或跨 Maven 仓版本漂移（如 `android_versions.bzl` 统一锁定的 Kotlin/KSP/Hilt/AGP/gRPC/JNA `5.19.1`/ktlint/Qodana），由 `//bazel/lint:no_duplicate_deps` 强制门禁。
 - **原生动态库去重与上游对齐**：禁止将同一第三方原生库重复静态编译进 APK 内的多个 `.so`；凡被 ≥ 2 个 `.so` 共用或上游原生形态为独立共享库（`.so`）的第三方依赖，一律拆分为独立共享库并纳入常规 ELF 审计。
-- 第三方依赖分三层管理：未经过 fork 的 C/C++ 库经 `MODULE.bazel` 固定版本与 `MODULE.bazel.lock` 摘要的归档搭配 `bazel/overlays/` 构建定义直接由 Bazel 编译（不使用 vcpkg 或 Corrosion）；预编译工具链、JVM/Android/Python/Node.js 依赖与客体运行库（如 `rules_python` 宿主 CPython、`cosmo-python` 分发底座、根 `uv.lock` wheel、`aspect_rules_js`/`aspect_rules_esbuild`/`aspect_rules_ts` 与根 `pnpm-lock.yaml`、`ruff`、Debian sysroot、`tini`、NDK/SDK、`rules_jvm_external` 锁文件）由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 集中固定版本；打过补丁的组织 fork（`rosetta` 分支）留在 `3rdparty/` 子模块，构建期绝不按任意 URL 下载或修改子模块。清单与规则见[构建](docs/development/building.md)与[第三方依赖](docs/development/third-party.md)。
+- 第三方依赖分三层管理：优先直接消费官方预编译产物与包仓（Maven Central / Google Maven AAR 与 Prefab、crates.io、Go module、根 `uv.lock` wheel、`aspect_rules_js`/`aspect_rules_esbuild`/`aspect_rules_ts` 与根 `pnpm-lock.yaml`、`rules_python` 宿主 CPython、`cosmo-python` 分发底座、`ruff`、Debian sysroot、`tini`、NDK/SDK 等，由 Bzlmod 扩展、`bazel/toolchains/android_versions.bzl` 与各锁文件集中固定版本）；仅当上游无可用官方 Android Maven AAR/预编译产物，或必须携带本地补丁/裁剪（如规避 GPL 或静态 TLS）时，未经过 fork 的 C/C++ 库才经 `MODULE.bazel` 固定版本与 `MODULE.bazel.lock` 摘要的归档搭配 `bazel/overlays/` 构建定义由 Bazel 直接编译（不使用 vcpkg 或 Corrosion）；打过补丁的组织 fork（`rosetta` 分支）留在 `3rdparty/` 子模块，构建期绝不按任意 URL 下载或修改子模块。清单与规则见[构建](docs/development/building.md)与[第三方依赖](docs/development/third-party.md)。
 - 生成物全部写在 Bazel 输出树（或被忽略的 `.ide/` 与仓库根 `build/outputs/`），不随源码提交、不在源码目录落盘（含全部 Go/Rust/Python/Kotlin/Proto/KSP/Hilt 生成物及 Gradle IDE 输出）。构建只读子模块，不在子模块里安装依赖、生成文件或打补丁；`MODULE.bazel.lock` 禁止含本机绝对路径（如 `/Users/`）。
 - 全新 clone 的首次构建与紧接着的第二次构建都必须成功，第二次不重做没有变化的工作，两次之后工作树（含子模块）保持干净。
 
@@ -102,7 +103,7 @@
 
 ### 所有语言
 
-- **原生代码语言优先级：Rust > C++ > C**。除必须直接对接外部 C/C++ 头文件/ABI 的薄桥接层、极简底层汇编基准或工具链冒烟测试外，新增与重构的原生代码一律优先使用 Rust（其次 C++，原则上不新写纯 C 实现）；使用 Rust 时优先复用成熟 crate/库，不手写已有成熟实现的基础设施。
+- **原生代码语言优先级：Rust > C++ > C**。除必须直接对接外部 C/C++ 头文件/ABI 的薄桥接层、极简底层汇编基准或工具链冒烟测试外，新增与重构的原生代码一律优先使用 Rust（其次 C++，原则上不新写纯 C 实现）；全语言（Rust/Kotlin/Go/Python/TS/C++）均须遵守第 1 节「优先复用成熟开源库与官方预编译产物」原则，不手写已有成熟实现的基础设施。
 - 只服务单个类的实现逻辑放在该类内部，不单拆文件，不写非工具性质的顶层函数。
 - 生产代码和测试代码都控制单文件体量，不把不同职责或不断增加的指令族堆在一个文件中。文件开始膨胀时先按真实职责拆分，再继续加功能；保留清楚的入口和单一状态所有权，不用无职责包装类、转发层或重复状态换取表面行数下降。大型类型可以把关联实现按职责组织为模块，不因此另造一套对象或管理链。
 - Kotlin：每个 `.kt` 文件只有一个同名顶层类型；compileSdk 与 targetSdk 为 37，minSdk 29，都在 `bazel/toolchains/android_versions.bzl` 集中声明，由 Kotlin/Android 构建规则、工具链与 `tools/gradle-bridge/` 共同读取。进程级基础设施通过 `ProcessContext.application` 定位宿主 `Application`（Split APK 资产/资源读取经 `ProcessContext.{openAsset,openAssetFd,withFreshResources,freshPackageContext}`），严禁静态缓存 `Context` 或新增 `@SuppressLint("StaticFieldLeak")`，具体使用与禁止边界见 [framework/AGENTS.md](framework/AGENTS.md#processcontext-使用边界)。
@@ -116,7 +117,7 @@
 - 每个 `unsafe` 块紧邻 `// SAFETY:` 说明依赖的前提，每个公开 `unsafe fn` 写 `# Safety` 文档。`unsafe` 的允许范围按模块精确控制，不用模块级 allow 覆盖整棵测试或示例子树。
 - 错误信息带定位所需的实际值，如地址、指令编码、寄存器、FD、ISA 和对象 ID；同一 crate 的错误与日志统一语言。Go 的 `_ = f()`、Kotlin 的 `runCatching` 只用于确实无需处理的收尾，其他错误必须传播或记录并说明继续运行的依据。
 - 能在构造、编译或发布时确定的条件只在那里检查，不在入场、分派或逐指令路径重复校验。锁中毒和致命错误的处理策略全仓库各自保持一致。
-- 新增依赖必须与当次实现直接相关；已明确的 x64 依赖按交接清单保留，不为减少依赖清单而删除。无消费者的字段、空模块和整模块 `dead_code` allow 不提交。能力清单用于核对完整性与交接，不是添加无用途占位的理由。
+- 新增依赖必须与当次实现直接相关（此条只禁无用依赖，绝不作为拒绝复用成熟开源库/官方 AAR 而手写基础设施或自编源码的理由）；已明确的 x64 依赖按交接清单保留，不为减少依赖清单而删除。无消费者的字段、空模块和整模块 `dead_code` allow 不提交。能力清单用于核对完整性与交接，不是添加无用途占位的理由。
 - 测试断言可观察行为与独立预期，不断言写死的说明文字，也不复制被测实现。按魔法编号分支的期望模型改为有名字的用例结构；修改行为时同步修正矛盾的旧断言。
 - 子进程重入、超时等待、默认 Target、机器码字提取等测试脚手架集中复用；测试路径用 `module_path!()` 等派生，不复制硬编码字符串。每个 `#[ignore]` 必须注明能运行它的命令，工具索引提供入口。
 - NDK/SDK 定位由 `bazel/toolchains/android_versions.bzl`、`@ndk_tools` 与 `@android_sdk_tools` 统一提供；源码拉取、交叉编译与 rootfs 制备均由 Bazel 声明式完成，Bazel 产物解析、adb 安装、推送与设备编排只在 `tests/device` 实现一份（禁止在 `tests/device` 内手写下载或调 `make`/`cmake`/`ar`/`docker` 编译）。设备序列号和 CPU 掩码显式传入；工具不得用文本替换修改源码后执行。
