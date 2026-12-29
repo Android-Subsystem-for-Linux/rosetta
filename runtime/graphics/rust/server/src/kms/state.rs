@@ -44,7 +44,7 @@ pub(super) struct ServerState {
     surface_presented: bool,
     attach_min_seq: u64,
     redraw_pending_since_attach: bool,
-    mode_match_deadline: Option<Instant>,
+    pub(super) mode_match_deadline: Option<Instant>,
     next_frame_seq: u64,
     vblank_seq: u64,
     pub(super) fbs: HashMap<u32, KmsFb>,
@@ -53,6 +53,7 @@ pub(super) struct ServerState {
     /// Displaced buffers whose `OnCommit` (or `DIRTY_FB`) fired before `OnComplete` released HWC references.
     pub(super) pending_release: VecDeque<(u64, Vec<Arc<OwnedBackendBuffer>>)>,
     pub(super) last_active_planes: Vec<SavedPlaneSpec>,
+    pub(super) last_active_kms_size: (u32, u32),
     pub(super) in_flight: Option<InFlightCommit>,
     pub(super) vblank_wait_target_seq: Option<u64>,
     paced_completion: Option<PacedCompletion>,
@@ -66,6 +67,7 @@ impl ServerState {
         config: KmsDisplayConfig,
         formats: Vec<u32>,
     ) -> Self {
+        let initial_kms_size = (config.width.max(1), config.height.max(1));
         Self {
             backend,
             events,
@@ -86,6 +88,7 @@ impl ServerState {
             current_displayed: Vec::new(),
             pending_release: VecDeque::new(),
             last_active_planes: Vec::new(),
+            last_active_kms_size: initial_kms_size,
             in_flight: None,
             vblank_wait_target_seq: None,
             paced_completion: None,
@@ -107,7 +110,7 @@ impl ServerState {
         self.mode_match_deadline
     }
 
-    fn planes_match_config(&self, planes: &[SavedPlaneSpec]) -> bool {
+    pub(super) fn planes_match_config(&self, planes: &[SavedPlaneSpec]) -> bool {
         let Some(primary) = planes.iter().find(|p| p.plane_idx == 0) else {
             return true;
         };
@@ -175,11 +178,13 @@ impl ServerState {
     ) {
         self.set_kms_active(commit.active && !commit.layers.is_empty());
 
+        let (kms_w, kms_h) = (self.config.width.max(1), self.config.height.max(1));
         if !self.attached || !commit.active || commit.layers.is_empty() {
             self.current_displayed = commit.buffers;
             self.last_active_planes = commit.saved_planes;
+            self.last_active_kms_size = (kms_w, kms_h);
             if self.attached && (!commit.active || commit.layers.is_empty()) {
-                self.backend.submit_scene(0, Vec::new());
+                self.backend.submit_scene(0, kms_w, kms_h, Vec::new());
             }
             self.arm_paced_completion(Some(commit.commit_id), false, pace_timer);
             return;
@@ -204,13 +209,14 @@ impl ServerState {
             self.pending_release.push_back((prev.seq, prev.buffers));
         }
         let seq = self.alloc_frame_seq();
+        self.last_active_kms_size = (kms_w, kms_h);
         self.in_flight = Some(InFlightCommit {
             seq,
             commit_id: commit.commit_id,
             saved_planes: commit.saved_planes,
             buffers: commit.buffers,
         });
-        self.backend.submit_scene(seq, commit.layers);
+        self.backend.submit_scene(seq, kms_w, kms_h, commit.layers);
     }
 
     pub(super) fn resubmit_for_redraw(&mut self) {
@@ -230,7 +236,8 @@ impl ServerState {
             .iter()
             .map(|p| p.to_layer(None, None))
             .collect();
-        self.backend.submit_scene(0, layers);
+        let (kms_w, kms_h) = self.last_active_kms_size;
+        self.backend.submit_scene(0, kms_w, kms_h, layers);
     }
 
     pub(super) fn arm_paced_completion(
@@ -497,6 +504,24 @@ impl ServerState {
                     || self.attached != attached;
                 self.config = config;
                 trigger_redraw = self.apply_attached(attached, size_changed, pace_timer);
+                diff
+            }
+            ControlMsg::ConfigureDisplay(config) => {
+                let size_changed =
+                    self.config.width != config.width || self.config.height != config.height;
+                let diff = size_changed
+                    || self.config.refresh_mhz != config.refresh_mhz
+                    || (self.config.scale - config.scale).abs() > f32::EPSILON;
+                self.config = config;
+                if self.attached && size_changed {
+                    self.mode_match_deadline = if !self.last_active_planes.is_empty()
+                        && self.planes_match_config(&self.last_active_planes)
+                    {
+                        None
+                    } else {
+                        Some(Instant::now() + MODE_MATCH_TIMEOUT)
+                    };
+                }
                 diff
             }
             ControlMsg::UpdateScale(scale) => {

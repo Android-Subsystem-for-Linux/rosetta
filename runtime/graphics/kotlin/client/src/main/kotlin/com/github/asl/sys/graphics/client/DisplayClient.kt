@@ -2,7 +2,6 @@ package com.github.asl.sys.graphics.client
 
 import android.content.res.Configuration
 import android.os.ParcelFileDescriptor
-import android.view.HapticFeedbackConstants
 import android.view.WindowManager
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -10,29 +9,24 @@ import androidx.lifecycle.lifecycleScope
 import com.github.asl.parcel.graphics.DisplayState
 import com.github.asl.sys.graphics.DisplayMetrics
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Turnkey foreground display client for a guest container.
  *
  * Orchestrates [DisplayActivity]'s hardware surface and focus/lifecycle hooks, `SupervisorClient`
- * endpoint discovery and generation-guarded `GraphicsControl` attachment, UniFFI
+ * endpoint discovery and generation-guarded `GraphicsControl` attachment, single-surface external
+ * [ExternalDisplayPresentation] switching and companion-mode guardrails, UniFFI
  * [DisplayInputClient] (`SOCK_SEQPACKET` input + `ALooper` UI events), display cutout and
  * system-gesture handling, bidirectional clipboard sync, soft-keyboard state reconciliation,
- * haptics, rotation animation, and `FLAG_KEEP_SCREEN_ON`.
+ * stylus barrel double-click handling, haptics, rotation animation, and `FLAG_KEEP_SCREEN_ON`.
  */
 class DisplayClient(
     private val activity: DisplayActivity,
@@ -40,6 +34,7 @@ class DisplayClient(
     initialScale: Float =
         DisplayMetrics.defaultHiDpiScale(activity.resources.displayMetrics.density),
     initialCutoutMode: CutoutMode = CutoutMode.AVOID,
+    externalDisplayObserver: ExternalDisplayObserver? = null,
 ) : AutoCloseable {
     enum class UnavailableReason { BIND_FAILED, NOT_FOUND, DISCONNECTED }
 
@@ -54,6 +49,61 @@ class DisplayClient(
         EXTEND,
     }
 
+    /** Policy controlling how Presentation projection cooperates with OEM/Android desktop modes. */
+    enum class ExternalDisplayMode { AUTO, FORCE_PRESENTATION, NATIVE_DESKTOP }
+
+    /** Guest KMS resolution & HiDPI scaling preset while projecting to an external display. */
+    enum class ExternalResolutionPreset {
+        AUTO,
+        FIT_1080P,
+        FIT_1440P,
+        FIT_720P,
+        NATIVE_1X,
+        NATIVE_2X,
+    }
+
+    /** Snapshot of a candidate or active external display. */
+    data class ExternalDisplayInfo(
+        val displayId: Int,
+        val name: String,
+        val width: Int,
+        val height: Int,
+        val refreshHz: Float,
+        val isSimulated: Boolean,
+    )
+
+    /** Observable state for Dashboard plug-in banners and active external projection. */
+    data class ExternalDisplaySnapshot(
+        val availableDisplay: ExternalDisplayInfo? = null,
+        val isYieldedToDesktop: Boolean = false,
+        val isProjecting: Boolean = false,
+        val activeDisplay: ExternalDisplayInfo? = null,
+        val pendingAutoProject: Boolean = false,
+        val bannerDismissedDisplayId: Int? = null,
+    ) {
+        val shouldShowBanner: Boolean
+            get() = availableDisplay != null &&
+                !isYieldedToDesktop &&
+                !isProjecting &&
+                bannerDismissedDisplayId != availableDisplay.displayId
+    }
+
+    /**
+     * Activity-scoped external display observer usable before a [DisplayClient] session opens
+     * (for example on the Dashboard) and optionally shared with [DisplayClient].
+     */
+    interface ExternalDisplayObserver : AutoCloseable {
+        val state: StateFlow<ExternalDisplaySnapshot>
+        var externalDisplayMode: ExternalDisplayMode
+        var autoProject: Boolean
+
+        fun refresh()
+
+        fun dismissBanner()
+
+        fun consumePendingAutoProject(): Boolean
+    }
+
     data class State(
         val display: DisplayState = DisplayState(),
         val hasAttachedOnce: Boolean = false,
@@ -63,6 +113,9 @@ class DisplayClient(
         val keyboardOpen: Boolean = false,
         val imeVisible: Boolean = false,
         val stickyModifiers: Set<Int> = emptySet(),
+        val isProjectingExternal: Boolean = false,
+        val pointerCaptured: Boolean = false,
+        val expressMmbArmed: Boolean = false,
     ) {
         val unavailable: Boolean get() = unavailableReason != null
 
@@ -108,29 +161,20 @@ class DisplayClient(
     /** Native UniFFI input control handle exposed directly without method forwarding. */
     val input = DisplayInputClient()
 
-    private val _state = MutableStateFlow(State())
+    private val ownedExternalMonitor: ExternalDisplayMonitor? =
+        if (externalDisplayObserver is ExternalDisplayMonitor) {
+            null
+        } else {
+            ExternalDisplayMonitor(activity)
+        }
+
+    private val externalMonitor: ExternalDisplayMonitor =
+        (externalDisplayObserver as? ExternalDisplayMonitor) ?: checkNotNull(ownedExternalMonitor)
+
+    private val _state = MutableStateFlow(State(pointerCaptured = activity.pointerCaptured.value))
     val state: StateFlow<State> = _state.asStateFlow()
 
-    private val _zoom = MutableStateFlow(1.0f)
-    val zoom: StateFlow<Float> = _zoom.asStateFlow()
-
-    private val _touchVisuals = MutableSharedFlow<DisplayInputEvent.TouchVisual>(
-        extraBufferCapacity = TOUCH_VISUAL_BUFFER,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST,
-    )
-    val touchVisuals: SharedFlow<DisplayInputEvent.TouchVisual> = _touchVisuals.asSharedFlow()
-
-    var autoShowKeyboard: Boolean = true
-
-    private val cutoutModeFlow = MutableStateFlow(initialCutoutMode)
-    var cutoutMode: CutoutMode
-        get() = cutoutModeFlow.value
-        set(value) {
-            cutoutModeFlow.value = value
-            if (started && !closed) {
-                activity.avoidDisplayCutout = value == CutoutMode.AVOID
-            }
-        }
+    val externalDisplay: StateFlow<ExternalDisplaySnapshot> = externalMonitor.state
 
     private val connection = DisplayConnection(
         activity = activity,
@@ -139,49 +183,120 @@ class DisplayClient(
         initialScale = initialScale,
         client = this,
     )
+    private val inputBridge = DisplayInputBridge(
+        activity = activity,
+        scope = scope,
+        input = input,
+        onViewportChanged = connection::setViewport,
+        onToggleSoftKeyboard = { setSoftKeyboardOpen(!_state.value.keyboardOpen) },
+        onStateMutation = { mutate -> _state.update(mutate) },
+    )
+    private val projection = ExternalProjectionController(
+        activity = activity,
+        connection = connection,
+        monitor = externalMonitor,
+        input = input,
+        onStateChanged = ::handleExternalProjectionStateChanged,
+        onZoomReset = inputBridge::resetZoom,
+        onSyncPhoneGeometry = inputBridge::syncPhoneMetricsAndGeometry,
+        onReattachPhoneSurface = ::reattachPhoneSurfaceIfSettled,
+    )
     private val clipboardSync = DisplayClipboardSync(activity, scope, connection::setClipboard)
     private val edgeTracker = DisplayEdgeTracker(activity, input, connection::updateSafeArea)
+
+    val zoom: StateFlow<Float> = inputBridge.zoom
+    val tabletActiveArea: StateFlow<TabletActiveArea> = inputBridge.tabletActiveArea
+    val stylusIndicator: StateFlow<StylusIndicator> = inputBridge.stylusIndicator
+    val touchVisuals: SharedFlow<DisplayInputEvent.TouchVisual> = inputBridge.touchVisuals
+
+    var autoShowKeyboard: Boolean = true
+
+    private val cutoutModeFlow = MutableStateFlow(initialCutoutMode)
+    var cutoutMode: CutoutMode
+        get() = cutoutModeFlow.value
+        set(value) {
+            cutoutModeFlow.value = value
+            if (started && !closed && !projection.isProjecting.value) {
+                activity.avoidDisplayCutout = value == CutoutMode.AVOID
+            }
+        }
+
+    var externalDisplayMode: ExternalDisplayMode
+        get() = externalMonitor.externalDisplayMode
+        set(value) {
+            externalMonitor.externalDisplayMode = value
+        }
+
+    var externalAutoProject: Boolean
+        get() = externalMonitor.autoProject
+        set(value) {
+            externalMonitor.autoProject = value
+        }
+
+    var externalResolutionPreset: ExternalResolutionPreset
+        get() = projection.resolutionPreset
+        set(value) {
+            projection.resolutionPreset = value
+        }
+
     private var savedRotationAnimation: Int? = null
     private val lifecycleObserver = object : DefaultLifecycleObserver {
         override fun onResume(owner: LifecycleOwner) {
             clipboardSync.start()
-            connection.reattachIfNeeded()
+            projection.onActivityResume()
+            connection.surfaces.reattachIfNeeded()
         }
 
-        override fun onPause(owner: LifecycleOwner) = pauseInput()
+        override fun onPause(owner: LifecycleOwner) {
+            projection.onActivityPause()
+            pauseInput()
+        }
 
         override fun onDestroy(owner: LifecycleOwner) = close()
     }
 
     private var surfaceDestroyHandle: AutoCloseable? = null
-    private var focusHandle: AutoCloseable? = null
     private var started = false
     private var closed = false
 
     fun start() {
         if (started || closed) return
         started = true
-        input.setDisplayActive(true)
         activity.avoidDisplayCutout = cutoutMode == CutoutMode.AVOID
         applyRotationAnimation(WindowManager.LayoutParams.ROTATION_ANIMATION_CROSSFADE)
         activity.lifecycle.addObserver(lifecycleObserver)
         surfaceDestroyHandle = activity.addOnBeforeSurfaceDestroyedListener {
-            connection.detachSurfaceBlocking()
+            connection.surfaces.detachPhoneSurfaceBlocking()
         }
-        focusHandle = activity.addOnWindowFocusChangedListener { hasFocus ->
-            if (!hasFocus) input.releaseAll()
-        }
-        startInputEventLoop()
+        inputBridge.start()
+        projection.start()
         startSurfaceObserver()
-        edgeTracker.start(scope = scope, mode = cutoutModeFlow)
+        edgeTracker.start(
+            scope = scope,
+            mode = cutoutModeFlow,
+            projectingExternal = projection.isProjecting,
+        )
         connection.start()
     }
 
     fun retry() = connection.retry()
 
-    fun updateScale(scale: Float) = connection.updateScale(scale)
+    fun updateScale(scale: Float) = connection.surfaces.updatePhoneScale(scale)
 
     fun setImeOcclusion(bottomFraction: Float) = connection.setImeOcclusion(bottomFraction)
+
+    fun startExternalProjection(): Boolean = projection.startProjection()
+
+    fun stopExternalProjection() = projection.stopProjection(reattachPhone = true)
+
+    fun dismissExternalDisplayBanner() = externalMonitor.dismissBanner()
+
+    fun requestPointerCapture(onTimeoutFallback: (() -> Unit)? = null): Boolean =
+        activity.requestPointerCapture(onTimeoutFallback)
+
+    fun releasePointerCapture() = activity.releasePointerCapture()
+
+    fun setPhoneScreenBrightness(brightness: Float) = activity.setPhoneScreenBrightness(brightness)
 
     fun setSoftKeyboardOpen(open: Boolean) {
         _state.update { it.copy(keyboardOpen = open) }
@@ -196,6 +311,10 @@ class DisplayClient(
         clipboardSync.syncAndroidClipboardToGuest(force)
 
     fun prepareExit() {
+        projection.stopProjection(reattachPhone = false)
+        activity.releasePointerCapture()
+        activity.setPhoneScreenBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+        activity.setKeyboardCaptureEnabled(false)
         connection.setImeOcclusion(0f)
         input.setDisplayActive(false)
         setSoftKeyboardOpen(false)
@@ -207,11 +326,13 @@ class DisplayClient(
         activity.lifecycle.removeObserver(lifecycleObserver)
         surfaceDestroyHandle?.close()
         surfaceDestroyHandle = null
-        focusHandle?.close()
-        focusHandle = null
-        pauseInput()
-        input.shutdown()
-        input.close()
+        projection.close()
+        ownedExternalMonitor?.close()
+        activity.releasePointerCapture()
+        activity.setPhoneScreenBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+        activity.setKeyboardCaptureEnabled(false)
+        clipboardSync.stop()
+        inputBridge.close()
         connection.close()
         scope.coroutineContext.job.cancel()
         edgeTracker.close()
@@ -225,8 +346,9 @@ class DisplayClient(
             return
         }
         if (inputChannel != null) {
-            attachInputChannel(inputChannel)
+            inputBridge.attachChannel(inputChannel)
         }
+        inputBridge.syncPhoneMetricsAndGeometry()
         clipboardSync.pushAndroidClipboardToGuest(force = true)
     }
 
@@ -247,8 +369,8 @@ class DisplayClient(
         if (autoAction != null) {
             setSoftKeyboardOpen(autoAction)
         }
-        applyKeepScreenOn(next.idleInhibited)
         _state.update { it.withDisplayState(next) }
+        reconcileKeepScreenOn()
     }
 
     internal fun onUnavailableChanged(reason: UnavailableReason?) {
@@ -260,103 +382,60 @@ class DisplayClient(
 
     internal fun onManualImeToggle(show: Boolean) = setSoftKeyboardOpen(show)
 
+    private fun handleExternalProjectionStateChanged(projecting: Boolean) {
+        // Synchronously update cutout margins before reattachPhoneSurfaceIfSettled evaluates
+        // surface settlement, preventing a pre-margin throwaway modeset when returning to phone.
+        activity.avoidDisplayCutout = !projecting && cutoutMode == CutoutMode.AVOID
+        _state.update { it.copy(isProjectingExternal = projecting) }
+        reconcileKeepScreenOn()
+    }
+
     private fun startSurfaceObserver() {
         scope.launch {
             activity.displaySurface.collect { slot ->
                 if (slot == null) {
-                    connection.onSurfaceDestroyed()
-                } else {
-                    // Skip intermediate surface sizes emitted while cutout margins are still
-                    // taking effect so the guest never receives a throwaway modeset.
-                    if (!DisplayEdgeTracker.isSurfaceSizeSettled(
-                            surface = slot,
-                            margins = activity.displaySurfaceMargins,
-                            root = activity.displayRoot,
-                        )
-                    ) {
-                        return@collect
+                    if (!projection.isProjecting.value) {
+                        connection.surfaces.onPhoneSurfaceDestroyed()
                     }
-                    val density = activity.resources.displayMetrics.density
-                    input.setViewMetrics(slot.width, slot.height, density)
-                    if (connection.onSurfaceAvailable(slot.surface, slot.width, slot.height)) {
-                        input.resetViewport()
-                        _zoom.value = 1.0f
-                    }
+                    return@collect
+                }
+                if (!projection.isProjecting.value &&
+                    !DisplayEdgeTracker.isSurfaceSizeSettled(
+                        surface = slot,
+                        margins = activity.displaySurfaceMargins,
+                        root = activity.displayRoot,
+                    )
+                ) {
+                    return@collect
+                }
+                inputBridge.syncPhoneMetricsAndGeometry(slot)
+                if (!projection.isProjecting.value &&
+                    connection.surfaces.onPhoneSurfaceAvailable(
+                        slot.surface,
+                        slot.width,
+                        slot.height,
+                    )
+                ) {
+                    inputBridge.resetZoom()
                 }
             }
         }
     }
 
-    private fun startInputEventLoop() {
-        scope.launch {
-            while (isActive) {
-                val next = withContext(Dispatchers.IO) {
-                    try {
-                        input.waitNextEvent()
-                    } catch (_: IllegalStateException) {
-                        null
-                    }
-                } ?: break
-                handleInputEvent(next)
-            }
+    private fun reattachPhoneSurfaceIfSettled() {
+        if (closed || projection.isProjecting.value) return
+        val slot = activity.displaySurface.value ?: return
+        if (!DisplayEdgeTracker.isSurfaceSizeSettled(
+                surface = slot,
+                margins = activity.displaySurfaceMargins,
+                root = activity.displayRoot,
+            )
+        ) {
+            return
         }
-    }
-
-    private fun handleInputEvent(event: DisplayInputEvent) {
-        when (event) {
-            is DisplayInputEvent.ViewportChanged -> {
-                connection.setViewport(event.zoom, event.panX, event.panY)
-                _zoom.value = event.zoom
-            }
-
-            DisplayInputEvent.ThreeFingerTap -> {
-                activity.window.decorView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                setSoftKeyboardOpen(!_state.value.keyboardOpen)
-            }
-
-            is DisplayInputEvent.GestureFeedback -> {
-                val constant = when (event.feedback) {
-                    GestureFeedback.RIGHT_CLICK -> HapticFeedbackConstants.LONG_PRESS
-
-                    GestureFeedback.DRAG_LOCK_ON,
-                    GestureFeedback.DRAG_LOCK_OFF,
-                    GestureFeedback.THREE_FINGER_ACTION,
-                    -> HapticFeedbackConstants.VIRTUAL_KEY
-                }
-                activity.window.decorView.performHapticFeedback(constant)
-            }
-
-            is DisplayInputEvent.TouchVisual -> {
-                _touchVisuals.tryEmit(event)
-            }
-
-            is DisplayInputEvent.DragLockChanged -> {
-                _state.update { it.copy(dragLocked = event.locked) }
-            }
-
-            is DisplayInputEvent.StickyModifiersChanged -> {
-                _state.update { it.copy(stickyModifiers = event.codes.toSet()) }
-            }
-
-            is DisplayInputEvent.OneShotRightClickChanged -> {
-                _state.update { it.copy(oneShotRightClick = event.armed) }
-            }
-
-            is DisplayInputEvent.SoftKeyboardVisibilityChanged -> {
-                _state.update { it.withImeVisibility(event.visible) }
-            }
-        }
-    }
-
-    private fun attachInputChannel(channel: ParcelFileDescriptor) {
-        val fd = channel.detachFd()
-        if (fd < 0) return
-        try {
-            input.attachInputChannelFd(fd)
-        } catch (error: IllegalStateException) {
-            // Native handle was already destroyed before entering Rust; close the detached fd.
-            ParcelFileDescriptor.adoptFd(fd).close()
-            throw error
+        inputBridge.syncPhoneMetricsAndGeometry(slot)
+        if (connection.surfaces.onPhoneSurfaceAvailable(slot.surface, slot.width, slot.height)) {
+            inputBridge.resetZoom()
         }
     }
 
@@ -381,6 +460,11 @@ class DisplayClient(
         activity.window.attributes = attributes
     }
 
+    private fun reconcileKeepScreenOn() {
+        val s = _state.value
+        applyKeepScreenOn(s.display.idleInhibited || s.isProjectingExternal)
+    }
+
     private fun applyKeepScreenOn(keepOn: Boolean) {
         if (keepOn) {
             activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -390,7 +474,9 @@ class DisplayClient(
     }
 
     companion object {
-        private const val TOUCH_VISUAL_BUFFER = 8
+        /** Creates an activity-scoped external display observer (e.g. for Dashboard banners). */
+        fun createExternalDisplayObserver(activity: DisplayActivity): ExternalDisplayObserver =
+            ExternalDisplayMonitor(activity)
 
         fun DisplayInputClient.scroll(verticalHiRes: Int) = scroll(verticalHiRes, 0)
 

@@ -37,7 +37,9 @@ const (
 	testIocModeRmFB           = 0xc00464af
 	testIocEviocGName64       = 0x80404506
 	testIocEviocGId           = 0x80084502
+	testIocEviocGProp4        = 0x80044509
 	testIocEviocGMTSlots      = 0x802c450a
+	testIocEviocGAbsX         = 0x80184540
 	testIocEviocSClockID      = 0x400445a0
 )
 
@@ -258,6 +260,8 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 		"/run/udev/tags/seat/c226:0",
 		"/run/udev/tags/master-of-seat/c226:0",
 		"/run/udev/tags/seat/c13:64",
+		"/run/udev/tags/seat/c13:68",
+		"/run/udev/tags/seat/c13:69",
 	} {
 		if _, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, p); err != nil {
 			t.Fatalf("%s missing: %v", p, err)
@@ -270,6 +274,12 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 	udevKbd, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, "/run/udev/data/c13:65")
 	if err != nil || !strings.Contains(udevKbd, "E:ID_INPUT_KEY=1\n") {
 		t.Fatalf("/run/udev/data/c13:65 = %q, err=%v", udevKbd, err)
+	}
+	for _, p := range []string{"/run/udev/data/c13:68", "/run/udev/data/c13:69"} {
+		udevTablet, err := readGuestTextFile(ctx, vfsObj, r.RootCreds, root, p)
+		if err != nil || !strings.Contains(udevTablet, "E:ID_INPUT_TABLET=1\n") {
+			t.Fatalf("%s = %q, err=%v", p, udevTablet, err)
+		}
 	}
 
 	// 2. Open /dev/dri/card0, enable ATOMIC + CURSOR_PLANE_HOTSPOT, enumerate connector + EDID.
@@ -326,6 +336,9 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 	}
 	if edidSum != 0 {
 		t.Fatalf("EDID checksum sum = %d, want 0", edidSum)
+	}
+	if maxPixClk := edidRaw[90+9]; maxPixClk != 150 {
+		t.Fatalf("EDID range descriptor max pixel clock = %d (x10MHz), want 150", maxPixClk)
 	}
 
 	// 3. Create dumb buffer -> ADDFB2 -> CREATEPROPBLOB(mode) -> MODE_ATOMIC(NONBLOCK|ALLOW_MODESET|PAGE_FLIP_EVENT + OUT_FENCE_PTR).
@@ -474,8 +487,8 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 		t.Fatalf("post-hotplug sysfs modes = %q, want 2400x1080\\n1080x2400\\n", modes)
 	}
 
-	// 5. Verify vinput /dev/input/event0..3 + real SYSFS_MAGIC + host packet injection.
-	for i := range 4 {
+	// 5. Verify vinput /dev/input/event0..5 + real SYSFS_MAGIC + host packet injection.
+	for i := range 6 {
 		p := filepath.Join("/dev/input", "event"+string(rune('0'+i)))
 		st, err := vfsObj.StatAt(ctx, r.RootCreds, &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(p)}, &vfs.StatOptions{})
 		if err != nil || st.RdevMajor != 13 || st.RdevMinor != uint32(64+i) {
@@ -485,7 +498,7 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 	sfs, err := vfsObj.StatFSAt(ctx, r.RootCreds, &vfs.PathOperation{
 		Root:               root,
 		Start:              root,
-		Path:               fspath.Parse("/sys/devices/virtual/input/input0/event0"),
+		Path:               fspath.Parse("/sys/devices/virtual/input/input5/event5"),
 		FollowFinalSymlink: true,
 	})
 	if err != nil || sfs.Type != linux.SYSFS_MAGIC {
@@ -504,6 +517,38 @@ func TestKMSAtomicCommitHotplugAndVInput(t *testing.T) {
 	invokeIoctl(t, task, ev0, mem, testIocEviocGName64, testAddr(argOff))
 	if !bytes.HasPrefix(buf[argOff:], []byte("asl-touchscreen\x00")) {
 		t.Fatalf("EVIOCGNAME(event0) = %q", string(bytes.TrimRight(buf[argOff:argOff+32], "\x00")))
+	}
+
+	for _, tc := range []struct {
+		path     string
+		wantName string
+		wantProp byte
+	}{
+		{"/dev/input/event4", "asl-stylus", 1 << 1},          // INPUT_PROP_DIRECT
+		{"/dev/input/event5", "asl-graphics-tablet", 1 << 0}, // INPUT_PROP_POINTER
+	} {
+		evFD, err := vfsObj.OpenAt(task, r.TaskCreds, &vfs.PathOperation{
+			Root: root, Start: root, Path: fspath.Parse(tc.path),
+		}, &vfs.OpenOptions{Flags: linux.O_RDONLY | linux.O_NONBLOCK})
+		if err != nil {
+			t.Fatalf("open %s: %v", tc.path, err)
+		}
+		clear(buf[argOff : argOff+64])
+		invokeIoctl(t, task, evFD, mem, testIocEviocGName64, testAddr(argOff))
+		if !bytes.HasPrefix(buf[argOff:], append([]byte(tc.wantName), 0)) {
+			t.Fatalf("EVIOCGNAME(%s) = %q, want %q", tc.path, bytes.TrimRight(buf[argOff:argOff+32], "\x00"), tc.wantName)
+		}
+		clear(buf[argOff : argOff+4])
+		invokeIoctl(t, task, evFD, mem, testIocEviocGProp4, testAddr(argOff))
+		if buf[argOff] != tc.wantProp {
+			t.Fatalf("EVIOCGPROP(%s) = %#x, want %#x", tc.path, buf[argOff], tc.wantProp)
+		}
+		clear(buf[argOff : argOff+24])
+		invokeIoctl(t, task, evFD, mem, testIocEviocGAbsX, testAddr(argOff))
+		if res := int32(binary.LittleEndian.Uint32(buf[argOff+20 : argOff+24])); res <= 0 {
+			t.Fatalf("EVIOCGABS(ABS_X) on %s resolution = %d, want > 0", tc.path, res)
+		}
+		evFD.DecRef(task)
 	}
 
 	// Inject a touch SYN packet from host mock input server and verify read(24B).

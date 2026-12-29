@@ -5,7 +5,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::android_runtime::{ActivityCmd, DISPLAY_ACTIVE, EventQueue, RuntimeState, monotonic_ms};
-use crate::types::{DisplayInputEvent, ImeViewport, SurfaceEdges, TouchMode};
+use crate::types::{
+    DisplayInputEvent, ImeViewport, InputDevice, MotionAxis, StylusIndicator, StylusTool,
+    SurfaceEdges, TabletActiveArea, TabletConfig, TouchMode, TouchpadConfig,
+};
 
 /// Control handle for configuring `libasl.graphics.client.so` and collecting low-frequency UI events.
 #[derive(uniffi::Object)]
@@ -34,7 +37,7 @@ impl DisplayInputClient {
         DISPLAY_ACTIVE.store(active, Ordering::Release);
         if !active {
             let now = monotonic_ms();
-            RuntimeState::global().with_engine(|engine, pkts, ui| {
+            RuntimeState::global().with_engine_waking(|engine, pkts, ui| {
                 engine.release_all(now, pkts, ui);
                 engine.reset_session_viewport(ui);
             });
@@ -55,9 +58,10 @@ impl DisplayInputClient {
         RuntimeState::global().detach_input_channel(monotonic_ms());
     }
 
-    pub fn set_view_metrics(&self, width: i32, height: i32, density: f32) {
-        RuntimeState::global().with_engine(|engine, _, _| {
-            engine.set_view_metrics(width, height, density);
+    /// Updates surface dimensions, logical density, and sanitized physical `(xdpi, ydpi)`.
+    pub fn set_view_metrics(&self, width: i32, height: i32, density: f32, xdpi: f32, ydpi: f32) {
+        RuntimeState::global().with_engine_waking(|engine, _, ui| {
+            engine.set_view_metrics(width, height, density, xdpi, ydpi, ui);
         });
     }
 
@@ -68,9 +72,21 @@ impl DisplayInputClient {
 
     pub fn set_touch_mode(&self, mode: TouchMode) {
         let now = monotonic_ms();
-        RuntimeState::global().with_engine(|engine, pkts, ui| {
+        RuntimeState::global().with_engine_waking(|engine, pkts, ui| {
             engine.set_touch_mode(mode, now, pkts, ui);
         });
+    }
+
+    /// Toggles OLED touchpad / graphics-tablet companion mode for external projection.
+    pub fn set_companion_mode(&self, enabled: bool) {
+        let now = monotonic_ms();
+        RuntimeState::global().with_engine_waking(|engine, pkts, ui| {
+            engine.set_companion_mode(enabled, now, pkts, ui);
+        });
+    }
+
+    pub fn set_touchpad_config(&self, config: TouchpadConfig) {
+        RuntimeState::global().with_engine(|engine, _, _| engine.set_touchpad_config(config));
     }
 
     pub fn set_sensitivity(&self, sensitivity: f32) {
@@ -79,6 +95,70 @@ impl DisplayInputClient {
 
     pub fn set_natural_scroll(&self, enabled: bool) {
         RuntimeState::global().with_engine(|engine, _, _| engine.set_natural_scroll(enabled));
+    }
+
+    pub fn set_tablet_config(&self, config: TabletConfig) {
+        let now = monotonic_ms();
+        RuntimeState::global().with_engine_waking(|engine, pkts, ui| {
+            engine.set_tablet_config(config, now, pkts, ui);
+        });
+    }
+
+    pub fn set_external_display_size(&self, width: i32, height: i32) {
+        RuntimeState::global().with_engine(|engine, _, ui| {
+            engine.set_external_display_size(width, height, ui);
+        });
+    }
+
+    pub fn tablet_active_area(&self) -> TabletActiveArea {
+        RuntimeState::global().with_engine(|engine, _, _| engine.tablet_active_area())
+    }
+
+    pub fn stylus_indicator(&self) -> StylusIndicator {
+        RuntimeState::global().with_engine(|engine, _, _| engine.stylus_indicator())
+    }
+
+    pub fn set_express_mmb_armed(&self, armed: bool) {
+        let now = monotonic_ms();
+        RuntimeState::global().with_engine_waking(|engine, pkts, ui| {
+            engine.set_express_mmb_armed(armed, now, pkts, ui);
+        });
+    }
+
+    /// Registers lazily queried Android `InputDevice.MotionRange` bounds for captured touchpads
+    /// (`MotionAxis::X`/`Y`) and stylus hover distance (`MotionAxis::Distance`).
+    pub fn register_motion_range(
+        &self,
+        device_id: i32,
+        axis: MotionAxis,
+        min: f32,
+        max: f32,
+        resolution: f32,
+    ) {
+        RuntimeState::global().with_engine(|engine, _, _| {
+            engine.register_motion_range(device_id, axis, min, max, resolution);
+        });
+    }
+
+    /// Handles stylus barrel double-click (toggles Pen ↔ Eraser with strict 2-frame evdev switch).
+    pub fn on_pencil_double_click(&self) -> StylusTool {
+        let now = monotonic_ms();
+        RuntimeState::global()
+            .with_engine_waking(|engine, pkts, ui| engine.on_pencil_double_click(now, pkts, ui))
+    }
+
+    pub fn set_pointer_capture_active(&self, active: bool) {
+        let now = monotonic_ms();
+        RuntimeState::global().with_engine_waking(|engine, pkts, _| {
+            engine.set_pointer_capture_active(active, now, pkts);
+        });
+    }
+
+    /// Emits a per-device physical millimeter `GeometryPacket` (`dev_idx = 0xFF`).
+    pub fn send_geometry(&self, device: InputDevice, width_mm: i32, height_mm: i32) {
+        RuntimeState::global().with_engine(|engine, pkts, _| {
+            engine.send_geometry(device, width_mm, height_mm, pkts);
+        });
     }
 
     pub fn set_multitouch_long_press(&self, enabled: bool) {
@@ -183,7 +263,7 @@ impl DisplayInputClient {
 
     pub fn release_all(&self) {
         let now = monotonic_ms();
-        RuntimeState::global().with_engine(|engine, pkts, ui| {
+        RuntimeState::global().with_engine_waking(|engine, pkts, ui| {
             engine.release_all(now, pkts, ui);
         });
     }

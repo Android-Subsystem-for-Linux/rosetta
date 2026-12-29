@@ -6,6 +6,8 @@ load("//bazel/rules:ksp2.bzl", "ksp2_kt_android_library")
 
 package(default_visibility = ["//app:__pkg__"])
 
+exports_files(["src/main/AndroidManifest.xml"])
+
 _SRCS = glob(["src/main/kotlin/**/*.kt"])
 
 _RES = glob(["src/main/res/**"])

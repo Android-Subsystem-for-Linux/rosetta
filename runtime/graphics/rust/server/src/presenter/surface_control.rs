@@ -11,14 +11,17 @@ use log::{error, warn};
 
 use crate::bridge::{ADATASPACE_SRGB, AslComposeLayer, FrameResult};
 use crate::imported_ahb::{ExternalLeasePin, is_external_ahb_handle};
-use crate::viewport::apply_external_crop;
+use crate::viewport::{apply_external_crop, apply_viewport_layers};
 
 use super::ahb_2d::{ARect, Native2dStore, acquire_layer_ahb, is_native_2d_handle};
 use super::egl_shader::ReleaseFenceSlot;
 use super::native_egl::NativeEglPresenter;
 use super::surface_control_api::*;
 use super::surface_control_slots::{BufferSlot, Cached3dAhb, arect_eq};
-use super::{FramePresenter, FrameResultFn, MAX_HW_OVERLAY_LAYERS, PresentOutcome, PresenterTier};
+use super::{
+    FramePresenter, FrameResultFn, MAX_HW_OVERLAY_LAYERS, PresentOutcome, PresentTarget,
+    PresenterTier,
+};
 
 struct ResolvedLayerAhb {
     ahb: OwnedAhb,
@@ -157,11 +160,19 @@ impl SurfaceControlPresenter {
         root: NonNull<ASurfaceControl>,
         seq: u64,
         layers: Vec<AslComposeLayer>,
-        fb_size: (i32, i32),
+        target: PresentTarget,
         vsync_time_ns: u64,
         on_frame_result: &FrameResultFn,
     ) -> PresentOutcome {
-        let (fb_w, fb_h) = fb_size;
+        let (fb_w, fb_h) = (target.surface_width, target.surface_height);
+        let layers = apply_viewport_layers(
+            layers,
+            target.kms_width,
+            target.kms_height,
+            fb_w,
+            fb_h,
+            target.viewport,
+        );
         // SAFETY: Creating a new atomic ASurfaceTransaction.
         let tx = unsafe { ASurfaceTransaction_create() };
         if tx.is_null() {
@@ -261,11 +272,12 @@ impl SurfaceControlPresenter {
         root: NonNull<ASurfaceControl>,
         seq: u64,
         layers: Vec<AslComposeLayer>,
-        fb_size: (i32, i32),
+        target: PresentTarget,
         vsync_time_ns: u64,
         on_frame_result: &FrameResultFn,
     ) -> PresentOutcome {
-        let (fb_w, fb_h) = fb_size;
+        let (kms_w, kms_h) = (target.kms_width, target.kms_height);
+        let (surface_w, surface_h) = (target.surface_width, target.surface_height);
         // Allocate the fallback SurfaceControl BEFORE composing or mutating slot tree state so
         // an unapplied transaction can never leave `in_tree` / `current_cb` out of sync.
         if self.ensure_fallback_slot(root).is_none() {
@@ -273,8 +285,12 @@ impl SurfaceControlPresenter {
             return PresentOutcome::Immediate(FrameResult::Discarded { seq });
         }
 
+        // Compose the offscreen AHB at guest CRTC resolution `(kms_w, kms_h)` (e.g. ~24 MiB for
+        // 1080p Fit on a 4K surface instead of ~95 MiB) and upscale to `(surface_w, surface_h)` in
+        // HWC via `ASurfaceTransaction_setGeometry`.
+        let layers = apply_viewport_layers(layers, kms_w, kms_h, kms_w, kms_h, target.viewport);
         let composed = match self.ensure_fallback_egl() {
-            Ok(egl) => egl.compose_to_ahb(seq, layers, fb_w, fb_h),
+            Ok(egl) => egl.compose_to_ahb(seq, layers, kms_w, kms_h),
             Err(err) => {
                 error!("SurfaceControlPresenter: init fallback NativeEgl failed: {err}");
                 return PresentOutcome::Immediate(FrameResult::Discarded { seq });
@@ -318,17 +334,23 @@ impl SurfaceControlPresenter {
             .replace(target_release_slot)
             .map(|release_slot| (sc as usize, release_slot));
 
-        let full = ARect {
+        let src = ARect {
             left: 0,
             top: 0,
-            right: fb_w,
-            bottom: fb_h,
+            right: kms_w,
+            bottom: kms_h,
+        };
+        let dst = ARect {
+            left: 0,
+            top: 0,
+            right: surface_w,
+            bottom: surface_h,
         };
         let acq_fd = acq_fence.map_or(-1, IntoRawFd::into_raw_fd);
         // SAFETY: Submitting composed AHB and its GPU completion fence on `fallback_slot`.
         unsafe {
             ASurfaceTransaction_setBuffer(tx, sc, ahb.as_ptr(), acq_fd);
-            ASurfaceTransaction_setGeometry(tx, sc, &full, &full, 0);
+            ASurfaceTransaction_setGeometry(tx, sc, &src, &dst, 0);
             ASurfaceTransaction_setZOrder(tx, sc, 0);
             ASurfaceTransaction_setBufferAlpha(tx, sc, 1.0);
             ASurfaceTransaction_setBufferTransparency(
@@ -425,43 +447,30 @@ impl FramePresenter for SurfaceControlPresenter {
         &mut self,
         seq: u64,
         layers: Vec<AslComposeLayer>,
-        width: i32,
-        height: i32,
+        target: PresentTarget,
         vsync_time_ns: u64,
         on_frame_result: &FrameResultFn,
     ) -> PresentOutcome {
         if self.window_egl_mode {
             return match self.fallback_egl.as_mut() {
-                Some(egl) => {
-                    egl.present(seq, layers, width, height, vsync_time_ns, on_frame_result)
-                }
+                Some(egl) => egl.present(seq, layers, target, vsync_time_ns, on_frame_result),
                 None => PresentOutcome::Immediate(FrameResult::Discarded { seq }),
             };
         }
         let Some(root) = self.root_sc else {
             return PresentOutcome::Immediate(FrameResult::Discarded { seq });
         };
-        if width <= 0 || height <= 0 {
+        if target.kms_width <= 0
+            || target.kms_height <= 0
+            || target.surface_width <= 0
+            || target.surface_height <= 0
+        {
             return PresentOutcome::Immediate(FrameResult::Discarded { seq });
         }
         if self.can_present_directly(&layers, seq) {
-            self.present_direct(
-                root,
-                seq,
-                layers,
-                (width, height),
-                vsync_time_ns,
-                on_frame_result,
-            )
+            self.present_direct(root, seq, layers, target, vsync_time_ns, on_frame_result)
         } else {
-            self.present_via_fallback_egl(
-                root,
-                seq,
-                layers,
-                (width, height),
-                vsync_time_ns,
-                on_frame_result,
-            )
+            self.present_via_fallback_egl(root, seq, layers, target, vsync_time_ns, on_frame_result)
         }
     }
 

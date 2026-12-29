@@ -9,9 +9,9 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 )
 
-// PopulateSysfs registers /sys/devices/virtual/input/input{0..3}/event{0..3},
-// /sys/class/input/{input*,event*}, and /sys/dev/char/13:{64..67} inside the
-// real SYSFS_MAGIC hierarchy so libudev and libinput discover all 4 devices.
+// PopulateSysfs registers /sys/devices/virtual/input/input{0..5}/event{0..5},
+// /sys/class/input/{input*,event*}, and /sys/dev/char/13:{64..69} inside the
+// real SYSFS_MAGIC hierarchy so libudev and libinput discover all 6 devices.
 func PopulateSysfs(custom *sys.CustomSysfs) {
 	virtual := hostdev.EnsureVirtualSysfsDir(custom, "virtual")
 
@@ -88,4 +88,18 @@ func PopulateSysfs(custom *sys.CustomSysfs) {
 
 	virtual.Dirs["input"] = &sys.CustomDir{Dirs: inputDirs}
 	custom.Class["input"] = &sys.CustomDir{Symlinks: classLinks}
+}
+
+// UdevEntries returns the /run/udev/data/c13:* records for all virtual input nodes.
+func UdevEntries() map[string]string {
+	specs := defaultDeviceSpecs()
+	entries := make(map[string]string, len(specs))
+	for _, sp := range specs {
+		entries[fmt.Sprintf("c%d:%d", CharMajor, sp.minor)] = "I:1000000\n" +
+			"E:ID_INPUT=1\n" +
+			sp.udevProps +
+			"E:ID_SEAT=seat0\n" +
+			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n"
+	}
+	return entries
 }

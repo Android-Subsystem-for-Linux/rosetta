@@ -153,36 +153,77 @@ pub fn clip_layer_to_bounds(
     })
 }
 
-/// Clips `layer` to the active viewport rectangle and remaps it into `[0..fb_w, 0..fb_h]`.
-/// Returns `None` if the layer falls completely outside the visible viewport.
+/// Clips `layer` in CRTC space `[0..kms_width, 0..kms_height]` against the active viewport and
+/// scales it into surface space `[0..surface_width, 0..surface_height]`.
+/// Returns `None` if the layer falls completely outside the visible region.
 pub fn transform_layer(
     layer: LayerGeometry,
-    fb_width: i32,
-    fb_height: i32,
+    kms_width: i32,
+    kms_height: i32,
+    surface_width: i32,
+    surface_height: i32,
     viewport: DisplayViewport,
 ) -> Option<LayerGeometry> {
-    if viewport.is_identity() {
-        return clip_layer_to_bounds(layer, fb_width, fb_height);
-    }
-    if fb_width <= 0 || fb_height <= 0 {
+    transform_layer_clipped(
+        layer,
+        kms_width,
+        kms_height,
+        surface_width,
+        surface_height,
+        viewport,
+    )
+    .map(|(geom, _)| geom)
+}
+
+fn transform_layer_clipped(
+    layer: LayerGeometry,
+    kms_width: i32,
+    kms_height: i32,
+    surface_width: i32,
+    surface_height: i32,
+    viewport: DisplayViewport,
+) -> Option<(LayerGeometry, bool)> {
+    if kms_width <= 0 || kms_height <= 0 || surface_width <= 0 || surface_height <= 0 {
         return None;
     }
-
-    let fb_w = fb_width as f32;
-    let fb_h = fb_height as f32;
-    let vx0 = viewport.pan_x * fb_w;
-    let vy0 = viewport.pan_y * fb_h;
-    let vx1 = (viewport.pan_x + 1.0 / viewport.zoom) * fb_w;
-    let vy1 = (viewport.pan_y + 1.0 / viewport.zoom) * fb_h;
-
-    let dl = layer.dst_left as f32;
-    let dt = layer.dst_top as f32;
-    let dr = layer.dst_right as f32;
-    let db = layer.dst_bottom as f32;
-    if dr <= dl || db <= dt {
+    if layer.dst_right <= layer.dst_left || layer.dst_bottom <= layer.dst_top {
         return None;
     }
+    if viewport.is_identity() && kms_width == surface_width && kms_height == surface_height {
+        let clipped = clip_layer_to_bounds(layer, kms_width, kms_height)?;
+        let was_clipped = clipped.dst_left != layer.dst_left
+            || clipped.dst_top != layer.dst_top
+            || clipped.dst_right != layer.dst_right
+            || clipped.dst_bottom != layer.dst_bottom;
+        return Some((clipped, was_clipped));
+    }
 
+    let kw = f64::from(kms_width);
+    let kh = f64::from(kms_height);
+    let sw = f64::from(surface_width);
+    let sh = f64::from(surface_height);
+    let zoom = if viewport.is_identity() {
+        1.0
+    } else {
+        f64::from(viewport.zoom)
+    };
+    let (vx0, vy0, vx1, vy1) = if viewport.is_identity() {
+        (0.0, 0.0, kw, kh)
+    } else {
+        let px = f64::from(viewport.pan_x);
+        let py = f64::from(viewport.pan_y);
+        (
+            (px * kw).clamp(0.0, kw),
+            (py * kh).clamp(0.0, kh),
+            ((px + 1.0 / zoom) * kw).clamp(0.0, kw),
+            ((py + 1.0 / zoom) * kh).clamp(0.0, kh),
+        )
+    };
+
+    let dl = f64::from(layer.dst_left);
+    let dt = f64::from(layer.dst_top);
+    let dr = f64::from(layer.dst_right);
+    let db = f64::from(layer.dst_bottom);
     let ix0 = dl.max(vx0);
     let iy0 = dt.max(vy0);
     let ix1 = dr.min(vx1);
@@ -191,32 +232,43 @@ pub fn transform_layer(
         return None;
     }
 
-    let (src_left, src_top, src_right, src_bottom) =
-        crop_source_for_subrect(&layer, ix0, iy0, ix1, iy1);
+    let was_clipped = ix0 > dl || iy0 > dt || ix1 < dr || iy1 < db;
+    let (src_left, src_top, src_right, src_bottom) = if was_clipped {
+        crop_source_for_subrect(&layer, ix0 as f32, iy0 as f32, ix1 as f32, iy1 as f32)
+    } else {
+        (
+            layer.src_left,
+            layer.src_top,
+            layer.src_right,
+            layer.src_bottom,
+        )
+    };
 
-    let dst_left = ((ix0 - vx0) * viewport.zoom).round() as i32;
-    let dst_top = ((iy0 - vy0) * viewport.zoom).round() as i32;
-    let dst_right = ((ix1 - vx0) * viewport.zoom).round() as i32;
-    let dst_bottom = ((iy1 - vy0) * viewport.zoom).round() as i32;
-
-    let dst_left = dst_left.clamp(0, fb_width);
-    let dst_top = dst_top.clamp(0, fb_height);
-    let dst_right = dst_right.clamp(0, fb_width);
-    let dst_bottom = dst_bottom.clamp(0, fb_height);
+    // Multiply before divide in f64 and round each edge via the same coordinate transform so
+    // adjacent CRTC layers share an exact integer boundary in surface space with zero 1px seams.
+    let map_x = |x: f64| -> i32 { (((x - vx0) * sw * zoom) / kw).round().clamp(0.0, sw) as i32 };
+    let map_y = |y: f64| -> i32 { (((y - vy0) * sh * zoom) / kh).round().clamp(0.0, sh) as i32 };
+    let dst_left = map_x(ix0);
+    let dst_top = map_y(iy0);
+    let dst_right = map_x(ix1);
+    let dst_bottom = map_y(iy1);
     if dst_right <= dst_left || dst_bottom <= dst_top {
         return None;
     }
 
-    Some(LayerGeometry {
-        dst_left,
-        dst_top,
-        dst_right,
-        dst_bottom,
-        src_left,
-        src_top,
-        src_right,
-        src_bottom,
-    })
+    Some((
+        LayerGeometry {
+            dst_left,
+            dst_top,
+            dst_right,
+            dst_bottom,
+            src_left,
+            src_top,
+            src_right,
+            src_bottom,
+        },
+        was_clipped,
+    ))
 }
 
 fn crop_source_for_subrect(
@@ -244,15 +296,18 @@ fn crop_source_for_subrect(
     )
 }
 
-/// Projects composition layers through an active zoom/pan viewport, dropping layers outside
-/// the visible crop and clearing partial damage hints when zoomed.
+/// Projects composition layers from CRTC space `[0..kms_width, 0..kms_height]` through the active
+/// viewport into surface space `[0..surface_width, 0..surface_height]`, dropping culled layers and
+/// preserving buffer-space `damage_rect` whenever a layer is unclipped.
 pub fn apply_viewport_layers(
     layers: Vec<AslComposeLayer>,
-    fb_width: i32,
-    fb_height: i32,
+    kms_width: i32,
+    kms_height: i32,
+    surface_width: i32,
+    surface_height: i32,
     viewport: DisplayViewport,
 ) -> Vec<AslComposeLayer> {
-    if viewport.is_identity() {
+    if viewport.is_identity() && kms_width == surface_width && kms_height == surface_height {
         return layers;
     }
     let mut out = Vec::with_capacity(layers.len());
@@ -267,7 +322,14 @@ pub fn apply_viewport_layers(
             src_right: layer.src_right,
             src_bottom: layer.src_bottom,
         };
-        if let Some(mapped) = transform_layer(geom, fb_width, fb_height, viewport) {
+        if let Some((mapped, was_clipped)) = transform_layer_clipped(
+            geom,
+            kms_width,
+            kms_height,
+            surface_width,
+            surface_height,
+            viewport,
+        ) {
             layer.dst_left = mapped.dst_left;
             layer.dst_top = mapped.dst_top;
             layer.dst_right = mapped.dst_right;
@@ -276,7 +338,9 @@ pub fn apply_viewport_layers(
             layer.src_top = mapped.src_top;
             layer.src_right = mapped.src_right;
             layer.src_bottom = mapped.src_bottom;
-            layer.damage_rect = None;
+            if was_clipped {
+                layer.damage_rect = None;
+            }
             out.push(layer);
         }
     }

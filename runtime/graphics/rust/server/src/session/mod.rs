@@ -13,13 +13,18 @@ use std::sync::{Arc, RwLock};
 use ndk::native_window::NativeWindow;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
-use crate::kms::KmsDisplayConfig;
+use crate::kms::{INPUT_DEV_TOUCH, KmsDisplayConfig};
 use crate::syncobj_registry::SyncobjRegistry;
 use crate::util::{MutexUnpoisonExt, RwLockUnpoisonExt};
 
 pub use crate::probe::NativeVulkanDriver;
 
 use self::stack::{GraphicsStackConfig, RunningSession, start_graphics_stack};
+
+pub(super) struct SessionDisplayState {
+    pub(super) config: KmsDisplayConfig,
+    pub(super) is_external: bool,
+}
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum GraphicsError {
@@ -189,60 +194,144 @@ impl NativeGraphicsSession {
         self.graphics_events.lock().await.recv().await
     }
 
-    /// Attaches an owned `ANativeWindow*` handle produced by `ANativeWindow_fromSurface`.
+    /// Attaches an owned `ANativeWindow*` handle produced by `ANativeWindow_fromSurface`,
+    /// decoupling presentation surface dimensions from guest virtual KMS dimensions.
     #[allow(clippy::too_many_arguments)]
     pub async fn attach_window(
         &self,
         native_window: u64,
-        width: i32,
-        height: i32,
+        surface_width: i32,
+        surface_height: i32,
+        kms_width: i32,
+        kms_height: i32,
         refresh_mhz: i32,
         scale: f32,
         phys_width_mm: i32,
         phys_height_mm: i32,
+        is_external: bool,
     ) -> Result<(), GraphicsError> {
         let window =
             NonNull::new(native_window as usize as *mut ndk_sys::ANativeWindow).map(|ptr| {
                 // SAFETY: `native_window` is an owned +1 `ANativeWindow*` from `ANativeWindow_fromSurface`.
                 unsafe { NativeWindow::from_ptr(ptr) }
             });
+        if surface_width <= 0 || surface_height <= 0 {
+            return Err(GraphicsError::msg(format!(
+                "attach_window invalid surface dimensions {surface_width}x{surface_height}"
+            )));
+        }
+        if kms_width <= 0 || kms_height <= 0 {
+            return Err(GraphicsError::msg(format!(
+                "attach_window invalid KMS dimensions {kms_width}x{kms_height}"
+            )));
+        }
         let Some(running) = self.running() else {
             return Err(GraphicsError::msg("graphics session is closed"));
         };
         let resolved_refresh_mhz = refresh_mhz.max(1_000) as u32;
         running
             .presenter
-            .attach_window_async(window, width, height, resolved_refresh_mhz)
+            .attach_window_async(
+                window,
+                surface_width,
+                surface_height,
+                resolved_refresh_mhz,
+                is_external,
+            )
             .await
             .map_err(GraphicsError::msg)?;
         let cfg = KmsDisplayConfig {
-            width: width.max(1) as u32,
-            height: height.max(1) as u32,
+            width: kms_width as u32,
+            height: kms_height as u32,
             refresh_mhz: resolved_refresh_mhz,
-            scale: if scale > 0.0 { scale } else { 1.0 },
+            scale: if scale > 0.0 && scale.is_finite() {
+                scale
+            } else {
+                1.0
+            },
             phys_width_mm: phys_width_mm.max(0) as u32,
             phys_height_mm: phys_height_mm.max(0) as u32,
         };
         let (touch_w_mm, touch_h_mm) = cfg.touch_geometry_mm();
         {
             let mut last = running.last_config.lock_unpoison();
-            *last = cfg.clone();
+            last.config = cfg.clone();
+            last.is_external = is_external;
         }
         running.with_kms(|kms| kms.update_configure(cfg.clone(), true));
         running.with_agent(|agent| {
             agent.set_display_config(cfg.width, cfg.height, cfg.refresh_mhz, cfg.scale);
         });
-        running.with_input(|input| input.update_geometry_mm(touch_w_mm, touch_h_mm));
+        if !is_external {
+            running.with_input(|input| {
+                input.update_geometry_mm(INPUT_DEV_TOUCH, touch_w_mm, touch_h_mm);
+            });
+        }
+        Ok(())
+    }
+
+    /// Reconfigures guest KMS mode, scale, refresh rate, and physical dimensions in place without
+    /// tearing down or recreating `AslRoot`.
+    pub fn configure_display(
+        &self,
+        kms_width: i32,
+        kms_height: i32,
+        refresh_mhz: i32,
+        scale: f32,
+        phys_width_mm: i32,
+        phys_height_mm: i32,
+    ) -> Result<(), GraphicsError> {
+        if kms_width <= 0 || kms_height <= 0 {
+            return Err(GraphicsError::msg(format!(
+                "configure_display invalid KMS dimensions {kms_width}x{kms_height}"
+            )));
+        }
+        let Some(running) = self.running() else {
+            return Err(GraphicsError::msg("graphics session is closed"));
+        };
+        let resolved_refresh_mhz = refresh_mhz.max(1_000) as u32;
+        let cfg = KmsDisplayConfig {
+            width: kms_width as u32,
+            height: kms_height as u32,
+            refresh_mhz: resolved_refresh_mhz,
+            scale: if scale > 0.0 && scale.is_finite() {
+                scale
+            } else {
+                1.0
+            },
+            phys_width_mm: phys_width_mm.max(0) as u32,
+            phys_height_mm: phys_height_mm.max(0) as u32,
+        };
+        let (touch_w_mm, touch_h_mm) = cfg.touch_geometry_mm();
+        let is_external = {
+            let mut last = running.last_config.lock_unpoison();
+            last.config = cfg.clone();
+            last.is_external
+        };
+        running.presenter.set_refresh_rate(cfg.refresh_mhz);
+        running.with_kms(|kms| kms.configure_display(cfg.clone()));
+        running.with_agent(|agent| {
+            agent.set_display_config(cfg.width, cfg.height, cfg.refresh_mhz, cfg.scale);
+        });
+        if !is_external {
+            running.with_input(|input| {
+                input.update_geometry_mm(INPUT_DEV_TOUCH, touch_w_mm, touch_h_mm);
+            });
+        }
         Ok(())
     }
 
     pub fn update_scale(&self, scale: f32) {
         if let Some(running) = self.running() {
-            let resolved = if scale > 0.0 { scale } else { 1.0 };
+            let resolved = if scale > 0.0 && scale.is_finite() {
+                scale
+            } else {
+                1.0
+            };
             let cfg = {
                 let mut last = running.last_config.lock_unpoison();
-                last.scale = resolved;
-                last.clone()
+                last.config.scale = resolved;
+                last.config.clone()
             };
             running.with_kms(|kms| {
                 kms.update_scale(resolved);
@@ -263,19 +352,22 @@ impl NativeGraphicsSession {
             let rmhz = refresh_mhz.max(0) as u32;
             let w_mm = phys_width_mm.max(0) as u32;
             let h_mm = phys_height_mm.max(0) as u32;
-            let updated_cfg = {
+            let (updated_cfg, is_external) = {
                 let mut last = running.last_config.lock_unpoison();
-                let refresh_changed = rmhz >= 1_000 && last.refresh_mhz != rmhz;
+                let refresh_changed = rmhz >= 1_000 && last.config.refresh_mhz != rmhz;
                 if refresh_changed {
-                    last.refresh_mhz = rmhz;
+                    last.config.refresh_mhz = rmhz;
                 }
                 if w_mm > 0 {
-                    last.phys_width_mm = w_mm;
+                    last.config.phys_width_mm = w_mm;
                 }
                 if h_mm > 0 {
-                    last.phys_height_mm = h_mm;
+                    last.config.phys_height_mm = h_mm;
                 }
-                refresh_changed.then(|| last.clone())
+                (
+                    refresh_changed.then(|| last.config.clone()),
+                    last.is_external,
+                )
             };
             running.with_kms(|kms| kms.update_display_metrics(rmhz, w_mm, h_mm));
             if let Some(cfg) = updated_cfg {
@@ -284,7 +376,11 @@ impl NativeGraphicsSession {
                     agent.set_display_config(cfg.width, cfg.height, cfg.refresh_mhz, cfg.scale);
                 });
             }
-            running.with_input(|input| input.update_geometry_mm(w_mm, h_mm));
+            if !is_external {
+                running.with_input(|input| {
+                    input.update_geometry_mm(INPUT_DEV_TOUCH, w_mm, h_mm);
+                });
+            }
         }
     }
 
@@ -305,6 +401,7 @@ impl NativeGraphicsSession {
         let Some(running) = self.running() else {
             return;
         };
+        running.last_config.lock_unpoison().is_external = false;
         running.with_kms(|kms| kms.set_attached(false));
         running.presenter.detach_window_async().await;
     }

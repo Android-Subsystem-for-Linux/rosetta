@@ -81,15 +81,35 @@ class GraphicsHostSmokeTest {
                 val surface = Surface(texture)
                 try {
                     val nativeWin = LibAndroid.nativeWindowFromSurface(surface)
-                    session.attachWindow(nativeWin, width, height, 60_000, 1.0f, 70, 150)
+                    session.attachWindow(
+                        nativeWin,
+                        width,
+                        height,
+                        width,
+                        height,
+                        60_000,
+                        1.0f,
+                        70,
+                        150,
+                        false,
+                    )
                 } finally {
                     surface.release()
                 }
                 session.detachWindow()
             }
 
-            texture.setDefaultBufferSize(640, 480)
-            attachNewSurface(session, texture, 640, 480)
+            // Attach decoupled external surface (1280x720) with 640x480 KMS mode.
+            texture.setDefaultBufferSize(1280, 720)
+            attachNewSurface(
+                session = session,
+                texture = texture,
+                surfaceWidth = 1280,
+                surfaceHeight = 720,
+                kmsWidth = 640,
+                kmsHeight = 480,
+                isExternal = true,
+            )
 
             val kmsSock = File(sockDir, "kms")
             val inputSock = File(sockDir, "input")
@@ -127,6 +147,19 @@ class GraphicsHostSmokeTest {
                     assertEquals(640, rsp.int)
                     assertEquals(480, rsp.int)
                     assertEquals(60_000, rsp.int)
+
+                    // Hot-reconfigure KMS mode in place without tearing down the attached surface.
+                    session.configureDisplay(800, 600, 120_000, 1.5f, 300, 200)
+                    val evN = client.inputStream.read(rspBuf)
+                    assertTrue("expected display changed event, got $evN bytes", evN >= 48)
+                    val ev = ByteBuffer.wrap(rspBuf, 0, evN).order(ByteOrder.LITTLE_ENDIAN)
+                    assertEquals(101, ev.int) // KMS_EVENT_DISPLAY_CHANGED
+                    assertEquals(0, ev.int) // req_id
+                    assertEquals(0, ev.int) // flags
+                    assertTrue("payloadLen >= 32", ev.int >= 32)
+                    assertEquals(800, ev.int)
+                    assertEquals(600, ev.int)
+                    assertEquals(120_000, ev.int)
                 }
 
                 // Verify AgentBridge P2P D-Bus (dev.asl.GraphicsAgent1) delivers ReportImeState.
@@ -253,13 +286,27 @@ class GraphicsHostSmokeTest {
     private suspend fun attachNewSurface(
         session: NativeGraphicsSession,
         texture: SurfaceTexture,
-        width: Int,
-        height: Int,
+        surfaceWidth: Int,
+        surfaceHeight: Int,
+        kmsWidth: Int,
+        kmsHeight: Int,
+        isExternal: Boolean,
     ) {
         val surface = Surface(texture)
         try {
             val nativeWin = LibAndroid.nativeWindowFromSurface(surface)
-            session.attachWindow(nativeWin, width, height, 60_000, 1.0f, 70, 150)
+            session.attachWindow(
+                nativeWin,
+                surfaceWidth,
+                surfaceHeight,
+                kmsWidth,
+                kmsHeight,
+                60_000,
+                1.0f,
+                70,
+                150,
+                isExternal,
+            )
         } finally {
             surface.release()
         }

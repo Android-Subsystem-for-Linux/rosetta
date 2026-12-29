@@ -185,9 +185,20 @@ func (c *evdevFD) enqueue(events []rawInputEvent, hostMonoUs, guestMonoUs, guest
 	for _, ev := range events {
 		ev.sec, ev.usec, c.lastUs = translateEventTime(ev.sec, ev.usec, hostMonoUs, guestNowUs, c.lastUs)
 		if c.count == ringCapacity {
-			c.head = (c.head + 1) % ringCapacity
-			c.headSeq++
-			c.count--
+			// Match Linux evdev overflow semantics: drop unread events, inject
+			// EV_SYN/SYN_DROPPED, and keep the newest event so readers resync.
+			c.head = 0
+			c.headSeq += uint64(c.count)
+			c.ring[0] = rawInputEvent{
+				sec:   ev.sec,
+				usec:  ev.usec,
+				etype: evSyn,
+				code:  synDropped,
+				value: 0,
+			}
+			c.ring[1] = ev
+			c.count = 2
+			continue
 		}
 		tail := (c.head + c.count) % ringCapacity
 		c.ring[tail] = ev

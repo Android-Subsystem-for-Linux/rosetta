@@ -113,7 +113,7 @@ pub trait GraphicsBackend: Send + Sync + 'static {
     ) -> Result<(), ShmUploadError>;
     fn open_color_buffer(&self, cb_handle: u32) -> bool;
     fn close_color_buffer(&self, cb_handle: u32);
-    fn submit_scene(&self, seq: u64, layers: Vec<AslComposeLayer>);
+    fn submit_scene(&self, seq: u64, kms_width: u32, kms_height: u32, layers: Vec<AslComposeLayer>);
     fn request_vblank(&self);
 
     fn attach_ahb_producer(&self, ctrl_fd: OwnedFd, side_fd: OwnedFd) -> Result<u64, i32> {

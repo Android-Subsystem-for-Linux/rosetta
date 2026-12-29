@@ -13,9 +13,12 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
+	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/sentry/ktime"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
+
+const maxInputPacketBytes = max(inputPacketHeaderBytes+inputMaxEventsPerPacket*sizeInputEvent, inputGeometryPacketBytes)
 
 type rawInputEvent struct {
 	sec   int64
@@ -25,7 +28,7 @@ type rawInputEvent struct {
 	value int32
 }
 
-// Hub owns the 4 virtual evdev devices and pumps host input packets from socketPath.
+// Hub owns the 6 virtual evdev devices and pumps host input packets from socketPath.
 type Hub struct {
 	socketPath string
 	monoClock  ktime.Clock
@@ -65,7 +68,7 @@ func NewHub(socketPath string, monoClock, realClock ktime.Clock) *Hub {
 	return h
 }
 
-// Register installs /dev/input/event0..3 (char 13:64..67, 0666) in vfsObj.
+// Register installs /dev/input/event0..5 (char 13:64..69, 0666) in vfsObj.
 func (h *Hub) Register(vfsObj *vfs.VirtualFilesystem) error {
 	for i, d := range h.devs {
 		err := vfsObj.RegisterDevice(vfs.CharDevice, CharMajor, d.spec.minor, d, &vfs.RegisterDeviceOptions{
@@ -106,7 +109,7 @@ func (h *Hub) waitRetry() bool {
 }
 
 func (h *Hub) pumpLoop() {
-	buf := make([]byte, inputPacketHeaderBytes+64*sizeInputEvent)
+	buf := make([]byte, maxInputPacketBytes)
 	for !h.closed.Load() {
 		fd, err := hostdev.DialSeqpacket(h.socketPath)
 		if err != nil {
@@ -125,12 +128,16 @@ func (h *Hub) pumpLoop() {
 		h.connMu.Unlock()
 
 		for !h.closed.Load() {
-			n, _, _, _, rerr := unix.Recvmsg(fd, buf, nil, 0)
+			n, _, flags, _, rerr := unix.Recvmsg(fd, buf, nil, 0)
 			if rerr != nil {
 				if errors.Is(rerr, unix.EINTR) {
 					continue
 				}
 				break
+			}
+			if flags&unix.MSG_TRUNC != 0 {
+				log.Warningf("vinput: dropping truncated input packet (got %d bytes, buffer %d bytes)", n, len(buf))
+				continue
 			}
 			if n < inputPacketHeaderBytes {
 				if n == 0 {
@@ -157,9 +164,10 @@ func (h *Hub) dispatchPacket(pkt []byte) {
 	devIdx := pkt[0]
 	if devIdx == PacketDevGeometry {
 		if len(pkt) >= inputGeometryPacketBytes {
+			targetDevIdx := int(pkt[inputGeomOffTargetDevIdx])
 			widthMM := binary.LittleEndian.Uint32(pkt[inputGeomOffWidthMM : inputGeomOffWidthMM+4])
 			heightMM := binary.LittleEndian.Uint32(pkt[inputGeomOffHeightMM : inputGeomOffHeightMM+4])
-			h.UpdateTouchGeometry(widthMM, heightMM)
+			h.UpdateDeviceGeometry(targetDevIdx, widthMM, heightMM)
 		}
 		return
 	}
@@ -184,24 +192,26 @@ func (h *Hub) dispatchPacket(pkt []byte) {
 	h.devs[devIdx].inject(events)
 }
 
-// UpdateTouchGeometry updates touchscreen absinfo resolution (units/mm).
-func (h *Hub) UpdateTouchGeometry(widthMM, heightMM uint32) {
-	if widthMM == 0 || heightMM == 0 {
+// UpdateDeviceGeometry updates absinfo resolution (units/mm) for X/Y axes present on devIdx.
+func (h *Hub) UpdateDeviceGeometry(devIdx int, widthMM, heightMM uint32) {
+	if devIdx < 0 || devIdx >= NumDevices || widthMM == 0 || heightMM == 0 {
 		return
 	}
 	resX := int32(max(uint32(1), (absCoordMax+1)/widthMM))
 	resY := int32(max(uint32(1), (absCoordMax+1)/heightMM))
-	d := h.devs[DevTouch]
+	d := h.devs[devIdx]
 	d.mu.Lock()
 	for _, code := range []uint16{absX, absMTPositionX} {
-		info := d.absState[code]
-		info.resolution = resX
-		d.absState[code] = info
+		if info, ok := d.absState[code]; ok {
+			info.resolution = resX
+			d.absState[code] = info
+		}
 	}
 	for _, code := range []uint16{absY, absMTPositionY} {
-		info := d.absState[code]
-		info.resolution = resY
-		d.absState[code] = info
+		if info, ok := d.absState[code]; ok {
+			info.resolution = resY
+			d.absState[code] = info
+		}
 	}
 	d.mu.Unlock()
 }

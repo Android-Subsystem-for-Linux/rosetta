@@ -27,6 +27,8 @@ use log::info;
 
 #[cfg(all(target_os = "android", feature = "android-graphics"))]
 use crate::bridge::{AslComposeLayer, FrameResult};
+#[cfg(all(target_os = "android", feature = "android-graphics"))]
+use crate::viewport::DisplayViewport;
 
 /// Maximum number of layers submitted directly as hardware `ASurfaceControl` overlays before
 /// falling back to a single-pass Tier 2 composition into an offscreen scanout `AHardwareBuffer`.
@@ -62,6 +64,16 @@ pub enum PresentOutcome {
 }
 
 #[cfg(all(target_os = "android", feature = "android-graphics"))]
+#[derive(Clone, Copy, Debug)]
+pub struct PresentTarget {
+    pub kms_width: i32,
+    pub kms_height: i32,
+    pub surface_width: i32,
+    pub surface_height: i32,
+    pub viewport: DisplayViewport,
+}
+
+#[cfg(all(target_os = "android", feature = "android-graphics"))]
 pub trait FramePresenter {
     fn tier(&self) -> PresenterTier;
     fn needs_choreographer_pacing(&self) -> bool {
@@ -70,16 +82,15 @@ pub trait FramePresenter {
     fn attach(
         &mut self,
         window: NonNull<ndk_sys::ANativeWindow>,
-        width: i32,
-        height: i32,
+        surface_width: i32,
+        surface_height: i32,
     ) -> Result<(), String>;
     fn detach(&mut self);
     fn present(
         &mut self,
         seq: u64,
         layers: Vec<AslComposeLayer>,
-        width: i32,
-        height: i32,
+        target: PresentTarget,
         vsync_time_ns: u64,
         on_frame_result: &FrameResultFn,
     ) -> PresentOutcome;

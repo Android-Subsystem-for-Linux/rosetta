@@ -30,10 +30,17 @@ const IME_MAX_CARET_BAND_DP: f32 = 64.0;
 const IME_HYSTERESIS_PX: f32 = 4.0;
 const MAX_IME_OCCLUDED_FRAC: f32 = 0.92;
 
-/// Viewport geometry & zoom/pan state shared by touch, pointer, and mouse mappers.
+const MM_PER_INCH: f32 = 25.4;
+const MIN_PHONE_DPI: f32 = 80.0;
+const MAX_PHONE_DPI: f32 = 800.0;
+const MAX_DPI_ASPECT_RATIO: f32 = 1.35;
+
+/// Viewport geometry & zoom/pan state shared by touch, pointer, stylus, and mouse mappers.
 #[derive(Clone, Copy, Debug)]
 pub struct Viewport {
     pub density: f32,
+    pub xdpi: f32,
+    pub ydpi: f32,
     pub width: i32,
     pub height: i32,
     pub zoom: f32,
@@ -45,8 +52,12 @@ pub struct Viewport {
 
 impl Default for Viewport {
     fn default() -> Self {
+        let density = 2.75;
+        let dpi = density * 160.0;
         Self {
-            density: 2.75,
+            density,
+            xdpi: dpi,
+            ydpi: dpi,
             width: 1,
             height: 1,
             zoom: 1.0,
@@ -61,6 +72,38 @@ impl Default for Viewport {
 impl Viewport {
     pub fn px_per_dp(&self) -> f32 {
         self.density.max(1.0)
+    }
+
+    pub fn set_metrics(&mut self, width: i32, height: i32, density: f32, xdpi: f32, ydpi: f32) {
+        self.width = width.max(1);
+        self.height = height.max(1);
+        if density.is_finite() && density > 0.0 {
+            self.density = density.clamp(0.5, 10.0);
+        }
+        let (sx, sy) = sanitize_physical_dpi(xdpi, ydpi, self.density);
+        self.xdpi = sx;
+        self.ydpi = sy;
+    }
+
+    pub fn px_per_mm_x(&self) -> f32 {
+        (self.xdpi / MM_PER_INCH).max(1.0)
+    }
+
+    pub fn px_per_mm_y(&self) -> f32 {
+        (self.ydpi / MM_PER_INCH).max(1.0)
+    }
+
+    pub fn px_per_mm(&self) -> f32 {
+        (0.5 * (self.xdpi + self.ydpi) / MM_PER_INCH).max(1.0)
+    }
+
+    pub fn delta_mm(&self, dx_px: f32, dy_px: f32) -> (f32, f32) {
+        (dx_px / self.px_per_mm_x(), dy_px / self.px_per_mm_y())
+    }
+
+    pub fn dist_mm(&self, dx_px: f32, dy_px: f32) -> f32 {
+        let (mx, my) = self.delta_mm(dx_px, dy_px);
+        mx.hypot(my)
     }
 
     pub fn max_pan_y_for(&self, zoom: f32) -> f32 {
@@ -244,6 +287,25 @@ impl Viewport {
                 pan_y: next_eff_y,
             });
         }
+    }
+}
+
+/// Validates physical `(xdpi, ydpi)` into `[80, 800]` with aspect-ratio consistency, falling back
+/// to `density * 160` when OEM `DisplayMetrics` report bogus or non-finite values.
+pub fn sanitize_physical_dpi(xdpi: f32, ydpi: f32, density: f32) -> (f32, f32) {
+    let fallback = (density.max(0.5) * 160.0).clamp(MIN_PHONE_DPI, MAX_PHONE_DPI);
+    let x_ok = xdpi.is_finite() && (MIN_PHONE_DPI..=MAX_PHONE_DPI).contains(&xdpi);
+    let y_ok = ydpi.is_finite() && (MIN_PHONE_DPI..=MAX_PHONE_DPI).contains(&ydpi);
+    match (x_ok, y_ok) {
+        (true, true) => {
+            let ratio = (xdpi / ydpi).max(ydpi / xdpi);
+            if ratio <= MAX_DPI_ASPECT_RATIO {
+                (xdpi, ydpi)
+            } else {
+                (fallback, fallback)
+            }
+        }
+        _ => (fallback, fallback),
     }
 }
 

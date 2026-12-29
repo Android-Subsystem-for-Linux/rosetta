@@ -21,22 +21,24 @@ pub const EDGE_HOLD_MS: i64 = 300;
 /// Bounds the replay buffer; a touch that keeps reporting sub-slop moves this long is released.
 const MAX_BUFFERED_SAMPLES: usize = 64;
 
-/// Owned copy of a [`MotionSample`] kept while an edge touch is undecided.
+/// Owned copy of a [`MotionSample`] kept while an edge touch or palm-cooldown touch is undecided.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeldSample {
     pub action: i32,
     pub action_index: usize,
     pub time_ms: i64,
     pub points: Vec<TouchPoint>,
+    pub canceled: bool,
 }
 
 impl HeldSample {
-    fn from_sample(sample: &MotionSample<'_>) -> Self {
+    pub fn from_sample(sample: &MotionSample<'_>) -> Self {
         Self {
             action: sample.action,
             action_index: sample.action_index,
             time_ms: sample.time_ms,
             points: sample.points.to_vec(),
+            canceled: sample.canceled,
         }
     }
 
@@ -46,6 +48,7 @@ impl HeldSample {
             action_index: self.action_index,
             time_ms: self.time_ms,
             points: &self.points,
+            canceled: self.canceled,
         }
     }
 }
@@ -151,6 +154,10 @@ impl EdgeGuard {
                 buffered,
             } => match sample.action {
                 MOTION_ACTION_CANCEL => {
+                    self.state = State::Idle;
+                    EdgeVerdict::Held
+                }
+                MOTION_ACTION_UP if sample.canceled => {
                     self.state = State::Idle;
                     EdgeVerdict::Held
                 }

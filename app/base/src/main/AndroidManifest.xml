@@ -20,7 +20,7 @@
         tools:replace="android:appComponentFactory">
         <activity
             android:name="com.github.asl.rosetta.MainShellActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|fontScale|keyboard|keyboardHidden|navigation|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|fontScale|keyboard|keyboardHidden|navigation|uiMode|colorMode"
             android:exported="true"
             android:launchMode="singleTop"
             android:theme="@style/Theme.Rosetta.Starting"

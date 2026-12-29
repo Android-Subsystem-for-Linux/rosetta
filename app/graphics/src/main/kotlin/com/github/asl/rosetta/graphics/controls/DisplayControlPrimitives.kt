@@ -15,9 +15,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -25,12 +34,14 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 
@@ -207,6 +218,163 @@ internal object DisplayControlPrimitives {
                 maxLines = 1,
                 softWrap = softWrap,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+
+    @Composable
+    fun SectionCard(title: String, content: @Composable () -> Unit) {
+        val tokens = RosettaTheme.tokens
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(tokens.surfaceSubtle, RosettaTheme.Shapes.xl)
+                .border(1.dp, tokens.border, RosettaTheme.Shapes.xl)
+                .padding(13.dp),
+        ) {
+            Text(
+                text = title,
+                color = tokens.primary,
+                fontSize = 11.5.sp,
+                letterSpacing = 0.04.em,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            content()
+        }
+    }
+
+    @Composable
+    fun FieldLabel(text: String, modifier: Modifier = Modifier) {
+        Text(
+            text = text,
+            color = RosettaTheme.tokens.ink,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = modifier.padding(bottom = 6.dp),
+        )
+    }
+
+    @Composable
+    fun ChoicePill(
+        label: String,
+        selected: Boolean,
+        mono: Boolean,
+        onClick: () -> Unit,
+        modifier: Modifier = Modifier,
+    ) {
+        val tokens = RosettaTheme.tokens
+        Box(
+            modifier = RosettaTheme.pressableSurface(
+                shape = RosettaTheme.Shapes.pill,
+                backgroundColor = if (selected) tokens.primary else tokens.card,
+                modifier = modifier,
+                borderColor = if (selected) tokens.primary else tokens.border,
+                key = label,
+                selected = selected,
+                onClick = onClick,
+            ).padding(horizontal = 10.dp, vertical = 7.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                color = if (selected) tokens.onPrimary else tokens.ink,
+                fontFamily = if (mono) RosettaTheme.MonoFontFamily else RosettaTheme.SansFontFamily,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+
+    @Composable
+    fun <T> SegmentedChoiceRow(
+        options: List<Pair<T, String>>,
+        selected: T,
+        onSelect: (T) -> Unit,
+    ) {
+        SegmentedRow(
+            options = options.map { (value, label) -> SegmentOption(value, label) },
+            selected = selected,
+            onSelect = onSelect,
+            containerColor = RosettaTheme.tokens.card,
+        )
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    fun ValueSlider(
+        value: Float,
+        valueRange: ClosedFloatingPointRange<Float>,
+        onValueChange: (Float) -> Unit,
+    ) {
+        val tokens = RosettaTheme.tokens
+        val sliderState = remember(valueRange) {
+            SliderState(value = value.coerceIn(valueRange), trackRange = valueRange)
+        }
+        LaunchedEffect(value) {
+            if (!sliderState.isDragging && sliderState.value != value) {
+                sliderState.value = value.coerceIn(valueRange)
+            }
+        }
+        Slider(
+            state = sliderState,
+            onValueChange = { next ->
+                sliderState.value = next
+                onValueChange(next)
+            },
+            colors = SliderDefaults.colors(
+                thumbColor = tokens.primary,
+                activeTrackColor = tokens.primary,
+                inactiveTrackColor = tokens.borderStrong,
+            ),
+        )
+    }
+
+    @Composable
+    fun SwitchRow(
+        title: String,
+        subtitle: String,
+        checked: Boolean,
+        onCheckedChange: (Boolean) -> Unit,
+    ) {
+        val tokens = RosettaTheme.tokens
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(
+                    value = checked,
+                    role = Role.Switch,
+                    onValueChange = onCheckedChange,
+                )
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = tokens.ink,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = subtitle,
+                    color = tokens.inkMuted,
+                    fontSize = 11.5.sp,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = checked,
+                onCheckedChange = null,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = tokens.onPrimary,
+                    checkedTrackColor = tokens.primary,
+                    uncheckedThumbColor = tokens.inkMuted,
+                    uncheckedTrackColor = tokens.card,
+                    uncheckedBorderColor = tokens.borderStrong,
+                ),
             )
         }
     }

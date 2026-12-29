@@ -15,7 +15,7 @@ use crate::bridge::{
 };
 use crate::exported_ahb::AndroidColorBufferAhbExporter;
 use crate::imported_ahb::{AndroidImportedAhbStore, is_external_ahb_handle};
-use crate::kms::{AgentBridge, InputHub, KmsDisplayConfig, KmsEvents, KmsServer};
+use crate::kms::{AgentBridge, INPUT_DEV_TOUCH, InputHub, KmsDisplayConfig, KmsEvents, KmsServer};
 use crate::kumquat::KumquatServer;
 use crate::pixel::PixelRect;
 use crate::presenter::ahb_2d::{Native2dStore, is_native_2d_handle};
@@ -25,7 +25,7 @@ use crate::syncobj_registry::SyncobjRegistry;
 use crate::util::{MutexUnpoisonExt, RwLockUnpoisonExt};
 use crate::vsync::{PendingScene, VsyncPresenter};
 
-use super::{GraphicsError, NativeGpuInfo, NativeGraphicsEvent};
+use super::{GraphicsError, NativeGpuInfo, NativeGraphicsEvent, SessionDisplayState};
 
 struct KmsEventChannel(mpsc::UnboundedSender<NativeGraphicsEvent>);
 
@@ -223,9 +223,17 @@ impl GraphicsBackend for AndroidGraphicsBackend {
         }
     }
 
-    fn submit_scene(&self, seq: u64, layers: Vec<AslComposeLayer>) {
+    fn submit_scene(
+        &self,
+        seq: u64,
+        kms_width: u32,
+        kms_height: u32,
+        layers: Vec<AslComposeLayer>,
+    ) {
         self.presenter.submit_scene(PendingScene {
             frame_seq: seq,
+            kms_width: kms_width as i32,
+            kms_height: kms_height as i32,
             layers,
         });
     }
@@ -289,7 +297,7 @@ pub(super) struct RunningSession {
     pub(super) input: RwLock<Option<InputHub>>,
     pub(super) agent: RwLock<Option<Arc<AgentBridge>>>,
     pub(super) kms: RwLock<Option<Arc<KmsServer>>>,
-    pub(super) last_config: Mutex<KmsDisplayConfig>,
+    pub(super) last_config: Mutex<SessionDisplayState>,
     pub(super) presenter: Arc<VsyncPresenter>,
     exported_ahbs: Mutex<Option<Arc<AndroidColorBufferAhbExporter>>>,
     kumquat: Mutex<Option<KumquatServer>>,
@@ -532,17 +540,9 @@ pub(super) async fn start_graphics_stack(
     let presenter_for_input = Arc::downgrade(&core.presenter);
     let input = match InputHub::start(
         dir.join("input"),
-        Arc::new(
-            move |preedit, commit, clear_preedit, del_before, del_after| {
-                agent_for_ime.send_ime_commit(
-                    &preedit,
-                    &commit,
-                    clear_preedit,
-                    del_before,
-                    del_after,
-                );
-            },
-        ),
+        Arc::new(move |preedit, commit, clear, del_before, del_after| {
+            agent_for_ime.send_ime_commit(&preedit, &commit, clear, del_before, del_after);
+        }),
         Some(Arc::new(move || {
             if let Some(p) = presenter_for_input.upgrade() {
                 p.notify_input_activity();
@@ -560,7 +560,7 @@ pub(super) async fn start_graphics_stack(
             return Err(GraphicsError::msg(err));
         }
     };
-    input.update_geometry_mm(touch_w_mm, touch_h_mm);
+    input.update_geometry_mm(INPUT_DEV_TOUCH, touch_w_mm, touch_h_mm);
 
     let GraphicsCore {
         presenter,
@@ -575,7 +575,10 @@ pub(super) async fn start_graphics_stack(
             input: RwLock::new(Some(input)),
             agent: RwLock::new(Some(agent)),
             kms: RwLock::new(Some(kms)),
-            last_config: Mutex::new(initial_config),
+            last_config: Mutex::new(SessionDisplayState {
+                config: initial_config,
+                is_external: false,
+            }),
             presenter,
             exported_ahbs: Mutex::new(Some(exported_ahbs)),
             kumquat: Mutex::new(Some(kumquat)),

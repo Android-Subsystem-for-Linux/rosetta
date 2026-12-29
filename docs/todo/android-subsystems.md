@@ -12,7 +12,7 @@
 
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **P0** | **多显示器 / 外接屏（USB-C DP / HDMI）** | 既有 `graphics`（`KmsServer` + 前台客户端） | SDK `DisplayManager`（`DISPLAY_CATEGORY_PRESENTATION`）、`Presentation` / `setLaunchDisplayId`、API 36+ `DisplayTopology`；复用现有 `ASurfaceControl` Tier 1 管线 | 现有 `/dev/dri/card0` 新增第 2 组 DRM `Connector`（`DP-1`）+ `CRTC` + `Plane`，经既有 `HOTPLUG=1` uevent 通知合成器 | 插上 USB-C 扩展坞后，KWin / Mutter / Sway 直接多屏扩展或外接 4K 独占桌面，手机屏可充当触控板/副屏 | 零额外权限；需处理主副屏 DPI/刷新率异构与窗口生命周期 |
+| **P0** | **真多头双 CRTC 扩展桌面（USB-C DP / HDMI）** | 既有 `graphics`（`KmsServer` + `asl-guest-agent` + 前台客户端） | SDK `DisplayManager`（`DISPLAY_CATEGORY_PRESENTATION`）与多路 `ASurfaceControl` Tier 1 管线（*单输出 `Presentation` 外接投屏、Tier 1 HWC 分辨率预设缩放、OLED 触控板/压感数位板伴侣、Pointer Capture 与 API 36.1 键盘捕获已落地*） | 现有 `/dev/dri/card0` 扩展第 2 组独立 DRM `Connector`（`DP-1`）+ `CRTC` + `Plane`，经既有 `HOTPLUG=1` uevent 通知合成器同时驱动双屏 | 在单输出外接投屏之上进一步补齐 KWin / Mutter / Sway 双屏并排扩展桌面（手机与外接屏同时渲染独立 Linux 画面） | 零额外权限；需处理双 `VsyncPresenter` 异构刷新率/DPI 调度、双输出 KMS 与客体多头布局管理 |
 | **P1** | **API 36+ 图层缓冲释放回调加速** | 既有 `framework/ndk` + `graphics`（[`surface_control.rs`](../../framework/ndk/src/surface_control.rs)） | `libandroid.so` 公开 NDK API 36 符号 `ASurfaceTransaction_setBufferWithRelease` + `ASurfaceTransaction_OnBufferRelease`（沿用 `bindgen(API 36)` + `dlsym` 懒解析；*同属 API 36+ 的 `APerformanceHint_notifyWorkloadIncrease` 已在 [`adpf.rs`](../../framework/ndk/src/adpf.rs) 落地*） | 无新增 Guest 接口（宿主内部呈现管线优化） | Android 16+ 上为每个提交图层直接绑定 `OnBufferRelease(context, release_fence_fd)` 回调，替代经 `OnComplete` 间接查询 `getPreviousReleaseFenceFd` 的 `replaced_by_sc` / `fallback_release` 路径，更早归还 `ExternalLeasePin` 与离屏回退缓冲 | 极低风险（公开 NDK API 36 稳定契约，零静态导入，API 29–35 自动回退现有路径） |
 
 ---
@@ -23,10 +23,8 @@
 
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **P0** | **动态 `vinput` 热插拔与游戏手柄** | 既有 `graphics`（`vinput`）+ `sentry`（`/dev/input`） | SDK `InputManager` / `InputDevice`（`SOURCE_GAMEPAD` / `SOURCE_JOYSTICK`、输入设备热插拔监听） | 将现有 4 个静态 `evdev` 节点扩展为支持热插拔的动态 `/dev/input/event4..N` + `/dev/input/js*` + uevent | 与 Box64 + Wine/Proton + `/dev/ntsync` + Vulkan 形成手柄游戏闭环，支持多手柄即插即用 | 零额外权限；需将 `vinput` 从固定节点升级为动态设备注册/注销 |
+| **P0** | **动态 `vinput` 热插拔与游戏手柄** | 既有 `graphics`（`vinput`）+ `sentry`（`/dev/input`） | SDK `InputManager` / `InputDevice`（`SOURCE_GAMEPAD` / `SOURCE_JOYSTICK`、输入设备热插拔监听） | 将现有 6 个静态 `evdev` 节点（`event0..5`）扩展为支持热插拔的动态 `/dev/input/event*` + `/dev/input/js*` + uevent | 与 Box64 + Wine/Proton + `/dev/ntsync` + Vulkan 形成手柄游戏闭环，支持多手柄即插即用 | 零额外权限；需将 `vinput` 从固定节点升级为动态设备注册/注销 |
 | **P0** | **力反馈与触觉震动（Force Feedback）** | 既有 `graphics`（`vinput` 写回通道） | SDK `InputDevice.getVibratorManager()`（31+ 外设震动）、`VibratorManager`（31+ / API 36 触觉包络） | `evdev` `EV_FF` 写回（Rumble / 波形力反馈效果） | 游戏手柄与机身触觉震动反馈，补齐 Wine / SDL / Steam Input 力反馈闭环 | `VIBRATE`（普通权限）；需在 `vinput` 增加 Guest→Host 反向写回路径 |
-| **P0** | **压感与倾斜手写笔（Stylus）** | 既有 `graphics`（前台客户端 + `vinput`） | SDK `InputDevice`（`SOURCE_STYLUS`）、`MotionEvent`（压感、倾斜 X·Y、悬停、橡皮擦、笔身按键） | 专用 `asl-stylus` `evdev` 节点（`BTN_TOOL_PEN` / `BTN_TOOL_RUBBER` / `ABS_PRESSURE` / `ABS_TILT_{X,Y}`） | Krita / GIMP / Xournal++ 获得原生级压感、倾斜与悬停手写体验 | 零额外权限；需区分触控与手写笔事件源避免误触 |
-| **P0** | **FPS 相对鼠标锁定（Pointer Capture）** | 既有 `graphics`（前台客户端 + `vinput`） | SDK `View.requestPointerCapture()`（26+） | 相对指针事件直通 + Wayland `zwp_pointer_constraints_v1` 锁定语义 | 第一人称游戏与 3D 视口旋转时鼠标不撞屏边 | 零额外权限；需前台窗口持有焦点并处理退出锁定手势/热键 |
 
 ---
 
@@ -119,5 +117,5 @@
 ## 十一、推荐落地优先级
 
 1. **低成本基础补齐**：先落 `base` + `sentry` 内的「电源与热控遥测」两个 Unit（`/sys/class/power_supply` + `/sys/class/thermal` & `hwmon`，顺带清理 Phosh 隐藏电池 hack）。
-2. **游戏与创意桌面补完**：在既有 `graphics` 内依次落地「输入与力反馈」4 项（动态 `vinput` 与手柄 → `EV_FF` 力反馈 → `requestPointerCapture()` 锁鼠标 → 压感手写笔）与外接多屏第二 DRM `Connector`；外设陀螺仪随后挂入「传感器与定位」。
+2. **游戏与多屏扩展补完**：在既有 `graphics` 内依次落地「动态 `vinput` 与手柄 → `EV_FF` 力反馈」与「真多头双 CRTC 扩展桌面」（单输出 `Presentation` 外接投屏、OLED 触控板/数位板、压感手写笔与 Pointer Capture 已完成）；外设陀螺仪随后挂入「传感器与定位」。
 3. **桌面与宿主深度融合**：在 `base`（`asl-guest-agent` + `sentry`）落地「桌面门户与会话集成」核心 P1 套件（SAF `FileChooser`、`OpenURI`/`xdg-open`、通知、深浅色同步），并行推进 `NsdManager` mDNS 桥、NFC/OMAPI `pcscd` 智能卡桥与生物识别/StrongBox 私钥代理；P2 项（外设/闪光灯 LED、打印、MPRIS、录屏内录、Perfetto 联合追踪等）按需补充。

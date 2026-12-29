@@ -15,7 +15,11 @@ use zbus::connection::AuthMechanism;
 use zerocopy::{FromBytes, IntoBytes};
 
 use super::agent::AgentBridge;
-use super::input::{INPUT_DEV_GEOMETRY, INPUT_DEV_IME_COMMIT, INPUT_DEV_KEYBOARD, InputHub};
+use super::input::{
+    INPUT_DEV_ABS_MOUSE, INPUT_DEV_GEOMETRY, INPUT_DEV_GRAPHICS_TABLET, INPUT_DEV_IME_COMMIT,
+    INPUT_DEV_KEYBOARD, INPUT_DEV_REL_MOUSE, INPUT_DEV_STYLUS, INPUT_DEV_TOUCH, INPUT_NUM_DEVICES,
+    InputHub, encode_geometry_packet,
+};
 use super::server::KmsEvents;
 use super::tests::{RecordedEvents, TestDir, recv_packet_blocking, send_packet_blocking};
 
@@ -54,7 +58,7 @@ async fn input_hub_delivers_geometry_evdev_and_ime_over_channel() {
         &tokio::runtime::Handle::current(),
     )
     .expect("start InputHub");
-    hub.update_geometry_mm(69, 154);
+    hub.update_geometry_mm(INPUT_DEV_TOUCH, 69, 154);
 
     let reader = tokio::task::spawn_blocking(move || {
         let sock = connect_client(&sock_path).expect("connect input");
@@ -63,6 +67,7 @@ async fn input_hub_delivers_geometry_evdev_and_ime_over_channel() {
         assert_eq!(n, 12);
         let (geom, _) = GeometryPacket::read_from_prefix(&buf[..n]).expect("geometry packet");
         assert_eq!(geom.dev_idx, INPUT_DEV_GEOMETRY);
+        assert_eq!(geom.target_dev_idx, INPUT_DEV_TOUCH);
         assert_eq!((geom.width_mm, geom.height_mm), (69, 154));
 
         let (n2, _) = recv_packet_blocking(sock.as_fd(), &mut buf).expect("recv key pkt");
@@ -108,6 +113,113 @@ async fn input_hub_delivers_geometry_evdev_and_ime_over_channel() {
         }]
     );
     assert_eq!(activity_count.load(Ordering::Relaxed), 2);
+    hub.shutdown().await;
+}
+
+#[tokio::test]
+async fn input_hub_routes_six_devices_and_replays_per_device_geometry() {
+    let dir = TestDir::new("input-6dev");
+    let sock_path = dir.0.join("input");
+    let hub = InputHub::start(
+        sock_path.clone(),
+        Arc::new(|_, _, _, _, _| {}),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .expect("start InputHub");
+    hub.update_geometry_mm(INPUT_DEV_TOUCH, 70, 155);
+
+    let path1 = sock_path.clone();
+    let reader1 = tokio::task::spawn_blocking(move || {
+        let sock = connect_client(&path1).expect("connect input #1");
+        let mut buf = vec![0u8; 1024];
+        let recv_geom = |s: &std::os::fd::OwnedFd, b: &mut [u8]| {
+            let (n, _) = recv_packet_blocking(s.as_fd(), b).expect("recv geom");
+            GeometryPacket::read_from_bytes(&b[..n]).expect("valid GeometryPacket")
+        };
+
+        // Initial connect replays DEV_TOUCH geometry.
+        let g0 = recv_geom(&sock, &mut buf);
+        assert_eq!(
+            (g0.dev_idx, g0.target_dev_idx, g0.width_mm, g0.height_mm),
+            (INPUT_DEV_GEOMETRY, INPUT_DEV_TOUCH, 70, 155)
+        );
+        // Live per-device geometry packets sent over app channel for stylus & graphics tablet.
+        let g4 = recv_geom(&sock, &mut buf);
+        assert_eq!(
+            (g4.dev_idx, g4.target_dev_idx, g4.width_mm, g4.height_mm),
+            (INPUT_DEV_GEOMETRY, INPUT_DEV_STYLUS, 71, 156)
+        );
+        let g5 = recv_geom(&sock, &mut buf);
+        assert_eq!(
+            (g5.dev_idx, g5.target_dev_idx, g5.width_mm, g5.height_mm),
+            (INPUT_DEV_GEOMETRY, INPUT_DEV_GRAPHICS_TABLET, 68, 150)
+        );
+
+        // All 6 valid devices (0..=5) arrive in order; out-of-range dev_idx 6 is dropped.
+        let expected_devs = [
+            INPUT_DEV_TOUCH,
+            INPUT_DEV_KEYBOARD,
+            INPUT_DEV_REL_MOUSE,
+            INPUT_DEV_ABS_MOUSE,
+            INPUT_DEV_STYLUS,
+            INPUT_DEV_GRAPHICS_TABLET,
+            INPUT_DEV_STYLUS,
+        ];
+        for expected in expected_devs {
+            let (n, _) = recv_packet_blocking(sock.as_fd(), &mut buf).expect("recv evdev");
+            assert_eq!(n, 28);
+            assert_eq!(buf[0], expected);
+        }
+    });
+
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let client_fd = hub.open_channel().expect("open_channel");
+    send_packet_blocking(
+        client_fd.as_fd(),
+        &encode_geometry_packet(INPUT_DEV_STYLUS, 71, 156),
+        &[],
+    )
+    .expect("send stylus geom");
+    send_packet_blocking(
+        client_fd.as_fd(),
+        &encode_geometry_packet(INPUT_DEV_GRAPHICS_TABLET, 68, 150),
+        &[],
+    )
+    .expect("send tablet geom");
+    for dev in 0..=(INPUT_NUM_DEVICES as u8) {
+        let mut pkt = vec![0u8; 28];
+        pkt[0] = dev;
+        pkt[1] = 1;
+        send_packet_blocking(client_fd.as_fd(), &pkt, &[]).expect("send dev pkt");
+    }
+    let mut sentinel = vec![0u8; 28];
+    sentinel[0] = INPUT_DEV_STYLUS;
+    sentinel[1] = 1;
+    send_packet_blocking(client_fd.as_fd(), &sentinel, &[]).expect("send sentinel");
+
+    reader1.await.expect("reader1");
+
+    // Reconnect Sentry client and verify all 3 per-device geometries replay intact.
+    let reader2 = tokio::task::spawn_blocking(move || {
+        let sock = connect_client(&sock_path).expect("connect input #2");
+        let mut buf = vec![0u8; 1024];
+        let mut replayed = Vec::new();
+        for _ in 0..3 {
+            let (n, _) = recv_packet_blocking(sock.as_fd(), &mut buf).expect("replay geom");
+            let g = GeometryPacket::read_from_bytes(&buf[..n]).expect("valid replay geom");
+            replayed.push((g.target_dev_idx, g.width_mm, g.height_mm));
+        }
+        assert_eq!(
+            replayed,
+            vec![
+                (INPUT_DEV_TOUCH, 70, 155),
+                (INPUT_DEV_STYLUS, 71, 156),
+                (INPUT_DEV_GRAPHICS_TABLET, 68, 150),
+            ]
+        );
+    });
+    reader2.await.expect("reader2");
     hub.shutdown().await;
 }
 

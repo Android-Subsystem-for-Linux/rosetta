@@ -27,15 +27,25 @@ internal class DisplayEdgeTracker(
         val surface: DisplayActivity.DisplaySurface?,
         val edges: DisplayActivity.WindowEdges?,
         val mode: DisplayClient.CutoutMode,
+        val projectingExternal: Boolean,
     )
 
     private var lastEdges: SurfaceEdges? = null
     private var lastSafeArea: EdgeInsets? = null
 
-    fun start(scope: CoroutineScope, mode: Flow<DisplayClient.CutoutMode>) {
+    fun start(
+        scope: CoroutineScope,
+        mode: Flow<DisplayClient.CutoutMode>,
+        projectingExternal: Flow<Boolean>,
+    ) {
         scope.launch(Dispatchers.Main) {
-            combine(activity.displaySurface, activity.windowEdges, mode, ::Inputs)
-                .collect(::apply)
+            combine(
+                activity.displaySurface,
+                activity.windowEdges,
+                mode,
+                projectingExternal,
+                ::Inputs,
+            ).collect(::apply)
         }
     }
 
@@ -44,7 +54,17 @@ internal class DisplayEdgeTracker(
     }
 
     private fun apply(inputs: Inputs) {
-        activity.avoidDisplayCutout = inputs.mode == DisplayClient.CutoutMode.AVOID
+        // Companion mode uses the full phone surface as a touchpad/tablet canvas without cutout
+        // margins and sends zero safeArea because the guest outputs on the external display.
+        activity.avoidDisplayCutout =
+            !inputs.projectingExternal && inputs.mode == DisplayClient.CutoutMode.AVOID
+        if (inputs.projectingExternal) {
+            val zero = EdgeInsets(top = 0, bottom = 0, left = 0, right = 0)
+            if (lastSafeArea != zero) {
+                lastSafeArea = zero
+                publishSafeArea(zero)
+            }
+        }
         val edges = inputs.edges ?: return
         val margins = activity.displaySurfaceMargins
         val surface = inputs.surface ?: return
@@ -54,7 +74,11 @@ internal class DisplayEdgeTracker(
         val density = activity.resources.displayMetrics.density
         val minGuardPx = (MIN_GESTURE_GUARD_DP * density).roundToInt()
         val maxGuardPx = (MAX_GESTURE_GUARD_DP * density).roundToInt()
-        val cutout = edges.cutout.relativeTo(margins)
+        val cutout = if (inputs.projectingExternal) {
+            Insets.NONE
+        } else {
+            edges.cutout.relativeTo(margins)
+        }
         val gestures = EdgeInsets(
             top = guardBandPx(
                 windowInsetPx = edges.systemGestures.top,
@@ -94,7 +118,8 @@ internal class DisplayEdgeTracker(
             Log.i(
                 TAG,
                 "surface=${surface.width}x${surface.height} margins=$margins window=$edges " +
-                    "guard=$gestures safeArea=$safeArea mode=${inputs.mode}",
+                    "guard=$gestures safeArea=$safeArea mode=${inputs.mode} " +
+                    "external=${inputs.projectingExternal}",
             )
         }
         if (nextEdges != lastEdges) {

@@ -1,9 +1,11 @@
 //! Host evdev input hub (`<socketDir>/input`, `AF_UNIX` + `SOCK_SEQPACKET`).
 //!
-//! Accepts Sentry's `/dev/input/event0..3` client on `<socketDir>/input` and receives direct
+//! Accepts Sentry's `/dev/input/event0..5` client on `<socketDir>/input` and receives direct
 //! `SOCK_SEQPACKET` packets from the display client's native `GameActivity` input engine via
-//! `open_channel()` — forwarding evdev batches (`dev_idx 0..=3`) straight to Sentry with zero
-//! re-encoding and routing IME commits (`dev_idx == 0xFE`) directly to `AgentBridge`.
+//! `open_channel()` — forwarding evdev batches (`dev_idx 0..=5`) straight to Sentry with zero
+//! re-encoding, caching per-device `GeometryPacket`s (`dev_idx == 0xFF`) keyed by
+//! `target_dev_idx` for reconnect replay, and routing IME commits (`dev_idx == 0xFE`) directly
+//! to `AgentBridge`.
 
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
@@ -25,10 +27,13 @@ use asl_media::async_seqpacket::{
 
 pub use asl_abi_input::{
     DEV_ABS_MOUSE as INPUT_DEV_ABS_MOUSE, DEV_GEOMETRY as INPUT_DEV_GEOMETRY,
-    DEV_IME_COMMIT as INPUT_DEV_IME_COMMIT, DEV_KEYBOARD as INPUT_DEV_KEYBOARD,
-    DEV_REL_MOUSE as INPUT_DEV_REL_MOUSE, DEV_TOUCH as INPUT_DEV_TOUCH,
+    DEV_GRAPHICS_TABLET as INPUT_DEV_GRAPHICS_TABLET, DEV_IME_COMMIT as INPUT_DEV_IME_COMMIT,
+    DEV_KEYBOARD as INPUT_DEV_KEYBOARD, DEV_REL_MOUSE as INPUT_DEV_REL_MOUSE,
+    DEV_STYLUS as INPUT_DEV_STYLUS, DEV_TOUCH as INPUT_DEV_TOUCH, NUM_DEVICES as INPUT_NUM_DEVICES,
 };
-use asl_abi_input::{GeometryPacket, IME_FLAG_CLEAR_PREEDIT, ImeCommitHeader, PACKET_HEADER_BYTES};
+use asl_abi_input::{
+    GeometryPacket, IME_FLAG_CLEAR_PREEDIT, ImeCommitHeader, NUM_DEVICES, PACKET_HEADER_BYTES,
+};
 
 const CHANNEL_BUF_BYTES: usize = 16 * 1024;
 
@@ -37,7 +42,7 @@ pub type InputActivityFn = Arc<dyn Fn() + Send + Sync>;
 
 struct HubInner {
     active_conn: Option<Arc<AsyncFd<OwnedFd>>>,
-    geometry_mm: Option<(u32, u32)>,
+    geometry_mm: [Option<(u32, u32)>; NUM_DEVICES],
 }
 
 pub struct InputHub {
@@ -57,7 +62,7 @@ impl InputHub {
         let listener = bind_async_listener(&socket_path)?;
         let inner = Arc::new(Mutex::new(HubInner {
             active_conn: None,
-            geometry_mm: None,
+            geometry_mm: [None; NUM_DEVICES],
         }));
         let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let (channel_tx, channel_rx) = mpsc::unbounded_channel::<OwnedFd>();
@@ -94,19 +99,23 @@ impl InputHub {
         Ok(client_fd)
     }
 
-    /// Updates touchscreen physical dimensions (mm) and pushes a geometry packet if connected.
-    pub fn update_geometry_mm(&self, width_mm: u32, height_mm: u32) {
-        if width_mm == 0 || height_mm == 0 {
+    /// Updates a specific device's physical dimensions (mm), caching them per `target_dev_idx`
+    /// for Sentry reconnect replay and pushing a `GeometryPacket` immediately if connected.
+    pub fn update_geometry_mm(&self, target_dev_idx: u8, width_mm: u32, height_mm: u32) {
+        let idx = usize::from(target_dev_idx);
+        if idx >= NUM_DEVICES || width_mm == 0 || height_mm == 0 {
             return;
         }
         {
             let mut st = self.inner.lock_unpoison();
-            if st.geometry_mm == Some((width_mm, height_mm)) {
+            if st.geometry_mm[idx] == Some((width_mm, height_mm)) {
                 return;
             }
-            st.geometry_mm = Some((width_mm, height_mm));
+            st.geometry_mm[idx] = Some((width_mm, height_mm));
         }
-        let _ = self.tx.send(encode_geometry_packet(width_mm, height_mm));
+        let _ = self
+            .tx
+            .send(encode_geometry_packet(target_dev_idx, width_mm, height_mm));
     }
 
     pub async fn shutdown(&self) {
@@ -118,10 +127,11 @@ impl InputHub {
     }
 }
 
-pub fn encode_geometry_packet(width_mm: u32, height_mm: u32) -> Vec<u8> {
+pub fn encode_geometry_packet(target_dev_idx: u8, width_mm: u32, height_mm: u32) -> Vec<u8> {
     GeometryPacket {
         dev_idx: INPUT_DEV_GEOMETRY,
-        reserved: [0; 3],
+        target_dev_idx,
+        reserved: [0; 2],
         width_mm,
         height_mm,
     }
@@ -182,14 +192,16 @@ async fn run_input_hub(
                                 continue;
                             }
                         };
-                        let geom = {
+                        let geoms = {
                             let mut st = inner.lock_unpoison();
                             st.active_conn = Some(async_conn);
                             st.geometry_mm
                         };
-                        if let Some((w_mm, h_mm)) = geom {
-                            let pkt = encode_geometry_packet(w_mm, h_mm);
-                            flush_packet(&inner, &send_lock, &pkt).await;
+                        for (dev_idx, entry) in geoms.into_iter().enumerate() {
+                            if let Some((w_mm, h_mm)) = entry {
+                                let pkt = encode_geometry_packet(dev_idx as u8, w_mm, h_mm);
+                                flush_packet(&inner, &send_lock, &pkt).await;
+                            }
                         }
                     }
                     Err(err) => {
@@ -263,7 +275,30 @@ async fn run_app_channel(
             } else {
                 warn!("InputHub ignored malformed IME commit packet ({n} bytes)");
             }
-        } else if pkt[0] <= INPUT_DEV_ABS_MOUSE {
+        } else if pkt[0] == INPUT_DEV_GEOMETRY {
+            if let Ok(geom) = GeometryPacket::read_from_bytes(pkt)
+                && usize::from(geom.target_dev_idx) < NUM_DEVICES
+                && geom.width_mm > 0
+                && geom.height_mm > 0
+            {
+                let changed = {
+                    let mut st = inner.lock_unpoison();
+                    let slot = &mut st.geometry_mm[usize::from(geom.target_dev_idx)];
+                    let next = Some((geom.width_mm, geom.height_mm));
+                    if *slot == next {
+                        false
+                    } else {
+                        *slot = next;
+                        true
+                    }
+                };
+                if changed {
+                    flush_packet(&inner, &send_lock, pkt).await;
+                }
+            } else {
+                warn!("InputHub ignored malformed geometry packet ({n} bytes)");
+            }
+        } else if usize::from(pkt[0]) < NUM_DEVICES {
             if let Some(cb) = &on_input_activity {
                 cb();
             }

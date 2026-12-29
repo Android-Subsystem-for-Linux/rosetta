@@ -1,11 +1,20 @@
 package com.github.asl.sys.graphics.client
 
+import android.content.res.Configuration
 import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.SparseArray
+import android.view.InputDevice as AndroidInputDevice
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.View
 import android.widget.FrameLayout
 import androidx.core.graphics.Insets
+import androidx.core.util.size
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.androidgamesdk.GameActivity
@@ -20,7 +29,8 @@ import kotlinx.coroutines.flow.asStateFlow
  *
  * Hides Jetpack `GameActivity`'s `mSurfaceView` and `SurfaceHolder` plumbing behind an idiomatic
  * [StateFlow] of [DisplaySurface], a synchronous pre-destroy hook for cross-process
- * `ANativeWindow` detachment, and 32-bit `RGBA_8888` window fidelity.
+ * `ANativeWindow` detachment, zero-JNI hover/stylus/captured-pointer forwarding, Pointer Capture
+ * helpers, and 32-bit `RGBA_8888` window fidelity.
  *
  * Subclasses must declare `<meta-data android:name="android.app.lib_name"
  * android:value="asl.graphics.client" />` in their manifest entry.
@@ -31,10 +41,25 @@ open class DisplayActivity : GameActivity() {
     /** Window insets that constrain the display surface, in window pixels. */
     data class WindowEdges(val cutout: Insets, val systemGestures: Insets)
 
+    internal data class CachedMotionRange(
+        val deviceId: Int,
+        val axis: MotionAxis,
+        val min: Float,
+        val max: Float,
+        val resolution: Float,
+    )
+
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val _displaySurface = MutableStateFlow<DisplaySurface?>(null)
     private val _windowEdges = MutableStateFlow<WindowEdges?>(null)
+    private val _pointerCaptured = MutableStateFlow(false)
     private val destroyListeners = CopyOnWriteArrayList<() -> Unit>()
     private val focusListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
+    private val configListeners = CopyOnWriteArrayList<() -> Unit>()
+    private val pointerCaptureListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
+    private val motionRangeListeners = CopyOnWriteArrayList<(CachedMotionRange) -> Unit>()
+    private val cachedMotionRanges = SparseArray<List<CachedMotionRange>>()
+    private var pointerCaptureTimeoutRunnable: Runnable? = null
 
     /** Root container whose bottom child is the native display surface. */
     val displayRoot: FrameLayout
@@ -45,6 +70,9 @@ open class DisplayActivity : GameActivity() {
 
     /** Latest window insets relevant to the display surface, or `null` before the first dispatch. */
     val windowEdges: StateFlow<WindowEdges?> = _windowEdges.asStateFlow()
+
+    /** Whether Android Pointer Capture is currently held by [mSurfaceView]. */
+    val pointerCaptured: StateFlow<Boolean> = _pointerCaptured.asStateFlow()
 
     /**
      * When `true`, [mSurfaceView] is inset by the display cutout synchronously on every insets
@@ -78,10 +106,60 @@ open class DisplayActivity : GameActivity() {
                 displayRoot.setBackgroundColor(Color.BLACK)
                 surface.requestFocus()
             } else {
+                releasePointerCapture()
                 displayRoot.background = null
                 surface.clearFocus()
             }
         }
+
+    /**
+     * Requests Android Pointer Capture on the native display surface.
+     *
+     * Invokes [onTimeoutFallback] if [onPointerCaptureChanged] does not confirm capture within
+     * 300 ms (for example when focus is stolen or the platform declines capture).
+     */
+    fun requestPointerCapture(onTimeoutFallback: (() -> Unit)? = null): Boolean {
+        cancelPointerCaptureTimeout()
+        val surface = mSurfaceView
+        if (surface == null || !isDisplaySurfaceActive || !hasWindowFocus()) {
+            onTimeoutFallback?.invoke()
+            return false
+        }
+        if (surface.hasPointerCapture()) {
+            updatePointerCaptureState(true)
+            return true
+        }
+        surface.isFocusable = true
+        surface.isFocusableInTouchMode = true
+        surface.requestFocus()
+        surface.requestPointerCapture()
+        if (onTimeoutFallback != null) {
+            val timeout = Runnable {
+                pointerCaptureTimeoutRunnable = null
+                val captured = mSurfaceView?.hasPointerCapture() == true
+                if (captured) {
+                    updatePointerCaptureState(true)
+                } else {
+                    onTimeoutFallback.invoke()
+                }
+            }
+            pointerCaptureTimeoutRunnable = timeout
+            mainHandler.postDelayed(timeout, POINTER_CAPTURE_TIMEOUT_MS)
+        }
+        return true
+    }
+
+    /** Releases Android Pointer Capture from the native display surface if active. */
+    fun releasePointerCapture() {
+        cancelPointerCaptureTimeout()
+        val surface = mSurfaceView
+        if (surface != null && surface.hasPointerCapture()) {
+            surface.releasePointerCapture()
+        }
+        if (_pointerCaptured.value) {
+            updatePointerCaptureState(false)
+        }
+    }
 
     /**
      * Registers a synchronous callback invoked inside [surfaceDestroyed] before Android releases
@@ -101,11 +179,94 @@ open class DisplayActivity : GameActivity() {
         return AutoCloseable { focusListeners.remove(listener) }
     }
 
+    internal fun addOnConfigurationChangedListener(listener: () -> Unit): AutoCloseable {
+        configListeners.add(listener)
+        return AutoCloseable { configListeners.remove(listener) }
+    }
+
+    internal fun addOnPointerCaptureChangedListener(listener: (Boolean) -> Unit): AutoCloseable {
+        pointerCaptureListeners.add(listener)
+        return AutoCloseable { pointerCaptureListeners.remove(listener) }
+    }
+
+    internal fun addMotionRangeListener(listener: (CachedMotionRange) -> Unit): AutoCloseable {
+        motionRangeListeners.add(listener)
+        for (i in 0 until cachedMotionRanges.size) {
+            for (range in cachedMotionRanges.valueAt(i)) {
+                listener(range)
+            }
+        }
+        return AutoCloseable { motionRangeListeners.remove(listener) }
+    }
+
+    internal fun setKeyboardCaptureEnabled(enabled: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA ||
+            Build.VERSION.SDK_INT_FULL < Build.VERSION_CODES_FULL.BAKLAVA_1
+        ) {
+            return
+        }
+        val attrs = window.attributes
+        if (attrs.hasKeyboardCapture() == enabled) return
+        attrs.setKeyboardCaptureEnabled(enabled)
+        window.attributes = attrs
+    }
+
+    internal fun setPhoneScreenBrightness(brightness: Float) {
+        val attrs = window.attributes
+        if (attrs.screenBrightness == brightness) return
+        attrs.screenBrightness = brightness
+        window.attributes = attrs
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Preserve GameActivity's built-in OnCapturedPointerListener, OnGenericMotionListener,
+        // and OnTouchListener; only add hover forwarding into the same single native FIFO.
+        mSurfaceView?.setOnHoverListener { _, event ->
+            isDisplaySurfaceActive && processMotionEvent(event)
+        }
+    }
+
+    override fun onDestroy() {
+        cancelPointerCaptureTimeout()
+        super.onDestroy()
+    }
+
+    override fun processMotionEvent(event: MotionEvent): Boolean {
+        val deviceId = event.deviceId
+        if (deviceId >= 0 && cachedMotionRanges.indexOfKey(deviceId) < 0) {
+            cacheMotionRanges(deviceId, event)
+        }
+        return super.processMotionEvent(event)
+    }
+
+    override fun onPointerCaptureChanged(hasCapture: Boolean) {
+        super.onPointerCaptureChanged(hasCapture)
+        cancelPointerCaptureTimeout()
+        updatePointerCaptureState(hasCapture)
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            cancelPointerCaptureTimeout()
+            if (_pointerCaptured.value && mSurfaceView?.hasPointerCapture() != true) {
+                updatePointerCaptureState(false)
+            }
+        }
         for (listener in focusListeners) {
             listener(hasFocus)
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        notifyConfigChanged()
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        notifyConfigChanged()
     }
 
     override fun onSetUpWindow() {
@@ -141,6 +302,75 @@ open class DisplayActivity : GameActivity() {
         super.surfaceDestroyed(holder)
     }
 
+    private fun cacheMotionRanges(deviceId: Int, event: MotionEvent) {
+        val device = event.device ?: AndroidInputDevice.getDevice(deviceId)
+        if (device == null) {
+            cachedMotionRanges.put(deviceId, emptyList())
+            return
+        }
+        val collected = ArrayList<CachedMotionRange>(3)
+        val distRange = device.getMotionRange(MotionEvent.AXIS_DISTANCE, event.source)
+            ?: device.getMotionRange(MotionEvent.AXIS_DISTANCE)
+        if (distRange != null) {
+            collected.add(
+                CachedMotionRange(
+                    deviceId = deviceId,
+                    axis = MotionAxis.DISTANCE,
+                    min = distRange.min,
+                    max = distRange.max,
+                    resolution = distRange.resolution,
+                ),
+            )
+        }
+        device.getMotionRange(MotionEvent.AXIS_X, AndroidInputDevice.SOURCE_TOUCHPAD)?.let { r ->
+            collected.add(
+                CachedMotionRange(
+                    deviceId = deviceId,
+                    axis = MotionAxis.X,
+                    min = r.min,
+                    max = r.max,
+                    resolution = r.resolution,
+                ),
+            )
+        }
+        device.getMotionRange(MotionEvent.AXIS_Y, AndroidInputDevice.SOURCE_TOUCHPAD)?.let { r ->
+            collected.add(
+                CachedMotionRange(
+                    deviceId = deviceId,
+                    axis = MotionAxis.Y,
+                    min = r.min,
+                    max = r.max,
+                    resolution = r.resolution,
+                ),
+            )
+        }
+        cachedMotionRanges.put(deviceId, collected)
+        for (range in collected) {
+            for (listener in motionRangeListeners) {
+                listener(range)
+            }
+        }
+    }
+
+    private fun updatePointerCaptureState(captured: Boolean) {
+        if (_pointerCaptured.value == captured) return
+        _pointerCaptured.value = captured
+        for (listener in pointerCaptureListeners) {
+            listener(captured)
+        }
+    }
+
+    private fun cancelPointerCaptureTimeout() {
+        pointerCaptureTimeoutRunnable?.let(mainHandler::removeCallbacks)
+        pointerCaptureTimeoutRunnable = null
+    }
+
+    private fun notifyConfigChanged() {
+        for (listener in configListeners) {
+            listener()
+        }
+    }
+
     private fun applySurfaceMargins() {
         val cutout = _windowEdges.value?.cutout
             ?: ViewCompat.getRootWindowInsets(displayRoot)
@@ -159,5 +389,9 @@ open class DisplayActivity : GameActivity() {
         if (width > 0 && height > 0) {
             _displaySurface.value = DisplaySurface(surface, width, height)
         }
+    }
+
+    private companion object {
+        const val POINTER_CAPTURE_TIMEOUT_MS = 300L
     }
 }

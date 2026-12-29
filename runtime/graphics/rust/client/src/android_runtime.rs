@@ -1,9 +1,9 @@
 //! Android `GameActivity` 4.4.2 native runtime (`android_main`) and `ALooper` event loop.
 //!
 //! Runs on `android_native_app_glue`'s dedicated thread, polling `ALooper` with zero idle CPU,
-//! draining 120 Hz historical motion samples, hardware keys, `GameTextInput` Option B IME state
-//! snapshots, then writing evdev (`0..=3`) and IME (`0xFE`)
-//! packets straight to `:employeeN`'s `InputHub` over `SOCK_SEQPACKET`.
+//! draining 120–1000 Hz historical motion samples, hardware keys, stylus/tablet frames, captured
+//! mouse/touchpad events, and `GameTextInput` IME state snapshots, then writing evdev (`0..=5`),
+//! IME (`0xFE`), and geometry (`0xFF`) packets straight to `:employeeN`'s `InputHub`.
 
 mod input;
 mod state;
@@ -172,6 +172,38 @@ unsafe extern "C" fn on_text_input_event(
     });
 }
 
+/// Registers all motion axes, event filters, and IME callbacks on a newly started `android_app`.
+///
+/// # Safety
+/// `app` must be a valid non-null `android_app` pointer on `android_main`'s thread.
+unsafe fn setup_android_app(app: *mut sys::android_app) -> *mut sys::ALooper {
+    // SAFETY: Caller guarantees `app` is valid on `android_main`'s thread.
+    unsafe {
+        (*app).onAppCmd = Some(on_app_cmd);
+        for axis in [
+            sys::AMOTION_EVENT_AXIS_VSCROLL,
+            sys::AMOTION_EVENT_AXIS_HSCROLL,
+            sys::AMOTION_EVENT_AXIS_PRESSURE,
+            sys::AMOTION_EVENT_AXIS_TILT,
+            sys::AMOTION_EVENT_AXIS_ORIENTATION,
+            sys::AMOTION_EVENT_AXIS_DISTANCE,
+        ] {
+            sys::GameActivityPointerAxes_enableAxis(axis as i32);
+        }
+        sys::android_app_set_motion_event_filter(app, Some(motion_event_filter));
+        sys::android_app_set_key_event_filter(app, Some(key_event_filter));
+        let looper = (*app).looper;
+        RuntimeState::global().set_looper(looper);
+        // `android_native_app_glue`'s default `onTextInputEvent` only sets `textInputState = 1`
+        // without waking `ALooper`; override it to queue every snapshot in FIFO order and wake
+        // `ALooper_pollOnce(-1)` immediately with zero idle polling.
+        if !(*app).activity.is_null() && !(*(*app).activity).callbacks.is_null() {
+            (*(*(*app).activity).callbacks).onTextInputEvent = Some(on_text_input_event);
+        }
+        looper
+    }
+}
+
 /// Entry point invoked by `android_native_app_glue` inside `libgame-activity.a`.
 ///
 /// # Safety
@@ -189,23 +221,8 @@ pub unsafe extern "C" fn android_main(app: *mut sys::android_app) {
     }
 
     let state = RuntimeState::global();
-    // SAFETY: `app` is valid for the lifetime of `android_main`.
-    let looper = unsafe {
-        (*app).onAppCmd = Some(on_app_cmd);
-        sys::GameActivityPointerAxes_enableAxis(sys::AMOTION_EVENT_AXIS_VSCROLL as i32);
-        sys::GameActivityPointerAxes_enableAxis(sys::AMOTION_EVENT_AXIS_HSCROLL as i32);
-        sys::android_app_set_motion_event_filter(app, Some(motion_event_filter));
-        sys::android_app_set_key_event_filter(app, Some(key_event_filter));
-        let looper = (*app).looper;
-        state.set_looper(looper);
-        // `android_native_app_glue`'s default `onTextInputEvent` only sets `textInputState = 1`
-        // without waking `ALooper`; override it to queue every snapshot in FIFO order and wake
-        // `ALooper_pollOnce(-1)` immediately with zero idle polling.
-        if !(*app).activity.is_null() && !(*(*app).activity).callbacks.is_null() {
-            (*(*(*app).activity).callbacks).onTextInputEvent = Some(on_text_input_event);
-        }
-        looper
-    };
+    // SAFETY: `app` is non-null and valid for the lifetime of `android_main`.
+    let looper = unsafe { setup_android_app(app) };
 
     loop {
         // SAFETY: `app` stays live until `destroyRequested != 0`.

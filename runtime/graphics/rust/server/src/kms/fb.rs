@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use log::warn;
 use rustix::io::fcntl_dupfd_cloexec;
+use tokio::time::Instant;
 
 use crate::bridge::{
     ASL_BLEND_NONE, ASL_BLEND_PREMULTIPLIED, AslComposeLayer, GraphicsBackend, ShmFdSource,
@@ -415,6 +416,13 @@ impl ServerState {
         if !is_active || !self.attached || self.in_flight.is_some() {
             return 0;
         }
+        if let Some(deadline) = self.mode_match_deadline {
+            if self.planes_match_config(&self.last_active_planes) || Instant::now() >= deadline {
+                self.mode_match_deadline = None;
+            } else {
+                return 0;
+            }
+        }
 
         // For dumb FBs, the currently displayed slot's `pending_damage` (already including
         // `dirty_rect`) is the exact union of pixels changed since SurfaceFlinger's last frame.
@@ -450,7 +458,8 @@ impl ServerState {
         if !displaced.is_empty() {
             self.pending_release.push_back((seq, displaced));
         }
-        self.backend.submit_scene(seq, layers);
+        let (kms_w, kms_h) = self.last_active_kms_size;
+        self.backend.submit_scene(seq, kms_w, kms_h, layers);
         0
     }
 }

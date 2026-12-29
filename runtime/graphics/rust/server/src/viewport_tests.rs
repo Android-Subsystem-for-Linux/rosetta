@@ -34,7 +34,7 @@ fn transform_layer_shifts_fullscreen_and_cursor_layers_up_at_1x_ime_pan() {
         src_right: 1080.0,
         src_bottom: 2400.0,
     };
-    let out = transform_layer(full, 1080, 2400, vp).expect("visible desktop");
+    let out = transform_layer(full, 1080, 2400, 1080, 2400, vp).expect("visible desktop");
     assert_eq!(
         (out.dst_left, out.dst_top, out.dst_right, out.dst_bottom),
         (0, 0, 1080, 1560)
@@ -53,7 +53,8 @@ fn transform_layer_shifts_fullscreen_and_cursor_layers_up_at_1x_ime_pan() {
         src_right: 64.0,
         src_bottom: 64.0,
     };
-    let shifted_cursor = transform_layer(cursor, 1080, 2400, vp).expect("visible cursor");
+    let shifted_cursor =
+        transform_layer(cursor, 1080, 2400, 1080, 2400, vp).expect("visible cursor");
     assert_eq!(
         (
             shifted_cursor.dst_left,
@@ -75,7 +76,7 @@ fn transform_layer_shifts_fullscreen_and_cursor_layers_up_at_1x_ime_pan() {
         src_right: 1080.0,
         src_bottom: 100.0,
     };
-    assert!(transform_layer(top_bar, 1080, 2400, vp).is_none());
+    assert!(transform_layer(top_bar, 1080, 2400, 1080, 2400, vp).is_none());
 }
 
 #[test]
@@ -91,7 +92,7 @@ fn transform_layer_crops_textured_fullscreen_layer_at_2x_center() {
         src_bottom: 2000.0,
     };
     let vp = DisplayViewport::clamped(2.0, 0.25, 0.25);
-    let out = transform_layer(full, 1000, 2000, vp).expect("visible");
+    let out = transform_layer(full, 1000, 2000, 1000, 2000, vp).expect("visible");
     assert_eq!(
         (out.dst_left, out.dst_top, out.dst_right, out.dst_bottom),
         (0, 0, 1000, 2000)
@@ -115,7 +116,7 @@ fn transform_layer_culls_offscreen_and_keeps_adjacent_tiles_seamless() {
         src_right: 200.0,
         src_bottom: 200.0,
     };
-    assert!(transform_layer(offscreen, 1000, 1000, vp).is_none());
+    assert!(transform_layer(offscreen, 1000, 1000, 1000, 1000, vp).is_none());
 
     let left_tile = LayerGeometry {
         dst_left: 200,
@@ -137,8 +138,8 @@ fn transform_layer_culls_offscreen_and_keeps_adjacent_tiles_seamless() {
         src_right: 300.0,
         src_bottom: 500.0,
     };
-    let l = transform_layer(left_tile, 1000, 1000, vp).expect("left");
-    let r = transform_layer(right_tile, 1000, 1000, vp).expect("right");
+    let l = transform_layer(left_tile, 1000, 1000, 1000, 1000, vp).expect("left");
+    let r = transform_layer(right_tile, 1000, 1000, 1000, 1000, vp).expect("right");
     assert_eq!(l.dst_left, 0);
     assert_eq!(l.dst_right, r.dst_left);
     assert_eq!(r.dst_right, 1000);
@@ -204,4 +205,171 @@ fn apply_external_crop_restricts_coded_buffer_to_active_crop_rect() {
     // Invalid empty crop leaves source rect untouched.
     let invalid = apply_external_crop((0.0, 0.0, 1920.0, 1088.0), [0, 0, 0, 0], 1920, 1088);
     assert_eq!(invalid, (0.0, 0.0, 1920.0, 1088.0));
+}
+
+fn make_layer(
+    plane_id: u32,
+    dst: (i32, i32, i32, i32),
+    src: (f32, f32, f32, f32),
+    damage_rect: Option<crate::pixel::PixelRect>,
+) -> AslComposeLayer {
+    AslComposeLayer {
+        plane_id,
+        cb_handle: plane_id + 1,
+        dst_left: dst.0,
+        dst_top: dst.1,
+        dst_right: dst.2,
+        dst_bottom: dst.3,
+        src_left: src.0,
+        src_top: src.1,
+        src_right: src.2,
+        src_bottom: src.3,
+        blend_mode: crate::bridge::ASL_BLEND_NONE,
+        alpha: 1.0,
+        drm_fourcc: crate::pixel::DRM_FORMAT_ABGR8888,
+        dataspace: 0,
+        damage_rect,
+        #[cfg(unix)]
+        acquire_fence: None,
+    }
+}
+
+#[test]
+fn apply_viewport_layers_hwc_scaling_preserves_unclipped_damage_and_clips_overhang() {
+    let dmg = crate::pixel::PixelRect {
+        x: 100,
+        y: 200,
+        width: 80,
+        height: 40,
+    };
+    let primary = make_layer(0, (0, 0, 1920, 1080), (0.0, 0.0, 1920.0, 1080.0), Some(dmg));
+    let cursor = make_layer(
+        3,
+        (1900, 1060, 1964, 1124),
+        (0.0, 0.0, 64.0, 64.0),
+        Some(crate::pixel::PixelRect {
+            x: 0,
+            y: 0,
+            width: 32,
+            height: 32,
+        }),
+    );
+    let offscreen = make_layer(2, (1920, 0, 2000, 100), (0.0, 0.0, 80.0, 100.0), None);
+
+    // 1080p Fit on a 4K external surface with identity viewport.
+    let scaled = apply_viewport_layers(
+        vec![primary, cursor, offscreen],
+        1920,
+        1080,
+        3840,
+        2160,
+        DisplayViewport::default(),
+    );
+    assert_eq!(scaled.len(), 2);
+
+    // Primary is unclipped in CRTC space -> dst scales 2x and buffer-space damage_rect is kept.
+    let p = &scaled[0];
+    assert_eq!(
+        (p.dst_left, p.dst_top, p.dst_right, p.dst_bottom),
+        (0, 0, 3840, 2160)
+    );
+    assert_eq!(
+        (p.src_left, p.src_top, p.src_right, p.src_bottom),
+        (0.0, 0.0, 1920.0, 1080.0)
+    );
+    assert_eq!(p.damage_rect, Some(dmg));
+
+    // Overhanging cursor is clipped in CRTC space before scaling -> src cropped, damage cleared.
+    let c = &scaled[1];
+    assert_eq!(
+        (c.dst_left, c.dst_top, c.dst_right, c.dst_bottom),
+        (3800, 2120, 3840, 2160)
+    );
+    assert!((c.src_right - 20.0).abs() < 1e-3 && (c.src_bottom - 20.0).abs() < 1e-3);
+    assert_eq!(c.damage_rect, None);
+}
+
+#[test]
+fn apply_viewport_layers_fractional_hwc_scaling_eliminates_1px_seams() {
+    // Test 4:3 fractional scale (1080p -> 1440p) and non-uniform ultrawide (720p -> 3440x1440).
+    for (kms_w, kms_h, surf_w, surf_h) in [(1920, 1080, 2560, 1440), (1280, 720, 3440, 1440)] {
+        let cols = [0, kms_w / 5, kms_w / 3, (kms_w * 2) / 3, kms_w];
+        let mut tiles = Vec::new();
+        for (idx, win) in cols.windows(2).enumerate() {
+            let w = (win[1] - win[0]) as f32;
+            tiles.push(make_layer(
+                idx as u32,
+                (win[0], 0, win[1], kms_h),
+                (0.0, 0.0, w, kms_h as f32),
+                None,
+            ));
+        }
+        let mapped = apply_viewport_layers(
+            tiles,
+            kms_w,
+            kms_h,
+            surf_w,
+            surf_h,
+            DisplayViewport::default(),
+        );
+        assert_eq!(mapped.len(), cols.len() - 1);
+        assert_eq!(mapped[0].dst_left, 0);
+        assert_eq!(mapped.last().unwrap().dst_right, surf_w);
+        for pair in mapped.windows(2) {
+            assert_eq!(
+                pair[0].dst_right, pair[1].dst_left,
+                "1px seam between adjacent tiles for {kms_w}x{kms_h} -> {surf_w}x{surf_h}"
+            );
+            assert_eq!((pair[0].dst_top, pair[0].dst_bottom), (0, surf_h));
+        }
+    }
+}
+
+#[test]
+fn pending_scene_hot_switch_carries_per_frame_kms_dimensions() {
+    use crate::vsync::PendingScene;
+
+    let scene_1080p = PendingScene {
+        frame_seq: 1,
+        kms_width: 1920,
+        kms_height: 1080,
+        layers: vec![make_layer(
+            0,
+            (0, 0, 1920, 1080),
+            (0.0, 0.0, 1920.0, 1080.0),
+            None,
+        )],
+    };
+    let scene_1440p = PendingScene {
+        frame_seq: 2,
+        kms_width: 2560,
+        kms_height: 1440,
+        layers: vec![make_layer(
+            0,
+            (0, 0, 2560, 1440),
+            (0.0, 0.0, 2560.0, 1440.0),
+            None,
+        )],
+    };
+
+    for scene in [scene_1080p, scene_1440p] {
+        let out = apply_viewport_layers(
+            scene.layers,
+            scene.kms_width,
+            scene.kms_height,
+            3840,
+            2160,
+            DisplayViewport::default(),
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            (
+                out[0].dst_left,
+                out[0].dst_top,
+                out[0].dst_right,
+                out[0].dst_bottom
+            ),
+            (0, 0, 3840, 2160)
+        );
+    }
 }

@@ -14,6 +14,7 @@ use log::{error, info, warn};
 use crate::bridge::{ASL_BLEND_NONE, AslComposeLayer, FrameResult};
 use crate::imported_ahb::ExternalLeasePin;
 use crate::pixel::is_opaque_fourcc;
+use crate::viewport::apply_viewport_layers;
 
 use super::ahb_2d::{Native2dStore, acquire_layer_ahb};
 pub use super::egl_shader::ComposedAhbFrame;
@@ -21,7 +22,7 @@ use super::egl_shader::{
     OffscreenRing, ShaderProgram, compile_program, create_draw_done_fence,
     create_egl_image_for_ahb, wait_acquire_fence_on_gpu,
 };
-use super::{FramePresenter, FrameResultFn, PresentOutcome, PresenterTier};
+use super::{FramePresenter, FrameResultFn, PresentOutcome, PresentTarget, PresenterTier};
 
 const MAX_IMAGE_CACHE: usize = 64;
 
@@ -431,18 +432,31 @@ impl FramePresenter for NativeEglPresenter {
         &mut self,
         seq: u64,
         layers: Vec<AslComposeLayer>,
-        width: i32,
-        height: i32,
+        target: PresentTarget,
         vsync_time_ns: u64,
         _on_frame_result: &FrameResultFn,
     ) -> PresentOutcome {
-        if self.window_surface == EGL_NO_SURFACE || width <= 0 || height <= 0 {
+        if self.window_surface == EGL_NO_SURFACE
+            || target.kms_width <= 0
+            || target.kms_height <= 0
+            || target.surface_width <= 0
+            || target.surface_height <= 0
+        {
             return PresentOutcome::Immediate(FrameResult::Discarded { seq });
         }
         if let Err(err) = self.make_current(self.window_surface) {
             error!("NativeEglPresenter make_current failed: {err}");
             return PresentOutcome::Immediate(FrameResult::Discarded { seq });
         }
+        let (width, height) = (target.surface_width, target.surface_height);
+        let layers = apply_viewport_layers(
+            layers,
+            target.kms_width,
+            target.kms_height,
+            width,
+            height,
+            target.viewport,
+        );
         // SAFETY: Rendering to default window FBO 0.
         unsafe { glBindFramebuffer(GL_FRAMEBUFFER, 0) };
         let present_fence = self.draw_layers(seq, layers, width, height, false);

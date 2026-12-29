@@ -1,10 +1,12 @@
 use super::{Harness, RecordingSink};
 use crate::evdev::{
-    ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID, ABS_X, ABS_Y, BTN_LEFT,
-    BTN_TOUCH, DEV_ABS_MOUSE, DEV_KEYBOARD, DEV_REL_MOUSE, DEV_TOUCH, EV_ABS, EV_KEY, EV_REL,
-    EvdevBatch, MAX_EVENTS_PER_PACKET, MAX_PENDING_PACKETS, OutboundPacketQueue, QueueEffect,
-    REL_WHEEL_HI_RES, REL_X, SendOutcome, android_keycode_to_evdev, ascii_to_evdev,
-    encode_ime_commit_packet, is_droppable_motion_packet, key_event_to_evdev,
+    ABS_DISTANCE, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID,
+    ABS_PRESSURE, ABS_TILT_X, ABS_TILT_Y, ABS_X, ABS_Y, BTN_LEFT, BTN_STYLUS, BTN_TOOL_PEN,
+    BTN_TOOL_RUBBER, BTN_TOUCH, DEV_ABS_MOUSE, DEV_GRAPHICS_TABLET, DEV_KEYBOARD, DEV_REL_MOUSE,
+    DEV_STYLUS, DEV_TOUCH, EV_ABS, EV_KEY, EV_REL, EvdevBatch, MAX_EVENTS_PER_PACKET,
+    MAX_PENDING_PACKETS, OutboundPacketQueue, QueueEffect, REL_WHEEL_HI_RES, REL_X, SendOutcome,
+    android_keycode_to_evdev, ascii_to_evdev, encode_geometry_packet, encode_ime_commit_packet,
+    is_droppable_motion_packet, key_event_to_evdev,
 };
 use crate::ime::{ImeEngine, decode_modified_utf8};
 use crate::types::{
@@ -254,4 +256,57 @@ fn mouse_cancel_releases_held_buttons() {
             .iter()
             .any(|e| e.dev_idx == DEV_ABS_MOUSE && e.code == BTN_LEFT && e.value == 0)
     );
+}
+
+#[test]
+fn stylus_and_tablet_droppable_packet_classification_never_drops_ev_key() {
+    fn encode(dev_idx: u8, events: &[(u16, u16, i32)]) -> Vec<u8> {
+        let mut batch = EvdevBatch::new(dev_idx, events.len() + 1);
+        for &(ev_type, code, value) in events {
+            batch.add(ev_type, code, value, 100);
+        }
+        batch.syn(100);
+        struct Capture(Vec<u8>);
+        impl crate::types::PacketSink for Capture {
+            fn send_packet(&mut self, bytes: &[u8]) {
+                self.0 = bytes.to_vec();
+            }
+        }
+        let mut cap = Capture(Vec::new());
+        batch.flush(&mut cap);
+        cap.0
+    }
+
+    for dev in [DEV_STYLUS, DEV_GRAPHICS_TABLET] {
+        let pure_motion = encode(
+            dev,
+            &[
+                (EV_ABS, ABS_X, 12_000),
+                (EV_ABS, ABS_Y, 24_000),
+                (EV_ABS, ABS_PRESSURE, 2048),
+                (EV_ABS, ABS_TILT_X, 15),
+                (EV_ABS, ABS_TILT_Y, -10),
+                (EV_ABS, ABS_DISTANCE, 0),
+            ],
+        );
+        assert!(is_droppable_motion_packet(&pure_motion));
+
+        for key_code in [BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_TOUCH, BTN_STYLUS] {
+            let with_key = encode(
+                dev,
+                &[
+                    (EV_KEY, key_code, 1),
+                    (EV_ABS, ABS_X, 12_000),
+                    (EV_ABS, ABS_Y, 24_000),
+                ],
+            );
+            assert!(
+                !is_droppable_motion_packet(&with_key),
+                "device {dev} packet with EV_KEY {key_code:#x} must never be droppable"
+            );
+        }
+    }
+
+    let geom = encode_geometry_packet(DEV_GRAPHICS_TABLET, 72, 128);
+    assert!(!is_droppable_motion_packet(&geom));
 }

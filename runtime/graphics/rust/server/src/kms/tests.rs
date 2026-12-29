@@ -127,6 +127,7 @@ pub(super) struct MockBackend {
     pub(super) open_cbs: Mutex<HashMap<u32, usize>>,
     pub(super) uploaded_2d: Mutex<Vec<u32>>,
     pub(super) submitted_scenes: Mutex<Vec<(u64, Vec<u32>)>>,
+    pub(super) submitted_kms_sizes: Mutex<Vec<(u64, u32, u32)>>,
     pub(super) on_frame_result: Arc<dyn Fn(FrameResult) + Send + Sync>,
     pub(super) on_vblank: Arc<dyn Fn(u64) + Send + Sync>,
 }
@@ -164,9 +165,19 @@ impl GraphicsBackend for MockBackend {
         }
     }
 
-    fn submit_scene(&self, seq: u64, layers: Vec<AslComposeLayer>) {
+    fn submit_scene(
+        &self,
+        seq: u64,
+        kms_width: u32,
+        kms_height: u32,
+        layers: Vec<AslComposeLayer>,
+    ) {
         let cbs: Vec<u32> = layers.iter().map(|l| l.cb_handle).collect();
         self.submitted_scenes.lock().unwrap().push((seq, cbs));
+        self.submitted_kms_sizes
+            .lock()
+            .unwrap()
+            .push((seq, kms_width, kms_height));
         if seq != 0 {
             (self.on_frame_result)(FrameResult::Presented {
                 seq,
@@ -261,6 +272,7 @@ async fn kms_server_atomic_commit_hotplug_and_vblank_roundtrip() {
         open_cbs: Mutex::new(HashMap::new()),
         uploaded_2d: Mutex::new(Vec::new()),
         submitted_scenes: Mutex::new(Vec::new()),
+        submitted_kms_sizes: Mutex::new(Vec::new()),
         on_frame_result: senders.frame_result_sender(),
         on_vblank: senders.vblank_notifier(),
     });
@@ -476,8 +488,14 @@ async fn slow_import_external_ahb_does_not_block_kms_event_loop() {
         fn close_color_buffer(&self, cb: u32) {
             self.inner.close_color_buffer(cb)
         }
-        fn submit_scene(&self, seq: u64, layers: Vec<AslComposeLayer>) {
-            self.inner.submit_scene(seq, layers)
+        fn submit_scene(
+            &self,
+            seq: u64,
+            kms_width: u32,
+            kms_height: u32,
+            layers: Vec<AslComposeLayer>,
+        ) {
+            self.inner.submit_scene(seq, kms_width, kms_height, layers)
         }
         fn request_vblank(&self) {
             self.inner.request_vblank()
@@ -511,6 +529,7 @@ async fn slow_import_external_ahb_does_not_block_kms_event_loop() {
             open_cbs: Mutex::new(HashMap::new()),
             uploaded_2d: Mutex::new(Vec::new()),
             submitted_scenes: Mutex::new(Vec::new()),
+            submitted_kms_sizes: Mutex::new(Vec::new()),
             on_frame_result: senders.frame_result_sender(),
             on_vblank: senders.vblank_notifier(),
         },

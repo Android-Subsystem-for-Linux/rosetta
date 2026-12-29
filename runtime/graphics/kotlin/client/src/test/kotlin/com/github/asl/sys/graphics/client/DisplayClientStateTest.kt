@@ -112,4 +112,26 @@ class DisplayClientStateTest {
             ),
         )
     }
+
+    @Test
+    fun externalDisplaySnapshotBannerVisibilityRespectsYieldProjectingAndDismissal() {
+        val monitor = DisplayClient.ExternalDisplayInfo(
+            displayId = 2,
+            name = "External Monitor",
+            width = 1920,
+            height = 1080,
+            refreshHz = 60f,
+            isSimulated = false,
+        )
+        val empty = DisplayClient.ExternalDisplaySnapshot()
+        assertFalse(empty.shouldShowBanner)
+
+        val available = empty.copy(availableDisplay = monitor)
+        assertTrue(available.shouldShowBanner)
+
+        assertFalse(available.copy(isYieldedToDesktop = true).shouldShowBanner)
+        assertFalse(available.copy(isProjecting = true, activeDisplay = monitor).shouldShowBanner)
+        assertFalse(available.copy(bannerDismissedDisplayId = monitor.displayId).shouldShowBanner)
+        assertTrue(available.copy(bannerDismissedDisplayId = 99).shouldShowBanner)
+    }
 }

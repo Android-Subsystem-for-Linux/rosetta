@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -21,7 +21,15 @@ rust_binary(
     ],
 )
 
+rust_test(
+    name = "abi_codegen_test",
+    crate = ":abi-codegen",
+)
+
 rust_clippy_test(
     name = "clippy_test",
-    targets = [":abi-codegen"],
+    targets = [
+        ":abi-codegen",
+        ":abi_codegen_test",
+    ],
 )

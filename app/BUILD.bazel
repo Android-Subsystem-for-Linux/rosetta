@@ -47,12 +47,20 @@ android_library(
 )
 
 android_library(
+    name = "graphics_permissions_manifest",
+    custom_package = "com.github.asl.rosetta.feature_permissions.graphics",
+    exports_manifest = 1,
+    manifest = "//app/graphics:src/main/AndroidManifest.xml",
+)
+
+android_library(
     name = "feature_permissions",
     custom_package = "com.github.asl.rosetta.feature_permissions",
     exports = [
         ":audio_permissions_manifest",
         ":bluetooth_permissions_manifest",
         ":camera_permissions_manifest",
+        ":graphics_permissions_manifest",
     ],
 )
 

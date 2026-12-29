@@ -37,7 +37,9 @@ import com.github.asl.rosetta.graphics.DisplayUiState
 import com.github.asl.rosetta.graphics.R
 import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.rosetta.ui.theme.RosettaTheme
+import com.github.asl.sys.graphics.client.DisplayClient
 import com.github.asl.sys.graphics.client.TouchMode
+import kotlin.math.roundToInt
 
 /**
  * Thumb-reachable remote-desktop control hub anchored to the bottom safe area:
@@ -76,6 +78,7 @@ internal object DisplayControlHub {
                 if (landscapeCompact) {
                     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                         HubHeader(state, actions)
+                        ExternalProjectStrip(state, actions)
                         Spacer(Modifier.height(10.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -93,6 +96,7 @@ internal object DisplayControlHub {
                 } else {
                     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                         HubHeader(state, actions)
+                        ExternalProjectStrip(state, actions)
                         Spacer(Modifier.height(14.dp))
                         ModeSwitcher(state.prefs.touchMode, actions::onSelectTouchMode)
                         Spacer(Modifier.height(12.dp))
@@ -170,6 +174,65 @@ internal object DisplayControlHub {
                 contentDescription = stringResource(R.string.display_done),
                 iconSize = 15.dp,
                 onClick = { actions.onOpenPanel(DisplayUiState.ActivePanel.NONE) },
+            )
+        }
+    }
+
+    @Composable
+    private fun ExternalProjectStrip(state: DisplayUiState, actions: DisplayUiState.Actions) {
+        val snap = state.externalDisplay
+        val info: DisplayClient.ExternalDisplayInfo = snap.availableDisplay ?: return
+        if (snap.isYieldedToDesktop || state.client.isProjectingExternal) return
+        val tokens = RosettaTheme.tokens
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = RosettaTheme.pressableSurface(
+                shape = RosettaTheme.Shapes.xl,
+                backgroundColor = tokens.primarySoft,
+                modifier = Modifier.fillMaxWidth(),
+                borderColor = tokens.primary.copy(alpha = 0.30f),
+                onClick = actions::onStartExternalProjection,
+            ).padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_display_external_monitor),
+                contentDescription = null,
+                tint = tokens.primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(9.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = info.name.ifBlank {
+                        stringResource(R.string.display_ext_monitor_default)
+                    },
+                    color = tokens.ink,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = stringResource(
+                        R.string.display_ext_banner_specs,
+                        info.width,
+                        info.height,
+                        info.refreshHz.roundToInt().coerceAtLeast(1),
+                    ),
+                    color = tokens.inkMuted,
+                    fontFamily = RosettaTheme.MonoFontFamily,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.display_ext_project_action),
+                color = tokens.primary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
             )
         }
     }

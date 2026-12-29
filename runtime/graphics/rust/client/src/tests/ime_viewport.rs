@@ -142,7 +142,8 @@ fn ime_pan_survives_orientation_reset_in_cramped_landscape() {
         .update_ime_viewport(ime_input(940, true, 0.955, 0.958, false), &mut h.ui);
     h.ui.clear();
 
-    h.engine.set_view_metrics(2400, 1080, 2.75);
+    h.engine
+        .set_view_metrics(2400, 1080, 2.75, 440.0, 440.0, &mut h.ui);
     h.engine.reset_viewport(&mut h.ui);
 
     // Must re-evaluate against the new 1080px height and lift ~0.87 so the cursor stays above the

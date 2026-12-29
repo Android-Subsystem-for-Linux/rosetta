@@ -31,7 +31,13 @@ impl GraphicsBackend for Backend {
         true
     }
     fn close_color_buffer(&self, _: u32) {}
-    fn submit_scene(&self, seq: u64, layers: Vec<AslComposeLayer>) {
+    fn submit_scene(
+        &self,
+        seq: u64,
+        _kms_width: u32,
+        _kms_height: u32,
+        layers: Vec<AslComposeLayer>,
+    ) {
         if seq != 0 {
             let mut log = self.1.lock().unwrap();
             let last = log.last_mut().expect("upload precedes submit_scene");

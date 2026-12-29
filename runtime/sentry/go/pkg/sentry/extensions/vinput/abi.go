@@ -1,7 +1,7 @@
 //go:build linux || android
 
-// Package vinput implements four virtual Linux evdev input character devices
-// (/dev/input/event0..3) backed by the host GraphicsRole InputHub SEQPACKET socket.
+// Package vinput implements six virtual Linux evdev input character devices
+// (/dev/input/event0..5) backed by the host GraphicsRole InputHub SEQPACKET socket.
 package vinput
 
 import (
@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	// CharMajor and base minor for Linux evdev (/dev/input/event0..3).
+	// CharMajor and base minor for Linux evdev (/dev/input/event0..5).
 	// Wire device indices, packet framing sizes, absCoordMax, and mtMaxSlots are
 	// generated into `input_abi_generated.go` from `contracts/abi/rust/input/src/lib.rs`.
 	CharMajor = 13
@@ -33,18 +33,26 @@ const (
 	evFF  = 0x15
 	evMax = 0x1f
 
+	// Synchronization event codes.
+	synReport  = 0x00
+	synDropped = 0x03
+
 	// Input device properties.
 	inputPropPointer = 0x00
 	inputPropDirect  = 0x01
 
 	// Key/button codes.
-	btnLeft   = 0x110
-	btnRight  = 0x111
-	btnMiddle = 0x112
-	btnSide   = 0x113
-	btnExtra  = 0x114
-	btnTouch  = 0x14a
-	keyMax    = 0x2ff
+	btnLeft       = 0x110
+	btnRight      = 0x111
+	btnMiddle     = 0x112
+	btnSide       = 0x113
+	btnExtra      = 0x114
+	btnToolPen    = 0x140
+	btnToolRubber = 0x141
+	btnTouch      = 0x14a
+	btnStylus     = 0x14b
+	btnStylus2    = 0x14c
+	keyMax        = 0x2ff
 
 	// Relative axes.
 	relX           = 0x00
@@ -58,12 +66,19 @@ const (
 	// Absolute axes.
 	absX            = 0x00
 	absY            = 0x01
+	absPressure     = 0x18
+	absDistance     = 0x19
+	absTiltX        = 0x1a
+	absTiltY        = 0x1b
 	absMTSlot       = 0x2f
 	absMTPositionX  = 0x35
 	absMTPositionY  = 0x36
 	absMTToolType   = 0x37
 	absMTTrackingID = 0x39
 	absMax          = 0x3f
+
+	// tiltResolution is 180/pi (units/radian) for 1-degree ABS_TILT_{X,Y} axes.
+	tiltResolution = 57
 
 	// mtToolMax is the kernel's MT_TOOL_MAX; the host retags cancelled contacts as
 	// MT_TOOL_PALM (2) so libinput reports a touch cancel instead of a touch up.
@@ -90,7 +105,7 @@ const (
 	evNRSClockID   = 0xa0
 	sizeInputEvent = inputEventWireBytes
 	sizeAbsInfo    = 24
-	ringCapacity   = 512
+	ringCapacity   = 4096
 )
 
 type absInfo struct {
@@ -103,17 +118,18 @@ type absInfo struct {
 }
 
 type deviceSpec struct {
-	index   int
-	minor   uint32
-	name    string
-	phys    string
-	product uint16
-	evBits  []byte
-	propBit []byte
-	keyBits []byte
-	relBits []byte
-	absBits []byte
-	absAxes map[uint16]absInfo
+	index     int
+	minor     uint32
+	name      string
+	phys      string
+	product   uint16
+	udevProps string
+	evBits    []byte
+	propBit   []byte
+	keyBits   []byte
+	relBits   []byte
+	absBits   []byte
+	absAxes   map[uint16]absInfo
 }
 
 func makeBitmap(maxBit int, bits ...int) []byte {
@@ -162,24 +178,49 @@ func formatSysfsBitmap(b []byte) string {
 	return sb.String()
 }
 
+func newTabletDeviceSpec(index int, name string, product uint16, propBit int, resX, resY int32) deviceSpec {
+	return deviceSpec{
+		index:     index,
+		minor:     MinorBase + uint32(index),
+		name:      name,
+		phys:      fmt.Sprintf("asl/input%d", index),
+		product:   product,
+		udevProps: "E:ID_INPUT_TABLET=1\n",
+		evBits:    makeBitmap(evMax, evSyn, evKey, evAbs),
+		propBit:   makeBitmap(31, propBit),
+		keyBits:   makeBitmap(keyMax, btnToolPen, btnToolRubber, btnTouch, btnStylus, btnStylus2),
+		relBits:   makeBitmap(relMax),
+		absBits:   makeBitmap(absMax, absX, absY, absPressure, absDistance, absTiltX, absTiltY),
+		absAxes: map[uint16]absInfo{
+			absX:        {minimum: 0, maximum: absCoordMax, resolution: resX},
+			absY:        {minimum: 0, maximum: absCoordMax, resolution: resY},
+			absPressure: {minimum: 0, maximum: inputPressureMax},
+			absDistance: {minimum: 0, maximum: inputDistanceMax},
+			absTiltX:    {minimum: -inputTiltMax, maximum: inputTiltMax, resolution: tiltResolution},
+			absTiltY:    {minimum: -inputTiltMax, maximum: inputTiltMax, resolution: tiltResolution},
+		},
+	}
+}
+
 func defaultDeviceSpecs() [NumDevices]deviceSpec {
 	// Default phone display physical size (~70mm x 150mm) yields realistic
-	// touch resolution until host geometry updates it.
+	// touch and tablet resolution until host geometry updates it.
 	resX := int32((absCoordMax + 1) / 70)
 	resY := int32((absCoordMax + 1) / 150)
 
 	return [NumDevices]deviceSpec{
 		DevTouch: {
-			index:   DevTouch,
-			minor:   MinorBase + DevTouch,
-			name:    "asl-touchscreen",
-			phys:    "asl/input0",
-			product: 0x0010,
-			evBits:  makeBitmap(evMax, evSyn, evKey, evAbs),
-			propBit: makeBitmap(31, inputPropDirect),
-			keyBits: makeBitmap(keyMax, btnTouch),
-			relBits: makeBitmap(relMax),
-			absBits: makeBitmap(absMax, absX, absY, absMTSlot, absMTPositionX, absMTPositionY, absMTToolType, absMTTrackingID),
+			index:     DevTouch,
+			minor:     MinorBase + DevTouch,
+			name:      "asl-touchscreen",
+			phys:      "asl/input0",
+			product:   0x0010,
+			udevProps: "E:ID_INPUT_TOUCHSCREEN=1\n",
+			evBits:    makeBitmap(evMax, evSyn, evKey, evAbs),
+			propBit:   makeBitmap(31, inputPropDirect),
+			keyBits:   makeBitmap(keyMax, btnTouch),
+			relBits:   makeBitmap(relMax),
+			absBits:   makeBitmap(absMax, absX, absY, absMTSlot, absMTPositionX, absMTPositionY, absMTToolType, absMTTrackingID),
 			absAxes: map[uint16]absInfo{
 				absX:            {minimum: 0, maximum: absCoordMax, resolution: resX},
 				absY:            {minimum: 0, maximum: absCoordMax, resolution: resY},
@@ -191,11 +232,12 @@ func defaultDeviceSpecs() [NumDevices]deviceSpec {
 			},
 		},
 		DevKeyboard: {
-			index:   DevKeyboard,
-			minor:   MinorBase + DevKeyboard,
-			name:    "asl-keyboard",
-			phys:    "asl/input1",
-			product: 0x0011,
+			index:     DevKeyboard,
+			minor:     MinorBase + DevKeyboard,
+			name:      "asl-keyboard",
+			phys:      "asl/input1",
+			product:   0x0011,
+			udevProps: "E:ID_INPUT_KEYBOARD=1\nE:ID_INPUT_KEY=1\n",
 			// Intentionally omit EV_REP so compositors synthesize repeat via wl_keyboard.repeat_info.
 			evBits:  makeBitmap(evMax, evSyn, evKey),
 			propBit: makeBitmap(31),
@@ -204,23 +246,25 @@ func defaultDeviceSpecs() [NumDevices]deviceSpec {
 			absBits: makeBitmap(absMax),
 		},
 		DevRelMouse: {
-			index:   DevRelMouse,
-			minor:   MinorBase + DevRelMouse,
-			name:    "asl-mouse",
-			phys:    "asl/input2",
-			product: 0x0012,
-			evBits:  makeBitmap(evMax, evSyn, evKey, evRel),
-			propBit: makeBitmap(31, inputPropPointer),
-			keyBits: makeBitmap(keyMax, btnLeft, btnRight, btnMiddle, btnSide, btnExtra),
-			relBits: makeBitmap(relMax, relX, relY, relHWheel, relWheel, relWheelHiRes, relHWheelHiRes),
-			absBits: makeBitmap(absMax),
+			index:     DevRelMouse,
+			minor:     MinorBase + DevRelMouse,
+			name:      "asl-mouse",
+			phys:      "asl/input2",
+			product:   0x0012,
+			udevProps: "E:ID_INPUT_MOUSE=1\n",
+			evBits:    makeBitmap(evMax, evSyn, evKey, evRel),
+			propBit:   makeBitmap(31, inputPropPointer),
+			keyBits:   makeBitmap(keyMax, btnLeft, btnRight, btnMiddle, btnSide, btnExtra),
+			relBits:   makeBitmap(relMax, relX, relY, relHWheel, relWheel, relWheelHiRes, relHWheelHiRes),
+			absBits:   makeBitmap(absMax),
 		},
 		DevAbsMouse: {
-			index:   DevAbsMouse,
-			minor:   MinorBase + DevAbsMouse,
-			name:    "asl-tablet",
-			phys:    "asl/input3",
-			product: 0x0013,
+			index:     DevAbsMouse,
+			minor:     MinorBase + DevAbsMouse,
+			name:      "asl-tablet",
+			phys:      "asl/input3",
+			product:   0x0013,
+			udevProps: "E:ID_INPUT_MOUSE=1\n",
 			// Absolute pointer (virtio-tablet style): EV_ABS + BTN_LEFT..BTN_EXTRA, no BTN_TOUCH.
 			evBits:  makeBitmap(evMax, evSyn, evKey, evAbs),
 			propBit: makeBitmap(31),
@@ -232,5 +276,7 @@ func defaultDeviceSpecs() [NumDevices]deviceSpec {
 				absY: {minimum: 0, maximum: absCoordMax},
 			},
 		},
+		DevStylus:         newTabletDeviceSpec(DevStylus, "asl-stylus", 0x0014, inputPropDirect, resX, resY),
+		DevGraphicsTablet: newTabletDeviceSpec(DevGraphicsTablet, "asl-graphics-tablet", 0x0015, inputPropPointer, resX, resY),
 	}
 }

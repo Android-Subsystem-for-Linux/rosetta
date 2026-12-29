@@ -343,7 +343,7 @@ impl RuntimeState {
         true
     }
 
-    fn wake_looper(&self) {
+    pub(crate) fn wake_looper(&self) {
         let guard = self.looper.lock_unpoison();
         if let Some(handle) = guard.as_ref()
             && !handle.0.is_null()
@@ -422,6 +422,39 @@ impl RuntimeState {
         };
         let mut ui_sink = QueueUiSink { queue: ui_queue };
         f(engine, &mut pkt_sink, &mut ui_sink)
+    }
+
+    /// Runs `f` against the engine and wakes `ALooper_pollOnce` whenever `f` arms a new timer
+    /// deadline or shortens an existing one (used by UniFFI callers off the `android_main` thread).
+    pub(crate) fn with_engine_waking<R>(
+        &self,
+        f: impl FnOnce(&mut InputEngine, &mut dyn PacketSink, &mut dyn UiEventSink) -> R,
+    ) -> R {
+        let (result, should_wake) = {
+            let mut guard = self.inner.lock_unpoison();
+            let before = guard.engine.next_deadline_ms();
+            let RuntimeInner {
+                engine,
+                channel,
+                ui_queue,
+                ..
+            } = &mut *guard;
+            let mut pkt_sink = FdPacketSink {
+                channel,
+                looper: &self.looper,
+                allow_queue: true,
+            };
+            let mut ui_sink = QueueUiSink { queue: ui_queue };
+            let res = f(engine, &mut pkt_sink, &mut ui_sink);
+            let after = engine.next_deadline_ms();
+            let wake = matches!((before, after), (None, Some(_)))
+                || matches!((before, after), (Some(b), Some(a)) if a < b);
+            (res, wake)
+        };
+        if should_wake {
+            self.wake_looper();
+        }
+        result
     }
 }
 

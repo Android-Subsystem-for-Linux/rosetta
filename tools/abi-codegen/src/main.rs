@@ -79,14 +79,16 @@ fn emit_shim_go(output: &Path) -> Result<()> {
     )
 }
 
-fn emit_input_go(output: &Path) -> Result<()> {
+fn input_go_constants() -> [(&'static str, u64); 25] {
     use asl_abi_input::*;
-    let constants = [
+    [
         ("NumDevices", NUM_DEVICES as u64),
         ("DevTouch", DEV_TOUCH as u64),
         ("DevKeyboard", DEV_KEYBOARD as u64),
         ("DevRelMouse", DEV_REL_MOUSE as u64),
         ("DevAbsMouse", DEV_ABS_MOUSE as u64),
+        ("DevStylus", DEV_STYLUS as u64),
+        ("DevGraphicsTablet", DEV_GRAPHICS_TABLET as u64),
         ("PacketDevGeometry", DEV_GEOMETRY as u64),
         ("inputPacketHeaderBytes", PACKET_HEADER_BYTES as u64),
         ("inputEventWireBytes", EVENT_SIZE_BYTES as u64),
@@ -94,6 +96,13 @@ fn emit_input_go(output: &Path) -> Result<()> {
         ("inputMaxEventsPerPacket", MAX_EVENTS_PER_PACKET as u64),
         ("absCoordMax", ABS_MAX as u64),
         ("mtMaxSlots", MAX_TOUCH_SLOTS as u64),
+        ("inputPressureMax", PRESSURE_MAX as u64),
+        ("inputTiltMax", TILT_MAX as u64),
+        ("inputDistanceMax", DISTANCE_MAX as u64),
+        (
+            "inputGeomOffTargetDevIdx",
+            offset_of!(GeometryPacket, target_dev_idx) as u64,
+        ),
         (
             "inputGeomOffWidthMM",
             offset_of!(GeometryPacket, width_mm) as u64,
@@ -110,7 +119,11 @@ fn emit_input_go(output: &Path) -> Result<()> {
         ),
         ("inputEvtOffCode", offset_of!(InputEventWire, code) as u64),
         ("inputEvtOffValue", offset_of!(InputEventWire, value) as u64),
-    ];
+    ]
+}
+
+fn emit_input_go(output: &Path) -> Result<()> {
+    let constants = input_go_constants();
     emit_go_constants(
         "contracts/abi/rust/input/src/lib.rs",
         "vinput",
@@ -119,12 +132,7 @@ fn emit_input_go(output: &Path) -> Result<()> {
     )
 }
 
-pub(crate) fn emit_go_constants(
-    source: &str,
-    package: &str,
-    constants: &[(&str, u64)],
-    output: &Path,
-) -> Result<()> {
+fn render_go_constants(source: &str, package: &str, constants: &[(&str, u64)]) -> String {
     let mut text = format!(
         "// Code generated from {source} by tools/abi-codegen; DO NOT EDIT.\n\n\
          package {package}\n\nconst (\n"
@@ -133,6 +141,16 @@ pub(crate) fn emit_go_constants(
         text.push_str(&format!("\t{name} = {value}\n"));
     }
     text.push_str(")\n");
+    text
+}
+
+pub(crate) fn emit_go_constants(
+    source: &str,
+    package: &str,
+    constants: &[(&str, u64)],
+    output: &Path,
+) -> Result<()> {
+    let text = render_go_constants(source, package, constants);
 
     let formatted = match env::var_os("GOFMT") {
         Some(gofmt) => run_gofmt(&gofmt, text.as_bytes())?,
@@ -167,4 +185,43 @@ fn run_gofmt(gofmt: &std::ffi::OsStr, input: &[u8]) -> Result<Vec<u8>> {
         );
     }
     Ok(out.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn input_go_constants_match_abi_and_have_unique_names() {
+        let constants = input_go_constants();
+        let mut seen = HashSet::with_capacity(constants.len());
+        for &(name, _) in &constants {
+            assert!(seen.insert(name), "duplicate Go constant name: {name}");
+        }
+
+        let rendered =
+            render_go_constants("contracts/abi/rust/input/src/lib.rs", "vinput", &constants);
+        for expected in [
+            "\tNumDevices = 6\n",
+            "\tDevTouch = 0\n",
+            "\tDevKeyboard = 1\n",
+            "\tDevRelMouse = 2\n",
+            "\tDevAbsMouse = 3\n",
+            "\tDevStylus = 4\n",
+            "\tDevGraphicsTablet = 5\n",
+            "\tinputGeometryPacketBytes = 12\n",
+            "\tinputPressureMax = 4095\n",
+            "\tinputTiltMax = 90\n",
+            "\tinputDistanceMax = 255\n",
+            "\tinputGeomOffTargetDevIdx = 1\n",
+            "\tinputGeomOffWidthMM = 4\n",
+            "\tinputGeomOffHeightMM = 8\n",
+        ] {
+            assert!(
+                rendered.contains(expected),
+                "missing generated Go constant {expected:?} in:\n{rendered}"
+            );
+        }
+    }
 }

@@ -19,6 +19,7 @@ pub(crate) mod test_ahb_transport;
 #[cfg(unix)]
 pub(crate) mod util;
 pub mod viewport;
+pub mod vsync;
 
 #[cfg(all(target_os = "android", feature = "android-graphics"))]
 mod kumquat;
@@ -32,8 +33,6 @@ mod probe;
 mod session;
 #[cfg(all(target_os = "android", feature = "android-graphics"))]
 mod stream_renderer;
-#[cfg(all(target_os = "android", feature = "android-graphics"))]
-mod vsync;
 
 #[cfg(all(target_os = "android", feature = "android-graphics"))]
 pub use session::{

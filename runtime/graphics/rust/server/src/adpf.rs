@@ -103,6 +103,10 @@ impl FramePacingTracker {
         1_000_000_000_000i64 / i64::from(self.refresh_mhz)
     }
 
+    pub fn refresh_mhz(&self) -> u32 {
+        self.refresh_mhz
+    }
+
     pub fn refresh_hz(&self) -> f32 {
         self.refresh_mhz as f32 / 1_000.0
     }

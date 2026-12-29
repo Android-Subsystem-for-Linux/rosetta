@@ -138,12 +138,20 @@ impl MultitouchEngine {
         match sample.action {
             MOTION_ACTION_MOVE => self.three_finger.on_move(sample.points, viewport),
             MOTION_ACTION_POINTER_UP => {
-                self.three_finger
-                    .on_pointer_up(sample.points.len().saturating_sub(1));
+                if sample.canceled {
+                    self.three_finger.reset();
+                } else {
+                    self.three_finger
+                        .on_pointer_up(sample.points.len().saturating_sub(1));
+                }
                 None
             }
             MOTION_ACTION_UP => {
-                self.three_finger.finish_up(sample.time_ms, ui);
+                if sample.canceled {
+                    self.three_finger.reset();
+                } else {
+                    self.three_finger.finish_up(sample.time_ms, ui);
+                }
                 None
             }
             MOTION_ACTION_CANCEL => {
@@ -165,77 +173,11 @@ impl MultitouchEngine {
         let mut batch = EvdevBatch::new(DEV_TOUCH, sample.points.len() * 4 + 7);
         match sample.action {
             MOTION_ACTION_DOWN | MOTION_ACTION_POINTER_DOWN => {
-                let Some(p) = sample.points.get(sample.action_index) else {
-                    return;
-                };
-                if sample.action == MOTION_ACTION_POINTER_DOWN {
-                    self.long_press.cancel(ui);
-                }
-                let was_empty = self.active_count() == 0;
-                if let Some(slot) = self.allocate_slot(p.id) {
-                    let nx = viewport.norm_x(p.x);
-                    let ny = viewport.norm_y(p.y);
-                    let tid = self.alloc_tracking_id();
-                    batch.add(EV_ABS, ABS_MT_SLOT, slot as i32, ts);
-                    // The tool type must precede the tracking ID: libinput samples it when the
-                    // contact begins, and a slot last retagged as a palm would ignore the touch.
-                    batch.add(EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_FINGER, ts);
-                    batch.add(EV_ABS, ABS_MT_TRACKING_ID, tid, ts);
-                    batch.add(EV_ABS, ABS_MT_POSITION_X, nx, ts);
-                    batch.add(EV_ABS, ABS_MT_POSITION_Y, ny, ts);
-                    if was_empty {
-                        self.primary_slot = Some(slot);
-                        batch.add(EV_KEY, BTN_TOUCH, 1, ts);
-                        batch.add(EV_ABS, ABS_X, nx, ts);
-                        batch.add(EV_ABS, ABS_Y, ny, ts);
-                        if self.long_press_enabled {
-                            self.long_press.arm(ts + MT_LONG_PRESS_MS, p.x, p.y, (), ui);
-                        }
-                    }
-                }
+                self.append_touch_down(sample, viewport, &mut batch, ui);
             }
-            MOTION_ACTION_MOVE => {
-                if let Some(&p) = sample.points.first() {
-                    self.long_press.cancel_if_moved(
-                        p,
-                        MT_LONG_PRESS_SLOP_DP * viewport.px_per_dp(),
-                        ui,
-                    );
-                }
-                let mut primary_xy: Option<(i32, i32)> = None;
-                for p in sample.points {
-                    if let Some(slot) = self.find_slot(p.id) {
-                        let nx = viewport.norm_x(p.x);
-                        let ny = viewport.norm_y(p.y);
-                        batch.add(EV_ABS, ABS_MT_SLOT, slot as i32, ts);
-                        batch.add(EV_ABS, ABS_MT_POSITION_X, nx, ts);
-                        batch.add(EV_ABS, ABS_MT_POSITION_Y, ny, ts);
-                        if self.primary_slot == Some(slot) {
-                            primary_xy = Some((nx, ny));
-                        }
-                    }
-                }
-                if let Some((px, py)) = primary_xy {
-                    batch.add(EV_ABS, ABS_X, px, ts);
-                    batch.add(EV_ABS, ABS_Y, py, ts);
-                }
-            }
+            MOTION_ACTION_MOVE => self.append_touch_move(sample, viewport, &mut batch, ui),
             MOTION_ACTION_POINTER_UP | MOTION_ACTION_UP => {
-                self.long_press.cancel(ui);
-                let Some(p) = sample.points.get(sample.action_index) else {
-                    return;
-                };
-                if let Some(slot) = self.find_slot(p.id) {
-                    batch.add(EV_ABS, ABS_MT_SLOT, slot as i32, ts);
-                    batch.add(EV_ABS, ABS_MT_TRACKING_ID, -1, ts);
-                    self.slots[slot] = -1;
-                    if self.active_count() == 0 {
-                        self.primary_slot = None;
-                        batch.add(EV_KEY, BTN_TOUCH, 0, ts);
-                    } else if self.primary_slot == Some(slot) {
-                        self.primary_slot = self.slots.iter().position(|&id| id != -1);
-                    }
-                }
+                self.append_touch_up(sample, &mut batch, ui);
             }
             MOTION_ACTION_CANCEL => {
                 self.long_press.cancel(ui);
@@ -246,6 +188,102 @@ impl MultitouchEngine {
         if !batch.is_empty() {
             batch.syn(ts);
             batch.flush(packets);
+        }
+    }
+
+    fn append_touch_down(
+        &mut self,
+        sample: MotionSample<'_>,
+        viewport: &Viewport,
+        batch: &mut EvdevBatch,
+        ui: &mut dyn UiEventSink,
+    ) {
+        let ts = sample.time_ms;
+        let Some(p) = sample.points.get(sample.action_index) else {
+            return;
+        };
+        if sample.action == MOTION_ACTION_POINTER_DOWN {
+            self.long_press.cancel(ui);
+        }
+        let was_empty = self.active_count() == 0;
+        if let Some(slot) = self.allocate_slot(p.id) {
+            let nx = viewport.norm_x(p.x);
+            let ny = viewport.norm_y(p.y);
+            let tid = self.alloc_tracking_id();
+            batch.add(EV_ABS, ABS_MT_SLOT, slot as i32, ts);
+            // The tool type must precede the tracking ID: libinput samples it when the
+            // contact begins, and a slot last retagged as a palm would ignore the touch.
+            batch.add(EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_FINGER, ts);
+            batch.add(EV_ABS, ABS_MT_TRACKING_ID, tid, ts);
+            batch.add(EV_ABS, ABS_MT_POSITION_X, nx, ts);
+            batch.add(EV_ABS, ABS_MT_POSITION_Y, ny, ts);
+            if was_empty {
+                self.primary_slot = Some(slot);
+                batch.add(EV_KEY, BTN_TOUCH, 1, ts);
+                batch.add(EV_ABS, ABS_X, nx, ts);
+                batch.add(EV_ABS, ABS_Y, ny, ts);
+                if self.long_press_enabled {
+                    self.long_press.arm(ts + MT_LONG_PRESS_MS, p.x, p.y, (), ui);
+                }
+            }
+        }
+    }
+
+    fn append_touch_move(
+        &mut self,
+        sample: MotionSample<'_>,
+        viewport: &Viewport,
+        batch: &mut EvdevBatch,
+        ui: &mut dyn UiEventSink,
+    ) {
+        let ts = sample.time_ms;
+        if let Some(&p) = sample.points.first() {
+            self.long_press
+                .cancel_if_moved(p, MT_LONG_PRESS_SLOP_DP * viewport.px_per_dp(), ui);
+        }
+        let mut primary_xy: Option<(i32, i32)> = None;
+        for p in sample.points {
+            if let Some(slot) = self.find_slot(p.id) {
+                let nx = viewport.norm_x(p.x);
+                let ny = viewport.norm_y(p.y);
+                batch.add(EV_ABS, ABS_MT_SLOT, slot as i32, ts);
+                batch.add(EV_ABS, ABS_MT_POSITION_X, nx, ts);
+                batch.add(EV_ABS, ABS_MT_POSITION_Y, ny, ts);
+                if self.primary_slot == Some(slot) {
+                    primary_xy = Some((nx, ny));
+                }
+            }
+        }
+        if let Some((px, py)) = primary_xy {
+            batch.add(EV_ABS, ABS_X, px, ts);
+            batch.add(EV_ABS, ABS_Y, py, ts);
+        }
+    }
+
+    fn append_touch_up(
+        &mut self,
+        sample: MotionSample<'_>,
+        batch: &mut EvdevBatch,
+        ui: &mut dyn UiEventSink,
+    ) {
+        let ts = sample.time_ms;
+        self.long_press.cancel(ui);
+        let Some(p) = sample.points.get(sample.action_index) else {
+            return;
+        };
+        if let Some(slot) = self.find_slot(p.id) {
+            batch.add(EV_ABS, ABS_MT_SLOT, slot as i32, ts);
+            if sample.canceled {
+                batch.add(EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_PALM, ts);
+            }
+            batch.add(EV_ABS, ABS_MT_TRACKING_ID, -1, ts);
+            self.slots[slot] = -1;
+            if self.active_count() == 0 {
+                self.primary_slot = None;
+                batch.add(EV_KEY, BTN_TOUCH, 0, ts);
+            } else if self.primary_slot == Some(slot) {
+                self.primary_slot = self.slots.iter().position(|&id| id != -1);
+            }
         }
     }
 

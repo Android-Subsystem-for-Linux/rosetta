@@ -16,13 +16,26 @@ interface GraphicsControl {
 
     suspend fun attachSurface(
         surface: Surface,
-        width: Int,
-        height: Int,
+        surfaceWidth: Int,
+        surfaceHeight: Int,
+        kmsWidth: Int,
+        kmsHeight: Int,
         refreshMhz: Int,
         scale: Float,
         physWidthMm: Int,
         physHeightMm: Int,
+        isExternal: Boolean,
         generation: Long,
+    )
+
+    /** Reconfigures guest KMS mode, scale, and physical size without recreating the surface. */
+    suspend fun configureDisplay(
+        kmsWidth: Int,
+        kmsHeight: Int,
+        refreshMhz: Int,
+        scale: Float,
+        physWidthMm: Int,
+        physHeightMm: Int,
     )
 
     suspend fun detachSurface(generation: Long)

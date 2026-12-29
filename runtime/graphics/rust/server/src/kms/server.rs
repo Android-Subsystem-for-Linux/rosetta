@@ -135,6 +135,7 @@ pub(super) enum ControlMsg {
         config: KmsDisplayConfig,
         attached: bool,
     },
+    ConfigureDisplay(KmsDisplayConfig),
     UpdateScale(f32),
     UpdateMetrics {
         refresh_mhz: u32,
@@ -195,6 +196,10 @@ impl KmsServer {
         let _ = self
             .control_tx
             .send(ControlMsg::Configure { config, attached });
+    }
+
+    pub fn configure_display(&self, config: KmsDisplayConfig) {
+        let _ = self.control_tx.send(ControlMsg::ConfigureDisplay(config));
     }
 
     pub fn update_scale(&self, scale: f32) {

@@ -81,6 +81,7 @@ internal object DisplayGestureFeedbackLayer {
         onReleaseDragLock: () -> Unit,
         onCancelOneShotRightClick: () -> Unit,
         modifier: Modifier = Modifier,
+        showZoomPill: Boolean = true,
     ) {
         val tokens = RosettaTheme.tokens
         val density = LocalDensity.current
@@ -102,6 +103,7 @@ internal object DisplayGestureFeedbackLayer {
                     dragLocked = dragLocked,
                     oneShotRightClick = oneShotRightClick,
                     zoomState = zoomState,
+                    showZoomPill = showZoomPill,
                     onResetZoom = onResetZoom,
                     onReleaseDragLock = onReleaseDragLock,
                     onCancelOneShotRightClick = onCancelOneShotRightClick,
@@ -246,16 +248,17 @@ internal object DisplayGestureFeedbackLayer {
         dragLocked: Boolean,
         oneShotRightClick: Boolean,
         zoomState: FloatState,
+        showZoomPill: Boolean,
         onResetZoom: () -> Unit,
         onReleaseDragLock: () -> Unit,
         onCancelOneShotRightClick: () -> Unit,
         modifier: Modifier = Modifier,
     ) {
         val tokens = RosettaTheme.tokens
-        val zoomBadge by remember(zoomState) {
+        val zoomBadge by remember(zoomState, showZoomPill) {
             derivedStateOf {
                 val zoom = zoomState.floatValue
-                if (zoom > 1.02f) String.format(Locale.US, "%.1f×", zoom) else null
+                if (showZoomPill && zoom > 1.02f) String.format(Locale.US, "%.1f×", zoom) else null
             }
         }
         if (!dragLocked && !oneShotRightClick && zoomBadge == null) return

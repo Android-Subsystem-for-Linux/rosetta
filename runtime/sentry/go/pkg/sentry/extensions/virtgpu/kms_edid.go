@@ -175,7 +175,7 @@ func buildEDID14(width, height, refreshMHz, mmWidth, mmHeight uint32) []byte {
 	rangeDesc[6] = 240 // max V-rate Hz
 	rangeDesc[7] = 15  // min H-rate kHz
 	rangeDesc[8] = 255 // max H-rate kHz
-	rangeDesc[9] = 65  // max pixel clock (650 MHz / 10)
+	rangeDesc[9] = 150 // max pixel clock (1500 MHz / 10)
 	rangeDesc[11] = 0x0a
 	for i := 12; i < 18; i++ {
 		rangeDesc[i] = 0x20

@@ -64,7 +64,13 @@ impl GraphicsBackend for AhbMockBackend {
         }
     }
 
-    fn submit_scene(&self, seq: u64, layers: Vec<AslComposeLayer>) {
+    fn submit_scene(
+        &self,
+        seq: u64,
+        _kms_width: u32,
+        _kms_height: u32,
+        layers: Vec<AslComposeLayer>,
+    ) {
         self.submitted_scenes
             .lock()
             .unwrap()

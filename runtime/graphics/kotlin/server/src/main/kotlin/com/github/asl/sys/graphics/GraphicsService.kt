@@ -94,12 +94,15 @@ class GraphicsService : EmployeeService<GraphicsArguments>() {
 
             override suspend fun attachSurface(
                 surface: Surface,
-                width: Int,
-                height: Int,
+                surfaceWidth: Int,
+                surfaceHeight: Int,
+                kmsWidth: Int,
+                kmsHeight: Int,
                 refreshMhz: Int,
                 scale: Float,
                 physWidthMm: Int,
                 physHeightMm: Int,
+                isExternal: Boolean,
                 generation: Long,
             ) {
                 try {
@@ -123,12 +126,15 @@ class GraphicsService : EmployeeService<GraphicsArguments>() {
                             try {
                                 session.attachWindow(
                                     nativeWindow,
-                                    width,
-                                    height,
+                                    surfaceWidth,
+                                    surfaceHeight,
+                                    kmsWidth,
+                                    kmsHeight,
                                     refreshMhz,
                                     scale,
                                     physWidthMm,
                                     physHeightMm,
+                                    isExternal,
                                 )
                             } catch (error: IllegalStateException) {
                                 // UniFFI throws IllegalStateException before crossing FFI if the
@@ -150,14 +156,44 @@ class GraphicsService : EmployeeService<GraphicsArguments>() {
                         updateState {
                             copy(
                                 surfaceAttached = true,
-                                width = width,
-                                height = height,
-                                refreshMhz = refreshMhz,
+                                width = kmsWidth,
+                                height = kmsHeight,
+                                refreshMhz = refreshMhz.coerceAtLeast(1_000),
                             )
                         }
                     }
                 } finally {
                     surface.release()
+                }
+            }
+
+            override suspend fun configureDisplay(
+                kmsWidth: Int,
+                kmsHeight: Int,
+                refreshMhz: Int,
+                scale: Float,
+                physWidthMm: Int,
+                physHeightMm: Int,
+            ) {
+                surfaceMutex.withLock {
+                    val session = checkNotNull(activeSession()) {
+                        "Graphics session unavailable for $containerId"
+                    }
+                    session.configureDisplay(
+                        kmsWidth,
+                        kmsHeight,
+                        refreshMhz,
+                        scale,
+                        physWidthMm,
+                        physHeightMm,
+                    )
+                    updateState {
+                        copy(
+                            width = kmsWidth,
+                            height = kmsHeight,
+                            refreshMhz = refreshMhz.coerceAtLeast(1_000),
+                        )
+                    }
                 }
             }
 

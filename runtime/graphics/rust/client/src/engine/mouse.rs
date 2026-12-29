@@ -23,6 +23,14 @@ const MOUSE_BUTTON_MAP: [(i32, u16); 5] = [
 ];
 
 impl InputEngine {
+    pub fn current_mouse_buttons(&self, relative: bool) -> i32 {
+        if relative {
+            self.last_rel_mouse_buttons
+        } else {
+            self.last_abs_mouse_buttons
+        }
+    }
+
     pub fn process_mouse(&mut self, ev: PointerMotionEvent, packets: &mut dyn PacketSink) {
         let ts = ev.time_ms;
         if ev.action == MOTION_ACTION_SCROLL {
@@ -43,8 +51,14 @@ impl InputEngine {
         match ev.action {
             MOTION_ACTION_MOVE | MOTION_ACTION_HOVER_MOVE | MOTION_ACTION_HOVER_ENTER => {
                 if ev.relative {
-                    let rx = ev.x.round() as i32;
-                    let ry = ev.y.round() as i32;
+                    let dx = if ev.x.is_finite() { ev.x } else { 0.0 };
+                    let dy = if ev.y.is_finite() { ev.y } else { 0.0 };
+                    let tx = self.rel_mouse_rem_x + dx;
+                    let ty = self.rel_mouse_rem_y + dy;
+                    let rx = tx.round() as i32;
+                    let ry = ty.round() as i32;
+                    self.rel_mouse_rem_x = tx - rx as f32;
+                    self.rel_mouse_rem_y = ty - ry as f32;
                     if rx != 0 {
                         batch.add(EV_REL, REL_X, rx, ts);
                     }
@@ -164,6 +178,7 @@ impl InputEngine {
         self.set_drag_lock(next, now_ms, packets, ui);
         next
     }
+
     pub(super) fn emit_wheel(
         &mut self,
         delta_v: i32,
@@ -197,7 +212,7 @@ impl InputEngine {
     }
 }
 
-pub(super) fn emit_button_delta(batch: &mut EvdevBatch, prev: i32, next: i32, ts: i64) {
+pub(crate) fn emit_button_delta(batch: &mut EvdevBatch, prev: i32, next: i32, ts: i64) {
     for &(mask, btn) in &MOUSE_BUTTON_MAP {
         let was = (prev & mask) != 0;
         let now = (next & mask) != 0;

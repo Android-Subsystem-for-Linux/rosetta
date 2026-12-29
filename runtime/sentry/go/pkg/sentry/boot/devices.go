@@ -319,18 +319,7 @@ func (d *kernelDeviceSet) udevEntries() map[string]string {
 			"E:ID_PATH_TAG=platform-virtio_gpu\n" +
 			"E:DEVTYPE=drm_minor\n" +
 			"G:uaccess\nQ:uaccess\n"
-		entries[fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevTouch)] = "I:1000000\n" +
-			"E:ID_INPUT=1\nE:ID_INPUT_TOUCHSCREEN=1\nE:ID_SEAT=seat0\n" +
-			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n"
-		entries[fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevKeyboard)] = "I:1000000\n" +
-			"E:ID_INPUT=1\nE:ID_INPUT_KEYBOARD=1\nE:ID_INPUT_KEY=1\nE:ID_SEAT=seat0\n" +
-			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n"
-		entries[fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevRelMouse)] = "I:1000000\n" +
-			"E:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_SEAT=seat0\n" +
-			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n"
-		entries[fmt.Sprintf("c%d:%d", vinput.CharMajor, vinput.MinorBase+vinput.DevAbsMouse)] = "I:1000000\n" +
-			"E:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_SEAT=seat0\n" +
-			"G:seat\nG:uaccess\nQ:seat\nQ:uaccess\n"
+		maps.Copy(entries, vinput.UdevEntries())
 	}
 	if len(d.v4l2Nodes) > 0 {
 		maps.Copy(entries, v4l2.UdevEntries(d.v4l2Nodes))
