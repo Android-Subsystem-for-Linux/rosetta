@@ -17,7 +17,7 @@ flowchart TB
 
 | 子模块 | 上游基线 | 补丁数 | 树内补丁核心范围 |
 |---|---|---:|---|
-| `3rdparty/gvisor` | `6ef94a750`（`release-20261214.0` `go` 合并点） | 17 | 宿主兼容、cpuid、binfmt、overlay、hostinet、进程名/优先级、UDS/tmpfs/eventfd 零拷贝、动态 sysfs/uevent、`RawSockAddr`、release 覆写、受限窗口 ASLR、非零偏移 EROFS 与 4 KiB / 16 KiB 双页兼容 |
+| `3rdparty/gvisor` | `6ef94a750`（`release-20261214.0` `go` 合并点） | 18 | 宿主兼容、cpuid、binfmt、overlay、hostinet、进程名/优先级、UDS/tmpfs/eventfd 零拷贝、动态 sysfs/uevent、`RawSockAddr`、release 覆写、受限窗口 ASLR、非零偏移 EROFS、4 KiB / 16 KiB 双页兼容与 `sendmsg` 标志兼容 |
 | `3rdparty/moby` | `d47b472234`（`docker-v29.10.1` + 26，containerd `2.4.x`） | 6 | App UID、嵌入式 containerd/BuildKit/checkpoint、合并 FS、netstack/DNS、进程/统计与标签转发 |
 | `3rdparty/buildkit` | `44bd8481a`（`v0.35.1` + 12） | 2 | 无宿主 mount 分层快照/导出（`SnapshotFS`）与 Android 平台/资源采样适配 |
 | `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | 1 | Android 默认容器 OS 为 `linux` |
@@ -51,6 +51,7 @@ flowchart TB
 | `arch/arm64: clamp mmap and PIE randomization on constrained address windows` | 受限地址窗口与 `RLIMIT_STACK=infinity` 下连续钳位 `NewMmapLayout` / `PIELoadAddress` 随机范围 | 依赖 `package arch` 私有全局参数，无树外钩子 |
 | `erofs: support non-zero image offset and size` | `OpenImageRange`、`ioff`/`isize` 挂载与跨偏移恢复，直映 APK 内 16 KiB 对齐 EROFS 载荷，见[运行期资产](../subsystems/kernel/assets-and-rootfs.md) | 树内 `pkg/erofs` 与 `fsimpl/erofs` 挂载实现，消除 Android AppFuse 依赖 |
 | `hostarch,pgalloc,mm: decouple 4 KiB guest pages from 16 KiB host kernels` | 解耦客体 4 KiB 与宿主页大小（`HostPageSize`、`pgalloc` 相位分配与 `subreleased16k`、`mm` 同余选址/48 MiB `PhaseCache`/`ProtectIfMappedAddressSpace`、`[vvar+vdso]` 合并），完整设计见[子页虚拟化 Layer 1](../subsystems/execution/subpage-virtualization.md#layer-1-sentry-与-gvisor-双页兼容) | `hostarch.PageSize` 在多包 `init` 读取，页分配/VMA/CoW/vDSO 全在树内 |
+| `syscalls/linux: ignore receive-only MSG_CMSG_CLOEXEC in SendMsg and SendMMsg` | `SendMsg` / `SendMMsg` 校验前剥离仅接收标志 `MSG_CMSG_CLOEXEC`（对齐 Linux 内核忽略语义，防 `hostinet`/`plugin` 拒收），修通 Firefox 内置 `wayland-proxy` 原生启动 | 系统调用标志白名单在树内 `pkg/sentry/syscalls/linux/sys_socket.go` |
 
 ### 升级 gVisor
 
