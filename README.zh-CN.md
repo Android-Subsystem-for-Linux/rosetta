@@ -20,7 +20,7 @@
 
 ## 快速上手
 
-需要一台 **arm64、Android 10（API 29）及以上、宿主机页大小为 4 KiB** 的设备（`adb shell getconf PAGE_SIZE` 须返回 `4096`）。
+需要一台 **arm64、Android 10（API 29）及以上、宿主机页大小为 4 KiB 或 16 KiB** 的设备（`adb shell getconf PAGE_SIZE` 须返回 `4096` 或 `16384`；容器内客体页大小固定为 4 KiB）。
 
 递归克隆子模块并通过 Bazel 一键编译安装（工具链与 BuildBuddy RBE 详见[从源码构建](#从源码构建)）：
 
@@ -67,13 +67,13 @@ Split APK 按需安装、dexopt 预编译与底层 `devtools runsc` 用法见[�
 
 | 维度 | **Rosetta（ASL）** | **[Oronix](https://github.com/qrzbing/oronix)** | **[Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)** | **[Termux](https://github.com/termux/termux-app) / [`proot`](https://github.com/proot-me/proot) / [Winlator](https://github.com/brunodev85/winlator) / [DroidDesk](https://github.com/orailnoor/DroidDesk)** | **[Android Linux Terminal (AVF)](https://source.android.com/docs/core/virtualization)** |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **前置要求与 SDK** | **零 Root、零 KVM、手机端免 ADB/开发者选项**；现代 `minSdk 29` · `targetSdk 37`（4 KiB 宿主页内核） | 免 Root、免 VM（Android 10+，`arm64-v8a`）；Android 12+ 建议经 ADB/设置解除幻影进程限制 | **必须 Root**（KernelSU / Magisk / APatch）+ **开启命名空间/cgroup 的定制内核** | 免 Root；Android 12+ 需开发者选项/ADB 解除 32 进程限制；为绕过 Android 10+ W^X（`execve` 禁令）通常将 `targetSdk` 锁死在 `≤ 28` | 免 Root；仅限支持 **pKVM** 的设备（Pixel 及部分 Android 15+ 机型） |
+| **前置要求与 SDK** | **零 Root、零 KVM、手机端免 ADB/开发者选项**；现代 `minSdk 29` · `targetSdk 37`（支持 4 KiB 与 16 KiB 宿主页内核） | 免 Root、免 VM（Android 10+，`arm64-v8a`）；Android 12+ 建议经 ADB/设置解除幻影进程限制 | **必须 Root**（KernelSU / Magisk / APatch）+ **开启命名空间/cgroup 的定制内核** | 免 Root；Android 12+ 需开发者选项/ADB 解除 32 进程限制；为绕过 Android 10+ W^X（`execve` 禁令）通常将 `targetSdk` 锁死在 `≤ 28` | 免 Root；仅限支持 **pKVM** 的设备（Pixel 及部分 Android 15+ 机型） |
 | **执行引擎与进程模型** | 用户态 Linux 内核（gVisor `Sentry`）+ 内存内单层 Rust DBT（`shim`），运行于 AMS 托管 `Service` 进程池（`:employee0..511`，零宿主 `execve`，**天生免疫幻影进程杀手**） | 进程内 `janux`（`seccomp-bpf` + `SIGSYS` + 用户态 `exec`）；热路径 syscall 直通宿主内核（较 `proot` 快 6–30×） | 原生宿主内核容器（PID/Mount/Net/IPC/UTS/User 命名空间 + cgroup v1/v2）；独立于 App 生命周期运行 | 原生 Bionic（`Termux`）或基于 `ptrace` 的 `proot` 拦截；直接 `fork()`/`execve()` 无托管子进程 | 硬件级 **pKVM** 虚拟机内运行完整独立 Linux 客体内核 |
 | **容器引擎、Init 与生态** | 内嵌 **`dockerd` + `containerd` + BuildKit** + `runsc` OCI、命名空间、cgroup、`/dev/ntsync`、热快照与宿主原生 WebUI | 共享 `/nix` 多实例生态 + Nix Store 与预设；无内核容器、不支持 `systemd`、Docker 或 `/dev/fuse` | 完整发行版（Ubuntu/Debian/Arch/Alpine/NixOS/OpenWrt），原生 **`systemd`/OpenRC（PID 1）** 与嵌套 Docker/Podman | `pkg`/`apt`、`proot` 发行版 rootfs 或 Wine 容器；无法运行真实 Docker Engine 与内核命名空间 | 完整 Debian 虚拟机，原生支持真内核、`systemd`、Docker 与 FUSE |
 | **跨架构与 Windows 兼容** | 内置**单层 `shim`（A64/x86/x64）** 经 `/dev/xta64` 统一驱动 Linux Box64/Box32 与原生 ARM64 Wine 10/11（ARM64EC/WoW64）；`containerd` 原生多架构 | ARM64 原生；通过 Nix 预设可选叠加 Box64 + Wine + DXVK | 同二进制编译适配宿主架构（无内置 ISA 翻译）；ARM 跑 x86 需容器内自装 Box64/QEMU | ARM64 原生；Winlator 集成 Box64/FEX + Wine 运行 Windows 应用与游戏 | ARM64 客体内核；x86 需在客体内借助 `binfmt`/Box64/QEMU |
 | **图形显示与 GPU 加速** | **独占虚拟 DRM/KMS（`/dev/dri/card0`）** + Tier 1 HWC 直扫运行未修改 Phosh/Plasma/GNOME；原厂 GLES 3.2 & Vulkan 1.1–1.4 + MobileGlues GL 4.0 / Zink GL 4.6 + 内置 Turnip/PanVK/RADV | **宿主内置 Wayland 与 Rootless X11**（单应用原生安卓窗口、分屏、拖放、压感笔、外接 4K、VR 串流）；Turnip（Adreno）与实验性 Mali PanVK + Zink（其余回退 CPU） | 核心无头；桌面依赖外部 [Zygone](https://github.com/ravindu644/zygone)（Root 模块）、Anland 或 `Termux:X11`，配合原生 `/dev` GPU / VirGL / Turnip | 外接 [`Termux:X11`](https://github.com/termux/termux-x11) / VNC / 内置 X11 服务；依工具使用 VirGL / Turnip / Vortek | 早期图形显示 / `virgl` 虚拟化 |
 | **网络与外设虚拟化** | 扁平 L2 网桥、NAT、端口发布、多网络路由绑定 + **全公开 SDK** 的 USB（`usbdevfs`）、蓝牙（BlueZ）、vTPM 2.0、V4L2/VA-API 硬编解码、CameraX、Oboe 音频与 KServe v2 NPU | 共享宿主网络；PulseAudio↔AAudio（含麦）、震动手柄、数位笔压感、KeyBridge 与原生文件选择器 | 真内核网络命名空间（NAT / OpenWrt 网关 / Macvlan）+ 一键直通宿主真实 `/dev`（USB、块设备、GPU） | 共享宿主网络；经 `Termux:API` / PulseAudio / 配套工具接入，缺乏内核级外设虚拟化 | 虚拟机虚拟化网络与存储；宿主外设直通能力有限 |
-| **性能特征与取舍** | **99.3% 原生 GPU**、**96.2% 原生 SciMark2**、**1.34× 原版 Box64 CoreMark**；syscall/`fork` 开销高于原生（Sentry IPC 与 AMS 进程池），当前限 4 KiB 宿主页 | **~1.4 MB APK** 带来近原生 CPU/I/O 热路径；因共享 `seccomp` 过滤器，浏览器/Electron 默认 `--no-sandbox`，GPU 加速依赖 Turnip/PanVK | **100% 原生速度**（~450 KB 静态二进制，150–750 ms 启动，杀 App 不掉线）；默认特权容器（可选 `userns`），Root + 刷内核门槛高 | 原生 Bionic 零开销（`Termux`），`proot` 下 `ptrace` I/O 开销大；CLI 与 Windows 游戏生态成熟 | 最强硬件级 VM 隔离与真内核；存在 VM 内存/启动开销且支持机型较窄 |
+| **性能特征与取舍** | **99.3% 原生 GPU**、**96.2% 原生 SciMark2**、**1.34× 原版 Box64 CoreMark**；syscall/`fork` 开销高于原生（Sentry IPC 与 AMS 进程池） | **~1.4 MB APK** 带来近原生 CPU/I/O 热路径；因共享 `seccomp` 过滤器，浏览器/Electron 默认 `--no-sandbox`，GPU 加速依赖 Turnip/PanVK | **100% 原生速度**（~450 KB 静态二进制，150–750 ms 启动，杀 App 不掉线）；默认特权容器（可选 `userns`），Root + 刷内核门槛高 | 原生 Bionic 零开销（`Termux`），`proot` 下 `ptrace` I/O 开销大；CLI 与 Windows 游戏生态成熟 | 最强硬件级 VM 隔离与真内核；存在 VM 内存/启动开销且支持机型较窄 |
 
 ## 核心能力
 
@@ -209,7 +209,7 @@ Split APK 按需安装、dexopt 预编译与底层 `devtools runsc` 用法见[�
 
 ## 已知边界
 
-- **仅支持 4 KiB 宿主机页大小** — 暂不支持 16 KiB 页内核的 Android 设备（打包产物内全部 `.so` 已满足 16 KB ELF 段对齐）。
+- **宿主机页大小** — 支持 **4 KiB** 与 **16 KiB** 宿主页内核（16 KiB 宿主经混合子页 4 KiB 虚拟化透明运行 4 KiB 客体页，已在 API 36 16 KiB 模拟器完成验收）；暂不支持 64 KiB 等其他宿主页内核。
 - **同 UID 安全模型** — Rosetta 以非 Root 设备上的极致性能为先。所有 Employee 进程共用同一应用 UID；仅 `a64-exec-*` 线程安装轻量 seccomp 拒绝表。请仅运行可信镜像，并将容器代码与应用数据视为同一信任边界，见[安全模型](docs/architecture/security.md)。
 - **内核与地址窗口** — 客体虚拟地址窗口上限为 **312 GiB**（不支持 48 TiB 处的 `MAP_FIXED`）；`io_uring` 与 `nftables` 保持关闭；宿主拒绝的终端 ioctl 原样返回错误。
 - **Checkpoint 范围** — 开启 `graphics`、`codec`、`camera`、`bluetooth`、`usb`、`inference`、`fonts`、`--network host` 或多容器沙箱时不支持 checkpoint（`tpm` 支持热快照且绑定本机 KeyStore）。
