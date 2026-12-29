@@ -325,6 +325,9 @@ kt_jvm_library(
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "//contracts/proto:dashboard_jvm",
         "//framework/foundation/kotlin",
+        "@android_maven//:androidx_core_core_ktx",
+        "@android_maven//:androidx_lifecycle_lifecycle_common",
+        "@android_maven//:androidx_lifecycle_lifecycle_runtime",
         "@android_maven//:junit_junit",
     ],
 )

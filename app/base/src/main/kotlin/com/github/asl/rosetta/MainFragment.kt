@@ -50,8 +50,6 @@ class MainFragment : Fragment() {
     private val model by viewModels<MainViewModel>()
 
     private var dashboardContainer: FrameLayout? = null
-    private var windowFocusHandle: AutoCloseable? = null
-    private var contributors: List<AutoCloseable> = emptyList()
 
     val isDashboardReady: Boolean get() = host.isReady
 
@@ -99,21 +97,14 @@ class MainFragment : Fragment() {
         bars.enableTransparentEdgeToEdge()
         dashboard.start(onRequestOpenDisplay = ::openDisplay)
         host.attachContainer(webContainer)
-        windowFocusHandle = windowEvents.addOnWindowFocusChangedListener(::onWindowFocusChanged)
+        windowEvents.addOnWindowFocusChangedListener(viewLifecycleOwner, ::onWindowFocusChanged)
         shell.displayExtension?.syncSurfaceActive(model.display.value != null)
-        contributors.forEach(AutoCloseable::close)
-        contributors = ApkServiceLoader.load(
-            MainFragmentContributor::class.java,
-        ).map { contributor ->
+        for (contributor in ApkServiceLoader.load(MainFragmentContributor::class.java)) {
             contributor.onAttach(viewLifecycleOwner, displayRouter)
         }
     }
 
     override fun onDestroyView() {
-        windowFocusHandle?.close()
-        windowFocusHandle = null
-        contributors.forEach(AutoCloseable::close)
-        contributors = emptyList()
         shell.displayExtension?.dispose()
         host.setPaused(false)
         dashboardContainer?.let(host::detachContainer)

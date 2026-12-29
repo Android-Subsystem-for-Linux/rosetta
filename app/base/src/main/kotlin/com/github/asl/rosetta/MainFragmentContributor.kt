@@ -13,5 +13,5 @@ interface MainFragmentContributor {
         suspend fun closeImmediate()
     }
 
-    fun onAttach(owner: LifecycleOwner, display: DisplayRouter): AutoCloseable
+    fun onAttach(owner: LifecycleOwner, display: DisplayRouter)
 }

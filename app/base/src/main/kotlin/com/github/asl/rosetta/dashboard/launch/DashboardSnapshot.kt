@@ -2,6 +2,7 @@ package com.github.asl.rosetta.dashboard.launch
 
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.core.util.Consumer
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import com.github.asl.rosetta.ActivityWindowEvents
@@ -17,7 +18,9 @@ class DashboardSnapshot @Inject constructor(
 ) : DefaultLifecycleObserver {
     private var capture: (() -> Unit)? = null
     private var snapshot: PendingSnapshot? = null
-    private var topResumedHandle: AutoCloseable? = null
+    private val topResumedListener = Consumer<Boolean> { resumed ->
+        if (resumed) discard() else capture?.invoke()
+    }
 
     private class PendingSnapshot {
         private var bitmap: Bitmap? = null
@@ -42,13 +45,11 @@ class DashboardSnapshot @Inject constructor(
     fun attach(owner: LifecycleOwner, host: DashboardHost) {
         capture = { capturePage(host) }
         owner.lifecycle.addObserver(this)
-        topResumedHandle?.close()
-        topResumedHandle = windowEvents.addOnTopResumedChangedListener(::onTopResumedChanged)
+        windowEvents.addOnTopResumedChangedListener(owner, topResumedListener)
     }
 
     fun detach(owner: LifecycleOwner) {
-        topResumedHandle?.close()
-        topResumedHandle = null
+        windowEvents.removeOnTopResumedChangedListener(topResumedListener)
         owner.lifecycle.removeObserver(this)
         capture = null
         discard()
@@ -58,10 +59,6 @@ class DashboardSnapshot @Inject constructor(
 
     override fun onPause(owner: LifecycleOwner) {
         capture?.invoke()
-    }
-
-    private fun onTopResumedChanged(resumed: Boolean) {
-        if (resumed) discard() else capture?.invoke()
     }
 
     private fun capturePage(host: DashboardHost) {

@@ -14,20 +14,19 @@ import com.google.auto.service.AutoService
  */
 @AutoService(MainFragmentContributor::class)
 class DevToolsFragmentContributor : MainFragmentContributor {
-    override fun onAttach(
-        owner: LifecycleOwner,
-        display: MainFragmentContributor.DisplayRouter,
-    ): AutoCloseable = BinderDiscovery.instance.publish(
-        scope = owner.lifecycleScope,
-        service = DisplayExtensionBinder,
-        impl = object : DisplayExtension {
-            override suspend fun open(containerId: String, containerName: String) {
-                display.openImmediate(containerId, containerName)
-            }
+    override fun onAttach(owner: LifecycleOwner, display: MainFragmentContributor.DisplayRouter) {
+        BinderDiscovery.instance.publish(
+            scope = owner.lifecycleScope,
+            service = DisplayExtensionBinder,
+            impl = object : DisplayExtension {
+                override suspend fun open(containerId: String, containerName: String) {
+                    display.openImmediate(containerId, containerName)
+                }
 
-            override suspend fun close() {
-                display.closeImmediate()
-            }
-        },
-    )
+                override suspend fun close() {
+                    display.closeImmediate()
+                }
+            },
+        )
+    }
 }
