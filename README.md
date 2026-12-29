@@ -5,7 +5,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0%20%2B%20%C2%A77-2563EB?style=flat-square" alt="AGPL-3.0 with Section 7 Exception"></a>
   <img src="https://img.shields.io/badge/Android-minSdk%2029%20%C2%B7%20targetSdk%2037-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android minSdk 29 targetSdk 37">
   <img src="https://img.shields.io/badge/Zero%20Root-No%20ADB%20%C2%B7%20No%20Phantom%20Kills-0F172A?style=flat-square" alt="Zero Root, No ADB, Immune to Phantom Process Killer">
-  <a href="docs/README.md"><img src="https://img.shields.io/badge/docs-59%20guides-C93474?style=flat-square" alt="59 Engineering Docs"></a>
+  <a href="docs/README.md"><img src="https://img.shields.io/badge/docs-58%20guides-C93474?style=flat-square" alt="58 Engineering Docs"></a>
 </p>
 
 <p align="center">
@@ -20,21 +20,20 @@ Unlike [Termux](https://github.com/termux/termux-app), [Winlator](https://github
 
 ## Quick start
 
-Requires an **arm64 Android 10+ (API 29)** device with a **4 KiB or 16 KiB** host kernel page size (`adb shell getconf PAGE_SIZE` must print `4096` or `16384`; guest virtual pages stay fixed at 4 KiB).
+Requires an **arm64 Android 10+ (API 29)** device with a **4 KiB or 16 KiB** host kernel page size (`adb shell getconf PAGE_SIZE` prints `4096` or `16384`; guest virtual pages stay fixed at 4 KiB).
 
-Clone with submodules and install the app with Bazel (see [building from source](#building-from-source) for toolchain and BuildBuddy RBE setup):
+Clone with submodules and install with Bazel (see [building from source](#building-from-source) for toolchain and RBE setup):
 
 ```sh
 git clone --recursive https://github.com/Android-Subsystem-for-Linux/rosetta.git && cd rosetta
 bazel run --config=local //tests/device -- install --serial "$DEVICE_SERIAL"
 ```
 
-Open **Rosetta** on your phone — **no Developer Options, no "Disable child process restrictions", no Shizuku, and no ADB are needed for on-device use.** It starts the embedded Docker Engine and the native host **WebUI** (`:webui` service, zero container import), and signs you in automatically. Pull images, start containers, toggle `graphics` / `audio` / `codec` / `camera`, or open a full-screen virtual display directly on-device.
+Open **Rosetta** on your phone — **no Developer Options, no "Disable child process restrictions", no Shizuku, and no ADB are needed for on-device use.** It starts the embedded Docker Engine and native host **WebUI** (`:webui`), signing you in automatically to pull images, run containers, toggle hardware extensions, and open a full-screen virtual display.
 
-*Optional*: to drive your phone remotely from macOS, Linux, or Windows with standard `docker` and `docker compose`, start the `devtools docker` tunnel — either via Bazel or by pulling the cross-platform **Cosmopolitan Fat APE** binary straight out of the installed APK (no host build required):
+*Optional*: drive your phone remotely from macOS, Linux, or Windows with standard `docker` and `docker compose` by pulling the cross-platform **Cosmopolitan Fat APE** binary directly from the installed APK (no host build needed):
 
 ```sh
-# Pull the single x86_64 + aarch64 Fat APE binary directly from your phone
 adb -s "$DEVICE_SERIAL" shell -T content read \
   --uri content://com.github.asl.rosetta.devtools/host/devtools > devtools
 chmod +x devtools && ./devtools --device "$DEVICE_SERIAL" docker
@@ -47,7 +46,7 @@ In a second terminal, use stock Docker CLI against the `asl` context:
 docker --context asl run --rm alpine uname -m
 docker --context asl run --rm --platform linux/amd64 alpine uname -m
 
-# Boot an unmodified Phosh (or tests/desktop/plasma-mobile) Wayland desktop on your screen
+# Boot an unmodified Phosh (or tests/desktop/plasma-mobile) Wayland desktop on screen
 docker --context asl build -t rosetta-phosh:trixie tests/desktop/phosh
 docker --context asl run -d --name rosetta-desktop rosetta-phosh:trixie
 ./devtools --device "$DEVICE_SERIAL" display open rosetta-desktop
@@ -61,7 +60,7 @@ print(c.is_server_live(), c.get_server_metadata(as_json=True))
 "'
 ```
 
-See the [running guide](docs/guide/running.md) and [troubleshooting](docs/guide/troubleshooting.md) for Split APK installs, dexopt tuning, and `devtools runsc`.
+See the [running guide](docs/guide/running.md) and [troubleshooting](docs/guide/troubleshooting.md) for Split APK installs, full label options, and `devtools runsc`.
 
 ## Comparison with other Linux-on-Android approaches
 
@@ -102,7 +101,7 @@ Exclusive virtual DRM/KMS (<code>/dev/dri/card0</code>), <code>evdev</code>, and
 <td valign="top">
 <a href="docs/assets/showcase/hardware-io.webp"><img src="docs/assets/showcase/hardware-io.webp" alt="Zero-root public Android SDK virtualization for USB, Bluetooth, vTPM 2.0, hardware video codec, camera, and audio"></a>
 <h3>Zero-root hardware virtualization</h3>
-Every peripheral uses public Android APIs only — zero root, zero Shizuku, zero <code>@hide</code>. Exposes zero-relay <code>usbdevfs</code> passthrough, BlueZ 5.88 <code>AF_BLUETOOTH</code>, TEE-backed vTPM 2.0, 171 FPS V4L2/VA-API video, CameraX <code>/dev/video*</code>, and AAudio MMAP Exclusive audio.
+Every peripheral uses public Android APIs only — zero root, zero Shizuku, zero <code>@hide</code>. Exposes zero-relay <code>usbdevfs</code> passthrough, BlueZ LGPL <code>AF_BLUETOOTH</code>, TEE-backed vTPM 2.0, 171 FPS V4L2/VA-API video, CameraX <code>/dev/video*</code>, and AAudio MMAP Exclusive audio.
 <p><a href="docs/subsystems/devices/usb.md">USB</a> · <a href="docs/subsystems/devices/bluetooth.md">Bluetooth</a> · <a href="docs/subsystems/devices/tpm.md">vTPM 2.0</a> · <a href="docs/subsystems/media/codec.md">Codec</a> · <a href="docs/subsystems/media/camera.md">Camera</a> · <a href="docs/subsystems/media/audio.md">Audio</a></p>
 </td>
 </tr>
@@ -110,7 +109,7 @@ Every peripheral uses public Android APIs only — zero root, zero Shizuku, zero
 <td valign="top">
 <a href="docs/assets/showcase/npu-inference.webp"><img src="docs/assets/showcase/npu-inference.webp" alt="KServe v2 and NVIDIA Triton gRPC host NPU inference with ONNX Runtime, Qualcomm QNN, MediaTek NeuroPilot, and zero-copy /dev/shm"></a>
 <h3>Host NPU &amp; KServe v2 inference</h3>
-Standard NVIDIA Triton / KServe v2 gRPC endpoint over <code>/mnt/asl/run/inference/grpc.sock</code> backed by ONNX Runtime 1.32, NNAPI, Qualcomm QNN (Hexagon HTP), and MediaTek NeuroPilot with SIGBUS-safe zero-copy <code>/dev/shm</code> tensor sharing.
+Standard NVIDIA Triton / KServe v2 gRPC endpoint over <code>/mnt/asl/run/inference/grpc.sock</code> backed by ONNX Runtime, NNAPI, Qualcomm QNN (Hexagon HTP), and MediaTek NeuroPilot with SIGBUS-safe zero-copy <code>/dev/shm</code> tensor sharing.
 <p><a href="docs/subsystems/inference/overview.md">Accelerated inference</a> · <a href="LICENSE-EXCEPTION">AGPL §7 NPU exception</a></p>
 </td>
 <td valign="top">
@@ -124,12 +123,14 @@ Passes 255/259 upstream gVisor ARM64 syscall targets (14,231 tests) and 34/34 of
 
 ### More workflows
 
-- **Native ARM64 Wine 10/11** — Ships zero-CRT PE emulator DLLs (`asl.xtajit64.dll` ARM64EC and `asl.xtajit.dll` WoW64) in `/mnt/asl/opt/xta64/wine/` alongside Linux `/dev/ntsync`, translating Windows x86/x64 directly on `shim`. See [Wine compatibility](docs/subsystems/execution/wine-compat.md).
+- **Native ARM64 Wine 10/11** — Ships zero-CRT PE emulator DLLs (`asl.xtajit64.dll` ARM64EC and `asl.xtajit.dll` WoW64) in `/mnt/asl/opt/xta64/wine/` alongside `/dev/ntsync`, translating Windows x86/x64 directly on `shim`. See [Wine compatibility](docs/subsystems/execution/wine-compat.md).
 - **Live Checkpoint & Restore** — Snapshot running containers (including `--leave-running` and TEE-encrypted vTPM 2.0 state) and resume in a fresh Sentry process. See [checkpoint & restore](docs/subsystems/kernel/checkpoint.md).
-- **Direct OCI runtime (`devtools runsc`)** — Boot bare rootfs directories without Docker Engine using `run`, `exec`, `ps`, `pause`, `resume`, `checkpoint`, and `restore`. See [`devtools runsc`](docs/guide/running.md#3-进阶直接使用-devtools-runsc).
-- **Zero-copy system integration** — Opt-in per-network routing (`dev.asl.network.bind` for Wi-Fi / Cellular / VPN / Ethernet), read-only host & system fonts (`dev.asl.fonts`), and hot-reloaded Android system/user CA certificates (`dev.asl.ca-certs`).
+- **Direct OCI runtime (`devtools runsc`)** — Boot bare rootfs directories without Docker Engine. See [`devtools runsc`](docs/guide/running.md#使用-devtools-runsc).
+- **Zero-copy system integration** — Opt-in per-network routing (`dev.asl.network.bind`), read-only host/system fonts (`dev.asl.fonts`), and hot-reloaded Android CA certificates (`dev.asl.ca-certs`).
 
 ## Benchmarks
+
+Headline numbers measured on a **Redmi 22101317C (Snapdragon 4 Gen 1 / Adreno 619, Android 14)** in `release` mode (compute via standalone Hosted driver on dual Cortex-A78; GPU, desktops, and networking via `rosetta-release.apk`; audio MMAP Exclusive on Honor YAL-AL10 `rosetta-release.apk`; video decode on Qualcomm Venus `rosetta-debug.apk`). Full conditions, methodology, and gaps live in the 6 domain reports below.
 
 ### CPU & binary translation (`shim`)
 
@@ -142,82 +143,46 @@ Passes 255/259 upstream gVisor ARM64 syscall targets (14,231 tests) and 34/34 of
 
 ### GPU, desktops, networking, media & storage
 
-| Workload | Native / Baseline | Rosetta | Ratio / Result |
-| :--- | ---: | ---: | ---: |
-| **GFXBench 5.0 Aztec Ruins** (ES 3.2 & Vulkan, 1080p/1440p) | 18.49 / 6.81 / 19.56 / 7.11 FPS | **18.49 / 6.77 / 19.32 / 7.04 FPS** | **99.3% geomean** (98.8%–100.0%) |
-| **`vkmark` 800×600 / 1080×1920** (Vulkan, 13 scenes) | 4,776 / 1,587 | **4,729 / 1,491** | **99.0% / 94.0%** |
-| **Phosh / Plasma Mobile / GNOME 48.7** (120 Hz real panel) | Tier 1 HWC `DEVICE` | **106.2 FPS** drag · **0 ms** 10s idle | **+0 KiB** EGL leak (8× stress) |
-| **TCP networking** (`host` / NAT / L2 bridge 4-stream) | 23.84 Gbps `native_lo` | **13.59 / 7.12 / 3.95 Gbps** | **0 retransmits** on bridge |
-| **Filesystem (`decorfs` v2)** (`CreateUnlink` / 3-level `StatAt`) | 4,901 µs (v1) / 6,634 ns (`Shared`) | **39.1 µs / 581 ns** | **125× / 11.4× faster** |
-| **HW video decode & audio** (1080p60 V4L2/VA-API · AAudio MMAP) | FFmpeg SW / pure socket | **171 FPS (`PSNR=inf`) · 25.9 ms** | **1.7–2.5× / 2.23×** lower CPU |
+| Workload | Native / Baseline | Rosetta | Ratio / Result | Full Report |
+| :--- | ---: | ---: | :--- | :--- |
+| **GFXBench 5.0 Aztec Ruins** (ES 3.2 & Vulkan, 1080p/1440p) | 18.49 / 6.81 / 19.56 / 7.11 FPS | **18.49 / 6.77 / 19.32 / 7.04 FPS** | **99.3% geomean** | [graphics-and-desktop.md](docs/results/graphics-and-desktop.md) |
+| **`vkmark` 800×600 / 1080×1920** (Vulkan, 13 scenes) | 4,776 / 1,587 | **4,729 / 1,491** | **99.0% / 94.0%** | [graphics-and-desktop.md](docs/results/graphics-and-desktop.md) |
+| **Phosh / Plasma Mobile / GNOME 48.7** (120 Hz real panel) | Tier 1 HWC `DEVICE` | **106.2 FPS** drag · **0 ms** idle | **+0 KiB** EGL leak | [graphics-and-desktop.md](docs/results/graphics-and-desktop.md) |
+| **TCP networking** (`host` / NAT / L2 bridge 4-stream) | 23.84 Gbps `native_lo` | **13.59 / 7.12 / 3.95 Gbps** | **0 retransmits** on bridge | [network.md](docs/results/network.md) |
+| **Filesystem (`decorfs` v2)** (default `CreateUnlink` / 3-level `StatAt`) | — / 6,634 ns (`Shared`) | **39.1 µs / 581 ns** | **11.4×** `Exclusive` `stat` | [filesystem.md](docs/results/filesystem.md) |
+| **HW video decode & audio** (1080p60 V4L2/VA-API · AAudio MMAP) | FFmpeg SW / pure socket | **171 FPS (`PSNR=inf`) · 25.9 ms** | **1.7–2.5× / 2.23×** lower CPU | [audio.md](docs/results/audio.md) |
 
-<details>
-<summary>Hardware, build modes, and full benchmark reports</summary>
-
-- **Compute (`shim`)**: Redmi 22101317C (Snapdragon 4 Gen 1 / SM4375, Android 14, dual Cortex-A78 @ 2.02 GHz), `release` standalone Hosted driver vs native A64 & stock Box64 on the same device (3-round median, self-check hashes verified). Single-threaded `getpid` **0.75 µs** (A64) / **0.74 µs** (x64); x64→A64 `sin` **28.3 ns** (faster than stock Box64's 30.6 ns). Full report: [shim.md](docs/results/shim.md).
-- **GPU & Desktops**: Redmi 22101317C (Adreno 619, 1080×2400 @ 120 Hz), `rosetta-release.apk` (8 cores). GFXBench 4.0 1080p offscreen 5-scene geomean **85.5%** (4 GPU-bound scenes **97.7%–100.6%**, CPU draw-call stress `gl_driver2_off` **47.1%**). Video decode measured on Qualcomm Venus (`rosetta-debug.apk`). Full report: [graphics-and-desktop.md](docs/results/graphics-and-desktop.md).
-- **Networking, Storage, Audio & Acceptance**: Networking on `rosetta-release.apk` ([network.md](docs/results/network.md)); `decorfs` v2 release microbenchmarks ([filesystem.md](docs/results/filesystem.md)); AAudio MMAP Exclusive on Honor YAL-AL10 `rosetta-release.apk` & multi-stream A/B on Redmi `rosetta-debug.apk` ([audio.md](docs/results/audio.md)); ARM64 gVisor baseline (255/259 targets, 461/465 shards, 14,231 tests) & Box64 v0.4.4 (34/34) on API 36 emulator + Linux `ntsync` (12/12 runnable + 5/5 contract) on Redmi ([acceptance.md](docs/results/acceptance.md)).
-
-</details>
+See also [shim.md](docs/results/shim.md) (syscalls, library calls, PMU) and [acceptance.md](docs/results/acceptance.md) (conformance & 16 KiB verification).
 
 ## How it works
 
-- **Why DBT & AMS Services (no Phantom Process Killer, `minSdk 29` / `targetSdk 37`)** — Android 10+ blocks `execve()` on writable app data directories (SELinux W^X) and Android 12+ terminates unmanaged `fork()` sub-processes past 32 (`Phantom Process Killer`). Rosetta eliminates both constraints at the root: every worker runs inside a pool of 512 AMS-managed Android `Service` processes (`:employee0..511`), and `shim` JIT-translates guest `arm64`, Linux `x86`/`x86_64` (Box64/Box32), and Wine ARM64EC/WoW64 binaries directly in memory to A64 over a shared-memory `platform/asl` doorbell — with zero host `execve()`, zero Developer Options, and zero ADB required.
-- **User-space Linux kernel (`Sentry`)** — Each container runs its own gVisor `Sentry` process with in-process `decorfs` v2 POSIX storage, in-process zero-relay `usbdevfs` passthrough, and read-only uncompressed 16 KiB EROFS guest payloads under `/mnt/asl/`.
-- **Modular process tree & dynamic splits** — A single `:supervisor` process (`SupervisorService`) manages **10 SPI-pluggable Employee roles** across **11 Android App Bundle modules** (`base` + 10 optional splits), with parent-death cascade reaping, dynamic Foreground Service leases, and brokerless P2P D-Bus (`zbus` ↔ `godbus`, `SCM_RIGHTS` FD passing).
+- **Why DBT & AMS Services (immune to Phantom Process Killer)** — Android 10+ blocks `execve()` in writable app data directories (SELinux W^X) and Android 12+ kills unmanaged `fork()` children past 32. Rosetta eliminates both at the root: workers run in a 512-slot AMS-managed `Service` pool (`:employee0..511`), and Rust `shim` translates `arm64`, Linux `x86`/`x86_64`, and Wine ARM64EC/WoW64 binaries in memory to A64 over a `platform/asl` shared-memory doorbell — with zero host `execve()`.
+- **User-space Linux kernel (`Sentry`) & dual host page support** — Each container runs its own gVisor `Sentry` with in-process `decorfs` v2 storage, zero-relay `usbdevfs` passthrough, and 16 KiB EROFS guest payloads under `/mnt/asl/`. On 16 KiB host kernels, a 3-layer [hybrid sub-page virtualization](docs/subsystems/execution/subpage-virtualization.md) stack transparently preserves fixed 4 KiB guest pages.
+- **Modular process tree & dynamic splits** — A single `:supervisor` process orchestrates **10 SPI-pluggable Employee roles** (`engine`, `sentry`, `executor`, `graphics`, `audio`, `codec`, `camera`, `bluetooth`, `tpm`, `inference`) across **11 App Bundle modules** (`base` + 10 optional splits including `split_devtools` and vendor NPU splits), connected via `@BinderService`, `gobind`, `UniFFI`, NDK Binder, and brokerless P2P D-Bus. See [overview.md](docs/architecture/overview.md) and [modules.md](docs/architecture/modules.md).
 
 [![Rosetta architecture: SupervisorService orchestrating core execution (engine, sentry, executor) over platform/asl shared memory and on-demand hardware virtualization splits](docs/assets/architecture.svg)](docs/assets/architecture.svg)
 
-<details>
-<summary>10 SPI roles, 11-module dynamic split layout, and cross-language IPC</summary>
-
-| Role | Split Module | Lifecycle | Responsibility |
-| :--- | :--- | :--- | :--- |
-| `engine` | `base` | `Persistent` | `dockerd` + embedded `containerd` + BuildKit + flat L2 virtual bridge |
-| `sentry` | `base` | `OnDemand` | Per-container gVisor kernel, `decorfs` v2, in-process `usbdevfs` passthrough & EROFS assets |
-| `executor` | `base` | `OnDemand` (pooled) | Per-address-space Rust `shim` DBT (`platform/asl`), adaptive idle reuse pool |
-| `graphics` | `split_graphics` | `OnDemand` (child) | Virtual DRM/KMS, `evdev`, multithreaded Kumquat GPU, Tier 1/2 presentation |
-| `audio` | `split_audio` | `SharedSingleton` | Embedded PulseAudio 17.0 + Oboe/AAudio output (`asl_output`) & mic (`asl_input`) |
-| `codec` | `split_codec` | `SharedSingleton` | Hardware video decode (`/dev/video32`, `MediaCodec`) & encode (`/dev/video33`, `AMediaCodec`) |
-| `camera` | `split_camera` | `SharedSingleton` | CameraX 1.7.0 virtual `/dev/video0..N` with CPU `memfd` & AHB zero-copy fan-out |
-| `bluetooth` | `split_bluetooth` | `SharedSingleton` | Public Android SDK + BlueZ 5.88 LGPL (`/sys/class/bluetooth/hci0`, `AF_BLUETOOTH`) |
-| `tpm` | `split_tpm` | `OnDemand` (child) | Per-container `libtpms` TPM 2.0 (`/dev/tpm0`, `/dev/tpmrm0`) + AndroidKeyStore TEE |
-| `inference` | `split_inference` + vendor | `SharedSingleton` | KServe v2 gRPC (ONNX Runtime 1.32 + NNAPI + `split_inference_{qnn,neuropilot}` + `/dev/shm`) |
-
-Plus `split_devtools` (`DevToolsProvider` + Fat APE binary) for **11 total modules**. Cross-language contracts live in `contracts/` (Protobuf, AIDL, Parcel, P2P D-Bus, binary ABIs), bridging Kotlin ↔ Go via `gobind` + JNA, Kotlin ↔ Rust via `UniFFI 0.33` across all 10 host Rust libraries (zero handwritten JNI), Kotlin ↔ Kotlin via `@BinderService` KSP2, and Sentry ↔ Executor via `IExecutor` NDK Binder. See [overview.md](docs/architecture/overview.md) and [modules.md](docs/architecture/modules.md).
-
-</details>
-
 ## Capabilities
 
-All host virtualization extensions are **disabled by default** and enabled declaratively via standard OCI container labels (`docker run --label ...` or Compose `labels:`):
+All host virtualization extensions are **disabled by default** and enabled declaratively via standard OCI container labels (`docker run --label ...` or Compose `labels:`). See the [canonical `dev.asl.*` reference](docs/guide/running.md#容器能力开关devasl-标签) for complete allowed values and prerequisites:
 
-| Label (`dev.asl.*`) | Values | Exposed Inside Container |
+| Category | Labels (`dev.asl.*`) | Exposed Inside Container |
 | :--- | :--- | :--- |
-| `dev.asl.graphics` | `true` / `false` | Virtual DRM/KMS (`/dev/dri/card0`), `/dev/input/event0..3`, Vulkan 1.1–1.4, GLES 3.2, GL 4.0/4.6, HWC display (auto-enables `codec` & `fonts`) |
-| `dev.asl.graphics.vulkan-driver` | `system` \| `builtin:<id>` \| `custom:<hex16>` \| host `.so` path | Select built-in MIT Vulkan drivers (`turnip` / `radv-xclipse` API 30+, `panvk` / `panvk-bifrost` API 29+), imported driver, or host `.so` alongside `dev.asl.graphics=true` |
-| `dev.asl.audio` | `true` / `false` | PulseAudio `/mnt/asl/run/pulse/native` (`PULSE_SERVER`), `asl_output` & `asl_input` mic |
-| `dev.asl.codec` | `true` / `false` | Hardware V4L2 M2M / VA-API decode (`/dev/video32`) & encode (`/dev/video33`); usable headless |
-| `dev.asl.camera` | `true` / `false` | V4L2 Capture `/dev/video0..N` (CameraX 1.7.0, zero-open enumeration, CPU/AHB zero-copy) |
-| `dev.asl.bluetooth` | `true` / `false` | `/sys/class/bluetooth/hci0` & `AF_BLUETOOTH` (MGMT 1.19, BLE GATT, RFCOMM, L2CAP CoC, Peripheral) |
-| `dev.asl.usb` | `true` / `false` | Dynamic `/dev/bus/usb/*`, sysfs, `/run/udev` & uevent hotplug; zero-relay kernel `usbdevfs` FD |
-| `dev.asl.tpm` / `dev.asl.tpm.name` | `true` / `1–64` char ID | Software TPM 2.0 (`/dev/tpm0`, `/dev/tpmrm0`) with TEE AES-256-GCM & optional persistent slot |
-| `dev.asl.inference` | `true` / `false` | KServe v2 gRPC `/mnt/asl/run/inference/grpc.sock`, `/mnt/inference/models`, ORT + NPU SPI + `/dev/shm` |
-| `dev.asl.fonts` / `dev.asl.ca-certs` | `true` / `false` | Read-only system/host fonts (`/mnt/asl/opt/fonts/`) & hot-reloaded Android CA bundle (`SSL_CERT_FILE`) |
-| `dev.asl.network.bind` | `wifi` \| `cellular` \| `ethernet` \| `vpn` \| `bluetooth` \| `usb` \| `iface:<name>` | Pins container egress & DNS to a specific Android network (fail-closed when offline) |
-| `dev.asl.allow-suid` | `true` / `false` | Permits setuid/setgid binaries for non-root sessions (e.g., passwordless `sudo` in desktop containers) |
+| **Display & GPU** | `graphics`, `graphics.vulkan-driver` | Virtual DRM/KMS (`/dev/dri/card0`), `/dev/input/event0..3`, Vulkan 1.1–1.4 (incl. built-in Turnip / PanVK / RADV), GLES 3.2, GL 4.0/4.6 |
+| **Audio, Codec & Camera** | `audio`, `codec`, `camera` | PulseAudio (`asl_output`/`asl_input`), V4L2/VA-API `/dev/video32..33`, CameraX `/dev/video0..N` (CPU/AHB zero-copy) |
+| **Hardware Peripherals** | `bluetooth`, `usb`, `tpm`, `tpm.name` | BlueZ `AF_BLUETOOTH` (`hci0`), dynamic `/dev/bus/usb/*` + uevent, TEE-encrypted TPM 2.0 (`/dev/tpm{0,rm0}`) |
+| **NPU & Host Integration** | `inference`, `fonts`, `ca-certs`, `network.bind`, `allow-suid` | KServe v2 gRPC + `/dev/shm` zero-copy, read-only system/host fonts, hot-reloaded Android CA bundle, per-network routing & `sudo` support |
 
 ## Limitations
 
-- **Host page size** — Supports **4 KiB** and **16 KiB** host kernels (16 KiB hosts run 4 KiB guest pages transparently via hybrid sub-page virtualization, verified on API 36 16 KiB emulator); 64 KiB host kernels are not supported.
-- **Same-UID security model** — Rosetta prioritizes near-native performance on unrooted Android. All Employee processes share the app's unprivileged UID; only `a64-exec-*` threads install a lightweight seccomp denylist. Only run images you trust within the same boundary as your app data. See [security model](docs/architecture/security.md).
-- **Kernel & address space** — Guest virtual address window is capped at **312 GiB** (`MAP_FIXED` at 48 TiB is unsupported); `io_uring` and `nftables` are disabled; host-rejected TTY ioctls return errors directly.
-- **Checkpoint scope** — Unsupported when `graphics`, `codec`, `camera`, `bluetooth`, `usb`, `inference`, `fonts`, `--network host`, or multi-container pods are enabled (`tpm` supports live snapshots bound to the device KeyStore).
-- **x86 / x86\_64 & Wine** — Coverage depends on Box64/Box32 library wrapping, Wine ARM64EC/WoW64 interfaces, and the `shim` x86/x64 frontend.
+- **Host page size** — Supports **4 KiB** and **16 KiB** host kernels (16 KiB hosts run 4 KiB guest pages transparently via [sub-page virtualization](docs/subsystems/execution/subpage-virtualization.md)); 64 KiB host kernels are unsupported.
+- **Same-UID security model** — All Employee processes share the app's unprivileged UID; only `a64-exec-*` threads install a lightweight seccomp denylist. Only run trusted images. See [security model](docs/architecture/security.md).
+- **Kernel & checkpoint scope** — Guest VA window is capped at **312 GiB** (`io_uring` and `nftables` disabled; no TTY downgrade). Checkpoint is unsupported when non-TPM hardware extensions, `--network host`, or multi-container pods are enabled.
+- **Full boundary list** — See [known limitations](docs/architecture/overview.md#已知限制).
 
 ## Building from source
 
-Rosetta builds all 6 languages (Rust Edition 2024, Go, Kotlin 2.5, C/C++, Python, TypeScript), guest EROFS images, and APK/AAB bundles under a single **Bazel 9 (Bzlmod + BuildBuddy RBE)** graph. Open the repository root directly in **Android Studio** to sync via the thin Gradle IDE bridge (`settings.gradle.kts` + `tools/gradle-bridge/`), which delegates builds 100% to Bazel.
+Rosetta builds all 6 languages, guest EROFS images, and APK/AAB bundles under a single **Bazel 9 (Bzlmod + BuildBuddy RBE)** graph. Open the repository root directly in **Android Studio** via the thin Gradle IDE bridge (`settings.gradle.kts` + `tools/gradle-bridge/`), which delegates builds 100% to Bazel.
 
 ```sh
 # Build monolithic APKs, modular Split APKs, and 11-module Android App Bundles (.aab)
@@ -230,7 +195,7 @@ bazel test --build_tests_only //...
 bazel run --config=local //bazel/lint:format
 ```
 
-See [building guide](docs/development/building.md), [quality gates](docs/development/quality.md), [AGENTS.md](AGENTS.md), and the **59-document, 6-layer engineering reference** in [docs/README.md](docs/README.md) *(currently authored in Simplified Chinese)*.
+See [building guide](docs/development/building.md), [quality gates](docs/development/quality.md), [AGENTS.md](AGENTS.md), and the **58-document, 6-layer engineering reference** in [docs/README.md](docs/README.md) *(authored in Simplified Chinese)*.
 
 ## License
 

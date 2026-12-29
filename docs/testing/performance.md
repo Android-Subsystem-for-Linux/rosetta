@@ -1,12 +1,12 @@
 # 性能测量方法
 
-[文档目录](../README.md) · [shim 分层成本](../results/shim.md) · [测试](overview.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [测试索引](overview.md) · [验收契约](validation.md) · [shim 分层成本](../results/shim.md) · [术语表](../guide/glossary.md)
 
-**优化先回答当前产物的时间花在哪里，再用同层对照解释原因；局部候选隔离验证，最后以完整程序和功能回归验收。**
+**性能优化先回答当前产物的时间花在哪里，再用同层对照解释原因；局部候选隔离验证，最后以完整程序和功能回归验收。**
 
 ```mermaid
 flowchart TB
-    B["1. 建立当前产物与原生基准对照"] --> P["2. 分段计时、硬件采样并标明覆盖缺口"]
+    B["1. 建立当前产物与原生基准对照"] --> P["2. 分段计时与硬件采样（标明覆盖缺口）"]
     P --> H["3. 定位瓶颈并提出可检验归因"]
     H --> E["4. 同层受控实验验证候选方案"]
     E --> A["5. 完整普通程序、资源占用与正确性验收"]
@@ -28,14 +28,14 @@ flowchart TB
 
 | 层次 | 入口与输入范围 | 能回答的问题 | 结果页 |
 |---|---|---|---|
-| **DBT 计算** | 同一 ELF 与输入，原生与 shim 交替运行（`//tests/device -- cpubench` 经独立 Hosted `opt`；固定指令核经完整容器），计算区间无 syscall。 | 翻译准备成本，以及地址改写、分支、寄存器维护与布局的执行成本。 | [执行成本](../results/shim.md) |
-| **系统调用** | 工作量明确的 `getpid`、`futex`、`pipe`、`stat`、`socket`、`fork` 微基准。 | 桥接、Sentry 处理、等待与唤醒的完整往返成本。 | [执行成本](../results/shim.md#系统调用往返) |
-| **x64 对照** | 同一源码编译为 ARM64 与 x86_64，对照原生 ARM64、原版 Box64 与 shim x64 前端。 | Box64 自身开销及 shim 相对同机原版 Box64 的开销；Box64 成绩不代表 shim。 | [执行成本](../results/shim.md#公开基准) |
-| **文件系统** | `decorfs` 宿主存储层 Go 微基准与 Sentry VFS `Shared`/`Exclusive` 路径对照，辅以完整容器文件遍历。 | 桶/锁/写能力检查耗时、`Exclusive` 缓存收益与端到端遍历成本。 | [文件系统成本](../results/filesystem.md) |
-| **图形与桌面** | 真机前台 `DisplayScreen`（`top-app`）：`graphics` 9 项回归门禁、`gpubench`（GFXBench 4.0/5.0 与 `vkmark` 原生对照），以及实屏桌面 FPS、帧时间分位、HWC 图层、PSS 与 `EGL mtrack`。 | 桌面呈现流畅度、离屏 GLES3/Vulkan 相对原生比例、Tier 1/2 差异与显存/CPU 开销。 | [图形与桌面实测](../results/graphics-and-desktop.md) |
-| **音频** | `//tests/device -- audio-oboe` 硬件通路探测与容器内 `pacat` 播放回归，记录空闲与活跃态 CPU%、PSS、FD、硬件延迟、`memfd + srbchannel` A/B 与 Rewind 响应。 | AAudio MMAP 通路延迟、零拷贝收益、多流混音开销与空闲归零回收。 | [音频实测](../results/audio.md) |
-| **网络** | `//tests/device -- netbench`（预编译 ARM64 `iperf3` + `netperf`），覆盖 `native_lo`、`guest_lo`、`host`、`sandbox`、`bridge`、`bridge_c2c` 与 `-p` 发布 7 条路径及分进程 CPU%。 | 各网络路径吞吐、PPS、RR/CRR 延迟与 `dockerd`/Sentry/执行端单位 CPU 效率。 | [网络实测](../results/network.md) |
-| **端到端** | 完整 APK 与真实应用负载，保留进程分配、系统调用与多阶段交互。 | 用户真实等待时间与整体资源占用是否回退。 | 各专题结果页 |
+| **DBT 计算** | 同一 ELF 与输入，原生与 shim 交替运行（`cpubench` 经独立 Hosted `opt`；固定指令核经完整容器），计算区间无 syscall | 翻译准备成本，以及地址改写、分支、寄存器维护与布局的执行成本 | [执行成本](../results/shim.md) |
+| **系统调用** | 工作量明确的 `getpid`、`futex`、`pipe`、`stat`、`socket`、`fork` 微基准 | 桥接、Sentry 处理、等待与唤醒的完整往返成本 | [执行成本](../results/shim.md#系统调用往返) |
+| **x64 对照** | 同一源码编译为 ARM64 与 x86_64，对照原生 ARM64、原版 Box64 与 shim x64 前端 | Box64 自身开销及 shim 相对同机原版 Box64 的开销；Box64 成绩不代表 shim | [执行成本](../results/shim.md#公开基准) |
+| **文件系统** | `decorfs` 宿主存储层 Go 微基准与 Sentry VFS `Shared`/`Exclusive` 路径对照，辅以完整容器遍历 | 桶/锁/写能力检查耗时、`Exclusive` 缓存收益与端到端遍历成本 | [文件系统成本](../results/filesystem.md) |
+| **图形与桌面** | 真机前台 `DisplayScreen`（`top-app`）：`graphics` 9 项回归门禁、`gpubench`（GFXBench 4.0/5.0 与 `vkmark`），以及实屏桌面 FPS、帧时间分位、HWC 图层、PSS 与 `EGL mtrack` | 桌面流畅度、离屏 GLES3/Vulkan 相对原生比例、Tier 1/2 差异与显存/CPU 开销 | [图形与桌面实测](../results/graphics-and-desktop.md) |
+| **音频** | `//tests/device -- audio-oboe` 与容器内 `pacat` 播放回归，记录空闲与活跃态 CPU%、PSS、FD、硬件延迟、`memfd + srbchannel` A/B 与 Rewind | AAudio MMAP 通路延迟、零拷贝收益、多流混音开销与空闲归零回收 | [音频实测](../results/audio.md) |
+| **网络** | `//tests/device -- netbench`（预编译 ARM64 `iperf3` + `netperf`），覆盖 `native_lo`、`guest_lo`、`host`、`sandbox`、`bridge`、`bridge_c2c` 与 `-p` 发布 7 路径及分进程 CPU% | 各路径吞吐、PPS、RR/CRR 延迟与 `dockerd`/Sentry/执行端单位 CPU 效率 | [网络实测](../results/network.md) |
+| **端到端** | 完整 APK 与真实应用负载，保留进程分配、系统调用与多阶段交互 | 用户真实等待时间与整体资源占用是否回退 | 各专题结果页 |
 
 各层输入、布局与计时边界不同：不能跨层相加、相减或相乘倍数，也不能把一次 syscall 总往返全归给 Sentry。
 
@@ -49,18 +49,13 @@ flowchart TB
 - 低于原生的结果须核对机器码与布局；原生对布局敏感时并列保留多种布局。
 - **测量设备**：以各结果表条件行为准，不锁频、实验串行。常用基线真机为 Redmi 22101317C / SM4375 / API 34（4 KiB 页，CPU6–7 为 Cortex-A78，CPU0–5 为 Cortex-A55）。
 
-## 取舍
+## 取舍与报告规范
 
 | 证据 | 判断 |
 |---|---|
-| 只有混合负载结果 | 不能归因到某个 DBT 机制，补隔离测量；出现可靠整程序回退时不接受为默认实现。 |
-| 差异小于重复波动 | 标为未确定，检查计时、选型与布局后复测。 |
-| 隔离后在对应形状稳定获益 | 仍仅作候选；须核查完整负载、冷路径、资源与维护成本。 |
-| 隔离后稳定退化 | 不作为通用默认。 |
-| 结果或故障语义不一致 | 淘汰。 |
+| 只有混合负载结果 | 不能归因到某个 DBT 机制，补隔离测量；出现可靠整程序回退时不接受为默认实现 |
+| 差异小于重复波动 | 标为未确定，检查计时、选型与布局后复测 |
+| 隔离后在对应形状稳定获益 | 仍仅作候选；须核查完整负载、冷路径、资源与维护成本 |
+| 隔离后稳定退化或语义不一致 | 不作为通用默认 / 淘汰 |
 
-局部收益不能代替整程序结果；一组改动完成后须运行完整 baseline。
-
-## 报告
-
-先给绝对时间，再给原生倍数。每张结果表附一行条件：设备、源码提交、debug/release 与方法。A/B 过程与原始样本留在被忽略的 `tests/build/reports/`，文档不链接。
+先给绝对时间，再给原生倍数。每张结果表附一行条件：设备、源码提交、debug/release 与方法。A/B 过程与原始样本留在被忽略的 `tests/build/reports/`，正式文档不链接。

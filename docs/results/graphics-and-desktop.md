@@ -1,212 +1,117 @@
 # 图形、桌面渲染与硬件视频解码实测
 
-[文档目录](../README.md) · [图形与显示架构](../subsystems/graphics/architecture.md) · [原生桌面与输入法接入](../subsystems/graphics/desktop.md) · [渲染栈](../subsystems/graphics/rendering.md) · [硬件视频编解码](../subsystems/media/codec.md) · [音频实测](audio.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [图形架构](../subsystems/graphics/architecture.md) · [原生桌面](../subsystems/graphics/desktop.md) · [客体渲染栈](../subsystems/graphics/rendering.md) · [硬件编解码](../subsystems/media/codec.md) · [术语表](../guide/glossary.md)
 
-**本页汇总独占虚拟 DRM/KMS 显示架构在真机上的桌面验收、实屏 2D/3D/Vulkan 帧率、常驻内存与 CPU、硬件视频解码及离屏 GPU 相对原生对照结果。**
-
-核心结论（Redmi 22101317C / Snapdragon 4 Gen 1 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，ARM64 8 核 `top-app`，`rosetta-release.apk`）：
-
-- **三大未修改原生 Linux 桌面实机跑通**：Phosh、Plasma Mobile / KWin 6 与 GNOME Shell 48.7 均经 `/dev/dri/card0` 开启 Atomic Mode Setting 与硬件 EGL/GLES2（零 `LD_PRELOAD` / 零私有协议）。Phosh 与 Plasma Mobile 命中 Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + `AslLayer-3`，零 `AslFallback`），横竖屏热插拔 ~220 ms，全面屏安全区经 `/mnt/asl/run/graphics/safe-insets.env` 透传，5× 进出转场零闪烁/零崩溃。
-- **桌面交互、原生输入与零空闲功耗**：120 Hz 拖拽 Phosh 桌面 **106.2 FPS**、Nautilus `/usr`（Vulkan）**97.3 FPS**；`d0afcace` 消除 ASG 自旋并打通真内核 `sync_file` Out-Fence 后，Nautilus `/usr/bin` 热滚动 **16.6 FPS**（p50 **33.8 ms**，提速 **3.0×**）、Plasma 抽屉 **45.6 FPS**（p50 **17.1 ms**）、静置 10 秒全进程 CPU **0 ms**；`GameActivity` 4.4.2 + `libasl.graphics.client.so` 连续输入 **300/300**，中文/退格/回车/Emoji 与双向剪贴板正常。
-- **实屏 2D/3D/Vulkan 与回归**：`phoc` 下 `1080×2400` 局部 `256×256` `wl_shm` **83.78 FPS**（全帧 **46.82 FPS**）；`glmark2-es2-wayland` 与 MobileGlues `glmark2-wayland` 均达 **102 分**，`vkcube` **50.6 FPS**，连续压测 `EGL mtrack` **+0 KiB**；`graphics` 9 项回归像素校验和与原生逐比特一致；显示 Employee 静置 PSS 为 Phosh **81.5 / 128.1 MiB**、Plasma Mobile **218.0 MiB**。
-- **开源 GPU 基准（`2f5f459f`）**：`vkmark` 全 13 场景 `800×600` 达原生 **99.0%**（4729 vs 4776）、`1080×1920` **94.0%**（1491 vs 1587）；`GFXBench 4.0` 4 项 GPU 受限场景 **97.7%～100.6%**（5 项几何均值 **85.5%**，`gl_driver2_off` **47.1%**）；`GFXBench 5.0` Aztec Ruins（ES 3.2 + Vulkan）4 项几何均值 **99.3%**（**98.8%～100.0%**）。
-- **硬件视频解码（`867d03a8`）**：Qualcomm Venus V4L2 M2M / VA-API 1080p60（H.264 / HEVC / VP9）全部 `PSNR=inf`，CPU 耗时降 **1.7–2.5×**，纯解码吞吐 **171 FPS**。
+**在 Redmi 22101317C（Snapdragon 4 Gen 1 / Adreno 619，Android 14，1080×2400 @ 120 Hz，`rosetta-release.apk`，ARM64 8 核）上：三大未修改原生 Linux 桌面全部命中 Tier 1 HWC 直扫；桌面拖拽达 106.2 FPS、静置 10 秒全进程 CPU 0 ms、8× 连续压测 `EGL mtrack` 泄漏 +0 KiB；`GFXBench 5.0` Aztec Ruins 达原生 99.3% 几何均值，`vkmark` 800×600 达原生 99.0%；Qualcomm Venus 1080p60 硬件解码达 171 FPS（`PSNR=inf`），总 CPU 降 1.7–2.5×。**
 
 ---
 
-## 1. 独占虚拟 DRM/KMS 桌面实机验收（Release APK）
+## 现行条件与对比
 
-条件：Redmi 22101317C（Snapdragon 4 Gen 1 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz，143 mm × 318 mm），`rosetta-release.apk`（ARM64 8 核，全量 `opt` + R8），未修改 Debian Trixie ARM64（Phosh 参考镜像见 [`tests/desktop/phosh/Dockerfile`](../../tests/desktop/phosh/Dockerfile)），经 `/mnt/asl/opt/graphics/bin/asl-desktop-session` 启动。
+### 1. 三大原生 Linux 桌面实机验收（Release APK）
 
-| 桌面环境与组件 | 渲染与显示栈 | 实机验收结果 |
-| --- | --- | --- |
-| **Phosh**<br/>`phoc` 0.46 · `wlroots` 0.18.2 · `Xwayland` · `/usr/libexec/phosh --unlocked`（[`phosh/Dockerfile`](../../tests/desktop/phosh/Dockerfile)） | Atomic KMS（`/dev/dri/card0`）+ 硬件 GLES2；主平面 `XRGB8888` 走 NDK `R8G8B8A8_UNORM` AHB 命中 Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + `AslLayer-3`，零 `AslFallback`） | **PASS**：1080×2400 @ 120 Hz 首帧直出；桌面拖拽 **106.2 FPS**（p50 8.35 ms）、Nautilus GLES **82.9 FPS** / Vulkan **97.3 FPS**；挖孔安全区、5× 进出零闪烁、横竖屏热插拔 ~220 ms；`GameActivity` 触控/中文输入法、双向剪贴板、Xwayland XIM 与 `asl-guest-agent` **0.00%** 空闲 CPU 全部通过 |
-| **Plasma Mobile / KWin 6**<br/>`startplasma-wayland --xwayland` · `kwin_wayland` 6.3.6 · `dolphin`（[`plasma-mobile/Dockerfile`](../../tests/desktop/plasma-mobile/Dockerfile)） | Atomic KMS + `KWIN_COMPOSE=O2ES` + `ABGR8888`/`XBGR8888` 协商 + 宿主 EGL 共享组隔离 + Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + `AslLayer-3`，零 `AslFallback`） | **PASS**：UID 1000 免密 `sudo` 正常启动；`kwin_wayland`/`plasmashell`/`dolphin`/`kalk`/`qmlkonsole`/`kwrite` 并发硬件渲染（QtQuick 走 MobileGlues GL 4.0，零 `EGL_BAD_ALLOC`/零软回退）；`--kwin-im` 中文输入、双向剪贴板、Xwayland 与横竖屏热插拔通过 |
-| **GNOME Shell 48.7 / Mutter 16**<br/>`gnome-shell --wayland --display-server` · `Xwayland` · `ibus` · `kgx` | Atomic KMS（`/run/udev/tags/seat`）+ 硬件 GBM/`COGL_DRIVER=gles2`（`GL_OES_mapbuffer`）+ HWC `DEVICE` 直扫 | **PASS**：GNOME 48 概览与桌面正常渲染、触控打开应用网格并启动 GTK4 `kgx`、`org.freedesktop.login1.User` 零告警、IBus `asl-ime` 自动装载 |
+条件：Redmi 22101317C（Adreno 619，API 34，1080×2400 @ 120 Hz），`rosetta-release.apk`（ARM64 8 核，`top-app`），未修改 Debian Trixie ARM64 镜像，经 `/mnt/asl/opt/graphics/bin/asl-desktop-session` 启动。
 
----
+| 桌面环境 | 显示与渲染栈 | 实机验收结论 |
+|---|---|---|
+| **Phosh**（`phoc` 0.46 / `wlroots` 0.18.2 / `Xwayland`，[`phosh/Dockerfile`](../../tests/desktop/phosh/Dockerfile)） | Atomic KMS（`/dev/dri/card0`）+ 硬件 GLES2 + Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + `AslLayer-3`，零 `AslFallback`） | **PASS**：120 Hz 首帧直出，桌面拖拽 **106.2 FPS**，横竖屏热插拔 ~220 ms，5× 转场零闪烁，全面屏安全区、触控/中文输入法、双向剪贴板与 `asl-guest-agent` 0.00% 空闲 CPU 全通 |
+| **Plasma Mobile / KWin 6**（`kwin_wayland` 6.3.6 / `Xwayland`，[`plasma-mobile/Dockerfile`](../../tests/desktop/plasma-mobile/Dockerfile)） | Atomic KMS + `KWIN_COMPOSE=O2ES` + 宿主 EGL 共享组隔离 + Tier 1 HWC `DEVICE` 直扫（零 `AslFallback`） | **PASS**：UID 1000 免密 `sudo`，`plasmashell`/`dolphin`/`kalk`/`qmlkonsole`/`kwrite` 并发硬件渲染（QtQuick 走 MobileGlues GL 4.0），`--kwin-im` 中文输入、剪贴板与热插拔全通 |
+| **GNOME Shell 48.7 / Mutter 16**（`gnome-shell --wayland` / `Xwayland` / `ibus`） | Atomic KMS + 硬件 GBM / `COGL_DRIVER=gles2` + HWC `DEVICE` 直扫 | **PASS**：概览、触控网格、GTK4 `kgx` 与 IBus `asl-ime` 自动装载通过，`login1.User` 零告警 |
 
-## 2. 独占 KMS 下实屏 2D `wl_shm` 帧率（Release APK）
+### 2. 实屏 2D `wl_shm`、桌面交互、应用启动与常驻资源（当前绝对成本）
 
-条件：同第 1 节（22101317C，Adreno 619，Android 14，1080×2400 @ 120 Hz，`rosetta-release.apk`，ARM64 8 核）。在 `phoc` + `phosh` 桌面内运行纯 Python `wl_shm` 客户端，经 `virtio-gpu-asg`（2 MiB 写环 / 256 KiB 步长 / 1 MiB Type-3 分块，`GL_EXT_read_format_bgra` 直通）上传，由 `SurfaceControlPresenter`（API 31+ `ASurfaceTransaction_setOnCommit` + `OnComplete` 释放围栏）原子提交至 SurfaceFlinger（HWC `DEVICE`，`AslLayer-0` = 1，零 `AslFallback`）。
+条件：同第 1 节（22101317C，Adreno 619，`rosetta-release.apk`，ARM64 8 核，交互与静置指标采自提交 `d0afcace`；同机无原生 Linux 桌面对照）。
 
-| 负载 | 平均 FPS | p50 | p95 |
-| --- | ---: | ---: | ---: |
-| `1080×2400` 全帧脏区（预填缓冲，免客户端 CPU 填充） | **46.82 FPS** | 20.93 ms | 28.53 ms |
-| `1080×2400` 全帧脏区（每帧 Python 填充 10.4 MiB） | **41.61 FPS** | 23.76 ms | 30.12 ms |
-| `1080×2400` 局部脏区 `256×256`（每帧 Python 填充） | **83.78 FPS** | 11.86 ms | 16.03 ms |
-| `1080×2400` 局部脏区 `256×256`（预填缓冲） | **78.61 FPS** | 12.74 ms | 17.97 ms |
+| 类别 / 场景 | 现行实测（绝对成本） | 关键明细 |
+|---|---|---|
+| `wl_shm` 1080×2400 局部 `256×256` 脏区（每帧填充 / 预填） | **83.78 FPS**（p50 11.86 ms）/ **78.61 FPS**（p50 12.74 ms） | Tier 1 HWC `DEVICE`（`AslLayer-0` = 1，零 `AslFallback`） |
+| `wl_shm` 1080×2400 全帧 10.4 MiB 脏区（预填 / 每帧填充） | **46.82 FPS**（p50 20.93 ms）/ **41.61 FPS**（p50 23.76 ms） | 经 2 MiB `virtio-gpu-asg` 环上传与合成器重绘 |
+| Phosh 桌面 / Nautilus `/usr` 拖拽（SF latency） | 桌面 **106.2 FPS** · GLES **82.9 FPS** · Vulkan **97.3 FPS** | 桌面 p50 8.35 ms / p95 16.71 ms；全部命中 Tier 1 直扫 |
+| Phosh Nautilus `/usr/bin` 热滚动 / Plasma 抽屉滑动 | **16.6 FPS**（p50 33.8 ms）/ **45.6 FPS**（p50 17.1 ms） | ASG 双端 `sched_yield` 0 /s；真内核 `sync_file` 1,000 次 0 FD 泄漏 |
+| 桌面应用稳态首帧启动（热 `SHC3` 中位数） | `kgx` **3.21 s** · `gnome-calculator` **3.70 s** · `gnome-text-editor` **4.49 s** · `nautilus /usr` **4.68 s** · `kwrite` **3.28 s** · `dolphin /usr` **5.14 s** | 完整 GTK4 / Qt6 应用冷起至首次呈现 |
+| 原生输入与触控（`GameActivity` 4.4.2 + `libasl.graphics.client.so`） | **300/300 连续输入 · 6/6 触控点击** | 中文、退格、回车、Emoji 与双向剪贴板零丢字/零重复 |
+| 桌面内 3D / Vulkan（全屏 `glmark2` / `vkcube`） | GLES2 **102 分** · MobileGlues GL 4.0 **102 分** · `vkcube` **50.6 FPS** | `texture` 110 FPS；`vkcube` 200 帧零 `EGL mtrack` 增量 |
+| 8× 连续 GLES 泄漏压测与静置开销 | **+0 KiB**（`40,856 → 40,856 KiB`）· 静置 10 s 全进程 CPU **0 ms** | 静置 PSS：Phosh 冷 **81.5 MiB** / 热 **128.1 MiB**；Plasma Mobile **218.0 MiB**；后台隐藏 Dashboard `MainActivity` CPU **0.0%** |
 
-说明：纯 2D `wl_shm` 持续全屏刷新的主要成本在于每帧 10.4 MiB CPU→ASG 大包分片上传与客体合成器重绘；局部 `256×256` 更新（对应常见 UI 局部重绘）达 **83.8 FPS**（p50 **11.86 ms**）；硬件 3D 与视频应用则经 `zwp_linux_dmabuf_v1` 零拷贝直入合成器或主平面直扫。
+### 3. `graphics` 9 项标准化图形回归门禁（Release APK）
 
----
+条件：22101317C（Adreno 619，API 34），`rosetta-release.apk`（提交 `2f5f459f`，ARM64 8 核），`//tests/device -- graphics --rounds 2`（原生与客体逐比特核对像素校验和）。
 
-## 3. 桌面框选交互、应用冷启与 3D / Vulkan 实测（Release APK）
+| 用例 | 原生第 2 轮（FPS / p95） | 客体第 1 轮（FPS / p95） | 客体第 2 轮（FPS / p95） | 审计结论 |
+|---|---:|---:|---:|---|
+| `context_capacity`（48 独立上下文） | 765.9 / 0.96 ms | 51.1 / 22.51 ms | **88.4 / 16.56 ms** | **48/48 PASS**，像素校验一致 |
+| `cross_group_image`（跨组 EGLImage + GBM） | 546.7 / 1.08 ms | 27.6 / 59.42 ms | **67.3 / 17.86 ms** | **PASS**，双校验和一致 |
+| `concurrent_pipe_latency`（并发 4 路重负载回读） | 1338.4 / 1.45 ms | 123.0 / 16.39 ms | **322.0 / 6.37 ms** | **PASS**，热态 p95 **6.37 ms** |
+| `compressed_textures`（NPOT ETC2 + ASTC 4×4） | 875.5 / 1.94 ms | 76.9 / 23.16 ms | **420.0 / 4.52 ms** | **PASS**，0 GL errors，硬件解压逐比特一致 |
+| `desktop_gl_mobileglues`（MobileGlues GL 4.0） | — | 344.5 / 6.48 ms | **942.0 / 1.69 ms** | **PASS**，0 GL errors |
+| `persistent_buffer_storage`（AHB 零拷贝 + `GL_KHR_no_error`） | — | 605.0 / 2.94 ms | **1166.4 / 2.16 ms** | **PASS**，双向一致性与硬件一致性探针通过 |
+| `kms_scanout_xrgb8888` / `abgr8888`（120 Hz VSYNC） | — | 66.7 / 55.9 FPS | **89.4 / 90.9 FPS** | Tier 1 **`Layer=1 Fallback=0`** |
+| `egl_mtrack_leak`（8× 启停） | — | `+0 KiB` | **`+0 KiB`** | `5100 → 5100 KiB`（零泄漏） |
 
-条件：同第 1 节（22101317C，Adreno 619，Android 14，1080×2400 @ 120 Hz，`rosetta-release.apk`，ARM64 8 核）；交互框选与应用首帧启动在实屏开启的桌面内通过 `GDK_DEBUG=frames` / `SurfaceFlinger --latency` 实测（与 `c4289226` `SHC2` root Phosh 同机对照）：
+### 4. 开源 GPU 基准原生对照（`vkmark` / `GFXBench 4.0` / `GFXBench 5.0`）
 
-| 场景 / 指标 | 优化前（`c4289226` SHC2 root） | 现行版本（SHC3 非 root + 写合批 + `buffer_age`） | 变化 |
-| --- | ---: | ---: | ---: |
-| Nautilus `/usr` 3 秒框选（Phosh，`adb input swipe`，`GDK_DEBUG=frames`） | 11.8 FPS（paint p50 50.9 ms / avg 95.8 ms） | **22.9 FPS（paint p50 14.5 ms / avg 20.7 ms）** | 帧率 **+94%**，paint 均值 **-78.4%** |
-| Nautilus `/usr` 3 秒框选（Phosh，120 Hz `InputManager` 注入，SF latency，3 轮） | — | **61.5 FPS（p50 16.6 ms / p95 24.9 ms）** | 历史 `AslFallback` 基线 |
-| Phosh 桌面 / Nautilus `/usr`（GLES & Vulkan）1.2 秒拖拽（`adb input swipe`，SF latency） | — | 桌面 **106.2 FPS**（p50 8.35 ms / p95 16.71 ms）；Nautilus GLES **82.9 FPS**（p50 8.42 ms）；Nautilus Vulkan **97.3 FPS**（p50 8.37 ms） | 全部命中 Tier 1 `AslLayer-0` 直扫 |
-| Dolphin `/usr` 框选与拖拽（Plasma Mobile / KWin 6，SF latency） | — | 120 Hz 注入 **29.9 FPS**（p50 33.4 ms / p95 50.0 ms）；`adb input swipe` **25.1 FPS**（p50 33.46 ms） | 命中 Tier 1 `AslLayer-0` 直扫 |
-| 后台隐藏 Dashboard 时 `MainActivity` 静置 CPU（2 秒） | 27.5%（550 ms / 2 s） | **0.0%（0–10 ms / 2 s）** | 消除后台 WebView 渲染 |
-| `kgx` 首帧启动（稳态热 L2 中位数） | 4,406 ms | **3,206 ms**（最快 3,137 ms） | **-27.2%** |
-| `gnome-text-editor` 首帧启动（稳态热 L2 中位数） | 5,809 ms | **4,486 ms**（最快 4,426 ms） | **-22.8%** |
-| `gnome-calculator` 首帧启动（稳态热 L2 中位数） | 4,301 ms | **3,703 ms**（最快 3,506 ms） | **-13.9%** |
-| `nautilus /usr` 首帧启动（稳态热 L2 中位数） | 13,191 ms | **4,675 ms**（最快 4,646 ms） | **-64.6%** |
-| `dolphin /usr` 首帧启动（Plasma Mobile，`wl_shm` 首次 `attach`，开机后首次 / 稳态中位数） | — | **7,060 / 5,138 ms** | 当前绝对成本 |
-| `kwrite` 首帧启动（Plasma Mobile，`wl_shm` 首次 `attach`，开机后首次 / 稳态中位数） | — | **3,177 / 3,277 ms** | 当前绝对成本 |
+条件：22101317C（SM4375 / Adreno 619，API 34），`rosetta-release.apk`（`debuggable=false`，提交 `2f5f459f`，`cmd package compile -m speed -f`），`//tests/device -- gpubench --mask c0`（原生绑双核 A78，容器保 `top-app`）。`vkmark` 使用自研三缓冲离屏 WSI 插件（5 s/场景，全 13 场景）；`GFXBench` 4.0（60–62 s/场景，硬件 ETC2）与 5.0 Aztec Ruins（64.3 s/场景，硬件 ASTC）均零 GL/EGL/Vulkan 报错。
 
-### 真实交互流畅度、输入与零空闲功耗（提交 `d0afcace`）
+#### 总分汇总
 
-条件：同第 1 节（22101317C，Adreno 619，Android 14，1080×2400 @ 120 Hz，`rosetta-release.apk`，ARM64 8 核），在消除 ASG 双端 `sched_yield` 风暴、修复 `platform/asl` 大小核调度与离线 4 Hz 配速、打通真内核 `sync_file` Out-Fence、启用 MobileGlues 32 MiB 持久化 GLSL 缓存与修复 `zwp_input_method_v2` serial 竞态后测得：
+| 基准套件 | 原生 Android（Adreno 619） | 容器客体（GFXStream） | 客体 / 原生 | 说明 |
+|---|---:|---:|---:|---|
+| **`vkmark` 800×600**（Vulkan，全 13 场景） | **4,776** | **4,729** | **99.0%** | 单场景 91.4%–104.4% |
+| **`vkmark` 1080×1920**（Vulkan，全 13 场景） | **1,587** | **1,491** | **94.0%** | 单场景 89.3%–100.2% |
+| **`GFXBench 4.0` 1080p 离屏**（GLES 3.0/3.1，5 场景） | 见明细 | 见明细 | **85.5%**（几何均值） | 4 项 GPU 受限场景 **97.7%–100.6%**；CPU 压测 `gl_driver2_off` **47.1%** |
+| **`GFXBench 5.0` Aztec Ruins**（ES 3.2 + Vulkan，4 场景） | 见明细 | 见明细 | **99.3%**（几何均值） | ES 3.2 **99.4%–100.0%**，Vulkan **98.8%–99.0%**；Vulkan 较 ES 3.2 快 **+4.0%–4.5%** |
 
-| 指标 | 实测结果 | 备注 |
-| --- | ---: | --- |
-| ASG 双端 `sched_yield` / 宿主渲染线程内核态 CPU | **0 /s · 18.4%** | 优化前为 `63.7k /s` 与 59%–75% |
-| 真内核 `sync_file` Out-Fence（1,000 次连续 sync） | **`SyncThread` 0 ticks · 0 FD 泄漏** | GLES 与 Vulkan 双通 |
-| Phosh Nautilus `/usr/bin` 热滚动 | **16.6 FPS（p50 33.8 ms）** | 较 99.9 ms 提速 **3.0×**，单帧呈现 13.2–14.0 ms |
-| Plasma Mobile 抽屉滑动 | **45.6 FPS（p50 17.1 ms / max 50.1 ms）** | 消除 267–334 ms 长卡顿 |
-| 原生输入与触控 | **300/300 连续输入 · 6/6 触控点击** | GNOME Text Editor 跨越 256 B sentinel 零丢字/零重复（含中文 `你好`、退格、回车、Emoji `🎉`）；Plasma `kalk` 零丢点 |
-| 桌面静置 10 秒全进程 CPU | **0 ms** | `asl-guest-agent` 静置 CPU **0.00%** |
+#### `vkmark` 全 13 场景明细（FPS）
 
-### 完整桌面内 3D / Vulkan 与常驻内存（当前绝对成本）
+| 场景 | 800×600 原生 | 800×600 容器 | 比例 | 1080×1920 原生 | 1080×1920 容器 | 比例 |
+|---|---:|---:|---:|---:|---:|---:|
+| `[vertex] device-local=true` / `false` | 5,600 / 5,892 | 5,832 / 5,954 | **104.1% / 101.1%** | 2,234 / 2,252 | 2,014 / 2,087 | **90.2% / 92.7%** |
+| `[texture] anisotropy=0` / `16` | 6,003 / 5,889 | 5,591 / 5,382 | **93.1% / 91.4%** | 1,809 / 1,796 | 1,649 / 1,603 | **91.2% / 89.3%** |
+| `[shading] gouraud` / `blinn-phong-inf` | 4,576 / 4,011 | 4,337 / 3,837 | **94.8% / 95.7%** | 1,791 / 1,526 | 1,651 / 1,448 | **92.2% / 94.9%** |
+| `[shading] phong` / `cel` | 3,088 / 2,945 | 3,152 / 3,003 | **102.1% / 102.0%** | 901 / 829 | 871 / 804 | **96.7% / 97.0%** |
+| `[effect2d] edge` / `blur` | 2,231 / 1,383 | 2,308 / 1,371 | **103.5% / 99.1%** | 532 / 328 | 533 / 326 | **100.2% / 99.4%** |
+| `[desktop]` / `[cube]` / `[clear]` | 3,558 / 7,856 / 9,059 | 3,365 / 7,890 / 9,455 | **94.6% / 100.4% / 104.4%** | 1,606 / 2,415 / 2,617 | 1,557 / 2,331 / 2,509 | **96.9% / 96.5% / 95.9%** |
 
-条件：同第 1 节（22101317C，Adreno 619，Android 14，`rosetta-release.apk`，ARM64 8 核；同机无原生 Linux 桌面对照）：
+#### `GFXBench 4.0` 与 `GFXBench 5.0` 离屏明细（FPS）
 
-| 负载 / 指标 | 实测结果 | 关键明细与内存稳定性 |
-| --- | ---: | --- |
-| **GLES2** `glmark2-es2-wayland --fullscreen`（5 轮连续） | **Score 101–102** | `build` **95–96 FPS** · `shading` **103–105 FPS** · `texture` **107–110 FPS**；零 `error 7` / `dmabuf` 失败 |
-| **桌面 GL 4.0** `glmark2-wayland --fullscreen`（MobileGlues 2.0.1） | **Score 102** | `build` **96 FPS** · `shading` **105 FPS** · `texture` **110 FPS** |
-| **Vulkan** `vkcube --wsi wayland --c 200`（`Virtio-GPU GFXStream (Adreno 619)`） | **50.6 FPS** | 200 帧耗时 3956 ms（`4× 540×1153` `zwp_linux_dmabuf_v1` 交换链）；`EGL mtrack` / `Graphics` **+0 KiB** |
-| **8× 连续 GLES 泄漏压测**（5× 全屏 + 3× 窗口 `glmark2-es2-wayland`） | **+0 KiB** | 显示 Employee `EGL mtrack` 稳定 `40,856 → 40,856 KiB`；`SurfaceFlinger` `EGL mtrack` 稳定 `62,016 → 62,016 KiB` |
-| **显示 Employee 静置开销** | **Phosh 81.5 / 128.1 MiB · Plasma 218.0 MiB PSS** | Phosh 冷态静置 Total PSS **81.5 MiB**（Native Heap **15.6 MiB**），热态静置 **128.1 MiB**（`EGL mtrack` 10.0 MiB，10 s 静置 CPU **0.40%**，Sentry **0 ms**）；Plasma Mobile（`kwin_wayland` + `plasmashell` + `Xwayland`）实屏稳态 **218.0 MiB**（`Native Heap` 25.4 MiB，`EGL mtrack` 129.8 MiB，零自旋线程） |
+| 场景 | 分辨率与 API | 原生 Android | 容器客体 | 客体 / 原生 |
+|---|---|---:|---:|---:|
+| `gl_manhattan_off`（Manhattan 3.0） | 1080p · GLES 3.0 | 42.61 | 41.64 | **97.7%** |
+| `gl_manhattan31_off`（Manhattan 3.1） | 1080p · GLES 3.1 | 30.53 | 30.22 | **99.0%** |
+| `gl_driver2_off`（Driver Overhead 2） | 1080p · GLES 3.0 | 118.09 | 55.64 | **47.1%** |
+| `gl_alu2_off`（ALU 2） | 1080p · GLES 3.0 | 56.41 | 56.21 | **99.6%** |
+| `gl_fill2_off`（Texturing / Fill 2） | 1080p · GLES 3.0 | 29.29 | 29.48 | **100.6%** |
+| `gl_5_normal_off`（Aztec Ruins Normal） | 1080p · GLES 3.2 | 18.49 | 18.49 | **100.0%** |
+| `gl_5_high_off`（Aztec Ruins High） | 1440p · GLES 3.2 | 6.81 | 6.77 | **99.4%** |
+| `vulkan_5_normal_off`（Aztec Ruins Normal） | 1080p · Vulkan | 19.56 | 19.32 | **98.8%** |
+| `vulkan_5_high_off`（Aztec Ruins High） | 1440p · Vulkan | 7.11 | 7.04 | **99.0%** |
 
-### 3.1 `graphics` 标准化图形回归门禁（Release APK）
+### 5. 硬件视频解码（V4L2 M2M / VA-API，Qualcomm Venus）
 
-条件：Redmi 22101317C（Snapdragon 4 Gen 1 / Adreno 619，Android 14 / API 34，1080×2400 @ 120 Hz），`rosetta-release.apk`（ARM64 8 核，提交 `2f5f459f`），`bazel run --config=rbe_run //tests/device -- graphics --serial <设备序列号> --rounds 2`（原生与客体同源运行并逐项比对像素校验和，下表列出第 1 轮冷态与第 2 轮热态值）：
+条件：22101317C（API 34，Qualcomm Venus `c2.qti.{avc,hevc,vp9}.decoder`），提交 `867d03a8`（V4L2 M2M / VA-API 通路未变动），`rosetta-debug.apk`，ARM64 8 核，1080p60 码流（H.264 / HEVC / VP9）。
 
-| 用例 | Android 原生（第 2 轮 FPS / p95） | 客体第 1 轮（FPS / p95 / max） | 客体第 2 轮（FPS / p95 / max） | 硬件与正确性审计 |
-| --- | ---: | ---: | ---: | --- |
-| `context_capacity`（48 独立上下文） | 765.9 / 0.96 ms | 51.1 / 22.51 / 157.44 ms | **88.4 / 16.56 / 60.29 ms** | **48/48 PASS**，校验和与原生逐比特一致 |
-| `cross_group_image`（跨组 EGLImage + GBM） | 546.7 / 1.08 ms | 27.6 / 59.42 / 59.42 ms | **67.3 / 17.86 / 17.86 ms** | **PASS**，`checksum` 与 `gbm_checksum` 均逐比特一致 |
-| `concurrent_pipe_latency`（并发 4 路重负载回读 + 前台绘制） | 1338.4 / 1.45 ms | 123.0 / 16.39 / 20.09 ms | **322.0 / 6.37 / 12.39 ms** | **PASS**，第 2 轮热态 p95 **6.37 ms** |
-| `compressed_textures`（NPOT 6×6/3×3/1×1 ETC2 mipmap + ASTC 4×4） | 875.5 / 1.94 ms | 76.9 / 23.16 / 28.59 ms | **420.0 / 4.52 / 12.73 ms** | **PASS**，0 GL errors，与原生 Adreno 619 硬件解压逐比特一致 |
-| `desktop_gl_mobileglues`（MobileGlues GL 4.0） | — | 344.5 / 6.48 / 7.22 ms | **942.0 / 1.69 / 4.76 ms** | **PASS**，0 GL errors，像素校验和一致 |
-| `persistent_buffer_storage`（`GL_KHR_no_error` + AHB 零拷贝 `GL_EXT_buffer_storage` / `GL_ARB_buffer_storage`） | — | 605.0 / 2.94 / 5.69 ms | **1166.4 / 2.16 / 2.77 ms** | **PASS**，0 GL errors，启动硬件一致性探针通过（`usage=0x1000033`），`no_error` / GLES / 桌面 GL 持久映射双向一致性校验通过 |
-| `kms_scanout_xrgb8888`（DRM `XRGB8888` 扫描输出） | — | 66.7 / 24.78 / 87.90 ms | **89.4 / 22.19 / 67.09 ms** | Tier 1 **`Layer=1 Fallback=0`**（120 Hz 实屏 VSYNC 配速） |
-| `kms_scanout_abgr8888`（DRM `ABGR8888` 扫描输出） | — | 55.9 / 25.73 / 74.59 ms | **90.9 / 18.33 / 54.10 ms** | Tier 1 **`Layer=1 Fallback=0`**（120 Hz 实屏 VSYNC 配速） |
-| `egl_mtrack_leak`（8× 启停内存审计） | — | `5100 → 5100 KiB (+0 KiB)` | **`5100 → 5100 KiB (+0 KiB)`** | **+0 KiB**（零泄漏） |
-
-### 3.2 开源基准 `vkmark` / `GFXBench 4.0` / `GFXBench 5.0` 原生对照（Release APK）
-
-测量条件：
-
-- **设备与产物**：Redmi 22101317C（Snapdragon 4 Gen 1 `SM4375` / Adreno 619，Android 14 / API 34），`rosetta-release.apk`（`debuggable=false`，运行时提交 `2f5f459f`，经 `cmd package compile -m speed -f` 编译）。
-- **命令与绑核**：`bazel run --config=rbe_run //tests/device -- gpubench --serial <设备序列号> --mask c0 ...`（原生侧固定双大核 A78，容器侧保持 `top-app` 前台）。
-- **`vkmark` 参数**：自研三缓冲离屏 WSI 插件（`tests/bench/gpu/vkmark/offscreen_window_system_plugin.cpp`，不依赖 Adreno 619 缺失的 `VK_EXT_headless_surface`），每场景 5 秒，覆盖全部 13 项官方默认场景。
-- **`GFXBench` 参数**：4.0 覆盖全部 5 项 1920×1080 离屏 ES 3.0/3.1（官方默认 60–62 秒/场景，硬件 ETC2）；5.0（Aztec Ruins）覆盖全部 4 项 1080p/1440p 离屏 ES 3.2（`#version 320 es`）与 Headless Vulkan（官方默认 64.3 秒/场景，硬件 ASTC）；全部日志零 GL/EGL/Vulkan 报错。
-
-#### 总分对照
-
-| 基准套件与口径 | 原生 Android（`Adreno 619`） | 容器客体（`GFXStream`） | 客体 / 原生 | 说明 |
-| --- | ---: | ---: | ---: | --- |
-| **`vkmark` 800×600**（Vulkan，全 13 场景） | **4776** | **4729** | **99.0%** | 全部 13 场景达 **91.4%～104.4%**，`effect2d blur` **99.1%** |
-| **`vkmark` 1080×1920**（Vulkan，全 13 场景） | **1587** | **1491** | **94.0%** | 全部 13 场景达 **89.3%～100.2%**，`clear` **95.9%** |
-| **`GFXBench 4.0` 1920×1080 离屏**（GLES 3.0 / 3.1，全 5 场景，60–62 s/场景，ETC2） | —（见下表） | —（见下表） | **85.5%**（几何均值） | 4 项 GPU 受限场景达 **97.7%～100.6%**（硬件 ETC2 直通）；CPU draw-call 压测 `gl_driver2_off` 达 **47.1%**（双端启用 `GL_KHR_no_error`） |
-| **`GFXBench 5.0` Aztec Ruins 离屏**（ES 3.2 + Vulkan，全 4 场景，64.3 s/场景，ASTC） | —（见下表） | —（见下表） | **99.3%**（几何均值） | ES 3.2 两档达 **99.4%～100.0%**，Headless Vulkan 两档达 **98.8%～99.0%**；同场景 Vulkan 较 ES 3.2 领先 **+4.0%～+4.5%** |
-
-#### `vkmark` 全部 13 项官方场景明细（FPS）
-
-| 场景 | 800×600 原生 | 800×600 容器 | 800×600 比例 | 1080×1920 原生 | 1080×1920 容器 | 1080×1920 比例 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `[vertex] device-local=true` | 5600 | 5832 | **104.1%** | 2234 | 2014 | **90.2%** |
-| `[vertex] device-local=false` | 5892 | 5954 | **101.1%** | 2252 | 2087 | **92.7%** |
-| `[texture] anisotropy=0` | 6003 | 5591 | **93.1%** | 1809 | 1649 | **91.2%** |
-| `[texture] anisotropy=16` | 5889 | 5382 | **91.4%** | 1796 | 1603 | **89.3%** |
-| `[shading] shading=gouraud` | 4576 | 4337 | **94.8%** | 1791 | 1651 | **92.2%** |
-| `[shading] shading=blinn-phong-inf` | 4011 | 3837 | **95.7%** | 1526 | 1448 | **94.9%** |
-| `[shading] shading=phong` | 3088 | 3152 | **102.1%** | 901 | 871 | **96.7%** |
-| `[shading] shading=cel` | 2945 | 3003 | **102.0%** | 829 | 804 | **97.0%** |
-| `[effect2d] kernel=edge` | 2231 | 2308 | **103.5%** | 532 | 533 | **100.2%** |
-| `[effect2d] kernel=blur` | 1383 | 1371 | **99.1%** | 328 | 326 | **99.4%** |
-| `[desktop] <default>` | 3558 | 3365 | **94.6%** | 1606 | 1557 | **96.9%** |
-| `[cube] <default>` | 7856 | 7890 | **100.4%** | 2415 | 2331 | **96.5%** |
-| `[clear] <default>` | 9059 | 9455 | **104.4%** | 2617 | 2509 | **95.9%** |
-| **vkmark Score** | **4776** | **4729** | **99.0%** | **1587** | **1491** | **94.0%** |
-
-#### `GFXBench 4.0` 全部 5 项官方 1920×1080 离屏场景明细（FPS）
-
-条件：Redmi 22101317C（Snapdragon 4 Gen 1 `SM4375` / Adreno 619，Android 14 / API 34），`rosetta-release.apk`，提交 `2f5f459f`，`--mask c0`，官方默认完整时长（60–62 秒/场景），硬件 ETC2 纹理，双端均协商 `OpenGL ES 3.2` 并启用 `EGL_KHR_create_context_no_error`。
-
-| 场景 | API 口径 | 原生 Android（`Adreno 619`） | 容器客体（`GFXStream`） | 客体 / 原生 | 帧数与耗时（原生 / 客体） |
-| --- | --- | ---: | ---: | ---: | --- |
-| `gl_manhattan_off`（Manhattan 3.0 1080p 离屏） | GLES 3.0 | 42.61 | 41.64 | **97.7%** | 2646 帧 62.1 s / 2585 帧 62.1 s |
-| `gl_manhattan31_off`（Manhattan 3.1 1080p 离屏） | GLES 3.1 | 30.53 | 30.22 | **99.0%** | 1896 帧 62.1 s / 1877 帧 62.1 s |
-| `gl_driver2_off`（Driver Overhead 2 1080p 离屏） | GLES 3.0 | 118.09 | 55.64 | **47.1%** | 7089 帧 60.0 s / 3341 帧 60.0 s |
-| `gl_alu2_off`（ALU 2 1080p 离屏） | GLES 3.0 | 56.41 | 56.21 | **99.6%** | 3449 帧 61.1 s / 3449 帧 61.4 s |
-| `gl_fill2_off`（Texturing / Fill 2 1080p 离屏） | GLES 3.0 | 29.29 | 29.48 | **100.6%** | 1822 帧 62.2 s / 1845 帧 62.6 s |
-| **几何均值（5 项）** | — | — | — | **85.5%** | — |
-
-#### `GFXBench 5.0` Aztec Ruins 全部 4 项官方离屏场景明细（FPS）
-
-条件：Redmi 22101317C（Snapdragon 4 Gen 1 `SM4375` / Adreno 619，Android 14 / API 34），`rosetta-release.apk`（运行时提交 `2f5f459f`），`--mask c0`，官方默认完整时长（64.3 秒/场景），硬件 ASTC 纹理；GLES 侧双端协商 `OpenGL ES 3.2`（`#version 320 es`）并启用 `EGL_KHR_create_context_no_error`，Vulkan 侧双端运行 Headless 离屏路径，8 份日志零 GL/EGL/Vulkan 报错。
-
-| 场景 | 分辨率与 API 口径 | 原生 Android（`Adreno 619`） | 容器客体（`GFXStream`） | 客体 / 原生 | 帧数与耗时（原生 / 客体） |
-| --- | --- | ---: | ---: | ---: | --- |
-| `gl_5_normal_off`（Aztec Ruins Normal 离屏） | 1920×1080 · GLES 3.2 | 18.49 | 18.49 | **100.0%** | 1217 帧 65.8 s / 1221 帧 66.0 s |
-| `gl_5_high_off`（Aztec Ruins High 离屏） | 2560×1440 · GLES 3.2 | 6.81 | 6.77 | **99.4%** | 457 帧 67.1 s / 455 帧 67.2 s |
-| `vulkan_5_normal_off`（Aztec Ruins Normal 离屏） | 1920×1080 · Vulkan | 19.56 | 19.32 | **98.8%** | 1261 帧 64.5 s / 1245 帧 64.5 s |
-| `vulkan_5_high_off`（Aztec Ruins High 离屏） | 2560×1440 · Vulkan | 7.11 | 7.04 | **99.0%** | 460 帧 64.7 s / 455 帧 64.7 s |
-| **几何均值（4 项）** | — | — | — | **99.3%** | — |
-
-同场景 Vulkan / OpenGL ES 3.2 对比：Normal 1080p 原生 **105.8%**（19.56 vs 18.49 FPS）、客体 **104.5%**（19.32 vs 18.49 FPS）；High 1440p 原生 **104.3%**（7.11 vs 6.81 FPS）、客体 **104.0%**（7.04 vs 6.77 FPS）。
-
-结果归因说明：
-
-- **`vkmark`**：部分场景容器侧略超原生（100.2%–104.4%），源于前台 `top-app` 进程获得更高的 Adreno GPU 升频策略，而 `adb shell` 仅绑定双大核 CPU。
-- **`GFXBench 4.0`**：`gl_manhattan_off`、`gl_manhattan31_off`、`gl_alu2_off` 与 `gl_fill2_off` 四项典型 GPU 负载全部达到原生 **97.7%～100.6%**；`gl_driver2_off` 专为放大每帧大量微小 draw call 与状态切换的 CPU 驱动开销，在宿客热路径缓存与 `EGL_KHR_create_context_no_error` 透传落地后达原生 **47.1%**（剩余差距来自 GLES API 跨 ASG 序列化与宿主转译分发开销）。
-- **`GFXBench 5.0`**：Aztec Ruins 作为重度 3A 延迟渲染/计算管线与硬件 ASTC 纹理负载，ES 3.2 与 Vulkan 两侧均达原生 **98.8%～100.0%**；桌面内实屏 `glmark2-es2-wayland` 与 MobileGlues `glmark2-wayland` 结果保留在第 3 节。
+| 测试项 | 结果 | 实测指标 |
+|---|---|---|
+| V4L2 M2M & VA-API 1080p60 精度（8 路 × 60 帧） | **8 / 8 PASS** | 全部 **`PSNR=inf`**（与 FFmpeg 软解逐比特一致） |
+| 300 帧 HEVC / H.264 High CPU 卸载（`ffmpeg -f null -`） | **~2.5× / ~1.7–2.2× 降低** | HEVC 软解 CPU 18.02 s vs VA-API **7.10 s**；H.264 软解 11.53 s vs VA-API **6.83 s** |
+| V4L2 M2M 零拷贝纯解码吞吐（59 帧 1080p H.264） | **171 FPS** | 耗时 0.345 s |
+| 130× 连续 open/decode/close 压测 | **PASS** | 100 轮耗时 16.22 s，FD 收敛无泄漏 |
 
 ---
 
-## 4. 硬件视频解码（V4L2 M2M / VA-API，Qualcomm Venus）
+## 成本归因
 
-条件：22101317C（Android 14 / API 34，Qualcomm Venus `c2.qti.{avc,hevc,vp9}.decoder`），历史基线 `867d03a8`（V4L2 M2M 与 VA-API 路径未变动），`rosetta-debug.apk`，ARM64 8 核，1920×1080 60 fps 码流（H.264 Main/High 含 B 帧、HEVC Main、VP9 Profile 0）。
-
-| 测试项 | 结果 | 实测指标 / 说明 |
-| --- | ---: | --- |
-| V4L2 M2M & VA-API 1080p60 精度（各 4 路 × 60 帧） | **8 / 8 PASS** | 全部 **`PSNR y:inf u:inf v:inf average:inf`**（与 FFmpeg 软解逐比特一致） |
-| 300 帧 1080p60 HEVC CPU 卸载（`ffmpeg -f null -`） | **~2.5× 降低** | 软解 CPU **18.02 s**（wall 6.45 s）vs VA-API 零拷贝 **7.10 s**（wall 7.49 s，含首帧初始化 ~1.5 s） |
-| 300 帧 1080p60 H.264 High CPU 卸载（`ffmpeg -f null -`） | **~1.7–2.2× 降低** | 软解 CPU **11.53 s**（wall 5.38 s）vs VA-API 零拷贝 **6.83 s**（wall 7.22 s） |
-| V4L2 M2M 零拷贝纯吞吐（59 帧 1080p H.264，无写盘） | **171 FPS** | 耗时 0.345 s |
-| 130× 连续 open/decode/close 压测 | **PASS** | 100 轮耗时 16.22 s，FD 收敛回落（`128 → 191 → 183`，零泄漏） |
-
----
-
-## 5. 离屏绘制与上传（相对 Android 原生 GLES 对照）
-
-条件：荣耀 YAL-AL10（Kirin 980 / Mali-G76 r18p0，Android 10 / API 29），ARM64 release，全 8 核（`0xff`），`gfxstream` `5c921810` + `MobileGlues` `97558a69`。同源编译原生 Android GLES、客体 gfxstream GLES 与 MobileGlues 桌面 GL，每轮预热 12 批、测 72 批，三轮轮换取 p50 / p95 中位数（ms）。
-
-| 每批工作 | Android 原生 GLES | 客体 gfxstream GLES | 客体桌面 GL（MobileGlues） | 桌面 GL / 原生（p50） |
-| --- | ---: | ---: | ---: | ---: |
-| 64×64，1 次绘制 | 0.52 / 0.81 | 1.19 / 2.29 | 0.92 / 1.45 | 1.75× |
-| 64×64，256 次 4×4 绘制 | 2.69 / 3.18 | 5.39 / 5.90 | 5.46 / 5.90 | 2.03× |
-| 1024×1024，1 次全屏填充 | 1.05 / 1.55 | 1.94 / 2.42 | 1.96 / 2.40 | 1.86× |
-| 复用纹理，采样绘满 1024×1024 | 1.34 / 1.53 | 2.82 / 3.23 | 2.84 / 3.51 | 2.12× |
-| 上传 4 MiB RGBA8 纹理再采样绘满 1024×1024 | 2.88 / 3.43 | 28.06 / 29.47 | 28.49 / 29.54 | 9.90× |
-
-说明：上述 4 MiB 纹理上传数据采于旧 `virtio-gpu-pipe` 1 MiB 分片路径；现行 `3rdparty/gfxstream` 已统一使用 `virtio-gpu-asg`（2 MiB 写环 / 1 MiB Type-3 分块），新路径在 Mali-G76 上的原生对照尚未重测。
+- **重度 GPU 与 3A 管线逼近原生（94%–100.6%）**：硬件 ETC2/ASTC 纹理直通、2 MiB `virtio-gpu-asg` 批量编码、真内核 `sync_file` Out-Fence 与零拷贝 AHB 消除中间回读与线程自旋，使 GPU 受限负载几乎无虚拟化折损（`vkmark` 部分场景略超 100% 源于 `top-app` 获得更高 GPU 升频策略）。
+- **高频微小 GLES Draw-Call 受限于 API 序列化（`gl_driver2_off` 47.1%）**：单帧大量微小状态切换仍需跨 ASG 环编解码并经宿主 GLES 分发，成为当前 CPU 驱动压测项的主要剩余开销。
+- **全帧 2D `wl_shm` 受限于 CPU 上传带宽**：1080×2400 全帧 10.4 MiB/帧经 CPU 分块上传至 ASG 环并由合成器重绘（41.6–46.8 FPS），局部 `256×256` 更新则达 83.8 FPS；3D 与视频经 `zwp_linux_dmabuf_v1` 零拷贝直扫绕开该路径。
 
 ---
 
 ## 覆盖缺口
 
 | 未覆盖项 | 当前边界 |
-| --- | --- |
-| 多硬件 Overlay 平面（视频叠加）实屏矩阵 | 已验证主平面 `AslLayer-0` 全屏直扫与 2D/3D/Vulkan 吞吐；并发多平面硬件视频叠加（`plane[1..2]`）在独占 KMS 下的端到端帧率与功耗矩阵尚未补齐 |
-| GNOME Shell 48 横屏热插拔与 IBus 端到端汉字提交 | GNOME Shell 48 竖屏主路径、触控应用网格与 GTK4 Console 已实机验证；横屏热插拔重探行为及 IBus `asl-ime` 汉字提交尚未完成实机收口 |
-| Mesa Zink 与 Box64 x64 3D 基线 | 22101317C（Adreno 619）原厂 Vulkan 1.1.128 不满足 Zink（`zink_capable=false`）；换装 Turnip 后的 GL 4.6 对照及 Box64 x64 图形应用端到端帧率尚未建立独立基线 |
-| 独立 `CodecService` 硬编（`/dev/video33`）与 `CameraService`（`/dev/video0..N`） | 上表硬件解码基线采自 `867d03a8`；独立 `CodecService` 的 Rust NDK `AMediaCodec` 硬编/VA-API 录屏及 `CameraService` CPU/HW 零拷贝采集的真机吞吐与 PSNR 实测尚未补采 |
+|---|---|
+| 多硬件 Overlay 平面视频叠加 | 已验证主平面 `AslLayer-0` 直扫；多平面硬件视频叠加（`plane[1..2]`）在独占 KMS 下的帧率与功耗矩阵尚待补齐 |
+| GNOME Shell 48 横屏热插拔与 IBus 汉字 | 竖屏主路径、触控网格与 GTK4 应用已实测；横屏热插拔与 IBus `asl-ime` 汉字提交尚待收口 |
+| Mali-G76 `virtio-gpu-asg`、Mesa Zink 与 Box64 3D | Mali-G76 现行 `virtio-gpu-asg` 离屏对照、Turnip 驱动下 Zink GL 4.6 对照及 Box64 x64 3D 基线尚待补测 |
+| 独立 `CodecService` 硬编与 `CameraService` | 硬件解码数据采自 `867d03a8` debug APK；`/dev/video33` 硬编/VA-API 录屏与 `/dev/video0..N` CPU/HW 零拷贝采集的真机吞吐与 PSNR 尚待补采 |
