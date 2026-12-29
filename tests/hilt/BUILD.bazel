@@ -1,5 +1,4 @@
 load("@rules_java//java:defs.bzl", "java_import", "java_test")
-load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load(
@@ -13,10 +12,6 @@ load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 load("//bazel/rules:ksp2.bzl", "ksp2_generate")
 
 package(default_visibility = ["//visibility:private"])
-
-_BASE_SRCS = glob(["src/main/kotlin/com/github/asl/hilt/e2e/base/**/*.kt"])
-
-_SPLIT_SRCS = glob(["src/main/kotlin/com/github/asl/hilt/e2e/split/**/*.kt"])
 
 _TEST_SRCS = ["src/test/kotlin/com/github/asl/hilt/e2e/SplitHiltEndToEndTest.kt"]
 
@@ -35,52 +30,12 @@ _COMMON_DEPS = [
     "@android_maven//:javax_inject_javax_inject",
 ]
 
-# --- Base APK compilation pipeline (ZERO Split references) ---
-
-ksp2_generate(
-    name = "base_ksp",
-    testonly = True,
-    srcs = _BASE_SRCS,
-    module_name = "e2e_base",
-    options = {
-        "dagger.fastInit": "enabled",
-        "dagger.hilt.android.internal.disableAndroidSuperclassValidation": "true",
-        "dagger.hilt.android.internal.projectType": "APP",
-        "dagger.hilt.internal.useAggregatingRootProcessor": "false",
-    },
-    plugins = ["@build_tools_maven//:com_google_dagger_hilt_compiler"],
-    deps = _COMMON_DEPS,
-)
-
-filegroup(
-    name = "base_ksp_kt",
-    testonly = True,
-    srcs = [":base_ksp"],
-    output_group = "kt_srcjar",
-)
-
-filegroup(
-    name = "base_ksp_java",
-    testonly = True,
-    srcs = [":base_ksp"],
-    output_group = "java_srcjar",
-)
-
-kt_android_library(
-    name = "base_impl",
-    testonly = True,
-    srcs = _BASE_SRCS + [
-        ":base_ksp_java",
-        ":base_ksp_kt",
-    ],
-    custom_package = "com.github.asl.hilt.e2e.base",
-    deps = _COMMON_DEPS,
-)
+# --- Base APK Hilt component assembly & transform (ZERO Split references) ---
 
 hilt_aggregate(
     name = "base_hilt_agg",
     testonly = True,
-    deps = [":base_impl"] + _COMMON_DEPS,
+    deps = ["//tests/hilt/base:base_impl"] + _COMMON_DEPS,
 )
 
 ksp2_generate(
@@ -95,7 +50,7 @@ ksp2_generate(
     },
     plugins = ["@build_tools_maven//:com_google_dagger_hilt_compiler"],
     srcjars = [":base_hilt_agg"],
-    deps = [":base_impl"] + _COMMON_DEPS,
+    deps = ["//tests/hilt/base:base_impl"] + _COMMON_DEPS,
 )
 
 filegroup(
@@ -112,58 +67,19 @@ hilt_compile_components(
         ":base_hilt_agg",
         ":base_hilt_components_ksp_java",
     ],
-    deps = [":base_impl"] + _COMMON_DEPS,
+    deps = ["//tests/hilt/base:base_impl"] + _COMMON_DEPS,
 )
 
 hilt_transform(
     name = "base_transformed",
     testonly = True,
     feature_viewmodel_factory_hook = "com/github/asl/hilt/FeatureHiltBridge#wrapViewModelFactory",
-    transform_deps = [":base_impl"],
+    transform_deps = ["//tests/hilt/base:base_impl"],
+    visibility = ["//tests/hilt/split:__pkg__"],
     deps = [":base_hilt_components"] + _COMMON_DEPS,
 )
 
-# --- Split APK compilation pipeline (native Hilt + hilt_feature_bridge + ASM hooks) ---
-
-ksp2_generate(
-    name = "split_ksp",
-    testonly = True,
-    srcs = _SPLIT_SRCS,
-    module_name = "e2e_split",
-    options = {
-        "dagger.fastInit": "enabled",
-        "dagger.hilt.android.internal.disableAndroidSuperclassValidation": "true",
-        "dagger.hilt.android.internal.projectType": "LIBRARY",
-        "dagger.hilt.internal.useAggregatingRootProcessor": "false",
-    },
-    plugins = ["@build_tools_maven//:com_google_dagger_hilt_compiler"],
-    deps = [":base_transformed"] + _COMMON_DEPS,
-)
-
-filegroup(
-    name = "split_ksp_kt",
-    testonly = True,
-    srcs = [":split_ksp"],
-    output_group = "kt_srcjar",
-)
-
-filegroup(
-    name = "split_ksp_java",
-    testonly = True,
-    srcs = [":split_ksp"],
-    output_group = "java_srcjar",
-)
-
-kt_android_library(
-    name = "split_impl",
-    testonly = True,
-    srcs = _SPLIT_SRCS + [
-        ":split_ksp_java",
-        ":split_ksp_kt",
-    ],
-    custom_package = "com.github.asl.hilt.e2e.split",
-    deps = [":base_transformed"] + _COMMON_DEPS,
-)
+# --- Split APK Hilt bridge & ASM transform ---
 
 hilt_feature_bridge(
     name = "split_hilt_bridge",
@@ -179,7 +95,7 @@ hilt_feature_bridge(
     bridge_name = "SplitFeature",
     context_class = "com.github.asl.hilt.FeatureHiltContext",
     contributor_interface = "com.github.asl.hilt.FeatureHiltContributor",
-    feature_deps = [":split_impl"],
+    feature_deps = ["//tests/hilt/split:split_impl"],
     package = "com.github.asl.hilt.e2e.split.bridge",
     viewmodel_context_class = "com.github.asl.hilt.FeatureHiltViewModelContext",
 )
@@ -189,7 +105,7 @@ hilt_transform(
     testonly = True,
     feature_injector_hook = "com/github/asl/hilt/FeatureHiltBridge#inject",
     feature_viewmodel_factory_hook = "com/github/asl/hilt/FeatureHiltBridge#wrapViewModelFactory",
-    transform_deps = [":split_impl"],
+    transform_deps = ["//tests/hilt/split:split_impl"],
     deps = [
         ":base_transformed",
         ":split_hilt_bridge",
@@ -256,17 +172,7 @@ java_test(
 
 ktlint_test(
     name = "ktlint_test",
-    srcs = _BASE_SRCS + _SPLIT_SRCS + _ALL_TEST_SRCS,
-)
-
-kotlin_analysis_target(
-    name = "base_kotlin_analysis",
-    targets = [":base_impl"],
-)
-
-kotlin_analysis_target(
-    name = "split_kotlin_analysis",
-    targets = [":split_impl"],
+    srcs = _ALL_TEST_SRCS,
 )
 
 kotlin_analysis_target(

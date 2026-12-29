@@ -111,15 +111,15 @@ _APP_BASE_CODE_DEPS = [
     "//contracts/parcel/process",
     "//contracts/proto:dashboard_jvm",
     "//framework/binder/runtime",
-    "//framework/container/kotlin:driver",
+    "//framework/container/kotlin/driver",
     "//framework/foundation/kotlin",
     "//framework/grpcjsb/kotlin",
     "//framework/hilt",
     "//framework/process/runtime",
     "//framework/startup/hilt",
-    "//runtime/engine/kotlin:api",
-    "//runtime/graphics/kotlin/driver-api",
-    "//runtime/inference/kotlin/api:backend_api",
+    "//runtime/engine/kotlin/api",
+    "//runtime/graphics/kotlin/api",
+    "//runtime/inference/kotlin/api",
     "@android_maven//:androidx_activity_activity_compose",
     "@android_maven//:androidx_activity_activity_ktx",
     "@android_maven//:androidx_annotation_annotation",
@@ -257,7 +257,7 @@ android_library(
 )
 
 _APP_BASE_RUNTIME_PACK_DEPS = [
-    "//runtime/engine/kotlin",
+    "//runtime/engine/kotlin/core",
     "//runtime/executor/kotlin",
     "//runtime/sentry/kotlin",
 ]
@@ -279,7 +279,7 @@ _ANDROID_TEST_EXTRA_DEPS = [
     "//contracts/parcel/graphics",
     "//devtools/kotlin",
     "//framework/binder/discovery",
-    "//framework/container/kotlin:control",
+    "//framework/container/kotlin/control",
     "//runtime/graphics/kotlin/server",
     "@android_maven//:androidx_test_ext_junit",
     "@android_maven//:androidx_test_runner",

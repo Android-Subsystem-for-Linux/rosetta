@@ -15,7 +15,6 @@ uniffi_android_library(
 
 kt_android_module(
     name = "tpm",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.sys.tpm",
     enable_parcelize = True,
     enable_serialization = True,
@@ -27,7 +26,7 @@ kt_android_module(
     deps = [
         ":tpm_uniffi",
         "//contracts/parcel/process",
-        "//framework/container/kotlin:driver",
+        "//framework/container/kotlin/driver",
         "//framework/foundation/kotlin",
         "//framework/process/api",
         "@android_maven//:androidx_annotation_annotation",
@@ -46,7 +45,7 @@ kt_jvm_library(
     deps = [
         ":tpm_uniffi",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
-        "//framework/container/kotlin:driver",
+        "//framework/container/kotlin/driver",
         "//framework/foundation/kotlin",
         "@android_maven//:junit_junit",
     ],

@@ -7,8 +7,7 @@ load("//bazel/rules:kt_android.bzl", "kt_android_module")
 package(default_visibility = ["//visibility:public"])
 
 kt_android_module(
-    name = "backend_api",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    name = "api",
     custom_package = "com.github.asl.sys.inference.backend",
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = None,
@@ -22,7 +21,7 @@ kt_jvm_library(
     name = "unit_tests_lib",
     testonly = True,
     srcs = glob(["src/test/kotlin/**/*.kt"]),
-    associates = [":backend_api"],
+    associates = [":api"],
     deps = [
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "//framework/foundation/kotlin",

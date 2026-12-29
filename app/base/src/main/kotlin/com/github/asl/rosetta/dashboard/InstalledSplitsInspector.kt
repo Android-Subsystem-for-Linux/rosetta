@@ -12,7 +12,7 @@ import com.github.asl.dashboard.proto.InstalledSplitApk
 import com.github.asl.dashboard.proto.SplitApkCategory
 import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.foundation.split.ApkServiceLoader
-import com.github.asl.sys.graphics.driver.VulkanDriverSplitProvider
+import com.github.asl.sys.graphics.VulkanDriverSplitProvider
 import com.github.asl.sys.inference.backend.InferenceBackendProvider
 import java.io.File
 import java.io.FileNotFoundException

@@ -8,7 +8,6 @@ package(default_visibility = ["//visibility:public"])
 
 kt_android_module(
     name = "devtools",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.devtools",
     enable_serialization = True,
     ksp_plugins = [
@@ -26,7 +25,7 @@ kt_android_module(
         "//contracts/proto:devtools_jvm",
         "//framework/binder/discovery",
         "//framework/binder/runtime",
-        "//framework/container/kotlin:control",
+        "//framework/container/kotlin/control",
         "//framework/foundation/kotlin",
         "//framework/process/api",
         "@android_maven//:io_grpc_grpc_okhttp",

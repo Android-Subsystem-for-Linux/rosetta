@@ -15,7 +15,6 @@ uniffi_android_library(
 
 kt_android_module(
     name = "codec",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.sys.codec",
     enable_hilt = False,
     ksp_plugins = [
@@ -26,7 +25,7 @@ kt_android_module(
     deps = [
         ":codec_uniffi",
         "//contracts/parcel/process",
-        "//framework/container/kotlin:driver",
+        "//framework/container/kotlin/driver",
         "//framework/foundation/kotlin",
         "//framework/process/api",
         "@android_maven//:androidx_annotation_annotation",

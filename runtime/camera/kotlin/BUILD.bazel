@@ -19,7 +19,6 @@ uniffi_android_library(
 # (libimage_processing_util_jni.so, libsurface_util_jni.so) are never stripped.
 kt_android_module(
     name = "camera",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.sys.camera",
     enable_hilt = False,
     ksp_plugins = [
@@ -33,7 +32,7 @@ kt_android_module(
     deps = [
         ":camera_uniffi",
         "//contracts/parcel/process",
-        "//framework/container/kotlin:driver",
+        "//framework/container/kotlin/driver",
         "//framework/foundation/kotlin",
         "//framework/process/api",
         "@android_maven//:androidx_annotation_annotation",

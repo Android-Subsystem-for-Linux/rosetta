@@ -26,7 +26,6 @@ android_library(
 
 kt_android_module(
     name = "grpcjsb",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.grpcjsb",
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = None,

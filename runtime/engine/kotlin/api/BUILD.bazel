@@ -1,0 +1,17 @@
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_android_module(
+    name = "api",
+    custom_package = "com.github.asl.sys.engine.api",
+    ksp_plugins = ["//framework/binder/ksp"],
+    manifest = None,
+    exports = [
+        "//framework/binder/runtime",
+    ],
+    deps = [
+        "//framework/binder/runtime",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)

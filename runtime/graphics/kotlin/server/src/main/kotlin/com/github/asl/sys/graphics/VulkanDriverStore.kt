@@ -9,7 +9,6 @@ import com.github.asl.foundation.io.writeAtomic0600
 import com.github.asl.foundation.os.DeviceSocInfo
 import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.foundation.split.ApkServiceLoader
-import com.github.asl.sys.graphics.driver.VulkanDriverSplitProvider
 import java.io.File
 import java.io.IOException
 import java.nio.channels.FileChannel

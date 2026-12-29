@@ -15,7 +15,6 @@ uniffi_android_library(
 
 kt_android_module(
     name = "foundation",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.foundation",
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     proguard_specs = ["consumer-rules.pro"],

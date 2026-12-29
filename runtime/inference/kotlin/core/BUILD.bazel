@@ -15,7 +15,6 @@ uniffi_android_library(
 
 kt_android_module(
     name = "core",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.sys.inference",
     enable_hilt = False,
     ksp_plugins = [
@@ -28,10 +27,10 @@ kt_android_module(
         ":inference_uniffi",
         "//contracts/parcel/process",
         "//framework/binder/runtime",
-        "//framework/container/kotlin:driver",
+        "//framework/container/kotlin/driver",
         "//framework/foundation/kotlin",
         "//framework/process/api",
-        "//runtime/inference/kotlin/api:backend_api",
+        "//runtime/inference/kotlin/api",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:com_bytedance_bytehook",
         "@android_maven//:com_google_auto_service_auto_service_annotations",
@@ -47,7 +46,7 @@ kt_jvm_library(
     deps = [
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "//contracts/parcel/process",
-        "//framework/container/kotlin:driver",
+        "//framework/container/kotlin/driver",
         "@android_maven//:junit_junit",
     ],
 )

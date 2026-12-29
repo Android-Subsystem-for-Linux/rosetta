@@ -4,7 +4,6 @@ package(default_visibility = ["//visibility:public"])
 
 kt_android_module(
     name = "graphics",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.parcel.graphics",
     enable_parcelize = True,
     manifest = None,

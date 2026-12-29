@@ -15,7 +15,6 @@ uniffi_android_library(
 
 kt_android_module(
     name = "graphics",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.sys.graphics",
     enable_parcelize = True,
     enable_serialization = True,
@@ -34,11 +33,10 @@ kt_android_module(
         "//contracts/parcel/graphics",
         "//contracts/parcel/process",
         "//framework/binder/runtime",
-        "//framework/container/kotlin:driver",
+        "//framework/container/kotlin/driver",
         "//framework/foundation/kotlin",
         "//framework/process/api",
         "//runtime/graphics/kotlin/api",
-        "//runtime/graphics/kotlin/driver-api",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:com_google_auto_service_auto_service_annotations",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
@@ -55,7 +53,6 @@ kt_jvm_library(
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "//contracts/parcel/graphics",
         "//framework/foundation/kotlin",
-        "//runtime/graphics/kotlin/driver-api",
         "@android_maven//:junit_junit",
     ],
 )

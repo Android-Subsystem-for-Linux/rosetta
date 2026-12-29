@@ -8,7 +8,6 @@ package(default_visibility = ["//visibility:public"])
 
 kt_android_module(
     name = "runtime",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.process",
     enable_hilt = True,
     enable_serialization = True,

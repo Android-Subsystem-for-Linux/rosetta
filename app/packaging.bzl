@@ -72,7 +72,7 @@ FEATURE_SPLITS = [
         "name": "graphics_turnip",
         "title_resource": "@string/feature_graphics_turnip_title",
         "include_in_monolithic": False,
-        "feature_deps": ["//runtime/graphics/kotlin/drivers/turnip"],
+        "feature_deps": ["//runtime/graphics/kotlin/turnip"],
         "native_libs": {
             "//runtime/graphics/assets:turnip_so": "arm64-v8a/libvulkan_freedreno.so",
         },
@@ -82,7 +82,7 @@ FEATURE_SPLITS = [
         },
         "stored_asset_dirs": {},
         "required_entries": [
-            "assets/asl-services/graphics_turnip/com.github.asl.sys.graphics.driver.VulkanDriverSplitProvider",
+            "assets/asl-services/graphics_turnip/com.github.asl.sys.graphics.VulkanDriverSplitProvider",
             "assets/licenses/graphics/turnip/mesa-MIT-LICENSE.txt",
             "lib/arm64-v8a/libvulkan_freedreno.so",
         ],
@@ -91,7 +91,7 @@ FEATURE_SPLITS = [
         "name": "graphics_panvk",
         "title_resource": "@string/feature_graphics_panvk_title",
         "include_in_monolithic": False,
-        "feature_deps": ["//runtime/graphics/kotlin/drivers/panvk"],
+        "feature_deps": ["//runtime/graphics/kotlin/panvk"],
         "native_libs": {
             "//runtime/graphics/assets:panvk_so": "arm64-v8a/libvulkan_panfrost.so",
             "//runtime/graphics/assets:panvk_bifrost_so": "arm64-v8a/libvulkan_panfrost_bifrost.so",
@@ -102,7 +102,7 @@ FEATURE_SPLITS = [
         },
         "stored_asset_dirs": {},
         "required_entries": [
-            "assets/asl-services/graphics_panvk/com.github.asl.sys.graphics.driver.VulkanDriverSplitProvider",
+            "assets/asl-services/graphics_panvk/com.github.asl.sys.graphics.VulkanDriverSplitProvider",
             "assets/licenses/graphics/panvk/mesa-MIT-LICENSE.txt",
             "lib/arm64-v8a/libvulkan_panfrost.so",
             "lib/arm64-v8a/libvulkan_panfrost_bifrost.so",
@@ -112,7 +112,7 @@ FEATURE_SPLITS = [
         "name": "graphics_radv",
         "title_resource": "@string/feature_graphics_radv_title",
         "include_in_monolithic": False,
-        "feature_deps": ["//runtime/graphics/kotlin/drivers/radv"],
+        "feature_deps": ["//runtime/graphics/kotlin/radv"],
         "native_libs": {
             "//runtime/graphics/assets:radv_xclipse_so": "arm64-v8a/libvulkan_radeon.so",
         },
@@ -123,7 +123,7 @@ FEATURE_SPLITS = [
         },
         "stored_asset_dirs": {},
         "required_entries": [
-            "assets/asl-services/graphics_radv/com.github.asl.sys.graphics.driver.VulkanDriverSplitProvider",
+            "assets/asl-services/graphics_radv/com.github.asl.sys.graphics.VulkanDriverSplitProvider",
             "assets/licenses/graphics/radv/mesa-MIT-LICENSE.txt",
             "assets/licenses/graphics/radv/radv-xclipse-NOTICE.txt",
             "lib/arm64-v8a/libvulkan_radeon.so",

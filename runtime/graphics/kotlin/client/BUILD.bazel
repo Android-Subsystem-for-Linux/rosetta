@@ -16,7 +16,6 @@ uniffi_android_library(
 
 kt_android_module(
     name = "client",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.sys.graphics.client",
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = None,

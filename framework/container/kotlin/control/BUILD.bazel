@@ -1,0 +1,22 @@
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_android_module(
+    name = "control",
+    custom_package = "com.github.asl.container.control",
+    ksp_plugins = ["//framework/binder/ksp"],
+    manifest = None,
+    exports = [
+        "//contracts/parcel/hosted",
+        "//framework/binder/runtime",
+        "//framework/foundation/kotlin",
+    ],
+    deps = [
+        "//contracts/parcel/hosted",
+        "//contracts/parcel/process",
+        "//framework/binder/runtime",
+        "//framework/foundation/kotlin",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)

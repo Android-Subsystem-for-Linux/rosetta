@@ -9,7 +9,6 @@ package(default_visibility = ["//visibility:public"])
 
 kt_android_module(
     name = "discovery",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.binder.discovery",
     ksp_plugins = [
         "//framework/binder/ksp",

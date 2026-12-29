@@ -14,40 +14,17 @@ gobind_android_library(
     runtime_dep = "//framework/gobind/kotlin",
 )
 
-_API_SRCS = [
-    "src/main/kotlin/com/github/asl/rosetta/webui/WebUiControl.kt",
-]
-
-kt_android_module(
-    name = "api",
-    srcs = _API_SRCS,
-    custom_package = "com.github.asl.rosetta.webui.api",
-    ksp_plugins = ["//framework/binder/ksp"],
-    manifest = None,
-    exports = [
-        "//framework/binder/runtime",
-    ],
-    deps = [
-        "//framework/binder/runtime",
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
-    ],
-)
-
 kt_android_module(
     name = "webui",
-    srcs = glob(
-        ["src/main/kotlin/**/*.kt"],
-        exclude = _API_SRCS,
-    ),
     custom_package = "com.github.asl.rosetta.webui",
     enable_serialization = True,
+    ksp_plugins = ["//framework/binder/ksp"],
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = "src/main/AndroidManifest.xml",
     exports = [
-        ":api",
+        "//framework/binder/runtime",
     ],
     deps = [
-        ":api",
         ":webui_gobind",
         "//framework/binder/runtime",
         "//framework/foundation/kotlin",

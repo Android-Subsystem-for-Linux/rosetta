@@ -8,7 +8,6 @@ package(default_visibility = ["//visibility:public"])
 
 kt_android_module(
     name = "gobind",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.gobind",
     lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
     manifest = None,

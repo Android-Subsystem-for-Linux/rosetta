@@ -1,0 +1,71 @@
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
+load("//bazel/rules:ksp2.bzl", "ksp2_generate")
+
+package(default_visibility = ["//tests/hilt:__pkg__"])
+
+_SPLIT_SRCS = glob(["src/main/kotlin/**/*.kt"])
+
+_COMMON_DEPS = [
+    "//framework/hilt",
+    "@android_maven//:androidx_activity_activity",
+    "@android_maven//:androidx_fragment_fragment",
+    "@android_maven//:androidx_lifecycle_lifecycle_common",
+    "@android_maven//:androidx_lifecycle_lifecycle_runtime",
+    "@android_maven//:androidx_lifecycle_lifecycle_viewmodel",
+    "@android_maven//:androidx_lifecycle_lifecycle_viewmodel_savedstate",
+    "@android_maven//:androidx_savedstate_savedstate",
+    "@android_maven//:com_google_dagger_hilt_android",
+    "@android_maven//:javax_inject_javax_inject",
+]
+
+ksp2_generate(
+    name = "split_ksp",
+    testonly = True,
+    srcs = _SPLIT_SRCS,
+    module_name = "e2e_split",
+    options = {
+        "dagger.fastInit": "enabled",
+        "dagger.hilt.android.internal.disableAndroidSuperclassValidation": "true",
+        "dagger.hilt.android.internal.projectType": "LIBRARY",
+        "dagger.hilt.internal.useAggregatingRootProcessor": "false",
+    },
+    plugins = ["@build_tools_maven//:com_google_dagger_hilt_compiler"],
+    deps = ["//tests/hilt:base_transformed"] + _COMMON_DEPS,
+)
+
+filegroup(
+    name = "split_ksp_kt",
+    testonly = True,
+    srcs = [":split_ksp"],
+    output_group = "kt_srcjar",
+)
+
+filegroup(
+    name = "split_ksp_java",
+    testonly = True,
+    srcs = [":split_ksp"],
+    output_group = "java_srcjar",
+)
+
+kt_android_library(
+    name = "split_impl",
+    testonly = True,
+    srcs = _SPLIT_SRCS + [
+        ":split_ksp_java",
+        ":split_ksp_kt",
+    ],
+    custom_package = "com.github.asl.hilt.e2e.split",
+    deps = ["//tests/hilt:base_transformed"] + _COMMON_DEPS,
+)
+
+ktlint_test(
+    name = "ktlint_test",
+    srcs = _SPLIT_SRCS,
+)
+
+kotlin_analysis_target(
+    name = "split_kotlin_analysis",
+    targets = [":split_impl"],
+)

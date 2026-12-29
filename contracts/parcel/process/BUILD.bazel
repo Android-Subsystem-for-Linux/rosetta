@@ -4,7 +4,6 @@ package(default_visibility = ["//visibility:public"])
 
 kt_android_module(
     name = "process",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.parcel.process",
     enable_parcelize = True,
     enable_serialization = True,

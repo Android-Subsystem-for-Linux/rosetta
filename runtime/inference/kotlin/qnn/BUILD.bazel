@@ -13,7 +13,6 @@ exports_files(
 
 kt_android_module(
     name = "qnn",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.sys.inference.qnn",
     enable_hilt = False,
     extra_srcjars = [
@@ -26,7 +25,7 @@ kt_android_module(
     manifest = "src/main/AndroidManifest.xml",
     deps = [
         "//framework/foundation/kotlin",
-        "//runtime/inference/kotlin/api:backend_api",
+        "//runtime/inference/kotlin/api",
         "@android_maven//:com_google_auto_service_auto_service_annotations",
     ],
 )

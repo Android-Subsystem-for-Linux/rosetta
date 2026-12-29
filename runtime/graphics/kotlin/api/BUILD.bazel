@@ -4,12 +4,12 @@ package(default_visibility = ["//visibility:public"])
 
 kt_android_module(
     name = "api",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.sys.graphics",
     ksp_plugins = [
         "//framework/binder/ksp",
     ],
     manifest = None,
+    proguard_specs = ["consumer-rules.pro"],
     exports = [
         "//contracts/parcel/graphics",
     ],

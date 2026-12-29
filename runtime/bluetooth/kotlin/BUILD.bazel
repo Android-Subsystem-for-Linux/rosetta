@@ -17,7 +17,6 @@ uniffi_android_library(
 
 kt_android_module(
     name = "bluetooth",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.sys.bluetooth",
     ksp_plugins = [
         "//framework/binder/ksp",
@@ -29,7 +28,7 @@ kt_android_module(
         ":bluetooth_uniffi",
         "//contracts/parcel/process",
         "//framework/binder/runtime",
-        "//framework/container/kotlin:driver",
+        "//framework/container/kotlin/driver",
         "//framework/foundation/kotlin",
         "//framework/process/api",
         "@android_maven//:androidx_annotation_annotation",

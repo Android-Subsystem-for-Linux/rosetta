@@ -19,7 +19,6 @@ process_slot_manifest(
 
 kt_android_module(
     name = "api",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
     custom_package = "com.github.asl.process.contract",
     enable_hilt = True,
     ksp_plugins = ["//framework/binder/ksp"],

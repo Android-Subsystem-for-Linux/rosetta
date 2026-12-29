@@ -12,7 +12,6 @@ load(":ksp2.bzl", "ksp2_generate")
 
 def kt_android_module(
         name,
-        srcs,
         custom_package,
         manifest = "src/main/AndroidManifest.xml",
         resource_files = [],
@@ -38,6 +37,12 @@ def kt_android_module(
         service_fgs_types = {},
         visibility = None):
     """Defines an Android Kotlin module with full KSP2, Hilt, AIDL, manifest export, Lint, and ktlint support."""
+    native.filegroup(
+        name = "_single_kt_android_module_guard",
+        srcs = [],
+        visibility = ["//visibility:private"],
+    )
+    srcs = native.glob(["src/main/kotlin/**/*.kt"])
     compile_deps = list(deps)
     exported_deps = list(exports)
     if enable_hilt:
