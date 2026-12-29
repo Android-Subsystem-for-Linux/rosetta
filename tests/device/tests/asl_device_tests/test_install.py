@@ -22,6 +22,9 @@ def test_parse_install_features() -> None:
     assert parse_install_features("") == []
     assert parse_install_features("  none ") == []
     assert parse_install_features("all") == list(SPLIT_FEATURES)
+    assert "graphics_turnip" in SPLIT_FEATURES
+    assert "graphics_panvk" in SPLIT_FEATURES
+    assert "graphics_radv" in SPLIT_FEATURES
     assert "inference" in SPLIT_FEATURES
     assert "inference_qnn" in SPLIT_FEATURES
     assert "inference_neuropilot" in SPLIT_FEATURES

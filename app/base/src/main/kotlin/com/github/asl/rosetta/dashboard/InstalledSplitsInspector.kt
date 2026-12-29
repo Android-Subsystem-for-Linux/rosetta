@@ -12,6 +12,7 @@ import com.github.asl.dashboard.proto.InstalledSplitApk
 import com.github.asl.dashboard.proto.SplitApkCategory
 import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.foundation.split.ApkServiceLoader
+import com.github.asl.sys.graphics.driver.VulkanDriverSplitProvider
 import com.github.asl.sys.inference.backend.InferenceBackendProvider
 import java.io.File
 import java.io.FileNotFoundException
@@ -27,6 +28,9 @@ object InstalledSplitsInspector {
 
     val FEATURE_MODULE_IDS: List<String> = listOf(
         "graphics",
+        "graphics_turnip",
+        "graphics_panvk",
+        "graphics_radv",
         "audio",
         "codec",
         "camera",
@@ -191,6 +195,9 @@ object InstalledSplitsInspector {
     private fun discoverInstalledFeatureIds(): Set<String> = buildSet {
         for (id in ContainerDriverRegistry.discover().installedIds()) {
             if (id in FEATURE_MODULE_ID_SET) add(id)
+        }
+        for (provider in ApkServiceLoader.load(VulkanDriverSplitProvider::class.java)) {
+            if (provider.splitName in FEATURE_MODULE_ID_SET) add(provider.splitName)
         }
         for (provider in ApkServiceLoader.load(InferenceBackendProvider::class.java)) {
             when (provider.id) {

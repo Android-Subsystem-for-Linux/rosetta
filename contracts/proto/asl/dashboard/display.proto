@@ -54,10 +54,11 @@ message VulkanDriverOption {
   string description = 7;
   string library_name = 8;
   int64 size_bytes = 9;
-  bool extracted = 10;
+  bool installed = 10;
   bool recommended = 11;
   bool page_aligned_16k = 12;
   int32 min_api = 13;
+  string split_name = 14;
 }
 
 message VulkanDriverCatalog {

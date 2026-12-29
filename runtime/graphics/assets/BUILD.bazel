@@ -1,6 +1,5 @@
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
 load("//bazel/rules:vendor_stub.bzl", "vendor_native_stub")
-load("//bazel/rules:zstd_tar.bzl", "zstd_tar")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -102,8 +101,9 @@ android_elf_audit(
     target_compatible_with = _ANDROID_ARM64,
 )
 
-# Stored as `libvulkan_panfrost_bifrost.so` inside `panvk.tar.zst` while its DT_SONAME stays
-# `libvulkan_panfrost.so`; omit `out` so `android_elf_audit` validates the upstream filename.
+# Packaged as `lib/arm64-v8a/libvulkan_panfrost_bifrost.so` inside `split_graphics_panvk` while its
+# DT_SONAME stays `libvulkan_panfrost.so`; omit `out` so `android_elf_audit` validates the upstream
+# filename (16 KiB PT_LOAD, zero static TLS, API 29 closure, and `vk_icdGetInstanceProcAddr`).
 android_elf_audit(
     name = "panvk_bifrost_so",
     elf = "@panvk_bifrost_driver//:libvulkan_panfrost.so",
@@ -114,10 +114,11 @@ android_elf_audit(
     target_compatible_with = _ANDROID_ARM64,
 )
 
-# Upstream `vulkan.radeon.so` carries `DT_SONAME = libvulkan_radeon.so`; omit `out` so
-# `android_elf_audit` validates the upstream filename and skips only the SONAME check.
+# Upstream `vulkan.radeon.so` carries `DT_SONAME = libvulkan_radeon.so`; rename via `out` to match
+# Android's `lib*.so` naming contract and enforce SONAME validation.
 android_elf_audit(
     name = "radv_xclipse_so",
+    out = "libvulkan_radeon.so",
     elf = "@radv_xclipse_driver//:vulkan.radeon.so",
     extra_providers = [
         ":libc_api30_stub_so",
@@ -130,35 +131,4 @@ android_elf_audit(
         "HMI",
     ],
     target_compatible_with = _ANDROID_ARM64,
-)
-
-zstd_tar(
-    name = "turnip_tar_zst",
-    out = "turnip.tar.zst",
-    files = {
-        ":turnip_so": "libvulkan_freedreno.so",
-    },
-    level = 19,
-    long_log = 25,
-)
-
-zstd_tar(
-    name = "panvk_tar_zst",
-    out = "panvk.tar.zst",
-    files = {
-        ":panvk_so": "libvulkan_panfrost.so",
-        ":panvk_bifrost_so": "libvulkan_panfrost_bifrost.so",
-    },
-    level = 19,
-    long_log = 25,
-)
-
-zstd_tar(
-    name = "radv_tar_zst",
-    out = "radv.tar.zst",
-    files = {
-        ":radv_xclipse_so": "vulkan.radeon.so",
-    },
-    level = 19,
-    long_log = 25,
 )

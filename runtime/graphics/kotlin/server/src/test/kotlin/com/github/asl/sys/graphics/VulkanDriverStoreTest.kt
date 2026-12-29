@@ -126,7 +126,7 @@ class VulkanDriverStoreTest {
         val store = createStore(
             root = root,
             apiLevel = 35,
-            extractedBundles = setOf(TurnipZstdBundle.Spec.id),
+            installedSplits = setOf("graphics_turnip"),
             recommendedId = "builtin:turnip",
         )
         val rawSo = writeFakeElf("vulkan.custom.so")
@@ -137,22 +137,35 @@ class VulkanDriverStoreTest {
         assertEquals(35, before.deviceApiLevel)
         assertEquals(6, before.drivers.size)
         assertEquals("system", before.drivers[0].id)
+        assertTrue(before.drivers[0].installed)
+        assertEquals("", before.drivers[0].splitName)
+
         val turnip = before.drivers.first { it.id == "builtin:turnip" }
-        assertTrue(turnip.extracted)
+        assertTrue(turnip.installed)
+        assertEquals("graphics_turnip", turnip.splitName)
         assertTrue(turnip.recommended)
         assertEquals(30, turnip.minApi)
         assertEquals("libvulkan_freedreno.so", turnip.libraryName)
+
         val panvk = before.drivers.first { it.id == "builtin:panvk" }
-        assertFalse(panvk.extracted)
+        assertFalse(panvk.installed)
+        assertEquals("graphics_panvk", panvk.splitName)
         assertEquals(29, panvk.minApi)
+
         val panvkBifrost = before.drivers.first { it.id == "builtin:panvk-bifrost" }
-        assertFalse(panvkBifrost.extracted)
+        assertFalse(panvkBifrost.installed)
+        assertEquals("graphics_panvk", panvkBifrost.splitName)
         assertEquals(29, panvkBifrost.minApi)
+
         val radv = before.drivers.first { it.id == "builtin:radv-xclipse" }
-        assertFalse(radv.extracted)
+        assertFalse(radv.installed)
+        assertEquals("graphics_radv", radv.splitName)
         assertEquals(30, radv.minApi)
-        assertEquals("vulkan.radeon.so", radv.libraryName)
+        assertEquals("libvulkan_radeon.so", radv.libraryName)
+
         assertEquals(imported.id, before.drivers.last().id)
+        assertTrue(before.drivers.last().installed)
+        assertEquals("", before.drivers.last().splitName)
 
         store.setDefaultDriver(imported.id)
         val hex16 = imported.id.removePrefix(VulkanDriverCatalog.CUSTOM_PREFIX)
@@ -164,9 +177,10 @@ class VulkanDriverStoreTest {
     }
 
     @Test
-    fun setDefaultDriverEnforcesMinimumApiAndExistence() {
+    fun setDefaultDriverEnforcesInstalledSplitMinimumApiAndExistence() {
         val root = tempFolder.newFolder("store-api")
-        val api29Store = createStore(root = root, apiLevel = 29)
+        val allSplits = setOf("graphics_turnip", "graphics_panvk", "graphics_radv")
+        val api29Store = createStore(root = root, apiLevel = 29, installedSplits = allSplits)
         assertEquals("builtin:panvk", api29Store.setDefaultDriver("builtin:panvk").defaultDriverId)
         assertEquals(
             "builtin:panvk-bifrost",
@@ -184,7 +198,27 @@ class VulkanDriverStoreTest {
         }
         assertThrows<IllegalArgumentException> { api29Store.setDefaultDriver("invalid") }
 
-        val api30Store = createStore(root = root, apiLevel = 30)
+        val uninstalledStore = createStore(
+            root = root,
+            apiLevel = 35,
+            installedSplits = setOf("graphics_panvk"),
+        )
+        val turnipErr = assertThrows<IllegalArgumentException> {
+            uninstalledStore.setDefaultDriver("builtin:turnip")
+        }
+        assertTrue(
+            "Expected missing split name in error, got: ${turnipErr.message}",
+            turnipErr.message.orEmpty().contains("graphics_turnip"),
+        )
+        val radvErr = assertThrows<IllegalArgumentException> {
+            uninstalledStore.setDefaultDriver("builtin:radv-xclipse")
+        }
+        assertTrue(
+            "Expected missing split name in error, got: ${radvErr.message}",
+            radvErr.message.orEmpty().contains("graphics_radv"),
+        )
+
+        val api30Store = createStore(root = root, apiLevel = 30, installedSplits = allSplits)
         assertEquals(
             "builtin:turnip",
             api30Store.setDefaultDriver("builtin:turnip").defaultDriverId,
@@ -328,32 +362,45 @@ class VulkanDriverStoreTest {
     @Test
     fun deleteAndResolveForLaunchEnforceStrictContracts() {
         val root = tempFolder.newFolder("store-resolve")
-        val bundleDir = tempFolder.newFolder("bundle-dir")
-        val panvkFile = File(bundleDir, "libvulkan_panfrost.so").apply { writeBytes(elfBytes("p")) }
-        val panvkBifrostFile = File(bundleDir, "libvulkan_panfrost_bifrost.so")
-            .apply { writeBytes(elfBytes("b")) }
-        var extractCalls = 0
+        val panvkApk = "/data/app/pkg/split_graphics_panvk.apk"
+        var resolveCalls = 0
         val store = createStore(
             root = root,
             apiLevel = 29,
-            bundleDirResolver = { bundle ->
-                extractCalls++
-                if (bundle.id == PanvkZstdBundle.Spec.id) bundleDir else null
+            installedSplits = setOf("graphics_panvk", "graphics_turnip"),
+            builtinDriverPathResolver = { spec ->
+                resolveCalls++
+                if (spec.splitName == "graphics_panvk") {
+                    "$panvkApk!/lib/arm64-v8a/${spec.libraryName}"
+                } else {
+                    null
+                }
             },
         )
         assertNull(store.resolveForLaunch(null))
         assertNull(store.resolveForLaunch("system"))
-        assertEquals(0, extractCalls)
+        assertEquals(0, resolveCalls)
 
-        assertEquals(panvkFile.absolutePath, store.resolveForLaunch("builtin:panvk"))
-        assertEquals(1, extractCalls)
         assertEquals(
-            panvkBifrostFile.absolutePath,
+            "$panvkApk!/lib/arm64-v8a/libvulkan_panfrost.so",
+            store.resolveForLaunch("builtin:panvk"),
+        )
+        assertEquals(1, resolveCalls)
+        assertEquals(
+            "$panvkApk!/lib/arm64-v8a/libvulkan_panfrost_bifrost.so",
             store.resolveForLaunch("builtin:panvk-bifrost"),
         )
-        assertEquals(2, extractCalls)
+        assertEquals(2, resolveCalls)
+        // turnip is installed but API 29 < minApi 30
         assertThrows<IllegalStateException> { store.resolveForLaunch("builtin:turnip") }
-        assertThrows<IllegalStateException> { store.resolveForLaunch("builtin:radv-xclipse") }
+        // radv is uninstalled -> IllegalStateException naming graphics_radv
+        val radvErr = assertThrows<IllegalStateException> {
+            store.resolveForLaunch("builtin:radv-xclipse")
+        }
+        assertTrue(
+            "Expected graphics_radv in error, got: ${radvErr.message}",
+            radvErr.message.orEmpty().contains("graphics_radv"),
+        )
         assertThrows<IllegalArgumentException> { store.resolveForLaunch("builtin:missing") }
 
         val imported = store.importFromFile(writeFakeElf("custom.so"), "custom.so")
@@ -383,55 +430,179 @@ class VulkanDriverStoreTest {
     }
 
     @Test
-    fun resolveForLaunchResolvesAllBuiltinsOnApi30Plus() {
+    fun resolveForLaunchResolvesAllBuiltinsOnApi30PlusAndDetectsUninstalledDefault() {
         val root = tempFolder.newFolder("store-resolve-api30")
-        val turnipDir = tempFolder.newFolder("bundle-turnip")
-        val panvkDir = tempFolder.newFolder("bundle-panvk")
-        val radvDir = tempFolder.newFolder("bundle-radv")
-        val turnipFile = File(turnipDir, "libvulkan_freedreno.so")
-            .apply { writeBytes(elfBytes("t")) }
-        val panvkFile = File(panvkDir, "libvulkan_panfrost.so")
-            .apply { writeBytes(elfBytes("p")) }
-        val panvkBifrostFile = File(panvkDir, "libvulkan_panfrost_bifrost.so")
-            .apply { writeBytes(elfBytes("b")) }
-        val radvFile = File(radvDir, "vulkan.radeon.so")
-            .apply { writeBytes(elfBytes("r")) }
-
-        var extractCalls = 0
+        var installed = setOf("graphics_turnip", "graphics_panvk", "graphics_radv")
+        var resolveCalls = 0
         val store = createStore(
             root = root,
             apiLevel = 30,
-            bundleDirResolver = { bundle ->
-                extractCalls++
-                when (bundle.id) {
-                    TurnipZstdBundle.Spec.id -> turnipDir
-                    PanvkZstdBundle.Spec.id -> panvkDir
-                    RadvZstdBundle.Spec.id -> radvDir
-                    else -> null
-                }
+            installedSplitsProvider = { installed },
+            builtinDriverPathResolver = { spec ->
+                resolveCalls++
+                "/data/app/pkg/split_${spec.splitName}.apk!/lib/arm64-v8a/${spec.libraryName}"
             },
         )
 
-        assertEquals(turnipFile.absolutePath, store.resolveForLaunch("builtin:turnip"))
-        assertEquals(panvkFile.absolutePath, store.resolveForLaunch("builtin:panvk"))
         assertEquals(
-            panvkBifrostFile.absolutePath,
+            "/data/app/pkg/split_graphics_turnip.apk!/lib/arm64-v8a/libvulkan_freedreno.so",
+            store.resolveForLaunch("builtin:turnip"),
+        )
+        assertEquals(
+            "/data/app/pkg/split_graphics_panvk.apk!/lib/arm64-v8a/libvulkan_panfrost.so",
+            store.resolveForLaunch("builtin:panvk"),
+        )
+        assertEquals(
+            "/data/app/pkg/split_graphics_panvk.apk!/lib/arm64-v8a/libvulkan_panfrost_bifrost.so",
             store.resolveForLaunch("builtin:panvk-bifrost"),
         )
-        assertEquals(radvFile.absolutePath, store.resolveForLaunch("builtin:radv-xclipse"))
-        assertEquals(4, extractCalls)
+        assertEquals(
+            "/data/app/pkg/split_graphics_radv.apk!/lib/arm64-v8a/libvulkan_radeon.so",
+            store.resolveForLaunch("builtin:radv-xclipse"),
+        )
+        assertEquals(4, resolveCalls)
+
+        // Persist builtin:turnip as default, then simulate uninstalling graphics_turnip split.
+        store.setDefaultDriver("builtin:turnip")
+        installed = setOf("graphics_panvk")
+        val state = store.listState()
+        assertEquals("builtin:turnip", state.defaultDriverId)
+        assertFalse(state.drivers.first { it.id == "builtin:turnip" }.installed)
+        val launchErr = assertThrows<IllegalStateException> { store.resolveForLaunch(null) }
+        assertTrue(
+            "Expected graphics_turnip in launch error, got: ${launchErr.message}",
+            launchErr.message.orEmpty().contains("graphics_turnip"),
+        )
+    }
+
+    @Test
+    fun resolveSplitLibraryPathHandlesNativeDirDirectSplitAndAabAbiSplits() {
+        val nativeDir = tempFolder.newFolder("native-lib-dir")
+        val extractedTurnip = File(nativeDir, "libvulkan_freedreno.so").apply {
+            writeBytes(elfBytes("extracted"))
+        }
+        assertEquals(
+            extractedTurnip.absolutePath,
+            VulkanDriverStore.resolveSplitLibraryPath(
+                splitName = "graphics_turnip",
+                libraryName = "libvulkan_freedreno.so",
+                nativeLibraryDir = nativeDir.absolutePath,
+                splitNames = null,
+                splitSourceDirs = null,
+            ),
+        )
+
+        // Direct split APK (`graphics_turnip`) and AAB master+ABI splits (`graphics_panvk` +
+        // `graphics_panvk.config.arm64_v8a` containing both PanVK libraries).
+        val turnipApk = writeZip(
+            "split_graphics_turnip.apk",
+            mapOf("lib/arm64-v8a/libvulkan_freedreno.so" to elfBytes("turnip")),
+        )
+        val panvkMasterApk = writeZip(
+            "split_graphics_panvk.apk",
+            mapOf("AndroidManifest.xml" to byteArrayOf(1, 2, 3)),
+        )
+        val panvkAbiApk = writeZip(
+            "split_graphics_panvk.config.arm64_v8a.apk",
+            mapOf(
+                "lib/arm64-v8a/libvulkan_panfrost.so" to elfBytes("panvk"),
+                "lib/arm64-v8a/libvulkan_panfrost_bifrost.so" to elfBytes("bifrost"),
+            ),
+        )
+        val radvApk = writeZip(
+            "split_graphics_radv.apk",
+            mapOf("lib/arm64-v8a/libvulkan_radeon.so" to elfBytes("radv")),
+        )
+        val emptyLibApk = writeZip(
+            "split_empty.apk",
+            mapOf("lib/arm64-v8a/libvulkan_freedreno.so" to ByteArray(0)),
+        )
+
+        val splitNames = arrayOf(
+            "graphics_turnip",
+            "graphics_panvk",
+            "graphics_panvk.config.arm64_v8a",
+            "graphics_radv",
+        )
+        val splitDirs = arrayOf(
+            turnipApk.absolutePath,
+            panvkMasterApk.absolutePath,
+            panvkAbiApk.absolutePath,
+            radvApk.absolutePath,
+        )
+
+        assertEquals(
+            "${turnipApk.absolutePath}!/lib/arm64-v8a/libvulkan_freedreno.so",
+            VulkanDriverStore.resolveSplitLibraryPath(
+                splitName = "graphics_turnip",
+                libraryName = "libvulkan_freedreno.so",
+                nativeLibraryDir = null,
+                splitNames = splitNames,
+                splitSourceDirs = splitDirs,
+            ),
+        )
+        assertEquals(
+            "${panvkAbiApk.absolutePath}!/lib/arm64-v8a/libvulkan_panfrost.so",
+            VulkanDriverStore.resolveSplitLibraryPath(
+                splitName = "graphics_panvk",
+                libraryName = "libvulkan_panfrost.so",
+                nativeLibraryDir = null,
+                splitNames = splitNames,
+                splitSourceDirs = splitDirs,
+            ),
+        )
+        assertEquals(
+            "${panvkAbiApk.absolutePath}!/lib/arm64-v8a/libvulkan_panfrost_bifrost.so",
+            VulkanDriverStore.resolveSplitLibraryPath(
+                splitName = "graphics_panvk",
+                libraryName = "libvulkan_panfrost_bifrost.so",
+                nativeLibraryDir = null,
+                splitNames = splitNames,
+                splitSourceDirs = splitDirs,
+            ),
+        )
+        assertEquals(
+            "${radvApk.absolutePath}!/lib/arm64-v8a/libvulkan_radeon.so",
+            VulkanDriverStore.resolveSplitLibraryPath(
+                splitName = "graphics_radv",
+                libraryName = "libvulkan_radeon.so",
+                nativeLibraryDir = null,
+                splitNames = splitNames,
+                splitSourceDirs = splitDirs,
+            ),
+        )
+        // Must not match a different split or empty entry.
+        assertNull(
+            VulkanDriverStore.resolveSplitLibraryPath(
+                splitName = "graphics_turnip",
+                libraryName = "libvulkan_radeon.so",
+                nativeLibraryDir = null,
+                splitNames = splitNames,
+                splitSourceDirs = splitDirs,
+            ),
+        )
+        assertNull(
+            VulkanDriverStore.resolveSplitLibraryPath(
+                splitName = "graphics_turnip",
+                libraryName = "libvulkan_freedreno.so",
+                nativeLibraryDir = null,
+                splitNames = arrayOf("graphics_turnip"),
+                splitSourceDirs = arrayOf(emptyLibApk.absolutePath),
+            ),
+        )
     }
 
     private fun createStore(
         root: File,
         apiLevel: Int = 34,
         systemPageSize: Long = 16_384L,
-        extractedBundles: Set<String> = emptySet(),
+        installedSplits: Set<String> = emptySet(),
+        installedSplitsProvider: () -> Set<String> = { installedSplits },
         recommendedId: String? = null,
         elfInspector: (File, List<String>) -> Elf64Inspector.SharedLibraryInfo = { file, _ ->
             elfInfo(file.length())
         },
-        bundleDirResolver: (com.github.asl.foundation.io.ZstdBundle) -> File? = { null },
+        builtinDriverPathResolver: (VulkanDriverCatalog.BuiltinSpec) -> String? = { null },
     ): VulkanDriverStore = VulkanDriverStore(
         rootDir = root,
         deviceApiLevel = apiLevel,
@@ -439,8 +610,8 @@ class VulkanDriverStoreTest {
         deviceSocProvider = { "SM8650" },
         recommendationProvider = { recommendedId },
         elfInspector = elfInspector,
-        bundleDirResolver = bundleDirResolver,
-        bundleExtractedChecker = { it.id in extractedBundles },
+        installedSplitsProvider = installedSplitsProvider,
+        builtinDriverPathResolver = builtinDriverPathResolver,
         atomicWriter = { file, bytes ->
             file.parentFile?.mkdirs()
             val tmp = File(file.parentFile, ".${file.name}.tmp")
@@ -559,7 +730,7 @@ class VulkanDriverStoreTest {
         assertTrue("Expected empty staging dir, found ${leftovers.toList()}", leftovers.isEmpty())
     }
 
-    private inline fun <reified T : Throwable> assertThrows(block: () -> Unit) {
+    private inline fun <reified T : Throwable> assertThrows(block: () -> Unit): T {
         val caught = try {
             block()
             null
@@ -571,5 +742,6 @@ class VulkanDriverStoreTest {
                 "${caught?.message}",
             caught is T,
         )
+        return caught as T
     }
 }

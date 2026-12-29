@@ -1,7 +1,5 @@
 package com.github.asl.sys.graphics
 
-import com.github.asl.foundation.io.ZstdBundle
-
 /** Built-in Vulkan driver metadata, spec validation, and advisory SoC recommendations. */
 object VulkanDriverCatalog {
     const val SYSTEM_ID = "system"
@@ -26,7 +24,7 @@ object VulkanDriverCatalog {
 
     data class BuiltinSpec(
         val id: String,
-        val bundle: ZstdBundle,
+        val splitName: String,
         val libraryName: String,
         val name: String,
         val version: String,
@@ -41,7 +39,7 @@ object VulkanDriverCatalog {
     val BUILTINS: List<BuiltinSpec> = listOf(
         BuiltinSpec(
             id = "${BUILTIN_PREFIX}turnip",
-            bundle = TurnipZstdBundle.Spec,
+            splitName = "graphics_turnip",
             libraryName = "libvulkan_freedreno.so",
             name = "Mesa Turnip (Adreno 6xx / 7xx / 8xx)",
             version = "26.3.0-faux123-1.3.1",
@@ -54,7 +52,7 @@ object VulkanDriverCatalog {
         ),
         BuiltinSpec(
             id = "${BUILTIN_PREFIX}panvk",
-            bundle = PanvkZstdBundle.Spec,
+            splitName = "graphics_panvk",
             libraryName = "libvulkan_panfrost.so",
             name = "Mesa PanVK (Arm Mali)",
             version = "27.0.0",
@@ -67,7 +65,7 @@ object VulkanDriverCatalog {
         ),
         BuiltinSpec(
             id = "${BUILTIN_PREFIX}panvk-bifrost",
-            bundle = PanvkZstdBundle.Spec,
+            splitName = "graphics_panvk",
             libraryName = "libvulkan_panfrost_bifrost.so",
             name = "Mesa PanVK Bifrost (Arm Mali G76 / G72 / G52)",
             version = "1.0.004",
@@ -80,8 +78,8 @@ object VulkanDriverCatalog {
         ),
         BuiltinSpec(
             id = "${BUILTIN_PREFIX}radv-xclipse",
-            bundle = RadvZstdBundle.Spec,
-            libraryName = "vulkan.radeon.so",
+            splitName = "graphics_radv",
+            libraryName = "libvulkan_radeon.so",
             name = "Mesa RADV (Exynos Xclipse)",
             version = "27.0.0-1.9.5",
             vendor = "Samsung Exynos (Mesa RADV / JimVulkan)",

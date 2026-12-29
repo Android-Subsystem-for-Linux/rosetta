@@ -30,6 +30,9 @@
     <string name="details_copied">Details copied</string>
     <string name="download_failed">Couldn’t save %1$s</string>
     <string name="feature_graphics_title">Graphics</string>
+    <string name="feature_graphics_turnip_title">Mesa Turnip Vulkan Driver</string>
+    <string name="feature_graphics_panvk_title">Mesa PanVK Vulkan Driver</string>
+    <string name="feature_graphics_radv_title">Mesa RADV Vulkan Driver</string>
     <string name="feature_audio_title">Audio</string>
     <string name="feature_codec_title">Hardware Video Codec</string>
     <string name="feature_camera_title">Camera</string>

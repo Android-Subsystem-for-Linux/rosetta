@@ -281,7 +281,7 @@ _APK_VARIANTS = [
     for v in _APK_VARIANTS
 ]
 
-# --- 10 Dynamic Feature Split APKs & 11-Module AABs (debug + release) ---
+# --- 13 Dynamic Feature Split APKs & 14-Module AABs (debug + release) ---
 
 [
     filegroup(

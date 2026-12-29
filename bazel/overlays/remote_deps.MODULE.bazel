@@ -31,6 +31,7 @@ remote_deps.archive(
 remote_deps.archive(
     name = "libadrenotools",
     build_file = "//bazel/overlays:adrenotools.BUILD.bazel",
+    patches = ["//bazel/patches:libadrenotools_apk_zip_path.patch"],
     strip_prefix = "libadrenotools-8fae8ce254dfc1344527e05301e43f37dea2df80",
     url = "https://github.com/bylaws/libadrenotools/archive/8fae8ce254dfc1344527e05301e43f37dea2df80.tar.gz",
 )

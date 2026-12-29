@@ -24,6 +24,12 @@
 		switch (id) {
 			case 'graphics':
 				return m.rosetta_module_graphics();
+			case 'graphics_turnip':
+				return m.rosetta_module_graphics_turnip();
+			case 'graphics_panvk':
+				return m.rosetta_module_graphics_panvk();
+			case 'graphics_radv':
+				return m.rosetta_module_graphics_radv();
 			case 'audio':
 				return m.rosetta_module_audio();
 			case 'codec':

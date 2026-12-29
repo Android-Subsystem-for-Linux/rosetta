@@ -1,0 +1,12 @@
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_android_module(
+    name = "driver-api",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    custom_package = "com.github.asl.sys.graphics.driver",
+    manifest = None,
+    proguard_specs = ["consumer-rules.pro"],
+    deps = [],
+)

@@ -9,6 +9,7 @@ exports_files([
     "godbus_unix_fd_array.patch",
     "http_rfc3986_pct_encoded_host.patch",
     "kishonti_gfxbench_headless_vk.patch",
+    "libadrenotools_apk_zip_path.patch",
     "oboe.patch",
     "rules_android_bootclasspath.patch",
     "rules_android_dex_min_sdk.patch",

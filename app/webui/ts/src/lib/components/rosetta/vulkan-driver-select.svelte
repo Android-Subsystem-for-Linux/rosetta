@@ -73,15 +73,22 @@
 				if (driver.kind === 'system' || seen.has(driver.id)) continue;
 				seen.add(driver.id);
 				const incompatible = driver.minApi > catalog.deviceApiLevel;
-				const details = [driver.license, incompatible ? m.rosetta_vulkan_requires_api({ api: driver.minApi }) : ''].filter(
-					Boolean
-				);
+				const notInstalled = !driver.installed;
+				const details = [
+					driver.license,
+					notInstalled
+						? driver.splitName
+							? m.rosetta_vulkan_split_not_installed_named({ split: driver.splitName })
+							: m.rosetta_vulkan_split_not_installed()
+						: '',
+					incompatible ? m.rosetta_vulkan_requires_api({ api: driver.minApi }) : ''
+				].filter(Boolean);
 				list.push({
 					value: driver.id,
 					label: driver.name,
 					description: details.join(' · ') || undefined,
 					badge: driver.recommended ? m.rosetta_vulkan_recommended() : undefined,
-					disabled: incompatible
+					disabled: incompatible || notInstalled
 				});
 			}
 		}

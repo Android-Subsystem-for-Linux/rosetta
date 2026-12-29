@@ -5,11 +5,11 @@ import android.os.Build
 import android.system.Os
 import android.system.OsConstants
 import com.github.asl.foundation.io.Elf64Inspector
-import com.github.asl.foundation.io.ZstdBundle
-import com.github.asl.foundation.io.ZstdBundles
 import com.github.asl.foundation.io.writeAtomic0600
 import com.github.asl.foundation.os.DeviceSocInfo
 import com.github.asl.foundation.os.ProcessContext
+import com.github.asl.foundation.split.ApkServiceLoader
+import com.github.asl.sys.graphics.driver.VulkanDriverSplitProvider
 import java.io.File
 import java.io.IOException
 import java.nio.channels.FileChannel
@@ -18,6 +18,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.ZipFile
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -33,8 +34,8 @@ class VulkanDriverStore internal constructor(
     private val deviceSocProvider: () -> String,
     private val recommendationProvider: () -> String?,
     private val elfInspector: (File, List<String>) -> Elf64Inspector.SharedLibraryInfo,
-    private val bundleDirResolver: (ZstdBundle) -> File?,
-    private val bundleExtractedChecker: (ZstdBundle) -> Boolean,
+    private val installedSplitsProvider: () -> Set<String>,
+    private val builtinDriverPathResolver: (VulkanDriverCatalog.BuiltinSpec) -> String?,
     private val atomicWriter: (File, ByteArray) -> Unit = { file, bytes ->
         writeAtomic0600(file, bytes, privateParent = true)
     },
@@ -65,10 +66,11 @@ class VulkanDriverStore internal constructor(
         val description: String,
         val libraryName: String,
         val sizeBytes: Long,
-        val extracted: Boolean,
+        val installed: Boolean,
         val recommended: Boolean,
         val pageAligned16K: Boolean,
         val minApi: Int,
+        val splitName: String,
     )
 
     data class DriverCatalogState(
@@ -160,8 +162,9 @@ class VulkanDriverStore internal constructor(
     }
 
     /**
-     * Resolves an explicit container driver spec (or global default when null) to an absolute
-     * `.so` path for `libadrenotools`, or `null` when using the Android system Vulkan driver.
+     * Resolves an explicit container driver spec (or global default when null) to a regular `.so`
+     * path or `<splitApkPath>!/lib/arm64-v8a/<lib>` entry path for `libadrenotools`, or `null`
+     * when using the Android system Vulkan driver.
      */
     fun resolveForLaunch(explicitSpec: String?): String? {
         val effective = explicitSpec ?: withStoreLock { readPersistedState().defaultDriverId }
@@ -177,23 +180,22 @@ class VulkanDriverStore internal constructor(
     private fun resolveBuiltin(specId: String): String {
         val spec = VulkanDriverCatalog.findBuiltin(specId)
             ?: throw IllegalArgumentException("Unknown built-in Vulkan driver: '$specId'")
+        if (spec.splitName !in installedSplitsProvider()) {
+            throw IllegalStateException(
+                "Built-in Vulkan driver '${spec.id}' is not installed " +
+                    "(missing feature split '${spec.splitName}')",
+            )
+        }
         if (deviceApiLevel < spec.minApi) {
             throw IllegalStateException(
                 "Built-in Vulkan driver '${spec.id}' requires Android API ${spec.minApi}+ " +
                     "(device is API $deviceApiLevel)",
             )
         }
-        val bundleDir = bundleDirResolver(spec.bundle) ?: throw IllegalStateException(
-            "Failed to prepare built-in Vulkan driver bundle " +
-                "'${spec.bundle.id}@${spec.bundle.version}' for '${spec.id}'",
+        return builtinDriverPathResolver(spec) ?: throw IllegalStateException(
+            "Built-in Vulkan driver '${spec.id}' library '${spec.libraryName}' not found " +
+                "in installed feature split '${spec.splitName}'",
         )
-        val driverFile = File(bundleDir, spec.libraryName)
-        if (!driverFile.isFile || driverFile.length() <= 0L) {
-            throw IllegalStateException(
-                "Extracted Vulkan driver missing or empty: ${driverFile.absolutePath}",
-            )
-        }
-        return driverFile.absolutePath
     }
 
     private fun resolveCustom(driverId: String): String {
@@ -233,6 +235,12 @@ class VulkanDriverStore internal constructor(
             driverId.startsWith(VulkanDriverCatalog.BUILTIN_PREFIX) -> {
                 val spec = VulkanDriverCatalog.findBuiltin(driverId)
                     ?: throw IllegalArgumentException("Unknown built-in Vulkan driver: '$driverId'")
+                if (spec.splitName !in installedSplitsProvider()) {
+                    throw IllegalArgumentException(
+                        "Driver '${spec.id}' is not installed " +
+                            "(missing feature split '${spec.splitName}')",
+                    )
+                }
                 if (deviceApiLevel < spec.minApi) {
                     throw IllegalArgumentException(
                         "Driver '${spec.id}' requires Android API ${spec.minApi}+ " +
@@ -261,6 +269,7 @@ class VulkanDriverStore internal constructor(
 
     private fun buildCatalogState(state: PersistedState): DriverCatalogState {
         val recommendedId = recommendationProvider()
+        val installedSplits = installedSplitsProvider()
         val drivers = buildList {
             add(
                 DriverOption(
@@ -273,10 +282,11 @@ class VulkanDriverStore internal constructor(
                     description = "Default Android system Vulkan ICD",
                     libraryName = "",
                     sizeBytes = 0L,
-                    extracted = true,
+                    installed = true,
                     recommended = false,
                     pageAligned16K = true,
                     minApi = VulkanDriverCatalog.DEFAULT_MIN_API,
+                    splitName = "",
                 ),
             )
             for (spec in VulkanDriverCatalog.BUILTINS) {
@@ -291,10 +301,11 @@ class VulkanDriverStore internal constructor(
                         description = spec.description,
                         libraryName = spec.libraryName,
                         sizeBytes = spec.sizeBytes,
-                        extracted = bundleExtractedChecker(spec.bundle),
+                        installed = spec.splitName in installedSplits,
                         recommended = spec.id == recommendedId,
                         pageAligned16K = spec.pageAligned16K,
                         minApi = spec.minApi,
+                        splitName = spec.splitName,
                     ),
                 )
             }
@@ -310,10 +321,11 @@ class VulkanDriverStore internal constructor(
                         description = record.description,
                         libraryName = record.libraryName,
                         sizeBytes = record.sizeBytes,
-                        extracted = true,
+                        installed = true,
                         recommended = false,
                         pageAligned16K = record.pageAligned16K,
                         minApi = record.minApi,
+                        splitName = "",
                     ),
                 )
             }
@@ -461,6 +473,7 @@ class VulkanDriverStore internal constructor(
         private const val LOCK_FILE_NAME = ".lock"
         private const val CUSTOM_DIR_NAME = "custom"
         private const val STAGING_DIR_NAME = ".staging"
+        private const val NATIVE_LIB_ABI = "arm64-v8a"
         private const val PAGE_SIZE_16K = 16_384L
 
         private val STORE_LOCKS = ConcurrentHashMap<String, Any>()
@@ -488,20 +501,60 @@ class VulkanDriverStore internal constructor(
                 elfInspector = { file, requiredExports ->
                     Elf64Inspector.inspectSharedLibrary(file, requiredExports)
                 },
-                bundleDirResolver = { bundle -> ZstdBundles.ensureReady(bundle, context) },
-                bundleExtractedChecker = { bundle -> isBundleExtracted(context, bundle) },
+                installedSplitsProvider = {
+                    ApkServiceLoader.load(VulkanDriverSplitProvider::class.java)
+                        .mapTo(HashSet()) { it.splitName }
+                },
+                builtinDriverPathResolver = { spec ->
+                    val appInfo = ProcessContext.liveApplicationInfo(context)
+                        ?: context.applicationInfo
+                    resolveSplitLibraryPath(
+                        splitName = spec.splitName,
+                        libraryName = spec.libraryName,
+                        nativeLibraryDir = appInfo.nativeLibraryDir,
+                        splitNames = appInfo.splitNames,
+                        splitSourceDirs = appInfo.splitSourceDirs,
+                    )
+                },
             )
         }
 
-        private fun isBundleExtracted(context: Context, bundle: ZstdBundle): Boolean {
-            val root = File(context.noBackupFilesDir, "zstd-bundles")
-            val dir = File(File(root, bundle.id), bundle.version)
-            val marker = File(dir, ".ready")
-            return marker.isFile &&
-                bundle.requiredFiles.all { name ->
-                    val file = File(dir, name)
-                    file.isFile && file.length() > 0L
+        internal fun resolveSplitLibraryPath(
+            splitName: String,
+            libraryName: String,
+            nativeLibraryDir: String?,
+            splitNames: Array<String>?,
+            splitSourceDirs: Array<String>?,
+        ): String? {
+            if (!nativeLibraryDir.isNullOrEmpty()) {
+                val extracted = File(nativeLibraryDir, libraryName)
+                if (extracted.isFile && extracted.length() > 0L) {
+                    return extracted.absolutePath
                 }
+            }
+            val names = splitNames ?: return null
+            val dirs = splitSourceDirs ?: return null
+            if (names.size != dirs.size) return null
+            val entryPath = "lib/$NATIVE_LIB_ABI/$libraryName"
+            val configPrefix = "$splitName.config."
+            for (index in names.indices) {
+                val name = names[index]
+                if (name != splitName && !name.startsWith(configPrefix)) continue
+                val apkPath = dirs[index]
+                if (apkPath.isEmpty()) continue
+                val hasEntry = try {
+                    ZipFile(apkPath).use { zip ->
+                        val entry = zip.getEntry(entryPath)
+                        entry != null && entry.size > 0L
+                    }
+                } catch (_: IOException) {
+                    false
+                }
+                if (hasEntry) {
+                    return "$apkPath!/$entryPath"
+                }
+            }
+            return null
         }
 
         private fun moveDirectory(source: File, target: File) {

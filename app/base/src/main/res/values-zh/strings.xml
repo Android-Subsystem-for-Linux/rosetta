@@ -30,6 +30,9 @@
     <string name="details_copied">已复制详情</string>
     <string name="download_failed">未能保存 %1$s</string>
     <string name="feature_graphics_title">图形显示</string>
+    <string name="feature_graphics_turnip_title">Mesa Turnip Vulkan 驱动</string>
+    <string name="feature_graphics_panvk_title">Mesa PanVK Vulkan 驱动</string>
+    <string name="feature_graphics_radv_title">Mesa RADV Vulkan 驱动</string>
     <string name="feature_audio_title">音频</string>
     <string name="feature_codec_title">硬件视频编解码</string>
     <string name="feature_camera_title">摄像头</string>

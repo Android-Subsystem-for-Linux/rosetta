@@ -48,7 +48,15 @@ class InstalledSplitsInspectorTest {
             assertTrue("$id should be bundled in base", module.bundledInBase)
             assertEquals(0L, module.splitSizeBytes)
         }
-        for (absentId in listOf("inference_qnn", "inference_neuropilot")) {
+        for (
+        absentId in listOf(
+            "graphics_turnip",
+            "graphics_panvk",
+            "graphics_radv",
+            "inference_qnn",
+            "inference_neuropilot",
+        )
+        ) {
             val module = byId.getValue(absentId)
             assertFalse("$absentId should not be installed", module.installed)
             assertFalse("$absentId should not be bundled in base", module.bundledInBase)
@@ -68,6 +76,8 @@ class InstalledSplitsInspectorTest {
             InstalledSplitsInspector.SplitEntry("graphics", 30_000L),
             InstalledSplitsInspector.SplitEntry("graphics.config.arm64_v8a", 70_000L),
             InstalledSplitsInspector.SplitEntry("graphics.config.xxxhdpi", 5_000L),
+            InstalledSplitsInspector.SplitEntry("graphics_turnip", 10_000L),
+            InstalledSplitsInspector.SplitEntry("graphics_turnip.config.arm64_v8a", 14_000_000L),
             InstalledSplitsInspector.SplitEntry("inference", 20_000L),
             InstalledSplitsInspector.SplitEntry("inference_qnn", 40_000L),
             InstalledSplitsInspector.SplitEntry("inference_qnn.config.arm64_v8a", 60_000L),
@@ -80,7 +90,13 @@ class InstalledSplitsInspectorTest {
             versionCode = 100L,
             baseApkSizeBytes = 80_000L,
             splits = splits,
-            discoveredFeatureIds = setOf("graphics", "inference", "inference_qnn", "devtools"),
+            discoveredFeatureIds = setOf(
+                "graphics",
+                "graphics_turnip",
+                "inference",
+                "inference_qnn",
+                "devtools",
+            ),
         )
 
         assertEquals(AppInstallMode.APP_INSTALL_MODE_SPLIT, info.installMode)
@@ -103,6 +119,11 @@ class InstalledSplitsInspectorTest {
             SplitApkCategory.SPLIT_APK_CATEGORY_DENSITY,
             categories["graphics.config.xxxhdpi"],
         )
+        assertEquals(SplitApkCategory.SPLIT_APK_CATEGORY_FEATURE, categories["graphics_turnip"])
+        assertEquals(
+            SplitApkCategory.SPLIT_APK_CATEGORY_ABI,
+            categories["graphics_turnip.config.arm64_v8a"],
+        )
         assertEquals(SplitApkCategory.SPLIT_APK_CATEGORY_FEATURE, categories["inference"])
         assertEquals(SplitApkCategory.SPLIT_APK_CATEGORY_FEATURE, categories["inference_qnn"])
         assertEquals(
@@ -116,6 +137,13 @@ class InstalledSplitsInspectorTest {
         assertTrue(byId.getValue("graphics").installed)
         assertFalse(byId.getValue("graphics").bundledInBase)
         assertEquals(105_000L, byId.getValue("graphics").splitSizeBytes)
+
+        assertTrue(byId.getValue("graphics_turnip").installed)
+        assertFalse(byId.getValue("graphics_turnip").bundledInBase)
+        assertEquals(14_010_000L, byId.getValue("graphics_turnip").splitSizeBytes)
+
+        assertFalse(byId.getValue("graphics_panvk").installed)
+        assertFalse(byId.getValue("graphics_radv").installed)
 
         assertTrue(byId.getValue("inference").installed)
         assertEquals(20_000L, byId.getValue("inference").splitSizeBytes)

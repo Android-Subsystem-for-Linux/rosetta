@@ -14,6 +14,9 @@ from .instrument import verify_junit_ok
 _BASELINE_REMOTE_DIR = "/sdcard/Android/media/com.github.asl.rosetta.baselineprofile"
 SPLIT_FEATURES: tuple[str, ...] = (
     "graphics",
+    "graphics_turnip",
+    "graphics_panvk",
+    "graphics_radv",
     "audio",
     "codec",
     "camera",

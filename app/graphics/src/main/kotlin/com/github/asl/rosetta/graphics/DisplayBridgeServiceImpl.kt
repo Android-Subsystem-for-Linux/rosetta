@@ -225,10 +225,11 @@ class DisplayBridgeServiceImpl(
             .setDescription(description)
             .setLibraryName(libraryName)
             .setSizeBytes(sizeBytes)
-            .setExtracted(extracted)
+            .setInstalled(installed)
             .setRecommended(recommended)
             .setPageAligned16K(pageAligned16K)
             .setMinApi(minApi)
+            .setSplitName(splitName)
             .build()
 
     private fun VulkanDriverCatalog.Kind.toProto(): VulkanDriverKind = when (this) {

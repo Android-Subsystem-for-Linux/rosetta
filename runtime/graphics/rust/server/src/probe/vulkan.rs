@@ -3,7 +3,6 @@
 use std::ffi::{CStr, CString};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
 
 use ash::{Device, Entry, Instance, StaticFn, vk};
 use asl_ndk_compat::ahb::OwnedAhb;
@@ -18,7 +17,8 @@ use crate::pixel::{
     select_external_memory_mode, validate_hardware_vulkan_device, validate_zink_capable,
 };
 use asl_adrenotools::{
-    AdrenotoolsVulkanLoader, open_libvulkan as open_adrenotools_vulkan, proc_maps_contains_file,
+    AdrenotoolsVulkanLoader, CustomDriverLocation, locate_stored_zip_entry,
+    open_libvulkan as open_adrenotools_vulkan, proc_maps_contains_file,
     split_custom_vulkan_driver_path,
 };
 
@@ -82,13 +82,13 @@ pub fn probe_hardware_vulkan(
     custom: Option<&NativeVulkanDriver>,
 ) -> Result<Option<VulkanDeviceInfo>, String> {
     if let Some(cfg) = custom {
-        let (loader, dev_id, ino) = open_custom_vulkan_loader(cfg)?;
+        let (loader, expected) = open_custom_vulkan_loader(cfg)?;
         let static_fn = StaticFn::load_checked(|_| loader.get_instance_proc_addr.as_ptr())
             .map_err(|e| format!("custom Vulkan driver missing vkGetInstanceProcAddr: {e}"))?;
         // SAFETY: `loader` stays alive across `probe_with_entry` (and is transferred for process
         // lifetime on success) and exports Android `libvulkan.so`'s valid `vkGetInstanceProcAddr`.
         let entry = unsafe { Entry::from_static_fn(static_fn) };
-        let selected = match probe_with_entry(&entry, Some((&cfg.driver_path, dev_id, ino))) {
+        let selected = match probe_with_entry(&entry, Some(&expected)) {
             Ok(selected) => selected,
             Err(reason) => {
                 set_vulkan_loader(None);
@@ -122,25 +122,61 @@ pub fn probe_hardware_vulkan(
     }
 }
 
+struct ExpectedDriverMapping<'a> {
+    driver_path: &'a str,
+    dev_id: u64,
+    ino: u64,
+    offset_range: Option<(u64, u64)>,
+}
+
 fn open_custom_vulkan_loader(
     cfg: &NativeVulkanDriver,
-) -> Result<(AdrenotoolsVulkanLoader, u64, u64), String> {
+) -> Result<(AdrenotoolsVulkanLoader, ExpectedDriverMapping<'_>), String> {
     if cfg.hook_lib_dir.is_empty() {
         return Err("custom Vulkan driver requires non-empty hook_lib_dir".into());
     }
-    let (driver_dir, driver_name) = split_custom_vulkan_driver_path(&cfg.driver_path)?;
-    let meta = std::fs::metadata(Path::new(&cfg.driver_path)).map_err(|e| {
-        format!(
-            "custom Vulkan driver '{}' unavailable: {e}",
-            cfg.driver_path
-        )
-    })?;
-    if !meta.is_file() {
-        return Err(format!(
-            "custom Vulkan driver '{}' is not a regular file",
-            cfg.driver_path
-        ));
-    }
+    let (driver_dir, driver_name, location) = split_custom_vulkan_driver_path(&cfg.driver_path)?;
+    let (dev_id, ino, offset_range) = match location {
+        CustomDriverLocation::RegularFile(ref file_path) => {
+            let meta = std::fs::metadata(file_path).map_err(|e| {
+                format!(
+                    "custom Vulkan driver '{}' unavailable: {e}",
+                    cfg.driver_path
+                )
+            })?;
+            if !meta.is_file() {
+                return Err(format!(
+                    "custom Vulkan driver '{}' is not a regular file",
+                    cfg.driver_path
+                ));
+            }
+            (meta.dev(), meta.ino(), None)
+        }
+        CustomDriverLocation::ApkEntry {
+            ref apk_path,
+            ref entry_path,
+        } => {
+            let meta = std::fs::metadata(apk_path).map_err(|e| {
+                format!(
+                    "custom Vulkan driver APK '{}' unavailable: {e}",
+                    apk_path.display()
+                )
+            })?;
+            if !meta.is_file() {
+                return Err(format!(
+                    "custom Vulkan driver APK '{}' is not a regular file",
+                    apk_path.display()
+                ));
+            }
+            let range = locate_stored_zip_entry(apk_path, entry_path).map_err(|e| {
+                format!(
+                    "custom Vulkan driver '{}' ZIP entry invalid: {e}",
+                    cfg.driver_path
+                )
+            })?;
+            (meta.dev(), meta.ino(), Some(range.as_range()))
+        }
+    };
     let hook_dir_c = CString::new(cfg.hook_lib_dir.as_str())
         .map_err(|_| "custom Vulkan hook_lib_dir contains NUL byte".to_string())?;
     let driver_dir_c = CString::new(driver_dir.as_str())
@@ -159,25 +195,46 @@ fn open_custom_vulkan_loader(
                 cfg.driver_path, cfg.hook_lib_dir
             )
         })?;
-    Ok((loader, meta.dev(), meta.ino()))
+    Ok((
+        loader,
+        ExpectedDriverMapping {
+            driver_path: &cfg.driver_path,
+            dev_id,
+            ino,
+            offset_range,
+        },
+    ))
 }
 
-fn verify_custom_driver_mapped(driver_path: &str, dev_id: u64, ino: u64) -> Result<(), String> {
-    let dev_major = u64::from(rustix::fs::major(dev_id));
-    let dev_minor = u64::from(rustix::fs::minor(dev_id));
+fn verify_custom_driver_mapped(expected: &ExpectedDriverMapping<'_>) -> Result<(), String> {
+    let dev_major = u64::from(rustix::fs::major(expected.dev_id));
+    let dev_minor = u64::from(rustix::fs::minor(expected.dev_id));
     let maps = std::fs::read_to_string("/proc/self/maps")
         .map_err(|e| format!("read /proc/self/maps to verify custom driver: {e}"))?;
-    if !proc_maps_contains_file(&maps, dev_major, dev_minor, ino) {
-        return Err(format!(
-            "driver '{driver_path}' (dev={dev_major:x}:{dev_minor:x}, ino={ino}) was not mapped into process (loader fell back to system driver)"
-        ));
+    if !proc_maps_contains_file(
+        &maps,
+        dev_major,
+        dev_minor,
+        expected.ino,
+        expected.offset_range,
+    ) {
+        return match expected.offset_range {
+            Some((start, end)) => Err(format!(
+                "driver '{}' (dev={dev_major:x}:{dev_minor:x}, ino={}, offset=0x{start:x}..0x{end:x}) was not mapped into process (loader fell back to system driver)",
+                expected.driver_path, expected.ino
+            )),
+            None => Err(format!(
+                "driver '{}' (dev={dev_major:x}:{dev_minor:x}, ino={}) was not mapped into process (loader fell back to system driver)",
+                expected.driver_path, expected.ino
+            )),
+        };
     }
     Ok(())
 }
 
 fn probe_with_entry(
     entry: &Entry,
-    expected_driver: Option<(&str, u64, u64)>,
+    expected_driver: Option<&ExpectedDriverMapping<'_>>,
 ) -> Result<VulkanDeviceInfo, String> {
     let app_info = vk::ApplicationInfo::default()
         .application_name(c"AslGraphicsProbe")
@@ -199,8 +256,8 @@ fn probe_with_entry(
         warn!("host Vulkan probe: vkEnumeratePhysicalDevices failed ({err})");
         format!("vkEnumeratePhysicalDevices failed ({err})")
     })?;
-    if let Some((path, dev_id, ino)) = expected_driver {
-        verify_custom_driver_mapped(path, dev_id, ino)?;
+    if let Some(expected) = expected_driver {
+        verify_custom_driver_mapped(expected)?;
     }
     if devices.is_empty() {
         return Err("no physical devices enumerated".into());

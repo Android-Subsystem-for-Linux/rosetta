@@ -95,10 +95,11 @@ export interface RosettaVulkanDriverOption {
 	description: string;
 	libraryName: string;
 	sizeBytes: number;
-	extracted: boolean;
+	installed: boolean;
 	recommended: boolean;
 	pageAligned16k: boolean;
 	minApi: number;
+	splitName: string;
 }
 
 export interface RosettaVulkanDriverCatalog {
@@ -331,10 +332,11 @@ function mapVulkanDriverOption(option: VulkanDriverOption): RosettaVulkanDriverO
 		description: option.description,
 		libraryName: option.libraryName,
 		sizeBytes: Number(option.sizeBytes),
-		extracted: option.extracted,
+		installed: option.installed,
 		recommended: option.recommended,
 		pageAligned16k: option.pageAligned16K,
-		minApi: option.minApi
+		minApi: option.minApi,
+		splitName: option.splitName
 	};
 }
 

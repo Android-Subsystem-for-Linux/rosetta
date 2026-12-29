@@ -1,0 +1,21 @@
+diff --git a/src/driver.cpp b/src/driver.cpp
+--- a/src/driver.cpp
++++ b/src/driver.cpp
+@@ -42,8 +42,15 @@ void *adrenotools_open_libvulkan(int dlopenFlags, int featureFlags, const char *
+     if (featureFlags & ADRENOTOOLS_DRIVER_CUSTOM) {
+         if (!customDriverName || !customDriverDir)
+             return nullptr;
+ 
+-        if (stat((std::string(customDriverDir) + customDriverName).c_str(), &buf) != 0)
++        std::string_view driverDirView{customDriverDir};
++        auto zipDelim{driverDirView.find("!/")};
++        if (zipDelim != std::string_view::npos) {
++            std::string apkPath{driverDirView.substr(0, zipDelim)};
++            if (apkPath.empty() || stat(apkPath.c_str(), &buf) != 0 || !S_ISREG(buf.st_mode))
++                return nullptr;
++        } else if (stat((std::string(customDriverDir) + customDriverName).c_str(), &buf) != 0) {
+             return nullptr;
++        }
+     }
+ 
+     // Verify that params for enabled features are correct

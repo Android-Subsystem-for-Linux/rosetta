@@ -50,7 +50,9 @@
 	}
 
 	async function selectDefault(driver: RosettaVulkanDriverOption) {
-		if (!catalog || busy || driver.id === catalog.defaultDriverId || isIncompatible(driver, catalog)) return;
+		if (!catalog || busy || driver.id === catalog.defaultDriverId || !driver.installed || isIncompatible(driver, catalog)) {
+			return;
+		}
 		switchingId = driver.id;
 		try {
 			const updated = await setRosettaDefaultVulkanDriver(driver.id);
@@ -111,12 +113,17 @@
 				{#if selected}
 					<Badge variant="default" size="xs">{m.rosetta_vulkan_selected()}</Badge>
 				{/if}
+				{#if selected && !driver.installed}
+					<Badge variant="amber" size="xs">
+						{m.rosetta_vulkan_default_split_missing({ split: driver.splitName || driver.id })}
+					</Badge>
+				{/if}
 				{#if driver.recommended}
 					<Badge variant="green" size="xs">{m.rosetta_vulkan_recommended()}</Badge>
 				{/if}
 				{#if driver.kind === 'builtin'}
-					<Badge variant={driver.extracted ? 'blue' : 'secondary'} size="xs">
-						{driver.extracted ? m.rosetta_vulkan_cached() : m.rosetta_vulkan_on_demand()}
+					<Badge variant={driver.installed ? 'blue' : 'secondary'} size="xs">
+						{driver.installed ? m.rosetta_vulkan_split_installed() : m.rosetta_vulkan_split_not_installed()}
 					</Badge>
 				{/if}
 				{#if driver.license}
@@ -139,9 +146,9 @@
 			{#if driver.description}
 				<p class="text-xs text-muted-foreground">{driver.description}</p>
 			{/if}
-			{#if driver.vendor || driver.libraryName}
+			{#if driver.vendor || driver.libraryName || driver.splitName}
 				<p class="truncate font-mono text-xs text-muted-foreground">
-					{[driver.vendor, driver.libraryName].filter(Boolean).join(' · ')}
+					{[driver.vendor, driver.libraryName, driver.splitName].filter(Boolean).join(' · ')}
 				</p>
 			{/if}
 		</div>
@@ -151,7 +158,7 @@
 				type="button"
 				size="sm"
 				variant={selected ? 'secondary' : 'outline'}
-				disabled={selected || incompatible || busy}
+				disabled={selected || !driver.installed || incompatible || busy}
 				onclick={() => void selectDefault(driver)}
 			>
 				{#if switchingId === driver.id}

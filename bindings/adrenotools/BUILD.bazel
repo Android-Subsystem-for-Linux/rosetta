@@ -98,7 +98,9 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     crate_name = "asl_adrenotools",
     edition = "2024",
-    deps = select({
+    deps = [
+        "@crates//:zip",
+    ] + select({
         "@platforms//os:android": [
             ":adrenotools_build_script",
             "@crates//:libc",
