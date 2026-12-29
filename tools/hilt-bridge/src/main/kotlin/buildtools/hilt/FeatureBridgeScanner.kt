@@ -2,7 +2,13 @@ package buildtools.hilt
 
 import com.squareup.javapoet.ClassName
 import dagger.hilt.processor.internal.root.ir.AggregatedDepsIr
+import java.io.BufferedOutputStream
 import java.io.File
+import java.nio.file.Files
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.Type
@@ -20,8 +26,19 @@ object FeatureBridgeScanner {
     private const val ENTRY_POINT_DESC = "Ldagger/hilt/EntryPoint;"
     private const val INSTALL_IN_DESC = "Ldagger/hilt/InstallIn;"
 
+    private val hiltAggregatedPackages: Set<String> by lazy {
+        val cls = Class.forName("dagger.hilt.android.plugin.root.AggregatedAnnotation")
+        val companion = cls.getField("Companion").get(null)
+
+        @Suppress("UNCHECKED_CAST")
+        val packages = companion.javaClass.getMethod("getAGGREGATED_PACKAGES").invoke(companion)
+            as List<String>
+        packages.toSet()
+    }
+
     // Hilt's Aggregator is declared `internal` in hilt-android-gradle-plugin (public JVM bytecode,
-    // inaccessible to external Kotlin compilation units without reflection).
+    // inaccessible to external Kotlin compilation units without reflection) and assumes inputs were
+    // pre-filtered to `AggregatedAnnotation.AGGREGATED_PACKAGES` by AggregatedPackagesTransform.
     fun invokeHiltAggregator(logger: Logger, inputJars: List<File>): Any {
         val aggregatorClass = Class.forName("dagger.hilt.android.plugin.task.Aggregator")
         val companion = aggregatorClass.getField("Companion").get(null)
@@ -31,7 +48,56 @@ object FeatureBridgeScanner {
             Int::class.javaPrimitiveType,
             Iterable::class.java,
         )
-        return requireNotNull(fromMethod.invoke(companion, logger, Opcodes.ASM9, inputJars))
+        val filteredJar = filterAggregatedClasses(inputJars)
+        try {
+            val inputs = if (filteredJar != null) listOf(filteredJar) else emptyList()
+            return requireNotNull(fromMethod.invoke(companion, logger, Opcodes.ASM9, inputs))
+        } finally {
+            filteredJar?.delete()
+        }
+    }
+
+    private fun filterAggregatedClasses(inputJars: List<File>): File? {
+        val aggregatedPackages = hiltAggregatedPackages
+        val seenEntries = HashSet<String>()
+        var tempJar: File? = null
+        var zos: ZipOutputStream? = null
+        try {
+            for (jar in inputJars) {
+                if (!jar.isFile) continue
+                ZipFile(jar).use { zip ->
+                    val entries = zip.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        val name = entry.name
+                        if (entry.isDirectory || !name.endsWith(".class")) continue
+                        val pkg = name.substringBeforeLast('/', "")
+                        if (pkg !in aggregatedPackages || !seenEntries.add(name)) continue
+                        if (zos == null) {
+                            val file = Files.createTempFile("hilt-aggregated-", ".jar").toFile()
+                            tempJar = file
+                            zos = ZipOutputStream(BufferedOutputStream(file.outputStream())).apply {
+                                setLevel(Deflater.NO_COMPRESSION)
+                            }
+                        }
+                        val out = checkNotNull(zos)
+                        out.putNextEntry(ZipEntry(name))
+                        zip.getInputStream(entry).use { it.copyTo(out) }
+                        out.closeEntry()
+                    }
+                }
+            }
+            zos?.close()
+            return tempJar
+        } catch (t: Throwable) {
+            try {
+                zos?.close()
+            } catch (suppressed: Throwable) {
+                t.addSuppressed(suppressed)
+            }
+            tempJar?.delete()
+            throw t
+        }
     }
 
     @Suppress("UNCHECKED_CAST")

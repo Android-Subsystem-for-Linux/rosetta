@@ -100,10 +100,21 @@ kt_jvm_library(
     deps = [
         ":hilt_bridge_lib",
         ":hilt_feature_bridge_lib",
+        "@build_tools_maven//:com_google_dagger_hilt_android_gradle_plugin",
         "@build_tools_maven//:com_squareup_javapoet",
         "@build_tools_maven//:junit_junit",
         "@build_tools_maven//:org_ow2_asm_asm",
         "@build_tools_maven//:org_ow2_asm_asm_tree",
+        "@build_tools_maven//:org_slf4j_slf4j_api",
+    ],
+)
+
+java_test(
+    name = "feature_bridge_scanner_test",
+    test_class = "buildtools.hilt.FeatureBridgeScannerTest",
+    runtime_deps = [
+        ":unit_tests_lib",
+        "@build_tools_maven//:org_slf4j_slf4j_simple",
     ],
 )
 
