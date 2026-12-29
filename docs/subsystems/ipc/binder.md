@@ -40,7 +40,7 @@ flowchart TB
 | `GraphicsControl` / `GraphicsSessionListener` | App / 测试 <-> `GraphicsService` | `suspend` Surface/剪贴板、同步状态/输入通道与 `@Oneway` 视口/IME 事件（见[图形架构](../graphics/architecture.md)） |
 | `BluetoothControl` | 权限回调 -> `BluetoothService` | `suspend`：`refreshAdapter()`（见[虚拟蓝牙](../devices/bluetooth.md)） |
 | `InferenceControl` | Sentry / Engine / 测试 -> `InferenceService` | 全 `suspend`：`bindContainer`、`unbindContainer`（见[加速推理](../inference/overview.md)） |
-| `DisplayExtension` | `DevToolsProvider` -> 主进程 `MainStage` | `suspend`：`open`、`close`，经 `BinderDiscovery` 广播发现（见[跨进程端点发现](../devtools/protocol.md#跨进程端点发现binderdiscovery)） |
+| `DisplayExtension` | `DevToolsProvider` -> 主进程 `MainFragment` | `suspend`：`open`、`close`，经 `BinderDiscovery` 广播发现（见[跨进程端点发现](../devtools/protocol.md#跨进程端点发现binderdiscovery)） |
 
 `EmployeeControl` 只承载进程层公共动作，不接受类型字符串或通用命令。纯 Unix 套接字服务（`AudioService`、`CameraService`、`CodecService`、`TpmService`）直接继承 `EmployeeService` 默认空令牌 `Binder()`；其余服务由调用方经 KSP2 生成的 `<Interface>Binder.asClient(binder)` 取得强类型代理。
 

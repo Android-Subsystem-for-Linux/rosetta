@@ -17,7 +17,7 @@
 flowchart TB
     CLI["宿主机 devtools runsc / display"] -->|"content read /attach + h2c gRPC"| Edge["DevToolsProvider · :supervisor"]
     Docker["宿主机 docker CLI"] -->|"devtools docker 隧道"| Eng["engine · Persistent（dockerd + containerd）"]
-    UI["App 界面 · MainActivity · Compose"] --> Sup["SupervisorService · :supervisor 唯一 FGS"]
+    UI["App 界面 · MainShellActivity / MainFragment · Compose"] --> Sup["SupervisorService · :supervisor 唯一 FGS"]
     Edge -->|"Supervisor RPC"| Sup
     Sup -.-> Eng
     Sup -.->|"SharedSingleton 按需单例"| Single["audio · codec · camera · bluetooth · inference"]

@@ -267,7 +267,7 @@ FEATURE_SPLITS = [
         "compressed_asset_files": {},
         "stored_asset_dirs": {},
         "required_entries": [
-            "assets/asl-services/devtools/com.github.asl.rosetta.MainStageContributor",
+            "assets/asl-services/devtools/com.github.asl.rosetta.MainFragmentContributor",
             "assets/host/devtools",
         ],
     },

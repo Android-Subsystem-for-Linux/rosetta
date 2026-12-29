@@ -38,7 +38,7 @@ DEVICE_SERIAL=<设备序列号>
 bazel run --config=local //tests/device -- install --serial "$DEVICE_SERIAL"
 # 可选：按需仅装 base + 指定分包（graphics,audio,codec,camera,bluetooth,tpm,inference,inference_qnn,inference_neuropilot,devtools）
 # bazel run --config=local //tests/device -- install --splits --features=graphics,audio --serial "$DEVICE_SERIAL"
-adb -s "$DEVICE_SERIAL" shell am start -n com.github.asl.rosetta/.MainActivity
+adb -s "$DEVICE_SERIAL" shell am start -n com.github.asl.rosetta/.MainShellActivity
 ```
 
 安装会重启应用并终止现有容器；首次安装后须打开一次 App 主界面以建立前台服务条件。手机端独立使用**不需要**开发者选项、ADB 或 Shizuku。

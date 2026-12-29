@@ -15,7 +15,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Cold-start macrobenchmarks measuring TTID and TTFD (`MainActivity.reportFullyDrawn`) without
+ * Cold-start macrobenchmarks measuring TTID and TTFD (`MainShellActivity.reportFullyDrawn`) without
  * pre-compilation versus with the shipped Baseline Profile.
  *
  * Run on a physical arm64 device with:

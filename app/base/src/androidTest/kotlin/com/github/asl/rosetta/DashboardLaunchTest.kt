@@ -11,6 +11,7 @@ import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.core.net.toUri
 import androidx.core.view.allViews
+import androidx.fragment.app.FragmentActivity
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.asl.dashboard.proto.OpenDisplayRequest
 import com.github.asl.rosetta.dashboard.launch.DashboardLaunchScreen
@@ -33,10 +34,14 @@ class DashboardLaunchTest {
         val activity = start(InstrumentationRegistry.getInstrumentation())
         try {
             assertEquals(
-                "com.github.asl.rosetta.graphics.DisplayDashboardActivity",
+                "com.github.asl.rosetta.graphics.DisplayShellActivity",
                 activity.javaClass.name,
             )
-            awaitUi { (activity as MainStageHost).stage.isDashboardReady && page(activity) != null }
+            awaitUi {
+                val main = (activity as FragmentActivity).supportFragmentManager
+                    .findFragmentById(R.id.main_fragment_container) as? MainFragment
+                main?.isDashboardReady == true && page(activity) != null
+            }
             val payloadBytes = OpenDisplayRequest.newBuilder()
                 .setContainerId("missing")
                 .setDark(true)
@@ -157,7 +162,7 @@ class DashboardLaunchTest {
 
     private fun start(instrumentation: Instrumentation): ComponentActivity =
         instrumentation.startActivitySync(
-            Intent(instrumentation.targetContext, MainActivity::class.java)
+            Intent(instrumentation.targetContext, MainShellActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         ) as ComponentActivity
 

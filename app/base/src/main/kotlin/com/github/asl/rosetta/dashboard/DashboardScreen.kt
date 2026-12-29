@@ -19,6 +19,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.core.splashscreen.SplashScreen
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.viewModels
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.github.asl.rosetta.MainViewModel
@@ -28,7 +31,7 @@ import com.github.asl.rosetta.dashboard.launch.DashboardRestoreScreen
 import com.github.asl.rosetta.dashboard.launch.DashboardSnapshot
 import com.github.asl.rosetta.ui.WindowSystemBars
 import com.github.asl.rosetta.ui.theme.RosettaTheme
-import dagger.hilt.android.scopes.ActivityScoped
+import dagger.hilt.android.scopes.FragmentScoped
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -36,19 +39,23 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 
 /**
- * Owns the Activity's native Dashboard overlays (launch/restore/dialog) and bar synchronization.
- * The WebView itself lives in a sibling native `FrameLayout` owned by `MainStage` so Compose
+ * Owns the Fragment's native Dashboard overlays (launch/restore/dialog) and bar synchronization.
+ * The WebView itself lives in a sibling native `FrameLayout` owned by `MainFragment` so Compose
  * never wraps it in `AndroidView`'s touch-intercepting `pointerInteropFilter`.
  */
-@ActivityScoped
+@FragmentScoped
 class DashboardScreen @Inject constructor(
-    private val activity: ComponentActivity,
+    private val fragment: Fragment,
     private val host: DashboardHost,
     private val prompts: DashboardPrompts,
     private val snapshot: DashboardSnapshot,
     private val bars: WindowSystemBars,
+    private val splash: SplashScreen,
 ) {
-    private lateinit var model: MainViewModel
+    private val model: MainViewModel by fragment.viewModels()
+    private val activity: ComponentActivity get() = fragment.requireActivity()
+    private val viewLifecycleOwner: LifecycleOwner get() = fragment.viewLifecycleOwner
+
     private lateinit var onRequestOpenDisplay: (
         containerId: String,
         containerName: String,
@@ -63,8 +70,6 @@ class DashboardScreen @Inject constructor(
     val launching: Boolean get() = launchScreen != null
 
     fun start(
-        model: MainViewModel,
-        splash: SplashScreen,
         onRequestOpenDisplay: (
             containerId: String,
             containerName: String,
@@ -72,7 +77,6 @@ class DashboardScreen @Inject constructor(
             oled: Boolean,
         ) -> Unit,
     ) {
-        this.model = model
         this.onRequestOpenDisplay = onRequestOpenDisplay
         if (host.isReady) {
             bars.syncAppearance(host.pageDark)
@@ -124,7 +128,7 @@ class DashboardScreen @Inject constructor(
             }
         }
         DashboardPermissionsDialog.Host(
-            activity = activity,
+            fragment = fragment,
             model = model,
             interactive = interactive,
             dark = surface.dark,
@@ -136,9 +140,10 @@ class DashboardScreen @Inject constructor(
     private fun BindDashboard(interactive: Boolean, covered: Boolean, pageDark: Boolean) {
         val pageFailure by host.pageFailure.collectAsStateWithLifecycle()
         DisposableEffect(host) {
+            val hostActivity = activity
             host.attachUi(
                 DashboardHost.UiHost(
-                    activity = activity,
+                    activity = hostActivity,
                     prompts = prompts,
                     onRestoring = ::cover,
                     onPainted = { restoreScreen?.reveal(::uncover) },
@@ -151,7 +156,7 @@ class DashboardScreen @Inject constructor(
                 bootstrapJob = null
                 pendingAccessibilityFocus = false
                 host.setInteractive(false)
-                host.detachUi(activity)
+                host.detachUi(hostActivity)
                 launchScreen?.dispose()
                 launchScreen = null
                 restoreScreen?.dispose()
@@ -160,8 +165,9 @@ class DashboardScreen @Inject constructor(
         }
         if (interactive) {
             DisposableEffect(snapshot) {
-                snapshot.attach(activity, host)
-                onDispose { snapshot.detach(activity) }
+                val owner = viewLifecycleOwner
+                snapshot.attach(owner, host)
+                onDispose { snapshot.detach(owner) }
             }
         }
         LaunchedEffect(launching, pageDark, covered) {
@@ -181,7 +187,7 @@ class DashboardScreen @Inject constructor(
         launchScreen?.dispose()
         return DashboardLaunchScreen(
             context = activity,
-            scope = activity.lifecycleScope,
+            scope = viewLifecycleOwner.lifecycleScope,
             fromSplash = fromSplash,
             onSurface = {
                 val night = activity.resources.configuration.uiMode and
@@ -196,7 +202,7 @@ class DashboardScreen @Inject constructor(
         if (launching || restoreScreen != null) return
         restoreScreen = DashboardRestoreScreen(
             activity,
-            activity.lifecycleScope,
+            viewLifecycleOwner.lifecycleScope,
             snapshot.consume(),
             checkNotNull(host.page),
         )
@@ -213,9 +219,10 @@ class DashboardScreen @Inject constructor(
         bootstrapJob?.cancel()
         if (retry) host.retry()
         opening.begin(model.launchState.stageLabel.value)
-        bootstrapJob = activity.lifecycleScope.launch {
+        val owner = viewLifecycleOwner
+        bootstrapJob = owner.lifecycleScope.launch {
             try {
-                val frame = host.awaitFirstFrame(activity.lifecycle)
+                val frame = host.awaitFirstFrame(owner.lifecycle)
                 opening.handOff(frame, { bars.syncAppearance(frame.dark) }) {
                     handedOver(opening, frame)
                 }

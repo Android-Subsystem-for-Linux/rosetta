@@ -432,7 +432,7 @@ class UpstreamRun:
                         base_spec_fn=self.base_spec,
                     )
                 )
-                # Instrumentation stops the package on exit; open MainActivity before CLI runs.
+                # Instrumentation stops the package on exit; open MainShellActivity before CLI runs.
                 ws.start_main_activity()
             external_set = set(external)
             remaining = [p for p in plans if p.target not in external_set]

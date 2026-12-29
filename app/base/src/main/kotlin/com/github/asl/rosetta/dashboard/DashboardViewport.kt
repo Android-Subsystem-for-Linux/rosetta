@@ -1,6 +1,6 @@
 package com.github.asl.rosetta.dashboard
 
-import androidx.activity.ComponentActivity
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
@@ -23,7 +23,7 @@ import com.github.asl.rosetta.dashboard.launch.DashboardRestoreScreen
 internal object DashboardViewport {
     @Composable
     fun Observe(
-        activity: ComponentActivity,
+        activity: Activity,
         host: DashboardHost,
         launch: DashboardLaunchScreen?,
         restore: DashboardRestoreScreen?,

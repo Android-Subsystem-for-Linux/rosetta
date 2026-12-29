@@ -31,7 +31,7 @@
 | 桌面应用稳态首帧启动（热 `SHC3` 中位数） | `kgx` **3.21 s** · `gnome-calculator` **3.70 s** · `gnome-text-editor` **4.49 s** · `nautilus /usr` **4.68 s** · `kwrite` **3.28 s** · `dolphin /usr` **5.14 s** | 完整 GTK4 / Qt6 应用冷起至首次呈现 |
 | 原生输入与触控（`GameActivity` 4.4.2 + `libasl.graphics.client.so`） | **300/300 连续输入 · 6/6 触控点击** | 中文、退格、回车、Emoji 与双向剪贴板零丢字/零重复 |
 | 桌面内 3D / Vulkan（全屏 `glmark2` / `vkcube`） | GLES2 **102 分** · MobileGlues GL 4.0 **102 分** · `vkcube` **50.6 FPS** | `texture` 110 FPS；`vkcube` 200 帧零 `EGL mtrack` 增量 |
-| 8× 连续 GLES 泄漏压测与静置开销 | **+0 KiB**（`40,856 → 40,856 KiB`）· 静置 10 s 全进程 CPU **0 ms** | 静置 PSS：Phosh 冷 **81.5 MiB** / 热 **128.1 MiB**；Plasma Mobile **218.0 MiB**；后台隐藏 Dashboard `MainActivity` CPU **0.0%** |
+| 8× 连续 GLES 泄漏压测与静置开销 | **+0 KiB**（`40,856 → 40,856 KiB`）· 静置 10 s 全进程 CPU **0 ms** | 静置 PSS：Phosh 冷 **81.5 MiB** / 热 **128.1 MiB**；Plasma Mobile **218.0 MiB**；后台隐藏 Dashboard `MainShellActivity` CPU **0.0%** |
 
 ### 3. `graphics` 9 项标准化图形回归门禁（Release APK）
 

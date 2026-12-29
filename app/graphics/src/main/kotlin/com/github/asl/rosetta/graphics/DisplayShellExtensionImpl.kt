@@ -2,7 +2,7 @@ package com.github.asl.rosetta.graphics
 
 import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
-import com.github.asl.rosetta.DisplayStageExtension
+import com.github.asl.rosetta.DisplayShellExtension
 import com.github.asl.rosetta.MainViewModel
 import com.github.asl.rosetta.preferences.DisplayPreferences
 import com.github.asl.rosetta.ui.WindowSystemBars
@@ -10,14 +10,14 @@ import com.github.asl.sys.graphics.client.DisplayActivity
 import dagger.hilt.android.scopes.ActivityScoped
 import javax.inject.Inject
 
-/** Activity-scoped display coordinator backing [DisplayDashboardActivity] in `split_graphics`. */
+/** Activity-scoped display coordinator backing [DisplayShellActivity] in `split_graphics`. */
 @ActivityScoped
-class DisplayStageExtensionImpl @Inject constructor(
+class DisplayShellExtensionImpl @Inject constructor(
     private val activity: DisplayActivity,
     private val bars: WindowSystemBars,
     private val transitions: DisplayTransitionHost,
     private val prefs: DisplayPreferences,
-) : DisplayStageExtension {
+) : DisplayShellExtension {
     private var activeDisplay: DisplayController? = null
 
     override val isTransitionBusy: Boolean get() = transitions.isBusy

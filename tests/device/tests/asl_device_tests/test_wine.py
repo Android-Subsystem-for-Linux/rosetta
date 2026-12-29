@@ -46,7 +46,7 @@ class _FakeAdb:
         self.calls.append("awake")
 
     def start_main_activity(self, component: str) -> None:
-        assert component.endswith("/com.github.asl.rosetta.MainActivity")
+        assert component.endswith("/com.github.asl.rosetta.MainShellActivity")
         self.calls.append("start_main")
 
 

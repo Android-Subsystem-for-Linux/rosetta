@@ -59,7 +59,7 @@ def test_app_target_defaults() -> None:
     target = AppTarget("com.example.app")
     assert target.devtools_authority == "com.example.app.devtools"
     assert target.supervisor_component == "com.example.app/com.github.asl.process.SupervisorService"
-    assert target.main_activity_component == "com.example.app/com.example.app.MainActivity"
+    assert target.main_activity_component == "com.example.app/com.example.app.MainShellActivity"
     assert target.docker_tunnel_remote == "localabstract:com.example.app.docker"
     with pytest.raises(ValueError, match="non-empty"):
         AppTarget("")

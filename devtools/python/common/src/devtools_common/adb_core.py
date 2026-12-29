@@ -38,7 +38,7 @@ class AppTarget:
             object.__setattr__(
                 self,
                 "main_activity_component",
-                f"{self.package}/{self.package}.MainActivity",
+                f"{self.package}/{self.package}.MainShellActivity",
             )
         if not self.docker_tunnel_remote:
             object.__setattr__(

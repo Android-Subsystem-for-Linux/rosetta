@@ -4,15 +4,20 @@ import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import com.github.asl.rosetta.ActivityWindowEvents
 import com.github.asl.rosetta.dashboard.DashboardHost
-import dagger.hilt.android.scopes.ActivityScoped
+import dagger.hilt.android.scopes.FragmentScoped
 import javax.inject.Inject
 
 /** PixelCopy must start before Android tears down the window surface on stop. */
-@ActivityScoped
-class DashboardSnapshot @Inject constructor() : DefaultLifecycleObserver {
+@FragmentScoped
+class DashboardSnapshot @Inject constructor(
+    private val activity: ComponentActivity,
+    private val windowEvents: ActivityWindowEvents,
+) : DefaultLifecycleObserver {
     private var capture: (() -> Unit)? = null
     private var snapshot: PendingSnapshot? = null
+    private var topResumedHandle: AutoCloseable? = null
 
     private class PendingSnapshot {
         private var bitmap: Bitmap? = null
@@ -34,19 +39,19 @@ class DashboardSnapshot @Inject constructor() : DefaultLifecycleObserver {
         }
     }
 
-    fun attach(activity: ComponentActivity, host: DashboardHost) {
-        capture = { capturePage(activity, host) }
-        activity.lifecycle.addObserver(this)
+    fun attach(owner: LifecycleOwner, host: DashboardHost) {
+        capture = { capturePage(host) }
+        owner.lifecycle.addObserver(this)
+        topResumedHandle?.close()
+        topResumedHandle = windowEvents.addOnTopResumedChangedListener(::onTopResumedChanged)
     }
 
-    fun detach(activity: ComponentActivity) {
-        activity.lifecycle.removeObserver(this)
+    fun detach(owner: LifecycleOwner) {
+        topResumedHandle?.close()
+        topResumedHandle = null
+        owner.lifecycle.removeObserver(this)
         capture = null
         discard()
-    }
-
-    fun onTopResumedChanged(resumed: Boolean) {
-        if (resumed) discard() else capture?.invoke()
     }
 
     override fun onResume(owner: LifecycleOwner) = discard()
@@ -55,7 +60,11 @@ class DashboardSnapshot @Inject constructor() : DefaultLifecycleObserver {
         capture?.invoke()
     }
 
-    private fun capturePage(activity: ComponentActivity, host: DashboardHost) {
+    private fun onTopResumedChanged(resumed: Boolean) {
+        if (resumed) discard() else capture?.invoke()
+    }
+
+    private fun capturePage(host: DashboardHost) {
         if (snapshot != null) return
         val pending = PendingSnapshot()
         snapshot = pending

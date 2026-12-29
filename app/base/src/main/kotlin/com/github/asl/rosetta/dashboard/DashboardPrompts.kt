@@ -11,12 +11,12 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.net.toUri
+import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import com.github.asl.rosetta.R
-import dagger.hilt.android.scopes.ActivityScoped
+import dagger.hilt.android.scopes.FragmentScoped
 import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
@@ -30,9 +30,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /** Native pickers for the page: file inputs, and save-as for downloads. */
-@ActivityScoped
+@FragmentScoped
 class DashboardPrompts @Inject constructor(
-    private val activity: ComponentActivity,
+    private val fragment: Fragment,
     private val host: DashboardHost,
     baseHttpClient: OkHttpClient,
 ) : WebChromeClient(),
@@ -50,23 +50,23 @@ class DashboardPrompts @Inject constructor(
     private var pendingDocumentPick: CompletableDeferred<Uri?>? = null
 
     private val openDocument =
-        activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        fragment.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             answerFiles(listOfNotNull(uri))
         }
     private val openDocuments =
-        activity.registerForActivityResult(
+        fragment.registerForActivityResult(
             ActivityResultContracts.OpenMultipleDocuments(),
         ) { uris ->
             answerFiles(uris)
         }
     private val pickDocumentLauncher =
-        activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        fragment.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             val pending = pendingDocumentPick ?: return@registerForActivityResult
             pendingDocumentPick = null
             pending.complete(uri)
         }
     private val createDocument =
-        activity.registerForActivityResult(
+        fragment.registerForActivityResult(
             ActivityResultContracts.CreateDocument("application/octet-stream"),
         ) { uri -> write(uri) }
 
@@ -172,9 +172,10 @@ class DashboardPrompts @Inject constructor(
         } catch (error: ActivityNotFoundException) {
             download = null
             Log.e(TAG, "No activity can save $name", error)
+            val context = fragment.context ?: return
             Toast.makeText(
-                activity,
-                activity.getString(R.string.download_failed, name),
+                context,
+                context.getString(R.string.download_failed, name),
                 Toast.LENGTH_LONG,
             ).show()
         }
@@ -190,9 +191,10 @@ class DashboardPrompts @Inject constructor(
         val pending = download ?: return
         download = null
         if (target == null) return
-        activity.lifecycleScope.launch(Dispatchers.IO) {
+        val appContext = fragment.context?.applicationContext ?: return
+        fragment.lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val output = activity.contentResolver.openOutputStream(target)
+                val output = appContext.contentResolver.openOutputStream(target)
                     ?: throw IOException("No output stream for $target")
                 output.use(pending.write)
             } catch (error: CancellationException) {
@@ -201,8 +203,8 @@ class DashboardPrompts @Inject constructor(
                 Log.e(TAG, "Saving ${pending.name} to $target failed", error)
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
-                        activity,
-                        activity.getString(R.string.download_failed, pending.name),
+                        appContext,
+                        appContext.getString(R.string.download_failed, pending.name),
                         Toast.LENGTH_LONG,
                     ).show()
                 }

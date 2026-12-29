@@ -330,7 +330,7 @@ class SplitHiltEndToEndTest {
             0,
         ) {
         init {
-            val field = FragmentHostCallback::class.java.getDeclaredField("mActivity")
+            val field = FragmentHostCallback::class.java.getDeclaredField("activity")
             field.isAccessible = true
             field.set(this, hostActivity)
         }
@@ -566,7 +566,7 @@ class SplitHiltEndToEndTest {
             hostField.isAccessible = true
             hostField.set(fragment, host)
 
-            val hostFmField = FragmentHostCallback::class.java.getDeclaredField("mFragmentManager")
+            val hostFmField = FragmentHostCallback::class.java.getDeclaredField("fragmentManager")
             hostFmField.isAccessible = true
             val fmField = Fragment::class.java.getDeclaredField("mFragmentManager")
             fmField.isAccessible = true

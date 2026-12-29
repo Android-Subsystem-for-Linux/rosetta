@@ -80,7 +80,7 @@ flowchart LR
 | **挖孔区域适配** | `DisplayClient.CutoutMode` 提供两档：`AVOID`（默认）在 `onApplyWindowInsets` 将 `SurfaceView` 边距设为 `cutout` 并铺纯黑衬底；`EXTEND` 整屏扫描并经 `SafeArea` 下发物理挖孔安全区 | `AVOID` 下横竖屏均给出无挖孔矩形；`EXTEND` 下画面铺满挖孔，`asl-guest-agent` 在 `overlay` 层建立透明零输入独占区供桌面面板避让 |
 | **横竖屏与导航切换** | `DisplayClient` 跳过未匹配中间尺寸，`DisplayEdgeTracker` 主线程合并同帧 insets 与 `surfaceChanged`，窗口启用 `CROSSFADE` 旋转动画 | 旋转一次切模到位，淡入淡出替代拉伸；IME 独占区仅申请超出底边安全区的部分避免重复扣减 |
 
-横屏控制中心双栏布局、悬浮球避让与导航模式切换时经 `ProcessContext.application` 恢复 `DisplayDashboardActivity` 的机制见[App 与启动架构](../../architecture/app-ui.md)。
+横屏控制中心双栏布局、悬浮球避让与导航模式切换时经 `ProcessContext.application` 恢复 `DisplayShellActivity` 的机制见[App 与启动架构](../../architecture/app-ui.md)。
 
 ### 软键盘输入框避让与 `asl-guest-agent` 桥接
 

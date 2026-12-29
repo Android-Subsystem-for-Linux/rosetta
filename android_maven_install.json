@@ -171,7 +171,9 @@
 
     ["androidx.exifinterface:exifinterface:1.4.2@aar","6bb2b68682a2023c55f35f941444ffea0157947b061e4fd7606ba935e2e77425",1032933007],
 
-    ["androidx.fragment:fragment:1.5.4@aar","bc3c2431dda42e94bb9511c587eae890d276e4aafe393a8da7b00169186dafde",-363616383],
+    ["androidx.fragment:fragment-ktx:1.9.2@aar","03370a3d17d7f63429f6f51c37e13b48c47468f9c59245015c1d8934d381067e",1333394964,{"requests":[{}]}],
+
+    ["androidx.fragment:fragment:1.9.2@aar","a1dfaa6c95cc0e70442ca87e63bab1b74ce3ab675dd04e503d55b5a7d8e6729b",481390626,{"requests":[{}]}],
 
     ["androidx.games:games-activity:4.4.2@aar","16069bb61a34e9cc7a4f6b4cef0ddb9e2f3f61fe781b282787f574f8880ba38e",-1903112106,{"requests":[{}]}],
 
@@ -534,7 +536,7 @@
     "androidx.test:monitor:aar:1.6.1": "androidx.test:monitor:aar:1.8.0",
     "androidx.tracing:tracing-ktx:aar:1.0.0": "androidx.tracing:tracing-ktx:aar:2.0.5",
     "androidx.tracing:tracing-perfetto-handshake:1.0.0": "androidx.tracing:tracing-perfetto-handshake:1.0.1",
-    "androidx.tracing:tracing:aar:1.3.0": "androidx.tracing:tracing:aar:2.0.5",
+    "androidx.tracing:tracing:aar:2.0.0": "androidx.tracing:tracing:aar:2.0.5",
     "com.google.dagger:dagger:2.59": "com.google.dagger:dagger:2.61",
     "com.google.errorprone:error_prone_annotations:2.50.0": "com.google.errorprone:error_prone_annotations:2.51.0",
     "com.google.guava:listenablefuture:1.0": "com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava",
@@ -1136,19 +1138,29 @@
       "androidx.annotation:annotation",
       "org.jspecify:jspecify"
     ],
+    "androidx.fragment:fragment-ktx:aar": [
+      "androidx.fragment:fragment:aar",
+      "org.jetbrains.kotlin:kotlin-stdlib"
+    ],
     "androidx.fragment:fragment:aar": [
-      "androidx.activity:activity:aar",
+      "androidx.activity:activity-ktx:aar",
       "androidx.annotation:annotation",
       "androidx.annotation:annotation-experimental:aar",
+      "androidx.arch.core:core-common",
       "androidx.collection:collection",
       "androidx.core:core-ktx:aar",
+      "androidx.lifecycle:lifecycle-common",
       "androidx.lifecycle:lifecycle-livedata-core:aar",
+      "androidx.lifecycle:lifecycle-runtime:aar",
+      "androidx.lifecycle:lifecycle-viewmodel-ktx:aar",
       "androidx.lifecycle:lifecycle-viewmodel-savedstate:aar",
-      "androidx.lifecycle:lifecycle-viewmodel:aar",
       "androidx.loader:loader:aar",
+      "androidx.profileinstaller:profileinstaller:aar",
       "androidx.savedstate:savedstate:aar",
+      "androidx.tracing:tracing:aar",
       "androidx.viewpager:viewpager:aar",
-      "org.jetbrains.kotlin:kotlin-stdlib"
+      "org.jetbrains.kotlin:kotlin-stdlib",
+      "org.jspecify:jspecify"
     ],
     "androidx.graphics:graphics-path:aar": [
       "androidx.collection:collection",
@@ -1921,6 +1933,7 @@
       "androidx.emoji2:emoji2-views-helper:aar",
       "androidx.emoji2:emoji2:aar",
       "androidx.exifinterface:exifinterface:aar",
+      "androidx.fragment:fragment-ktx:aar",
       "androidx.fragment:fragment:aar",
       "androidx.games:games-activity:aar",
       "androidx.graphics:graphics-path:aar",

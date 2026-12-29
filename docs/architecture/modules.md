@@ -60,9 +60,9 @@ flowchart TB
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
 | `app/` | Bazel | 顶层分发打包与审计中心：11 模块 AAB、10 Split APK、单体 APK 与权限/FGS 清单聚合，见[构建指南](../development/building.md) |
-| `app/base/` | Kotlin | `base.apk` 产品壳（零可选扩展代码依赖）：`MainActivity`、`MainStage`、常驻 WebView、同源 gRPC 宿主与统一权限弹窗，见[App 与启动架构](app-ui.md) |
+| `app/base/` | Kotlin | `base.apk` 产品壳（零可选扩展代码依赖）：`MainShellActivity`、`MainFragment`、常驻 WebView、同源 gRPC 宿主与统一权限弹窗，见[App 与启动架构](app-ui.md) |
 | `app/webui/` | Go、Kotlin、TS | 宿主原生管理界面（BSD-3-Clause 上游 Arcane）：独立 `:webui` `LifecycleService`（非 `EmployeeService`）、`gobind` `libasl.webui.so` 与压缩至 `assets/webui/` 的 SvelteKit 前端，见 [app/webui/AGENTS.md](../../app/webui/AGENTS.md) |
-| `app/devtools/` · `app/graphics/` | Kotlin | 分属 `split_devtools`（`DevToolsStageContributor`）与 `split_graphics`（`DisplayActivityOverride`、`DisplayDashboardActivity`、转场与 HUD，资源 ID `0x81`）的 UI 桥接分包 |
+| `app/devtools/` · `app/graphics/` | Kotlin | 分属 `split_devtools`（`DevToolsFragmentContributor`）与 `split_graphics`（`DisplayActivityOverride`、`DisplayShellActivity`、转场与 HUD，资源 ID `0x81`）的 UI 桥接分包 |
 | `app/fonts/` · `app/artwork/` · `app/benchmark/` | Bazel / PNG / Kotlin | 16 KiB `libasl.erofs.fonts.so` 共享字体、启动页构建期原图（[看板娘设定](../guide/mascot.md)）与 Macrobenchmark Profile 采集 |
 | `devtools/python/{common,cli}/` · `devtools/kotlin/` | Python、Kotlin | 宿主跨平台 Fat APE `assets/host/devtools` 与 `:supervisor` `DevToolsProvider`（归属 `split_devtools`，资源 ID `0x80`，零 `runtime/` 依赖） |
 

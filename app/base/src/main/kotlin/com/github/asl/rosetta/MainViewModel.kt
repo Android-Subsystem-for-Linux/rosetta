@@ -1,7 +1,8 @@
 package com.github.asl.rosetta
 
+import android.content.Context
 import android.os.Parcelable
-import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -72,30 +73,40 @@ class MainViewModel @Inject constructor(
         viewModelScope.launch { appPreferences.acknowledgePermissions(ids) }
     }
 
-    suspend fun refreshPermissions(activity: ComponentActivity) {
+    suspend fun refreshPermissions(
+        context: Context,
+        lifecycle: Lifecycle,
+        shouldShowRationale: (String) -> Boolean,
+    ) {
         val newlyGranted = permissionMutex.withLock {
-            refreshPermissionsLocked(activity)
+            refreshPermissionsLocked(context, shouldShowRationale)
         }
-        notifyNewlyGranted(activity, newlyGranted)
+        notifyNewlyGranted(context, lifecycle, newlyGranted)
     }
 
     suspend fun onPermissionRequestResult(
-        activity: ComponentActivity,
+        context: Context,
+        lifecycle: Lifecycle,
+        shouldShowRationale: (String) -> Boolean,
         results: Map<String, Boolean>,
     ) {
         val newlyGranted = permissionMutex.withLock {
             val granted = results.filterValues { it }.keys
             val denied = results.filterValues { !it }.keys
             appPreferences.recordPermissionOutcomes(granted, denied)
-            refreshPermissionsLocked(activity)
+            refreshPermissionsLocked(context, shouldShowRationale)
         }
-        notifyNewlyGranted(activity, newlyGranted)
+        notifyNewlyGranted(context, lifecycle, newlyGranted)
     }
 
-    suspend fun evaluateAutoOpenPermissions(activity: ComponentActivity) {
+    suspend fun evaluateAutoOpenPermissions(
+        context: Context,
+        lifecycle: Lifecycle,
+        shouldShowRationale: (String) -> Boolean,
+    ) {
         val newlyGranted = permissionMutex.withLock {
             if (autoOfferEvaluated) return
-            val newlyGranted = refreshPermissionsLocked(activity)
+            val newlyGranted = refreshPermissionsLocked(context, shouldShowRationale)
             if (!_permissionsDialogVisible.value) {
                 val acknowledged = appPreferences.acknowledgedPermissionIds()
                 if (permissionTracker.shouldAutoOpen(_permissionItems.value, acknowledged)) {
@@ -105,18 +116,19 @@ class MainViewModel @Inject constructor(
             autoOfferEvaluated = true
             newlyGranted
         }
-        notifyNewlyGranted(activity, newlyGranted)
+        notifyNewlyGranted(context, lifecycle, newlyGranted)
     }
 
     private suspend fun refreshPermissionsLocked(
-        activity: ComponentActivity,
+        context: Context,
+        shouldShowRationale: (String) -> Boolean,
     ): List<RuntimePermission> {
-        val entries = permissionRegistry.inspect(activity)
+        val entries = permissionRegistry.inspect(context)
         val denied = appPreferences.deniedAndroidPermissions()
         val result = permissionTracker.refresh(
             entries = entries,
             deniedPermissions = denied,
-            shouldShowRationale = activity::shouldShowRequestPermissionRationale,
+            shouldShowRationale = shouldShowRationale,
         )
         appPreferences.pruneGrantedPermissions(result.grantedPermissions)
         _permissionItems.value = result.items
@@ -124,12 +136,13 @@ class MainViewModel @Inject constructor(
     }
 
     private suspend fun notifyNewlyGranted(
-        activity: ComponentActivity,
+        context: Context,
+        lifecycle: Lifecycle,
         permissions: List<RuntimePermission>,
     ) {
         for (permission in permissions) {
-            activity.lifecycle.withResumed {}
-            permission.onGranted(activity)
+            lifecycle.withResumed {}
+            permission.onGranted(context)
         }
     }
 }

@@ -38,7 +38,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Process-scoped WebView host: prewarms and owns the active [WebView] across `MainActivity`
+ * Process-scoped WebView host: prewarms and owns the active [WebView] across shell Activity
  * lifecycles while observing [surfaceState] from [DashboardHost] as the single source of truth.
  *
  * Delegates static SPA/font interception to [DashboardAssetInterceptor] and adapts the gRPC JS
@@ -55,7 +55,7 @@ class DashboardBrowser(
     private val onPainted: () -> Unit,
 ) : WebViewClient(),
     DefaultLifecycleObserver {
-    /** Activity-bound delegates attached while `MainActivity` is alive. */
+    /** Activity-bound delegates attached while the dashboard shell Activity is alive. */
     class ActivityHost(val activity: ComponentActivity, val prompts: DashboardPrompts)
 
     /** Applies pause/resume transitions idempotently per [WebView] instance. */
@@ -170,7 +170,7 @@ class DashboardBrowser(
         }
     }
 
-    /** Binds `MainActivity` context and delegates without disturbing the running [WebView]. */
+    /** Binds shell Activity context and delegates without disturbing the running [WebView]. */
     fun attachActivity(next: ActivityHost) {
         host?.let { detachActivity(it.activity) }
         host = next
@@ -227,7 +227,7 @@ class DashboardBrowser(
         )
     }
 
-    /** Detaches `MainActivity` references and resets the wrapper context while keeping the page. */
+    /** Detaches shell Activity references and resets the wrapper context while keeping the page. */
     fun detachActivity(activity: ComponentActivity) {
         val current = host ?: return
         if (current.activity !== activity) return

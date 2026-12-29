@@ -1,17 +1,17 @@
 package com.github.asl.rosetta
 
-import androidx.activity.ComponentActivity
+import androidx.lifecycle.LifecycleOwner
 
 /**
  * Split APK SPI allowing optional feature modules to attach lifecycle-bound hooks to
- * [MainStage] without coupling `app/base` to optional feature code.
+ * [MainFragment] without coupling `app/base` to optional feature code.
  */
-interface MainStageContributor {
+interface MainFragmentContributor {
     interface DisplayRouter {
         suspend fun openImmediate(containerId: String, containerName: String)
 
         suspend fun closeImmediate()
     }
 
-    fun onAttach(activity: ComponentActivity, display: DisplayRouter): AutoCloseable
+    fun onAttach(owner: LifecycleOwner, display: DisplayRouter): AutoCloseable
 }

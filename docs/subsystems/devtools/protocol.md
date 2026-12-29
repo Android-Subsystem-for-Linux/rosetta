@@ -81,8 +81,8 @@ stateDiagram-v2
 
 `DisplayExtension` 基于 `framework/binder/discovery` 实现无中心动态发现（底层广播与因果栅栏契约见[去中心化跨进程服务发现](../ipc/binder.md#去中心化跨进程服务发现frameworkbinderdiscovery)）：
 
-- **主进程发布**：安装 `split_devtools` 时，主进程 `MainStage` 经 `MainStageContributor` SPI 加载 `app/devtools` 的 `DevToolsStageContributor`，调用 `BinderDiscovery.instance.publish(activity.lifecycleScope, DisplayExtensionBinder, impl)` 发布端点，随 `lifecycleScope` 自动注销，不触发 `:supervisor` 绑定或启动。
-- **远程调用与冻结边界**：`DevToolsCommand` 经 `BinderDiscovery.instance.invoke(DisplayExtensionBinder)` 发起协程 RPC（缺 `split_graphics`、未注册或超时均以 `EdgeError` + 非零退出回传）。`display open` 先由宿主机 `am start -W MainActivity` 拉起前台；`display close` 不拉起页面，若主进程退后台已被系统冻结将在 2 s 查询栅栏超时后报错。
+- **主进程发布**：安装 `split_devtools` 时，主进程 `MainFragment` 经 `MainFragmentContributor` SPI 加载 `app/devtools` 的 `DevToolsFragmentContributor`，调用 `BinderDiscovery.instance.publish(owner.lifecycleScope, DisplayExtensionBinder, impl)` 发布端点，随 `viewLifecycleOwner.lifecycleScope` 自动注销，不触发 `:supervisor` 绑定或启动。
+- **远程调用与冻结边界**：`DevToolsCommand` 经 `BinderDiscovery.instance.invoke(DisplayExtensionBinder)` 发起协程 RPC（缺 `split_graphics`、未注册或超时均以 `EdgeError` + 非零退出回传）。`display open` 先由宿主机 `am start -W MainShellActivity` 拉起前台；`display close` 不拉起页面，若主进程退后台已被系统冻结将在 2 s 查询栅栏超时后报错。
 
 ---
 

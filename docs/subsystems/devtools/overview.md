@@ -16,7 +16,7 @@ flowchart TB
         S["SupervisorService（:supervisor 唯一 FGS）"]
         W["Sentry 容器与 Executor 子进程"]
         Eng["EngineService（dockerd + containerd）"]
-        App["主进程 MainStage + DisplayExtension（@BinderService）"]
+        App["主进程 MainFragment + DisplayExtension（@BinderService）"]
         P -->|"Supervisor"| S
         P -->|"SentryControl"| W
         P <-->|"BinderDiscovery 发现与 RPC"| App
@@ -25,7 +25,7 @@ flowchart TB
     CLI -->|"content read /attach"| P
     CLI <-->|"runsc · display：adb reverse h2c gRPC"| P
     CLI -->|"冷启动：am start-foreground-service"| S
-    CLI -->|"display open：am start -W MainActivity"| App
+    CLI -->|"display open：am start -W MainShellActivity"| App
     CLI <-->|"docker：adb forward 抽象 socket"| Eng
 ```
 
@@ -47,7 +47,7 @@ flowchart TB
 ## `devtools docker` 与 `devtools display`
 
 - **`devtools docker`**：`devtools [--device {serial}] docker [--socket {addr}] [--context {name}]` 拉起设备 FGS 并经 `adb forward` 直连 `EngineService` 的 `@<包名>.docker` HTTP/2 `CONNECT` 隧道（不经 `DevToolsProvider` 或 gRPC），在本机暴露 Docker 端点（macOS/Linux 默认 `~/.asl/docker.sock`，Windows 默认 `\\.\pipe\asl-docker`）并维护 `asl` docker context；隧道与半关闭细节见[容器引擎 — Docker API](../engine/overview.md#docker-api)。
-- **`devtools display`**：`devtools display open {container_id} [--name {title}]` 与 `devtools display close` 经统一 `DevToolsEdge` gRPC 会话调用 `:supervisor`；`display open` 先由宿主机执行 `am start -W MainActivity` 拉起主进程前台，再由 `:supervisor` 经 `BinderDiscovery` 远程调用主进程发布的 `DisplayExtension`（端点发现与冻结边界见[跨进程端点发现](protocol.md#跨进程端点发现binderdiscovery)）。
+- **`devtools display`**：`devtools display open {container_id} [--name {title}]` 与 `devtools display close` 经统一 `DevToolsEdge` gRPC 会话调用 `:supervisor`；`display open` 先由宿主机执行 `am start -W MainShellActivity` 拉起主进程前台，再由 `:supervisor` 经 `BinderDiscovery` 远程调用主进程发布的 `DisplayExtension`（端点发现与冻结边界见[跨进程端点发现](protocol.md#跨进程端点发现binderdiscovery)）。
 
 ---
 

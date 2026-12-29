@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.util.Log
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
@@ -45,6 +44,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -100,7 +100,7 @@ internal object DashboardPermissionsDialog {
 
     @Composable
     fun Host(
-        activity: ComponentActivity,
+        fragment: Fragment,
         model: MainViewModel,
         interactive: Boolean,
         dark: Boolean,
@@ -108,35 +108,53 @@ internal object DashboardPermissionsDialog {
     ) {
         val items by model.permissionItems.collectAsStateWithLifecycle()
         val visible by model.permissionsDialogVisible.collectAsStateWithLifecycle()
+        val lifecycleOwner = fragment.viewLifecycleOwner
 
         val launcher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
         ) { results ->
-            activity.lifecycleScope.launch {
-                model.onPermissionRequestResult(activity, results)
+            lifecycleOwner.lifecycleScope.launch {
+                model.onPermissionRequestResult(
+                    context = fragment.requireContext(),
+                    lifecycle = lifecycleOwner.lifecycle,
+                    shouldShowRationale = fragment::shouldShowRequestPermissionRationale,
+                    results = results,
+                )
             }
         }
 
-        // Re-inspect live OS permission state whenever the activity resumes (including returns
+        // Re-inspect live OS permission state whenever the Fragment resumes (including returns
         // from Android System Settings) so newly granted capabilities synchronize immediately.
-        LaunchedEffect(activity, model) {
-            activity.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                model.refreshPermissions(activity)
+        LaunchedEffect(fragment, lifecycleOwner, model) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                model.refreshPermissions(
+                    context = fragment.requireContext(),
+                    lifecycle = lifecycleOwner.lifecycle,
+                    shouldShowRationale = fragment::shouldShowRequestPermissionRationale,
+                )
             }
         }
 
-        LaunchedEffect(activity, model, visible) {
+        LaunchedEffect(fragment, lifecycleOwner, model, visible) {
             if (visible) {
-                model.refreshPermissions(activity)
+                model.refreshPermissions(
+                    context = fragment.requireContext(),
+                    lifecycle = lifecycleOwner.lifecycle,
+                    shouldShowRationale = fragment::shouldShowRequestPermissionRationale,
+                )
             }
         }
 
-        LaunchedEffect(activity, model, interactive) {
+        LaunchedEffect(fragment, lifecycleOwner, model, interactive) {
             if (!interactive || model.hasEvaluatedAutoOffer) return@LaunchedEffect
-            activity.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 if (model.hasEvaluatedAutoOffer) return@repeatOnLifecycle
                 delay(3.seconds)
-                model.evaluateAutoOpenPermissions(activity)
+                model.evaluateAutoOpenPermissions(
+                    context = fragment.requireContext(),
+                    lifecycle = lifecycleOwner.lifecycle,
+                    shouldShowRationale = fragment::shouldShowRequestPermissionRationale,
+                )
             }
         }
 
@@ -159,10 +177,10 @@ internal object DashboardPermissionsDialog {
                         }
                     }
 
-                    PermissionStateTracker.GrantState.NEEDS_SETTINGS -> openAppSettings(activity)
+                    PermissionStateTracker.GrantState.NEEDS_SETTINGS -> openAppSettings(fragment)
                 }
             },
-            onOpenSettings = { openAppSettings(activity) },
+            onOpenSettings = { openAppSettings(fragment) },
             onDismiss = model::dismissPermissionsDialog,
         )
     }
@@ -178,13 +196,14 @@ internal object DashboardPermissionsDialog {
             }
         }
 
-    private fun openAppSettings(activity: ComponentActivity) {
+    private fun openAppSettings(fragment: Fragment) {
+        val context = fragment.requireContext()
         val intent = Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            Uri.fromParts("package", activity.packageName, null),
+            Uri.fromParts("package", context.packageName, null),
         )
         try {
-            activity.startActivity(intent)
+            fragment.startActivity(intent)
         } catch (error: ActivityNotFoundException) {
             Log.w(TAG, "Unable to open Android application settings", error)
         }

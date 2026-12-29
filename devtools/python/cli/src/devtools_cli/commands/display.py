@@ -42,7 +42,7 @@ def display_group(ctx: click.Context) -> None:
     name="open",
     cls=GoFlagCommand,
     context_settings={"allow_interspersed_args": True},
-    help="将 MainActivity 拉至前台并打开指定容器的全屏显示。",
+    help="将 MainShellActivity 拉至前台并打开指定容器的全屏显示。",
 )
 @click.option("--name", default="", help="可选的显示标题名称")
 @click.argument("pos", nargs=-1, type=click.UNPROCESSED)

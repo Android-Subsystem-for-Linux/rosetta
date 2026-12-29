@@ -1,7 +1,7 @@
 package com.github.asl.rosetta.graphics
 
 import android.app.Activity
-import com.github.asl.rosetta.DisplayStageExtension
+import com.github.asl.rosetta.DisplayShellExtension
 import com.github.asl.sys.graphics.client.DisplayActivity
 import dagger.Binds
 import dagger.Module
@@ -13,7 +13,7 @@ import dagger.hilt.android.components.ActivityComponent
 @InstallIn(ActivityComponent::class)
 interface DisplayActivityModule {
     @Binds
-    fun bindDisplayStageExtension(impl: DisplayStageExtensionImpl): DisplayStageExtension
+    fun bindDisplayShellExtension(impl: DisplayShellExtensionImpl): DisplayShellExtension
 
     companion object {
         @Provides

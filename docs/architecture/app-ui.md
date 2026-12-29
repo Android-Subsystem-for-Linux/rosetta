@@ -8,19 +8,20 @@
 
 ## 界面结构与三层视图栈
 
-`app/base/` 仅声明唯一入口 `MainActivity`（`MAIN/LAUNCHER`、`singleTop`、`Theme.Rosetta.Starting`、`android.app.lib_name = asl.graphics.client`）。AMS 创建前由 `SplitComponentFactory` 按 `priority` 查询 `ActivityOverride` SPI：
+`app/base/` 仅声明唯一入口 `MainShellActivity`（`FragmentActivity`、`MAIN/LAUNCHER`、`singleTop`、`Theme.Rosetta.Starting`、`android.app.lib_name = asl.graphics.client`）。AMS 创建前由 `SplitComponentFactory` 按 `priority` 查询 `ActivityOverride` SPI：
 
-- **已安装 `split_graphics`（含单体包）**：`DisplayActivityOverride` 直接实例化 `DisplayDashboardActivity`（继承 `DisplayActivity`，经 `FeatureHiltBridge` 注入跨包依赖），零反射、零二次跳转并完整延续冷启 `SplashScreen`。
-- **未安装 `split_graphics`**：回落 `base.apk` 的 `MainActivity`，仅挂载仪表盘 WebView 与透明 Compose 覆盖层。
+- **已安装 `split_graphics`（含单体包）**：`DisplayActivityOverride` 直接实例化 `DisplayShellActivity`（继承 `DisplayActivity`，经 `FeatureHiltBridge` 注入跨包依赖），零反射、零二次跳转并完整延续冷启 `SplashScreen`。
+- **未安装 `split_graphics`**：回落 `base.apk` 的 `MainShellActivity`，仅托管 `MainFragment` 挂载仪表盘 WebView 与透明 Compose 覆盖层。
+- **壳与 Fragment 职责边界**：两个壳 Activity 仅负责安装 `SplashScreen`、实现只读 `MainShellHost`（经 Hilt `ActivityModule` 直接暴露 `SplashScreen` 与可选 `DisplayShellExtension`）、把 AndroidX `ComponentActivity` 缺失的 `onTopResumedActivityChanged`/`onWindowFocusChanged` 转发至 `@ActivityScoped ActivityWindowDispatcher`（绑定为只读 `ActivityWindowEvents`），并调用 `MainFragment.install` 将 `MainFragment` 同步挂入固定 ID 容器 `@id/main_fragment_container`（避开 `GameActivity` 动态 `contentViewId` 的状态恢复问题）。`MainViewModel` 归属 `MainFragment`，`DashboardScreen`/`DashboardPrompts`/`DashboardSnapshot` 全部为 `@FragmentScoped`。
 
 ```mermaid
 flowchart LR
     MF["AndroidManifest · SplitComponentFactory"] --> SPI{"ActivityOverride SPI"}
-    SPI -->|"已装 split_graphics"| DISP["DisplayDashboardActivity · app/graphics"]
-    SPI -->|"仅 base"| BASE["MainActivity · app/base"]
-    DISP & BASE --> STG["MainStage + MainViewModel + WindowSystemBars"]
-    STG --> D["DashboardScreen → 常驻 WebView（DashboardHost）"]
-    DISP --> EXT["DisplayStageExtensionImpl · 转场与悬浮 HUD"]
+    SPI -->|"已装 split_graphics"| DISP["DisplayShellActivity · app/graphics"]
+    SPI -->|"仅 base"| BASE["MainShellActivity · app/base"]
+    DISP & BASE -->|"MainShellHost + ActivityWindowEvents"| FRAG["MainFragment + MainViewModel + WindowSystemBars"]
+    FRAG --> D["DashboardScreen → 常驻 WebView（DashboardHost）"]
+    DISP --> EXT["DisplayShellExtensionImpl · 转场与悬浮 HUD"]
     EXT --> C["runtime/graphics/{kotlin,rust}/client · ASurfaceControl 与输入引擎"]
 ```
 
@@ -30,19 +31,19 @@ flowchart LR
 |---|---|---|
 | 底层（仅 `split_graphics`） | `DisplayActivity` 显示表面 | 承载零拷贝 `ASurfaceControl` 表面，由 `libasl.graphics.client.so` 的 `ALooper` 线程直发输入 |
 | 中层 | `dashboardContainer` | 永久挂载进程级 `DashboardHost` WebView；切入显示页仅置 `View.INVISIBLE`，返回不重载 |
-| 顶层 | 透明 `ComposeView` | 托管启动/恢复覆盖层，以及可选 `DisplayStageExtension` 悬浮 HUD 与转场遮罩 |
+| 顶层 | 透明 `ComposeView` | 托管启动/恢复覆盖层，以及可选 `DisplayShellExtension` 悬浮 HUD 与转场遮罩 |
 
 - **连接隔离**：`DisplayClient` 经进程级单例 `SupervisorClient` 引用计数租约连 `:supervisor` 并经 `DeathHandle` 感知 `graphics` 退出；`WebUiClient` 独立于 `:supervisor` 直接以 `BIND_AUTO_CREATE | BIND_IMPORTANT` 绑定 `:webui`，继承 `top-app` 且零侵入 `framework/process/`。
-- **DevTools 扩展**：装有 `split_devtools` 时，`DevToolsStageContributor` 经 `BinderDiscovery` 发布 `DisplayExtension` 供宿主机远程开关显示页；未装 `split_graphics` 时抛出 `FeatureNotInstalledException`。
+- **DevTools 扩展**：装有 `split_devtools` 时，`DevToolsFragmentContributor` 经 `BinderDiscovery` 发布 `DisplayExtension` 供宿主机远程开关显示页；未装 `split_graphics` 时抛出 `FeatureNotInstalledException`。
 
 ### 应用侧模块分工
 
 | 模块 | 分包归属 | 职责 |
 |---|---|---|
-| `app`、`app.di`、`app.base`、`app.preferences`、`app.ui` | `base` | `MainActivity`、`MainStage`、`MainViewModel`、`DashboardScreen`、常驻 WebView、`GrpcJsbServer`、`AppPreferences` 与 `RosettaTheme` |
+| `app`、`app.di`、`app.base`、`app.preferences`、`app.ui` | `base` | `MainShellActivity`、`MainFragment`、`MainShellHost`、`ActivityWindowEvents`、`MainViewModel`、`DashboardScreen`、常驻 WebView、`GrpcJsbServer`、`AppPreferences` 与 `RosettaTheme` |
 | `app/webui/{go,kotlin,ts}` | `base` | 独立 `:webui` `LifecycleService`、`libasl.webui.so` 与打包至 `assets/webui/` 的 SvelteKit 前端（含 `shell.ts`） |
-| `app/devtools` | `split_devtools` | `DevToolsStageContributor`，将 `MainStage` 发布为 `DisplayExtension` 跨进程端点 |
-| `app/graphics` | `split_graphics` | `DisplayActivityOverride`、`DisplayDashboardActivity`、`DisplayGrpcServiceContributor`、`DisplayPreferences`、转场状态机与悬浮 HUD |
+| `app/devtools` | `split_devtools` | `DevToolsFragmentContributor`，将 `MainFragment` 发布为 `DisplayExtension` 跨进程端点 |
+| `app/graphics` | `split_graphics` | `DisplayActivityOverride`、`DisplayShellActivity`、`DisplayShellExtensionImpl`、`DisplayGrpcServiceContributor`、`DisplayPreferences`、转场状态机与悬浮 HUD |
 | `runtime/graphics/{kotlin,rust}/client` | `split_graphics` | 前台显示客户端：`DisplayActivity`、`DisplayClient` 与原生输入/IME 引擎 `libasl.graphics.client.so` |
 
 ---
@@ -87,7 +88,7 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    A["RosettaApplication · StartupEngine 按进程路由"] --> B["MainActivity 启动页 · 动画与状态胶囊"]
+    A["RosettaApplication · StartupEngine 按进程路由"] --> B["MainShellActivity / MainFragment 启动页 · 动画与状态胶囊"]
     A --> P["preferences · 隔离预热"]
     A --> W["dashboard_browser · t=0 预热空白 WebView"]
     A --> WC["webui_connect · t=0 绑定 :webui"]

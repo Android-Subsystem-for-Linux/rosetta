@@ -51,8 +51,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 
 /**
- * Process-scoped UI coordinator bridging `MainActivity` and the [StartupEngine]-orchestrated
- * dashboard runtime (`DashboardBrowser`, `DashboardBridge`, `WebUiClient`, `SupervisorClient`).
+ * Process-scoped UI coordinator bridging [com.github.asl.rosetta.MainFragment] and the
+ * [StartupEngine]-orchestrated dashboard runtime (`DashboardBrowser`, `DashboardBridge`,
+ * `WebUiClient`, `SupervisorClient`).
  */
 @Singleton
 class DashboardHost @Inject constructor(
@@ -94,7 +95,7 @@ class DashboardHost @Inject constructor(
             BinderRpc.binderOf(webUi).isBinderAlive
     }
 
-    /** Activity-scoped UI callbacks attached while `MainActivity` is alive. */
+    /** UI callbacks attached while [com.github.asl.rosetta.MainFragment] view is alive. */
     class UiHost(
         val activity: ComponentActivity,
         val prompts: DashboardPrompts,

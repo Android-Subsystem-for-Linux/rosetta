@@ -1,4 +1,4 @@
-"""Async ADB device resolution, forward tunnels, and Supervisor/MainActivity launch."""
+"""Async ADB device resolution, forward tunnels, and Supervisor/MainShellActivity launch."""
 
 from __future__ import annotations
 
