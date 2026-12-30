@@ -126,13 +126,13 @@ struct FoldedGuest {
 
 impl FoldedGuest {
     const IMAGE: u64 = 0x10000;
-    const CALLER: u64 = 0x11000;
-    const K: u64 = 0x12000;
-    const F1: u64 = 0x13000;
-    const F2: u64 = 0x14000;
-    const STATE: u64 = 0x15000;
+    const CALLER: u64 = 0x14000;
+    const K: u64 = 0x15000;
+    const F1: u64 = 0x16000;
+    const F2: u64 = 0x17000;
+    const STATE: u64 = 0x18000;
     /// 距 K 36 KiB，超过 MAX_SOURCE_BYTES，只能靠读取页核对失效。
-    const SLOT: u64 = 0x1b000;
+    const SLOT: u64 = 0x1e000;
     const VIEW: u64 = Self::STATE + 0x500;
 
     fn map(fixture: &Fixture) -> Self {
@@ -148,9 +148,6 @@ impl FoldedGuest {
         rustix::fs::ftruncate(&image, EXECUTION_IMAGE_SIZE as u64).unwrap();
         let config = ExecutionConfig {
             isa: EXECUTION_ISA_X64,
-            nan_mode: 1,
-            round_mode: 1,
-            bridge_cache: 0,
             ..ExecutionConfig::default()
         };
         rustix::io::pwrite(&image, config.as_bytes(), EXECUTION_CONFIG as u64).unwrap();
@@ -158,9 +155,9 @@ impl FoldedGuest {
         let backing =
             rustix::fs::memfd_create(c"shim-test-x64", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
         rustix::fs::ftruncate(&backing, 6 * PAGE).unwrap();
-        // CALLER: bl IMAGE; mov x1, x19; mov x2, x20; mov x8, #SYS_read; svc #0
+        // CALLER (0x14000): bl IMAGE (0x10000, delta -0x4000); mov x1, x19; mov x2, x20; mov x8, #SYS_read; svc #0
         let caller_words = [
-            0x97ff_fc00u32,
+            0x97ff_f000u32,
             0xaa13_03e1,
             0xaa14_03e2,
             0xd280_0008 | ((libc::SYS_read as u32) << 5),
@@ -209,7 +206,7 @@ impl FoldedGuest {
                 (4, 13, 0, backing_dup),
             ],
         );
-        fixture.map(Self::IMAGE, PAGE, RX, 12, 0, false);
+        fixture.map(Self::IMAGE, EXECUTION_IMAGE_SIZE as u64, RX, 12, 0, false);
         fixture.map(Self::CALLER, PAGE, RX, 13, 0, false);
         fixture.map(Self::K, PAGE, RX, 13, PAGE, false);
         fixture.map(Self::F1, PAGE, RX, 13, 2 * PAGE, false);

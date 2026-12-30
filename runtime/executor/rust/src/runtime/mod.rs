@@ -33,6 +33,7 @@ mod soft_mmu;
 pub(crate) use crate::abi;
 pub use arena::Arena;
 pub(super) use cache::Cache;
+pub(in crate::runtime) use cache::CachePool;
 pub use execution::{ExecutionThread, Stop};
 pub use native::JumpTables;
 pub use run_control::{ExecutionPermit, RunControl, Suspension};

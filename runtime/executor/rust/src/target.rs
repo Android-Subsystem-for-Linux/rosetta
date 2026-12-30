@@ -84,23 +84,36 @@ pub struct Target {
     /// A64 guest 已获承诺的特性，与宿主可用特性分别描述。
     guest_a64: A64Features,
     x64_address_width: Option<X64AddressWidth>,
-    /// x64 SSE 算术与比较按 Box64 `BOX64_DYNAREC_FASTNAN=1`（默认）直接使用原生
-    /// 指令：不提交 MXCSR 异常标志、不交付未屏蔽 `#XM`、无效运算产生 A64 默认
-    /// NaN。为 false 时走逐条精确路径。
+    /// x64 算术与比较按原生指令执行：不提交 MXCSR 异常标志、不交付未屏蔽 `#XM`、
+    /// 无效运算产生 A64 默认 NaN。为 false 时走逐条精确路径。
     x64_fast_nan: bool,
     x64_fast_round: X64FastRound,
+    x64_tso: X64TsoMode,
+    x64_cpu_features: u32,
 }
 
-/// Box64 的 `BOX64_DYNAREC_FASTROUND`：x64 浮点与整数转换、ROUND 系列是否直接用原生
-/// 指令。原生路径按跟随 MXCSR 的 FPCR 舍入，结果值（含 x86 的整数 indefinite）与
+/// x64 内存序（TSO）档位，与 `asl_abi_shim::ExecutionTsoMode` 一一对应。
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash,
+)]
+pub enum X64TsoMode {
+    #[default]
+    Relaxed,
+    StoreRelease,
+    ScalarTso,
+    Full,
+}
+
+/// x64 浮点与整数转换、ROUND 系列是否直接用原生指令。
+/// 原生路径按跟随 MXCSR 的 FPCR 舍入，结果值（含 x86 的整数 indefinite）与
 /// 精确路径相同；MXCSR 异常标志只累计在 FPSR，不交付未屏蔽的 `#XM`。
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum X64FastRound {
-    /// 0：逐条提交 MXCSR 异常标志并交付未屏蔽异常。
+    /// 逐条提交 MXCSR 异常标志并交付未屏蔽异常。
     Precise,
-    /// 1（Box64 默认）：转换与舍入都用原生路径。
+    /// 转换与舍入均走原生路径。
     Native,
-    /// 2：只有整数到浮点用原生路径。
+    /// 仅整数到浮点走原生路径。
     IntegerToFloat,
 }
 
@@ -160,10 +173,10 @@ impl Target {
             native,
             guest_a64,
             x64_address_width: None,
-            // Box64 的默认值：INTEGER(BOX64_DYNAREC_FASTNAN, dynarec_fastnan, 1, 0, 1)。
             x64_fast_nan: true,
-            // INTEGER(BOX64_DYNAREC_FASTROUND, dynarec_fastround, 1, 0, 2)。
             x64_fast_round: X64FastRound::Native,
+            x64_tso: X64TsoMode::Relaxed,
+            x64_cpu_features: asl_abi_shim::EXECUTION_CPU_DEFAULT,
         })
     }
 
@@ -183,6 +196,28 @@ impl Target {
 
     pub const fn x64_fast_round(self) -> X64FastRound {
         self.x64_fast_round
+    }
+
+    pub const fn with_x64_tso(mut self, mode: X64TsoMode) -> Self {
+        self.x64_tso = mode;
+        self
+    }
+
+    pub const fn x64_tso(self) -> X64TsoMode {
+        self.x64_tso
+    }
+
+    pub const fn with_x64_cpu_features(mut self, features: u32) -> Self {
+        self.x64_cpu_features = features;
+        self
+    }
+
+    pub const fn x64_cpu_features(self) -> u32 {
+        self.x64_cpu_features
+    }
+
+    pub const fn x64_avx_enabled(self) -> bool {
+        (self.x64_cpu_features & asl_abi_shim::EXECUTION_CPU_DISABLE_AVX) == 0
     }
 
     /// guest 线性地址模型，与宿主 VA 宽度和窗口容量无关。

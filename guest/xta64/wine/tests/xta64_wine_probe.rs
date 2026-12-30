@@ -10,7 +10,8 @@
 use asl_abi_shim::{
     EXECUTION_ENTER, EXECUTION_ENTER_PACKED, EXECUTION_ISA_X64, EXECUTION_ISA_X86,
     EXECUTION_SEG_FS, EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL, EXECUTION_VIEW_MODE_X86,
-    ExecutionEvent, ExecutionExit, ExecutionStateView, decode_segment_load,
+    EXECUTION_VIEW_VOLATILE_YMM, ExecutionEvent, ExecutionExit, ExecutionStateView,
+    decode_segment_load,
 };
 use core::{
     ptr,
@@ -184,8 +185,13 @@ fn main() {
         bitmap.add(byte_idx).write(1u8 << bit_idx);
 
         // 2. 通过 xta64_wine::xta64 原始 svc #0 挂载 /dev/xta64 执行映像。
-        let image = xta64::open_prepare_map(EXECUTION_ISA_X64 | EXECUTION_ISA_X86, bitmap as u64)
-            .expect("open_prepare_map(/dev/xta64) failed");
+        let va_limit = (bitmap_size as u64) << 15;
+        let image = xta64::open_prepare_map(
+            EXECUTION_ISA_X64 | EXECUTION_ISA_X86,
+            bitmap as u64,
+            va_limit,
+        )
+        .expect("open_prepare_map(/dev/xta64) failed");
         let enter_packed = image + EXECUTION_ENTER_PACKED;
         let enter_std: EnterFn = core::mem::transmute(image + EXECUTION_ENTER);
 
@@ -197,6 +203,7 @@ fn main() {
 
         let mut ec_state = Arm64EcThreadState::default();
         ec_state.init(teb_addr, ptr::addr_of!(doorbell) as u64);
+        ec_state.view.flags = EXECUTION_VIEW_VOLATILE_YMM;
 
         // x64 测试载荷：add rax, rcx; add rax, gs:[0x30]; stc; jmp r11
         let code_v1: [u8; 16] = [

@@ -32,24 +32,32 @@
 // 1. ExitToX64（__os_arm64x_dispatch_call_no_redirect）：
 //    由 $iexit_thunk 通过 `blr x16` 调用，目标 x64 地址在 x9。
 //    禁止对 sp 执行 8 字节负变址（避免 AArch64 SP 对齐异常 SIGBUS）。
+//    函数跨界调用：按 Win64/ARM64EC ABI，YMM0..15[255:128] 为 volatile，置 EXECUTION_VIEW_VOLATILE_YMM。
 .balign 16
 .globl ExitToX64
 ExitToX64:
     sub  x16, sp, #8
     str  x30, [x16]
+    mov  x17, #{volatile_ymm}
     b    .Lenter_x64_from_ec
 
 // 2. RetToEntryThunk（__os_arm64x_dispatch_ret）：
 //    由 $ientry_thunk 尾跳进入，返回目标在 x30 (lr)，返回值在 x8 (RAX)，不压栈。
+//    函数返回边界：保留位图查验防 ARM64EC->ARM64EC 误入 x64；回 x64 时置 EXECUTION_VIEW_VOLATILE_YMM。
 .balign 16
 .globl RetToEntryThunk
 RetToEntryThunk:
     mov  x9, x30
-    b    DispatchJump
+    check_ec_bitmap x9, .Lret_to_x64
+    br   x9
+.Lret_to_x64:
+    mov  x16, sp
+    mov  x17, #{volatile_ymm}
+    b    .Lenter_x64_from_ec
 
 // 3. DispatchJump（__os_arm64x_dispatch_fptr / __os_arm64x_x64_jump）：
 //    无压栈直接跳至目标 x9（如 RtlRestoreContext/longjmp/SEH）；位图置位直接 br x9
-//    （保留原始 x4/x30/sp），清零则以当前 sp 切入 x64。
+//    （保留原始 x4/x30/sp），清零则以当前 sp 切入 x64 并保留完整 256 位 YMM。
 .balign 16
 .globl DispatchJump
 DispatchJump:
@@ -57,8 +65,9 @@ DispatchJump:
     br   x9
 .Ljump_to_x64:
     mov  x16, sp
+    mov  x17, #0
 
-// 公共入场：x9 = target_pc，x16 = guest_rsp，其余寄存器为 ARM64EC 原生布局。
+// 公共入场：x9 = target_pc，x16 = guest_rsp，x17 = view.flags，其余寄存器为 ARM64EC 原生布局。
 .Lenter_x64_from_ec:
     mov  x12, x19                   // R12
     mov  x13, x20                   // R13 (shim packed slot)
@@ -67,6 +76,7 @@ DispatchJump:
 
     ldr  x19, [x18, #0x1788]        // chpe = TEB->ChpeV2CpuAreaInfo
     ldr  x22, [x19, #0x30]          // x22 = Arm64EcThreadState* (&view)
+    str  x17, [x22, #{view_flags_off}]
     ldr  x17, [x19, #0x08]          // EmulatorStackBase
     mov  sp, x17
     mov  x20, x9                    // x20 = target_pc
@@ -105,7 +115,7 @@ DispatchJump:
     b    ExitFunctionEC
 
 // 4. 从 Arm64EcThreadState 全量装载并切入 EXECUTION_ENTER_PACKED（BeginSimulation 与 Retry 共用）。
-//    x0 = Arm64EcThreadState*，x1 = EmulatorStackBase。
+//    x0 = Arm64EcThreadState*，x1 = EmulatorStackBase。必须清零 view.flags 避免 Retry 重入丢失活 YMM 高半。
 .balign 16
 .globl arm64ec_reenter_packed
 arm64ec_reenter_packed:
@@ -114,6 +124,7 @@ arm64ec_reenter_packed:
     stlrb w17, [x16, #0x00]         // chpe->InSimulation = 1 (Release)
     mov  sp, x1
     mov  x22, x0
+    str  xzr, [x22, #{view_flags_off}]
     add  x16, x22, #0x30            // &state.registers
     ldp  q0, q1, [x16, #144]
     ldp  q2, q3, [x16, #176]

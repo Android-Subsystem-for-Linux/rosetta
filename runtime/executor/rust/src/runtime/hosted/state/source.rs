@@ -24,7 +24,7 @@ struct Conditions {
     /// 本 ISA 的编译条件。
     compile: Target,
     revision: u64,
-    /// 可以查询持久缓存：编译条件是 attach 的那组，入口页既未改写也无去优化 PC。
+    /// 可以查询持久缓存：入口页既未改写也无局部 Soft-MMU / 非对齐 TSO 去优化 PC。
     persistent: bool,
 }
 
@@ -122,9 +122,9 @@ impl State {
             target: code.target,
             compile,
             revision: code.revision(),
-            persistent: compile == code.target
-                && !code.rewritten_page(pc)
-                && !code.has_deopt_in_page(page),
+            persistent: !code.rewritten_page(pc)
+                && !code.has_deopt_in_page(page)
+                && !code.has_tso_unaligned_in_page(page),
         };
         drop(code);
         if let Some(key) = Self::prescan_fast_key(&space, pc, page, isa, &conditions)? {
@@ -253,10 +253,13 @@ impl State {
         conditions: &Conditions,
         base: u64,
     ) -> io::Result<Option<Entry>> {
-        let Some(prepared) = self.translator.try_fast_cached(isa, pc, fast_key, |specs| {
-            let space = self.space.lock().expect("hosted address space poisoned");
-            Self::read_candidate_segments(&space, pc, isa, specs)
-        }) else {
+        let Some(prepared) =
+            self.translator
+                .try_fast_cached(conditions.compile, isa, pc, fast_key, |specs| {
+                    let space = self.space.lock().expect("hosted address space poisoned");
+                    Self::read_candidate_segments(&space, pc, isa, specs)
+                })
+        else {
             return Ok(None);
         };
         let mut space = self.space.lock().expect("hosted address space poisoned");
@@ -274,6 +277,7 @@ impl State {
         }
         if code.has_rewritten_source(prepared.source())
             || code.soft_mmu_plan(prepared.source()).is_some()
+            || code.tso_unaligned_plan(prepared.source()).is_some()
         {
             return Ok(None);
         }
@@ -343,7 +347,7 @@ impl State {
                     .select_x64(config)?;
                 self.set_syscall_map(&config.syscall_map);
                 self.set_execution_isa(config.isa);
-                self.set_native_code_bitmap(config.native_code_bitmap);
+                self.set_native_code_config(config.native_code_bitmap, config.native_code_va_limit);
             }
             return Ok(InitialSource::Source(
                 Source::for_execution_entry(pc, binding).expect("aligned execution entry"),

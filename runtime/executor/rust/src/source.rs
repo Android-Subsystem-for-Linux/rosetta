@@ -43,7 +43,7 @@ pub struct Source {
     segments: Vec<Segment>,
     /// 执行映像入口不进入持久缓存，反序列化的源码总是普通代码。
     #[serde(skip)]
-    execution_entry: Option<ExecutionBinding>,
+    execution_entry: Option<Box<ExecutionBinding>>,
     /// 折叠了 guest 数据的产物不进入持久缓存，反序列化的源码没有读取。
     #[serde(skip)]
     reads: Reads,
@@ -131,12 +131,12 @@ impl Source {
         let isa = entry.entry.isa();
         let bytes: &[u8] = if isa == Isa::A64 { &[0; 4] } else { &[0; 1] };
         let mut source = Self::new(isa, start, bytes)?;
-        source.execution_entry = Some(entry);
+        source.execution_entry = Some(Box::new(entry));
         Ok(source)
     }
 
     pub fn execution_entry(&self) -> Option<ExecutionBinding> {
-        self.execution_entry
+        self.execution_entry.as_deref().copied()
     }
 
     pub fn from_segments(isa: Isa, segments: Vec<(u64, Arc<[u8]>)>) -> Result<Self, SourceError> {

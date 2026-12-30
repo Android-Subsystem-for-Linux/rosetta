@@ -139,10 +139,15 @@ pub const EXECUTION_VIEW_ZERO_YMM: u64 = 1 << 1;
 pub const EXECUTION_VIEW_ZERO_X87: u64 = 1 << 2;
 /// 本次入场以 32 位 x86 保护模式（`Isa::X86`）执行；清零时以 64 位长模式（`Isa::X64`）执行。
 pub const EXECUTION_VIEW_MODE_X86: u64 = 1 << 3;
+/// 仅用于 `EXECUTION_ENTER_PACKED`（且与 `EXECUTION_VIEW_ZERO_YMM` 互斥）：调用方声明函数跨界
+/// 入口与正常 `NativeTarget` 退场时 `YMM0..15[255:128]` 为 volatile，入场零拷贝跳过 256 B 读取，
+/// 正常 `NativeTarget` 退场跳过 256 B 写回；任何冷退（`Retry`/`Syscall`/故障）仍按实时值完整写回。
+pub const EXECUTION_VIEW_VOLATILE_YMM: u64 = 1 << 4;
 pub const EXECUTION_VIEW_FLAGS_MASK: u64 = EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL
     | EXECUTION_VIEW_ZERO_YMM
     | EXECUTION_VIEW_ZERO_X87
-    | EXECUTION_VIEW_MODE_X86;
+    | EXECUTION_VIEW_MODE_X86
+    | EXECUTION_VIEW_VOLATILE_YMM;
 
 /// 三段状态各自的 guest 地址，调用期间必须可读写。分开给出，调用方可以直接
 /// 使用自己已有的寄存器存储，不必复制到另一个完整状态对象。
@@ -241,41 +246,67 @@ pub const EXECUTION_BRIDGE_SLOTS: usize = 4096;
 pub const EXECUTION_BRIDGE_PROBES: usize = 8;
 pub const EXECUTION_NATIVE_CODE_BITMAP_ALIGN: usize = 4096;
 
-#[repr(u16)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExecutionNanMode {
-    Precise = 0,
-    Native = 1,
+    #[default]
+    Native = 0,
+    Precise = 1,
 }
 
-impl TryFrom<u16> for ExecutionNanMode {
-    type Error = u16;
+impl TryFrom<u8> for ExecutionNanMode {
+    type Error = u8;
 
-    fn try_from(value: u16) -> Result<Self, Self::Error> {
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
         match value {
-            0 => Ok(Self::Precise),
-            1 => Ok(Self::Native),
+            0 => Ok(Self::Native),
+            1 => Ok(Self::Precise),
             other => Err(other),
         }
     }
 }
 
-#[repr(u16)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExecutionRoundMode {
-    Precise = 0,
-    Native = 1,
+    #[default]
+    Native = 0,
+    Precise = 1,
     IntegerToFloat = 2,
 }
 
-impl TryFrom<u16> for ExecutionRoundMode {
-    type Error = u16;
+impl TryFrom<u8> for ExecutionRoundMode {
+    type Error = u8;
 
-    fn try_from(value: u16) -> Result<Self, Self::Error> {
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
         match value {
-            0 => Ok(Self::Precise),
-            1 => Ok(Self::Native),
+            0 => Ok(Self::Native),
+            1 => Ok(Self::Precise),
             2 => Ok(Self::IntegerToFloat),
+            other => Err(other),
+        }
+    }
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExecutionTsoMode {
+    #[default]
+    Relaxed = 0,
+    StoreRelease = 1,
+    ScalarTso = 2,
+    Full = 3,
+}
+
+impl TryFrom<u8> for ExecutionTsoMode {
+    type Error = u8;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Relaxed),
+            1 => Ok(Self::StoreRelease),
+            2 => Ok(Self::ScalarTso),
+            3 => Ok(Self::Full),
             other => Err(other),
         }
     }
@@ -285,12 +316,21 @@ impl TryFrom<u16> for ExecutionRoundMode {
 pub enum ConfigError {
     InvalidHeader {
         isa: u32,
-        nan_mode: u16,
-        round_mode: u16,
+        flags: u32,
+        nan_mode: u8,
+        round_mode: u8,
+        tso_mode: u8,
+        pad: u8,
+        cpu_features: u32,
         bridge_cache: u64,
         native_code_bitmap: u64,
+        native_code_va_limit: u64,
     },
     SyscallOutOfRange {
+        index: usize,
+        entry: u16,
+    },
+    SyscallMapWithBitmap {
         index: usize,
         entry: u16,
     },
@@ -301,17 +341,26 @@ impl core::fmt::Display for ConfigError {
         match *self {
             Self::InvalidHeader {
                 isa,
+                flags,
                 nan_mode,
                 round_mode,
+                tso_mode,
+                pad,
+                cpu_features,
                 bridge_cache,
                 native_code_bitmap,
+                native_code_va_limit,
             } => write!(
                 f,
-                "invalid execution config header: isa={isa} nan_mode={nan_mode} round_mode={round_mode} bridge_cache={bridge_cache:#x} native_code_bitmap={native_code_bitmap:#x}"
+                "invalid execution config header: isa={isa:#x} flags={flags:#x} nan_mode={nan_mode} round_mode={round_mode} tso_mode={tso_mode} pad={pad} cpu_features={cpu_features:#x} bridge_cache={bridge_cache:#x} native_code_bitmap={native_code_bitmap:#x} native_code_va_limit={native_code_va_limit:#x}"
             ),
             Self::SyscallOutOfRange { index, entry } => write!(
                 f,
                 "invalid execution config syscall_map[{index}]={entry} > {EXECUTION_SYSCALL_MAX}"
+            ),
+            Self::SyscallMapWithBitmap { index, entry } => write!(
+                f,
+                "execution config syscall_map[{index}]={entry} is forbidden when native_code_bitmap is set"
             ),
         }
     }
@@ -325,11 +374,15 @@ pub const EXECUTION_SYSCALL_SLOTS: usize = 512;
 pub const EXECUTION_SYSCALL_NONE: u16 = 0;
 pub const EXECUTION_SYSCALL_MAX: u16 = 1024;
 
-/// `SHIM_PREPARE_EXECUTION` 的输入，映像建立后不变。
-/// nan_mode：0 精确、1 原生；round_mode：0 精确、1 原生、2 仅整数转浮点用原生规则。
-/// bridge_cache 可为 0；非零时指向在地址空间存续期间有效的 ExecutionBridgeCache。
-/// native_code_bitmap 可为 0；非零时按页对齐，每 4 KiB 客体页占 1 bit（置位表示原生 A64 代码页）。
-/// syscall_map 按 x64 系统调用号索引，0 表示交给调用方，非零值为目标 A64 系统调用号加一。
+/// `SHIM_PREPARE_EXECUTION` 的输入，映像建立后不变（零值即最优默认）。
+/// - `nan_mode`：0 原生、1 精确；
+/// - `round_mode`：0 原生、1 精确、2 仅整数转浮点用原生规则；
+/// - `tso_mode`：0 Relaxed、1 StoreRelease、2 ScalarTso、3 Full；
+/// - `cpu_features`：0 默认（完整 x86-64-v3，受宿主能力约束），bit 0 禁用 AVX/XSAVE 广告；
+/// - `bridge_cache`：16 KiB 对齐，与 `native_code_bitmap` 互斥；
+/// - `native_code_bitmap`：4 KiB 对齐，仅含 `EXECUTION_ISA_X64` 时允许非零，每 4 KiB 客体页占 1 bit；
+/// - `native_code_va_limit`：排他上界；0 表示跟随窗口容量，非零须 4 KiB 对齐且要求 `native_code_bitmap != 0`；
+/// - `syscall_map`：按 x64 系统调用号索引，与 `native_code_bitmap` 互斥（非零位图时须全 0）。
 #[repr(C)]
 #[derive(
     Clone,
@@ -344,10 +397,15 @@ pub const EXECUTION_SYSCALL_MAX: u16 = 1024;
 )]
 pub struct ExecutionConfig {
     pub isa: u32,
-    pub nan_mode: u16,
-    pub round_mode: u16,
+    pub flags: u32,
+    pub nan_mode: u8,
+    pub round_mode: u8,
+    pub tso_mode: u8,
+    pub _pad: u8,
+    pub cpu_features: u32,
     pub bridge_cache: u64,
     pub native_code_bitmap: u64,
+    pub native_code_va_limit: u64,
     pub syscall_map: [u16; EXECUTION_SYSCALL_SLOTS],
 }
 
@@ -355,10 +413,15 @@ impl Default for ExecutionConfig {
     fn default() -> Self {
         Self {
             isa: EXECUTION_ISA_X64,
-            nan_mode: 0,
-            round_mode: 0,
+            flags: 0,
+            nan_mode: ExecutionNanMode::Native as u8,
+            round_mode: ExecutionRoundMode::Native as u8,
+            tso_mode: ExecutionTsoMode::Relaxed as u8,
+            _pad: 0,
+            cpu_features: EXECUTION_CPU_DEFAULT,
             bridge_cache: 0,
             native_code_bitmap: 0,
+            native_code_va_limit: 0,
             syscall_map: [EXECUTION_SYSCALL_NONE; EXECUTION_SYSCALL_SLOTS],
         }
     }
@@ -385,12 +448,16 @@ impl ExecutionConfig {
         }
     }
 
-    pub fn nan_mode(self) -> Result<ExecutionNanMode, u16> {
+    pub fn nan_mode(self) -> Result<ExecutionNanMode, u8> {
         ExecutionNanMode::try_from(self.nan_mode)
     }
 
-    pub fn round_mode(self) -> Result<ExecutionRoundMode, u16> {
+    pub fn round_mode(self) -> Result<ExecutionRoundMode, u8> {
         ExecutionRoundMode::try_from(self.round_mode)
+    }
+
+    pub fn tso_mode(self) -> Result<ExecutionTsoMode, u8> {
+        ExecutionTsoMode::try_from(self.tso_mode)
     }
 
     pub fn validate(self) -> Result<(), ConfigError> {
@@ -407,32 +474,48 @@ impl ExecutionConfig {
                 || self
                     .native_code_bitmap
                     .checked_add(EXECUTION_NATIVE_CODE_BITMAP_ALIGN as u64)
-                    .is_none());
+                    .is_none()
+                || self.bridge_cache != 0);
+        let va_limit_invalid = self.native_code_va_limit != 0
+            && (self.native_code_bitmap == 0
+                || !self
+                    .native_code_va_limit
+                    .is_multiple_of(EXECUTION_NATIVE_CODE_BITMAP_ALIGN as u64));
         if self.isa == 0
             || (self.isa & !EXECUTION_ISA_MASK) != 0
+            || self.flags != 0
             || self.nan_mode().is_err()
             || self.round_mode().is_err()
+            || self.tso_mode().is_err()
+            || self._pad != 0
+            || (self.cpu_features & !EXECUTION_CPU_FEATURES_MASK) != 0
             || !self
                 .bridge_cache
                 .is_multiple_of(EXECUTION_BRIDGE_CACHE_ALIGN as u64)
             || bridge_overflow
             || bitmap_invalid
+            || va_limit_invalid
         {
             return Err(ConfigError::InvalidHeader {
                 isa: self.isa,
+                flags: self.flags,
                 nan_mode: self.nan_mode,
                 round_mode: self.round_mode,
+                tso_mode: self.tso_mode,
+                pad: self._pad,
+                cpu_features: self.cpu_features,
                 bridge_cache: self.bridge_cache,
                 native_code_bitmap: self.native_code_bitmap,
+                native_code_va_limit: self.native_code_va_limit,
             });
         }
-        if let Some((index, &entry)) = self
-            .syscall_map
-            .iter()
-            .enumerate()
-            .find(|&(_, &entry)| entry > EXECUTION_SYSCALL_MAX)
-        {
-            return Err(ConfigError::SyscallOutOfRange { index, entry });
+        for (index, &entry) in self.syscall_map.iter().enumerate() {
+            if entry > EXECUTION_SYSCALL_MAX {
+                return Err(ConfigError::SyscallOutOfRange { index, entry });
+            }
+            if self.native_code_bitmap != 0 && entry != EXECUTION_SYSCALL_NONE {
+                return Err(ConfigError::SyscallMapWithBitmap { index, entry });
+            }
         }
         Ok(())
     }
@@ -441,11 +524,16 @@ impl ExecutionConfig {
 pub const EXECUTION_ISA_X64: u32 = 1 << 0;
 pub const EXECUTION_ISA_X86: u32 = 1 << 1;
 pub const EXECUTION_ISA_MASK: u32 = EXECUTION_ISA_X64 | EXECUTION_ISA_X86;
-pub const EXECUTION_NAN_MODES: u16 = 2;
-pub const EXECUTION_ROUND_MODES: u16 = 3;
+pub const EXECUTION_NAN_MODES: u8 = 2;
+pub const EXECUTION_ROUND_MODES: u8 = 3;
+pub const EXECUTION_TSO_MODES: u8 = 4;
+pub const EXECUTION_CPU_DEFAULT: u32 = 0;
+pub const EXECUTION_CPU_DISABLE_AVX: u32 = 1 << 0;
+pub const EXECUTION_CPU_FEATURES_MASK: u32 = EXECUTION_CPU_DISABLE_AVX;
 
-/// 映像是一页只读文件：入口之后，`EXECUTION_CONFIG` 处保存建立时的 ExecutionConfig。
-pub const EXECUTION_IMAGE_SIZE: usize = 4096;
+/// 映像为 16 KiB 只读文件（兼容 4 KiB 与 16 KiB 宿主页直映）：
+/// 首页为固定偏移入口，偏移 `EXECUTION_CONFIG`（4096）处保存建立时的 `ExecutionConfig`。
+pub const EXECUTION_IMAGE_SIZE: usize = 16384;
 pub const EXECUTION_ENTER: usize = 0;
 pub const EXECUTION_RETURN: usize = 4;
 pub const EXECUTION_SYSCALL_RESTART: usize = 8;
@@ -453,7 +541,7 @@ pub const EXECUTION_SYSCALL_RESUME: usize = 12;
 pub const EXECUTION_CALL: usize = 16;
 pub const EXECUTION_CALLBACK_RETURN: usize = 20;
 pub const EXECUTION_ENTER_PACKED: usize = 24;
-pub const EXECUTION_CONFIG: usize = 2048;
+pub const EXECUTION_CONFIG: usize = 4096;
 
 /// Linux `_IOW('S', 0, ExecutionConfig)`；成功时返回一个 O_CLOEXEC 的映像 FD。
 /// cbindgen:ignore
@@ -465,101 +553,15 @@ const _: () = assert!(core::mem::size_of::<ExecutionSegments>() == 32);
 const _: () = assert!(core::mem::size_of::<ExecutionFloatingPoint>() == 160);
 const _: () = assert!(core::mem::size_of::<ExecutionStateView>() == 40);
 const _: () = assert!(core::mem::size_of::<ExecutionBridge>() == 32);
-const _: () = assert!(core::mem::size_of::<ExecutionConfig>() == 1048);
+const _: () = assert!(core::mem::size_of::<ExecutionConfig>() == 1064);
 const _: () = assert!(
     core::mem::size_of::<ExecutionBridgeCache>().is_multiple_of(EXECUTION_BRIDGE_CACHE_ALIGN)
 );
 const _: () = assert!(EXECUTION_SYSCALL_RESUME == EXECUTION_SYSCALL_RESTART + 4);
+const _: () = assert!(EXECUTION_IMAGE_SIZE.is_multiple_of(16384));
 const _: () =
     assert!(EXECUTION_CONFIG + core::mem::size_of::<ExecutionConfig>() <= EXECUTION_IMAGE_SIZE);
 const _: () = assert!(EXECUTION_BRIDGE_SLOTS.is_power_of_two());
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validate_requires_page_aligned_bridge_cache() {
-        let mut config = ExecutionConfig::default();
-        assert_eq!(config.validate(), Ok(()));
-
-        config.bridge_cache = EXECUTION_BRIDGE_CACHE_ALIGN as u64;
-        assert_eq!(config.validate(), Ok(()));
-
-        for misaligned in [8, 4096, (EXECUTION_BRIDGE_CACHE_ALIGN as u64) + 8] {
-            config.bridge_cache = misaligned;
-            assert!(
-                matches!(
-                    config.validate(),
-                    Err(ConfigError::InvalidHeader { bridge_cache, .. }) if bridge_cache == misaligned
-                ),
-                "bridge_cache={misaligned:#x} must be rejected"
-            );
-        }
-
-        config.bridge_cache = u64::MAX - (EXECUTION_BRIDGE_CACHE_ALIGN as u64) + 1;
-        assert!(matches!(
-            config.validate(),
-            Err(ConfigError::InvalidHeader { .. })
-        ));
-    }
-
-    #[test]
-    fn validate_accepts_x64_and_x86_isa_bitmask() {
-        for isa in [
-            EXECUTION_ISA_X64,
-            EXECUTION_ISA_X86,
-            EXECUTION_ISA_X64 | EXECUTION_ISA_X86,
-        ] {
-            let config = ExecutionConfig {
-                isa,
-                ..ExecutionConfig::default()
-            };
-            assert_eq!(config.validate(), Ok(()), "isa={isa:#x}");
-        }
-        for invalid in [0, 1 << 2, EXECUTION_ISA_MASK | (1 << 2), u32::MAX] {
-            let config = ExecutionConfig {
-                isa: invalid,
-                ..ExecutionConfig::default()
-            };
-            assert!(
-                matches!(
-                    config.validate(),
-                    Err(ConfigError::InvalidHeader { isa, .. }) if isa == invalid
-                ),
-                "invalid isa={invalid:#x} must be rejected"
-            );
-        }
-    }
-
-    #[test]
-    fn validate_checks_native_code_bitmap_alignment_isa_and_overflow() {
-        let mut config = ExecutionConfig {
-            isa: EXECUTION_ISA_X64,
-            native_code_bitmap: EXECUTION_NATIVE_CODE_BITMAP_ALIGN as u64,
-            ..ExecutionConfig::default()
-        };
-        assert_eq!(config.validate(), Ok(()));
-
-        for misaligned in [1, 8, 2048, (EXECUTION_NATIVE_CODE_BITMAP_ALIGN as u64) + 1] {
-            config.native_code_bitmap = misaligned;
-            assert!(matches!(
-                config.validate(),
-                Err(ConfigError::InvalidHeader { native_code_bitmap, .. }) if native_code_bitmap == misaligned
-            ));
-        }
-
-        config.native_code_bitmap = u64::MAX - (EXECUTION_NATIVE_CODE_BITMAP_ALIGN as u64) + 1;
-        assert!(matches!(
-            config.validate(),
-            Err(ConfigError::InvalidHeader { .. })
-        ));
-
-        config.isa = EXECUTION_ISA_X86;
-        config.native_code_bitmap = EXECUTION_NATIVE_CODE_BITMAP_ALIGN as u64;
-        assert!(matches!(
-            config.validate(),
-            Err(ConfigError::InvalidHeader { isa, .. }) if isa == EXECUTION_ISA_X86
-        ));
-    }
-}
+mod tests;

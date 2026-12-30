@@ -199,6 +199,7 @@ impl State {
         frame.x64_features = Arc::as_ptr(&self.x64_features) as u64;
         frame.allowed_isa = self.execution_isa.load(Ordering::Acquire);
         frame.native_code_bitmap = self.native_code_bitmap.load(Ordering::Acquire);
+        frame.native_code_va_limit = self.native_code_va_limit.load(Ordering::Acquire);
     }
 
     /// # Safety

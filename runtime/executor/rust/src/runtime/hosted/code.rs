@@ -4,12 +4,12 @@ mod deopt;
 use crate::{
     backend::{Artifact, CachedPackage, Compiler, MaterializedPackage},
     frontend::{Block, MAX_SOURCE_BYTES},
-    runtime::{Admissions, Arena, Cache, Executable, JumpTables, memory::AddressSpace},
+    runtime::{Admissions, Arena, Cache, CachePool, Executable, JumpTables, memory::AddressSpace},
     soft_mmu::{SoftMmuMode, SoftMmuPlan},
     source::{Isa, Source},
-    target::{Target, X64FastRound},
+    target::{Target, X64FastRound, X64TsoMode},
 };
-use asl_abi_shim::{ExecutionConfig, ExecutionNanMode, ExecutionRoundMode};
+use asl_abi_shim::{ExecutionConfig, ExecutionNanMode, ExecutionRoundMode, ExecutionTsoMode};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io,
@@ -21,14 +21,16 @@ use std::{
 
 /// 按实际字节复用产物的目录；`entries` 是原生目标唯一的强所有者。
 pub(super) struct Code {
-    /// attach 时的编译条件，x64 浮点规则为默认值；持久缓存按它分组。
+    /// attach 时的基础编译条件；持久缓存池按实际 `Target` 分组隔离。
     pub target: Target,
-    /// 当前地址空间的 x64 编译条件：`target` 加执行映像配置的浮点规则，见 [`Self::select_x64`]。
+    /// 当前地址空间的 x64 编译条件：`target` 叠加执行映像配置，见 [`Self::select_x64`]。
     x64_target: Target,
     /// 执行映像配置的直接调用缓存地址；x64 INT3 产物按其中的条目折叠，见 [`Self::select_x64`]。
     bridge_cache: u64,
     /// 执行映像配置的原生代码位图地址；复用给不同配置的地址空间时撤销旧 x64 产物。
     native_code_bitmap: u64,
+    /// 执行映像配置的原生代码位图排他 VA 上界；复用给不同配置的地址空间时撤销旧 x64 产物。
+    native_code_va_limit: u64,
     arena: Arena,
     entries: BTreeMap<(u64, Isa), Arc<Executable>>,
     /// 已撤销、但执行线程可能仍在其机器码中的产物，以及只执行一次的产物；
@@ -59,6 +61,8 @@ pub(super) struct Code {
     subpage_mode: bool,
     /// 已升级为局部 Soft-MMU 的热 Mixed 故障 guest PC 集合；整体回收保留，整窗归还清空。
     deopt_pcs: BTreeSet<u64>,
+    /// 已升级为非对齐 TSO 精确展开的 x64 访存 guest PC 集合；整体回收保留，整窗归还清空。
+    tso_unaligned_pcs: BTreeSet<u64>,
     /// 尚未达到去优化阈值（`DEOPT_THRESHOLD`）的 Mixed 故障 PC 命中计数。
     mixed_hits: HashMap<u64, u32>,
 }
@@ -99,13 +103,14 @@ impl Code {
         crate::runtime::emission::capture(&fetch);
         let fetch = arena.publish_unlinked(&fetch)?;
         let translator = Translator {
-            cache: Arc::new(Cache::start(target, cache_directory)?),
+            pool: Arc::new(CachePool::new(target, cache_directory)?),
         };
         Ok(Self {
             target,
             x64_target: target,
             bridge_cache: 0,
             native_code_bitmap: 0,
+            native_code_va_limit: 0,
             reusable: arena.used(),
             arena,
             entries: BTreeMap::new(),
@@ -121,6 +126,7 @@ impl Code {
             x64_features: Arc::new(AtomicU32::new(0)),
             subpage_mode,
             deopt_pcs: BTreeSet::new(),
+            tso_unaligned_pcs: BTreeSet::new(),
             mixed_hits: HashMap::new(),
         })
     }
@@ -195,6 +201,7 @@ impl Code {
         };
         self.rewritten.clear();
         self.deopt_pcs.clear();
+        self.tso_unaligned_pcs.clear();
         self.mixed_hits.clear();
         self.x64_features.store(0, Ordering::Release);
         Ok(flushed)
@@ -232,6 +239,18 @@ impl Code {
                 format!("invalid round_mode={mode}"),
             )
         })?;
+        let tso_mode = config.tso_mode().map_err(|mode| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid tso_mode={mode}"),
+            )
+        })?;
+        if config.cpu_features & !asl_abi_shim::EXECUTION_CPU_FEATURES_MASK != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid cpu_features={:#x}", config.cpu_features),
+            ));
+        }
         let target = self
             .target
             .with_x64_fast_nan(matches!(nan_mode, ExecutionNanMode::Native))
@@ -239,10 +258,18 @@ impl Code {
                 ExecutionRoundMode::Precise => X64FastRound::Precise,
                 ExecutionRoundMode::Native => X64FastRound::Native,
                 ExecutionRoundMode::IntegerToFloat => X64FastRound::IntegerToFloat,
-            });
+            })
+            .with_x64_tso(match tso_mode {
+                ExecutionTsoMode::Relaxed => X64TsoMode::Relaxed,
+                ExecutionTsoMode::StoreRelease => X64TsoMode::StoreRelease,
+                ExecutionTsoMode::ScalarTso => X64TsoMode::ScalarTso,
+                ExecutionTsoMode::Full => X64TsoMode::Full,
+            })
+            .with_x64_cpu_features(config.cpu_features);
         if target == self.x64_target
             && config.bridge_cache == self.bridge_cache
             && config.native_code_bitmap == self.native_code_bitmap
+            && config.native_code_va_limit == self.native_code_va_limit
         {
             return Ok(());
         }
@@ -263,6 +290,7 @@ impl Code {
         self.x64_target = target;
         self.bridge_cache = config.bridge_cache;
         self.native_code_bitmap = config.native_code_bitmap;
+        self.native_code_va_limit = config.native_code_va_limit;
         self.synchronized()
     }
 
@@ -309,13 +337,14 @@ impl Code {
         self.translator.clone()
     }
 
-    /// 持久缓存只有 attach 编译条件这一组；非默认 Box64 选项下的 x64 产物、折叠了
-    /// guest 数据的产物、含去优化 Soft-MMU PC 的产物与改写过的页上的产物不进缓存。
+    /// 持久缓存池按实际 `Target` 分组隔离；折叠了 guest 数据、含局部 Soft-MMU / 非对齐 TSO
+    /// 去优化 PC 或位于改写页上的产物不进持久缓存。
     pub(super) fn persistent(&self, source: &Source, target: Target) -> bool {
-        target == self.target
+        target == self.target_for(source.isa())
             && !self.rewritten_source(source)
             && source.reads().is_empty()
             && self.soft_mmu_plan(source).is_none()
+            && self.tso_unaligned_plan(source).is_none()
     }
 
     /// 同一入口已有的产物：来源相同时复用；来源已变的须先在写许可下撤销。
@@ -352,7 +381,7 @@ impl Code {
             PreparedBody::Compiled {
                 artifact,
                 recovery,
-                store_key,
+                store,
             } => {
                 if let Some(code) =
                     self.published(artifact.entry(), artifact.source(), artifact.deferred())?
@@ -362,20 +391,15 @@ impl Code {
                 #[cfg(any(test, feature = "emission"))]
                 crate::runtime::emission::capture(&artifact);
                 let executable = self.arena.publish_encoded(&artifact, &recovery)?;
-                // 锁外准备的产物只按入口页判断过改写，来源的其余页在这里核对。
-                if let Some((key, fast_key)) = store_key
+                // 锁外准备的产物只按入口页判断过改写与 TSO 非对齐去优化，来源的其余页在这里核对。
+                if let Some((cache, key, fast_key)) = store
                     && !self.rewritten_source(artifact.source())
+                    && self.tso_unaligned_plan(artifact.source()).is_none()
                 {
                     let source = artifact.source().clone();
                     let instruction_count = artifact.instruction_count();
                     if let Some(package) = CachedPackage::from_compiled(artifact, recovery) {
-                        self.translator.cache.store(
-                            key,
-                            fast_key,
-                            &source,
-                            instruction_count,
-                            package,
-                        );
+                        cache.store(key, fast_key, &source, instruction_count, package);
                     }
                 }
                 executable
@@ -433,15 +457,15 @@ impl Code {
 /// 状态，执行线程在 Code 锁外调用；其他线程的入场与发布不必等在编译后面。
 #[derive(Clone)]
 pub(super) struct Translator {
-    cache: Arc<Cache>,
+    pool: Arc<CachePool>,
 }
 
 enum PreparedBody {
     Compiled {
         artifact: Artifact,
         recovery: Box<[u8]>,
-        /// 新编译且可写入持久缓存时的预计算精确键与预扫描快速键。
-        store_key: Option<(u128, u64)>,
+        /// 新编译且可写入持久缓存时的目标缓存实例、精确键与预扫描快速键。
+        store: Option<(Arc<Cache>, u128, u64)>,
     },
     Cached(MaterializedPackage),
 }
@@ -468,17 +492,17 @@ impl Prepared {
 }
 
 impl Translator {
-    /// `Block::scan` 前置快速查询：按入口前缀键在无锁共享 `mmap` 表探测并精确校验源码字节。
+    /// `Block::scan` 前置快速查询：按 `target` 选定缓存池实例，在无锁共享 `mmap` 表探测并精确校验源码字节。
     pub(super) fn try_fast_cached(
         &self,
+        target: Target,
         isa: Isa,
         entry: u64,
         fast_key: u64,
         read_segments: impl FnMut(&[(i64, u32)]) -> Option<Source>,
     ) -> Option<Prepared> {
-        let package = self
-            .cache
-            .candidate_fast(isa, entry, fast_key, read_segments)?;
+        let cache = self.pool.cache_for(target)?;
+        let package = cache.candidate_fast(isa, entry, fast_key, read_segments)?;
         Some(Prepared {
             body: PreparedBody::Cached(package),
         })
@@ -515,15 +539,17 @@ impl Translator {
             && source.reads().is_empty();
         // 始终基于反汇编后的真实 Source 字节计算 fast_key，避免短于 FAST_PREFIX_BYTES 的块
         // 把块尾后的相邻字节混入持久缓存键而导致未命中或重复写槽。
-        let keys = persistent.then(|| {
-            let exact = Cache::key(block.entry(), source, block.deferred());
-            let fast = Cache::fast_key_for_source(block.entry(), source);
-            (exact, fast)
-        });
-        if let Some((key, fast)) = keys
+        let store = persistent
+            .then(|| self.pool.cache_for(target))
+            .flatten()
+            .map(|cache| {
+                let exact = Cache::key(block.entry(), source, block.deferred());
+                let fast = Cache::fast_key_for_source(block.entry(), source);
+                (cache, exact, fast)
+            });
+        if let Some((cache, key, fast)) = &store
             && let Some(package) =
-                self.cache
-                    .candidate(key, fast, block.entry(), source, block.deferred())
+                cache.candidate(*key, *fast, block.entry(), source, block.deferred())
         {
             return Ok(Prepared {
                 body: PreparedBody::Cached(package),
@@ -536,7 +562,7 @@ impl Translator {
             body: PreparedBody::Compiled {
                 artifact,
                 recovery,
-                store_key: keys,
+                store,
             },
         })
     }

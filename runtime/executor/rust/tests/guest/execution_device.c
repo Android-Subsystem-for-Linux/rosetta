@@ -297,13 +297,13 @@ int main(void) {
   require(device >= 0, "open /dev/xta64");
   require(ioctl(device, 0, 0) == -1 && errno == ENOTTY, "unknown ioctl");
   ExecutionConfig config = {
-      .isa = 99, .nan_mode = 1, .round_mode = 1, .bridge_cache = (uintptr_t)&bridge_cache};
+      .isa = 99, .nan_mode = 0, .round_mode = 0, .bridge_cache = (uintptr_t)&bridge_cache};
   require(ioctl(device, SHIM_PREPARE_EXECUTION, &config) == -1 && errno == EINVAL, "invalid ISA");
   config.isa = EXECUTION_ISA_X64 | EXECUTION_ISA_X86;
   config.round_mode = EXECUTION_ROUND_MODES;
   require(ioctl(device, SHIM_PREPARE_EXECUTION, &config) == -1 && errno == EINVAL,
           "invalid rounding mode");
-  config.round_mode = 1;
+  config.round_mode = 0;
   int execution = ioctl(device, SHIM_PREPARE_EXECUTION, &config);
   require(execution >= 0, "prepare execution");
   require(close(device) == 0, "close device");

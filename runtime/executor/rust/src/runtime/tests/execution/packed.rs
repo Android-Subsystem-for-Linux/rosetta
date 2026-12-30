@@ -9,8 +9,8 @@ use crate::{
     state::ExecutionCall,
 };
 use asl_abi_shim::{
-    EXECUTION_CALL, EXECUTION_CALLBACK_RETURN, EXECUTION_ENTER, EXECUTION_ENTER_PACKED,
-    EXECUTION_ISA_X64, EXECUTION_VIEW_ZERO_X87, EXECUTION_VIEW_ZERO_YMM, ExecutionConfig,
+    EXECUTION_CALL, EXECUTION_ENTER, EXECUTION_ENTER_PACKED, EXECUTION_ISA_X64,
+    EXECUTION_VIEW_VOLATILE_YMM, EXECUTION_VIEW_ZERO_X87, EXECUTION_VIEW_ZERO_YMM, ExecutionConfig,
     ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments,
     ExecutionStateView,
 };
@@ -40,6 +40,7 @@ const NATIVE_TARGET: u64 = 0x1_2000;
 const EXPECTED_SUB_RAX: u64 = 0x10u64.wrapping_sub(0x22);
 const EXPECTED_SUB_RFLAGS: u64 = 0x297;
 
+mod abi_v2;
 mod fixture;
 
 use fixture::PackedFixture;
@@ -258,6 +259,7 @@ fn packed_write_fault_unpacked_native_target_and_rare_flags_fallback() {
     unpacked.window_size = CAPACITY as u64;
     unpacked.x64_features = std::ptr::from_ref(&features) as u64;
     unpacked.native_code_bitmap = BITMAP;
+    unpacked.native_code_va_limit = CAPACITY as u64;
     let Stop::Fault(fault) = fixture.execute(&enter, &mut unpacked) else {
         panic!("unpacked NativeTarget must reach caller BRK");
     };
@@ -298,7 +300,7 @@ fn doorbell_retry_across_packed_normal_call_readonly_and_syscall_resume() {
     let mut fixture = PackedFixture::new();
     let enter = fixture.publish_entry(EXECUTION_ENTER);
     let packed = fixture.publish_entry(EXECUTION_ENTER_PACKED);
-    let call = fixture.publish_entry(EXECUTION_CALL);
+    let call = fixture.publish_unpacked_entry(EXECUTION_CALL);
     let features = AtomicU32::new(0);
     fixture.write(DOORBELL, &1u32.to_le_bytes());
 
@@ -425,22 +427,25 @@ fn doorbell_retry_across_packed_normal_call_readonly_and_syscall_resume() {
 }
 
 #[test]
-fn packed_callback_return_routes_to_slow_path() {
-    let mut fixture = PackedFixture::new();
-    let packed = fixture.publish_entry(EXECUTION_ENTER_PACKED);
-    let _cb_ret = fixture.publish_entry(EXECUTION_CALLBACK_RETURN);
-    let features = AtomicU32::new(0);
-    // jmp rcx（rcx 指向 IMAGE + EXECUTION_CALLBACK_RETURN）
-    fixture.publish_x64(CALLEE, &[0xff, 0xe1]);
-
-    let mut state = fixture.packed_caller(CALLEE, &features);
-    state.gpr[1] = IMAGE + EXECUTION_CALLBACK_RETURN as u64;
-    assert_eq!(
-        fixture.execute(&packed, &mut state),
-        Stop::Boundary(ExitKind::ExecutionCallbackReturn)
-    );
-    assert_eq!(
-        (state.isa(), state.execution.packed, state.gpr[14]),
-        (Isa::X64, VIEW, 0x1414_1414)
-    );
+fn syscall_resume_rejects_packed_call_record() {
+    let fixture = PackedFixture::new();
+    let mut saved_call = ExecutionCall::default();
+    saved_call.state = ExecutionStateView {
+        registers: REGISTERS,
+        segments: SEGMENTS,
+        floating_point: FLOATING,
+        flags: 0,
+        doorbell: 0,
+    };
+    saved_call.packed = VIEW;
+    let sp_rec = STATE + 0xa00;
+    fixture.write(sp_rec, saved_call.as_bytes());
+    let mut resume = frame(Isa::A64);
+    resume.sp = sp_rec;
+    resume.window_base = fixture.base();
+    resume.window_size = CAPACITY as u64;
+    resume.allowed_isa = EXECUTION_ISA_X64;
+    // SAFETY: 线程已安装信号处置并持有窗口。
+    let err = unsafe { Gate::syscall_resume(&mut resume) }.unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
 }

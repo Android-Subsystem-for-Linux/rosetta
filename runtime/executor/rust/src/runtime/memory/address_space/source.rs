@@ -13,22 +13,40 @@ impl AddressSpace {
         }))
     }
 
-    /// 按 `ExecutionConfig.native_code_bitmap` 判断 `pc` 所在 4 KiB 页是否标记为原生 A64 代码页。
-    /// 位图未配置、`pc` 越界或稀疏位图页未映射/不可读时均按 `false` 处理。
+    /// 计算原生代码位图覆盖的有效排他 VA 上界：未启用位图时为 0，配置为 0 时取窗口容量，否则钳位至窗口容量。
+    pub(in crate::runtime) fn effective_native_code_va_limit(
+        config: &asl_abi_shim::ExecutionConfig,
+        capacity: u64,
+    ) -> u64 {
+        if config.native_code_bitmap == 0 {
+            0
+        } else if config.native_code_va_limit != 0 {
+            config.native_code_va_limit.min(capacity)
+        } else {
+            capacity
+        }
+    }
+
+    /// 按 `ExecutionConfig.native_code_bitmap` 与 `native_code_va_limit` 判断 `pc` 所在 4 KiB 页是否标记为原生 A64 代码页。
+    /// 位图未配置、`pc` 超出有效 VA 上界或稀疏位图页未映射/不可读时均按 `false` 处理。
     pub(in crate::runtime) fn is_native_code(&self, pc: u64) -> io::Result<bool> {
-        let Some(bitmap) = self
+        let Some(config) = self
             .execution
             .as_deref()
-            .map(|config| config.native_code_bitmap)
-            .filter(|&bitmap| bitmap != 0)
+            .filter(|config| config.native_code_bitmap != 0)
         else {
             return Ok(false);
         };
         let capacity = self.capacity()?;
-        if pc >= capacity {
+        let va_limit = Self::effective_native_code_va_limit(config, capacity);
+        if pc >= va_limit {
             return Ok(false);
         }
-        let Some(byte_addr) = bitmap.checked_add(pc >> 15).filter(|&addr| addr < capacity) else {
+        let Some(byte_addr) = config
+            .native_code_bitmap
+            .checked_add(pc >> 15)
+            .filter(|&addr| addr < capacity)
+        else {
             return Ok(false);
         };
         let mut byte = [0u8; 1];

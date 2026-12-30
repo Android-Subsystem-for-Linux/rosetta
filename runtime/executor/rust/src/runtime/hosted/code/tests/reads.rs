@@ -92,8 +92,8 @@ fn deopt_lifecycle_bypasses_persistent_cache_and_survives_flush_until_release() 
         .publish(Block::linear(source.clone(), features).unwrap())
         .unwrap();
     assert!(!direct.has_soft_mmu());
-    code.translator.cache.flush();
-    assert_eq!(code.translator.cache.len(), 1);
+    code.translator.pool.flush_all();
+    assert_eq!(code.translator.pool.len_for(target), 1);
 
     // 普通命中前 DEOPT_THRESHOLD - 1 次不触发去优化，第 DEOPT_THRESHOLD 次触发；
     // 独占块 immediate=true 首击即触发。
@@ -168,8 +168,8 @@ fn persistent_cache_reload_preserves_has_a64_exclusive_flag() {
             .unwrap();
         assert!(published.has_a64_exclusive());
         assert!(!published.has_soft_mmu());
-        writer.translator.cache.flush();
-        assert_eq!(writer.translator.cache.len(), 1);
+        writer.translator.pool.flush_all();
+        assert_eq!(writer.translator.pool.len_for(target), 1);
     }
 
     // 第二个全新 Code 实例分别通过快路径（try_fast_cached）与常规译码路径命中 SHC3 缓存，
@@ -179,7 +179,7 @@ fn persistent_cache_reload_preserves_has_a64_exclusive_flag() {
     let fast_key = crate::runtime::cache::Cache::fast_key(Isa::A64, 0x1000, &bytes[..16]);
     let fast = reader
         .translator
-        .try_fast_cached(Isa::A64, 0x1000, fast_key, |segments| {
+        .try_fast_cached(target, Isa::A64, 0x1000, fast_key, |segments| {
             assert_eq!(segments, &[(0, bytes.len() as u32)]);
             Some(source.clone())
         })

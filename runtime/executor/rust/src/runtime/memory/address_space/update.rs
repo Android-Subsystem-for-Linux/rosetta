@@ -95,7 +95,8 @@ impl AddressSpace {
         if let Some(config) = execution {
             // 一个地址空间只有一组 x64 编译条件；直接调用缓存与原生代码位图均经窗口访问。
             let capacity = self.capacity()?;
-            let bitmap_bytes = capacity.div_ceil(1 << 15);
+            let effective_limit = Self::effective_native_code_va_limit(&config, capacity);
+            let bitmap_bytes = effective_limit.div_ceil(1 << 15);
             if self
                 .execution
                 .as_deref()

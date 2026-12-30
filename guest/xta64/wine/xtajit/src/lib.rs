@@ -191,7 +191,7 @@ pub extern "system" fn BTCpuProcessInit() -> i32 {
             }
             Err(status) => return status,
         };
-        let Ok(base) = xta64::open_prepare_map(EXECUTION_ISA_X86, 0) else {
+        let Ok(base) = xta64::open_prepare_map(EXECUTION_ISA_X86, 0, 0) else {
             xta64::free_page(page);
             return STATUS_UNSUCCESSFUL;
         };

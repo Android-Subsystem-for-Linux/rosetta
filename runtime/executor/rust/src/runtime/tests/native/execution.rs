@@ -29,8 +29,6 @@ impl Call {
     fn binding(offset: usize, bridge_cache: u64) -> ExecutionBinding {
         let config = ExecutionConfig {
             isa: EXECUTION_ISA_X64,
-            nan_mode: 1,
-            round_mode: 1,
             bridge_cache,
             ..ExecutionConfig::default()
         };

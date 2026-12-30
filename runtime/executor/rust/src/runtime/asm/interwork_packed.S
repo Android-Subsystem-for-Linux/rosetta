@@ -22,9 +22,13 @@ add x16, x27, x22
 ldr x17, [x16, #0]
 ldp x24, x25, [x16, #8]
 ldp x26, x29, [x16, #24]
-// 拒绝未知 view.flags 位与 MODE_X86（EXECUTION_ENTER_PACKED 仅支持 Isa::X64）。
-bic x16, x26, #{callback_view_flags_mask}
+// 拒绝未知 view.flags 位、MODE_X86 以及 VOLATILE_YMM 与 ZERO_YMM 互斥组合。
+mov x16, #{packed_view_flags_mask}
+bic x16, x26, x16
 cbnz x16, shim_interwork_enter_packed_slow
+tbz x26, #{view_volatile_ymm_bit}, .Lpacked_flags_ok
+tbnz x26, #{view_zero_ymm_bit}, shim_interwork_enter_packed_slow
+.Lpacked_flags_ok:
 shim_interwork_bounds x17, {registers_size}, x23, shim_interwork_enter_packed_slow
 // 协作打断门铃（Acquire）：非零时写回实时寄存器至已校验 view.registers（x17）再返 Retry。
 cbz x29, .Lpacked_doorbell_ok
@@ -42,9 +46,16 @@ mov x23, x17
 add x16, x27, x24
 ldrb w17, [x16]
 ldrb w17, [x16, #{segments_size}-1]
+// 仅在 floating_point 跨越 4 KiB 页界时探测尾字节，否则单次首字节探测已覆盖整段且免拉尾缓存行。
 add x16, x27, x25
 ldrb w17, [x16]
+and w17, w25, #0xfff
+cmp w17, #{floating_page_limit}
+b.ls .Lpacked_probe_fp_done
 ldrb w17, [x16, #{floating_size}-1]
+.Lpacked_probe_fp_done:
+// VOLATILE_YMM 时入场零读取 view.registers[400..656)，跳过高半部探测。
+tbnz x26, #{view_volatile_ymm_bit}, shim_interwork_enter_packed_guarded_end
 add x16, x27, x23
 ldrb w17, [x16, #400]
 ldrb w17, [x16, #{registers_size}-1]
@@ -69,6 +80,16 @@ stp q8, q9, [x16, #272]
 stp q10, q11, [x16, #304]
 stp q12, q13, [x16, #336]
 stp q14, q15, [x16, #368]
+tbz x26, #{view_volatile_ymm_bit}, .Lpacked_doorbell_return
+movi v16.16b, #0
+stp q16, q16, [x16, #400]
+stp q16, q16, [x16, #432]
+stp q16, q16, [x16, #464]
+stp q16, q16, [x16, #496]
+stp q16, q16, [x16, #528]
+stp q16, q16, [x16, #560]
+stp q16, q16, [x16, #592]
+stp q16, q16, [x16, #624]
 b .Lpacked_doorbell_return
 .global shim_interwork_enter_packed_guarded_end
 .hidden shim_interwork_enter_packed_guarded_end
@@ -123,21 +144,40 @@ mov w29, w23
 str x29, [x28, #{x87_selectors}]
 lsr x23, x23, #32
 str x23, [x28, #{mxcsr}]
-ldp x22, x29, [x16, #16]
+ldp x24, x29, [x16, #16]
 add x30, x28, #{x87_ip}
-stp x22, x29, [x30]
+stp x24, x29, [x30]
 ldr x24, [x28, #{x64_features}]
 ldar w24, [x24]
 ldr w30, [x28, #{x64_dirty}]
-// x87/MMX 128 B 粘滞跳过（与 shim_interwork_enter 相同双条件）。
+// x87/MMX 128 B：FTW == 0xffff（空 x87 栈）免读客体 128 B，按需本地清零 Frame.x87；
+// 否则沿用 ZERO_X87 && !FEATURE_X87 粘滞跳过。
+ubfx x29, x22, #32, #16
+add w29, w29, #1
+tbnz w29, #16, .Lpacked_x87_empty
 tbz x26, #{view_zero_x87_bit}, .Lpacked_x87_dirty
 tbnz w24, #{feature_x87_bit}, .Lpacked_x87_dirty
+.Lpacked_x87_empty:
+tbnz w24, #{feature_x87_bit}, .Lpacked_x87_empty_feat
 tbz w30, #{dirty_x87_bit}, .Lpacked_x87_done
 bic w30, w30, #{dirty_x87_mask}
-b .Lpacked_x87_copy
+b .Lpacked_x87_zero_local
+.Lpacked_x87_empty_feat:
+tbz w30, #{dirty_x87_bit}, .Lpacked_x87_mark_dirty
+b .Lpacked_x87_zero_local
+.Lpacked_x87_mark_dirty:
+orr w30, w30, #{dirty_x87_mask}
+b .Lpacked_x87_done
+.Lpacked_x87_zero_local:
+movi v16.16b, #0
+add x29, x28, #{x87}
+stp q16, q16, [x29, #0]
+stp q16, q16, [x29, #32]
+stp q16, q16, [x29, #64]
+stp q16, q16, [x29, #96]
+b .Lpacked_x87_done
 .Lpacked_x87_dirty:
 orr w30, w30, #{dirty_x87_mask}
-.Lpacked_x87_copy:
 ldp q16, q17, [x16, #32]
 ldp q18, q19, [x16, #64]
 ldp q20, q21, [x16, #96]
@@ -154,15 +194,35 @@ cmp x16, x19
 b.eq 4f
 msr fpcr, x16
 4:
-// YMM 高半部 256 B 粘滞跳过。
+// YMM 高半部 256 B：VOLATILE_YMM 免读客体 256 B 并按需本地清零；
+// 否则沿用 ZERO_YMM && !FEATURE_YMM 粘滞跳过。
+tbnz x26, #{view_volatile_ymm_bit}, .Lpacked_ymm_empty
 tbz x26, #{view_zero_ymm_bit}, .Lpacked_ymm_dirty
 tbnz w24, #{feature_ymm_bit}, .Lpacked_ymm_dirty
+.Lpacked_ymm_empty:
+tbnz w24, #{feature_ymm_bit}, .Lpacked_ymm_empty_feat
 tbz w30, #{dirty_ymm_bit}, .Lpacked_ymm_done
 bic w30, w30, #{dirty_ymm_mask}
-b .Lpacked_ymm_copy
+b .Lpacked_ymm_zero_local
+.Lpacked_ymm_empty_feat:
+tbz w30, #{dirty_ymm_bit}, .Lpacked_ymm_mark_dirty
+b .Lpacked_ymm_zero_local
+.Lpacked_ymm_mark_dirty:
+orr w30, w30, #{dirty_ymm_mask}
+b .Lpacked_ymm_done
+.Lpacked_ymm_zero_local:
+movi v16.16b, #0
+stp q16, q16, [x28, #{q}+256]
+stp q16, q16, [x28, #{q}+288]
+stp q16, q16, [x28, #{q}+320]
+stp q16, q16, [x28, #{q}+352]
+stp q16, q16, [x28, #{q}+384]
+stp q16, q16, [x28, #{q}+416]
+stp q16, q16, [x28, #{q}+448]
+stp q16, q16, [x28, #{q}+480]
+b .Lpacked_ymm_done
 .Lpacked_ymm_dirty:
 orr w30, w30, #{dirty_ymm_mask}
-.Lpacked_ymm_copy:
 add x25, x27, x25
 ldp q16, q17, [x25, #400]
 ldp q18, q19, [x25, #432]
@@ -218,9 +278,11 @@ shim_interwork_native_check:
 ldr x24, [x28, #{native_code_bitmap}]
 cbz x24, shim_interwork_native_check_miss
 ldr x23, [x28, #{pc}]
-ldr x25, [x28, #{window_size}]
+ldr x25, [x28, #{native_code_va_limit}]
+cbz x25, shim_interwork_native_check_miss
 cmp x23, x25
 b.hs shim_interwork_native_check_miss
+ldr x25, [x28, #{window_size}]
 adds x16, x24, x23, lsr #15
 b.cs shim_interwork_native_check_miss
 cmp x16, x25
@@ -257,16 +319,25 @@ shim_interwork_materialize_flags x25, shim_interwork_leave_native_slow
 .global shim_interwork_leave_native_guarded
 .hidden shim_interwork_leave_native_guarded
 shim_interwork_leave_native_guarded:
-// 1. 始终写回 4 B mxcsr（LDMXCSR 不置 FEATURE_X87）。
+// 1. 始终同步 32 B 浮点头（x87_status/x87_selectors/mxcsr/x87_ip/x87_dp，与 mxcsr 同缓存行），
+//    确保 FCW/FSW/FTW/MXCSR 变更不会因 FTW==0xffff 或 ZERO_X87 跳过而滞留旧值。
 ldr x26, [x28, #{call}+{view_floating}]
 add x26, x27, x26
-ldr w24, [x28, #{mxcsr}]
-str w24, [x26, #12]
+ldr x24, [x28, #{x87_status}]
+ldr w16, [x28, #{x87_selectors}]
+ldr w17, [x28, #{mxcsr}]
+orr x16, x16, x17, lsl #32
+stp x24, x16, [x26, #0]
+add x29, x28, #{x87_ip}
+ldp x16, x17, [x29]
+stp x16, x17, [x26, #16]
 ldr x16, [x28, #{view_flags}]
 ldr x17, [x28, #{x64_features}]
 ldar w17, [x17]
 ldr w30, [x28, #{x64_dirty}]
-// 2. YMM 高 128 位：仅在 !(ZERO_YMM && !FEATURE_YMM) 时写回 256 B。
+// 2. YMM 高 128 位：VOLATILE_YMM 免写回 256 B（若 FEATURE_YMM!=0 仍置 dirty_ymm 供下次入场清零）；
+//    ZERO_YMM && !FEATURE_YMM 免写回；其余写回 256 B 并置 dirty_ymm。
+tbnz x16, #{view_volatile_ymm_bit}, .Lnative_ymm_volatile
 tbz x16, #{view_zero_ymm_bit}, .Lnative_ymm_write
 tbz w17, #{feature_ymm_bit}, .Lnative_ymm_done
 .Lnative_ymm_write:
@@ -289,18 +360,19 @@ stp q26, q27, [x29, #560]
 stp q28, q29, [x29, #592]
 stp q30, q31, [x29, #624]
 orr w30, w30, #{dirty_ymm_mask}
+b .Lnative_ymm_done
+.Lnative_ymm_volatile:
+tbz w17, #{feature_ymm_bit}, .Lnative_ymm_done
+orr w30, w30, #{dirty_ymm_mask}
 .Lnative_ymm_done:
-// 3. x87/MMX：仅在 !(ZERO_X87 && !FEATURE_X87) 时写回完整 160 B ExecutionFloatingPoint。
+// 3. x87/MMX 128 B values：FTW == 0xffff（空 x87 栈）免写回 128 B（若 FEATURE_X87!=0 仍置 dirty_x87）；
+//    ZERO_X87 && !FEATURE_X87 免写回；其余写回 128 B 并置 dirty_x87。
+ubfx x29, x24, #32, #16
+add w29, w29, #1
+tbnz w29, #16, .Lnative_x87_empty
 tbz x16, #{view_zero_x87_bit}, .Lnative_x87_write
 tbz w17, #{feature_x87_bit}, .Lnative_x87_done
 .Lnative_x87_write:
-ldr x16, [x28, #{x87_status}]
-ldr w17, [x28, #{x87_selectors}]
-orr x17, x17, x24, lsl #32
-stp x16, x17, [x26, #0]
-add x29, x28, #{x87_ip}
-ldp x16, x17, [x29]
-stp x16, x17, [x26, #16]
 add x29, x28, #{x87}
 ldp q16, q17, [x29, #0]
 ldp q18, q19, [x29, #32]
@@ -310,6 +382,10 @@ stp q16, q17, [x26, #32]
 stp q18, q19, [x26, #64]
 stp q20, q21, [x26, #96]
 stp q22, q23, [x26, #128]
+orr w30, w30, #{dirty_x87_mask}
+b .Lnative_x87_done
+.Lnative_x87_empty:
+tbz w17, #{feature_x87_bit}, .Lnative_x87_done
 orr w30, w30, #{dirty_x87_mask}
 .Lnative_x87_done:
 .global shim_interwork_leave_native_guarded_end

@@ -1,6 +1,6 @@
 use super::*;
 
-/// Sentry 建立的执行映像：一页文件，配置在 EXECUTION_CONFIG 处。
+/// Sentry 建立的执行映像：16 KiB 只读文件，配置在 EXECUTION_CONFIG 处。
 fn execution_image(config: asl_abi_shim::ExecutionConfig) -> OwnedFd {
     use asl_abi_shim::{EXECUTION_CONFIG, EXECUTION_IMAGE_SIZE};
     use zerocopy::IntoBytes;
@@ -15,17 +15,22 @@ fn execution_image(config: asl_abi_shim::ExecutionConfig) -> OwnedFd {
 fn execution_images_bind_one_config_until_the_window_is_returned() {
     use crate::{bootstrap::DescriptorKind, execution::ExecutionEntry, source::Isa};
     use asl_abi_shim::{
-        EXECUTION_CALLBACK_RETURN, EXECUTION_ISA_X64, EXECUTION_RETURN, ExecutionConfig,
+        EXECUTION_CALL, EXECUTION_CALLBACK_RETURN, EXECUTION_ENTER_PACKED, EXECUTION_IMAGE_SIZE,
+        EXECUTION_ISA_X64, EXECUTION_RETURN, EXECUTION_SYSCALL_RESTART, EXECUTION_SYSCALL_RESUME,
+        ExecutionConfig,
     };
+    let image_size = EXECUTION_IMAGE_SIZE as u64;
     let first = ExecutionConfig {
         isa: EXECUTION_ISA_X64,
-        nan_mode: 1,
-        round_mode: 1,
+        nan_mode: 0,
+        round_mode: 0,
         bridge_cache: 0,
         ..ExecutionConfig::default()
     };
     let second = ExecutionConfig {
-        nan_mode: 0,
+        nan_mode: 1,
+        native_code_bitmap: image_size,
+        native_code_va_limit: CAPACITY,
         ..first
     };
     let table = Arc::new(Table::default());
@@ -46,7 +51,7 @@ fn execution_images_bind_one_config_until_the_window_is_returned() {
     let mut space = Fixture::space(table);
     let rx = libc::PROT_READ | libc::PROT_EXEC;
     // SAFETY: 夹具独占窗口，尚无执行者或借用视图。
-    unsafe { space.map(Fixture::arguments(0, PAGE, rx, SHARED, 0)) }.unwrap();
+    unsafe { space.map(Fixture::arguments(0, image_size, rx, SHARED, 0)) }.unwrap();
     let enter = space.execution_entry(0, Isa::A64).unwrap().unwrap();
     assert_eq!(
         (
@@ -81,46 +86,72 @@ fn execution_images_bind_one_config_until_the_window_is_returned() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(
+    // 二元分区：bitmap == 0 时绝不绑定 EXECUTION_ENTER_PACKED。
+    assert!(
         space
-            .execution_entry(asl_abi_shim::EXECUTION_ENTER_PACKED as u64, Isa::A64)
+            .execution_entry(EXECUTION_ENTER_PACKED as u64, Isa::A64)
             .unwrap()
-            .unwrap()
-            .entry,
-        ExecutionEntry::EnterPacked
+            .is_none()
     );
     assert!(space.execution_entry(28, Isa::A64).unwrap().is_none());
     assert!(space.execution_entry(0, Isa::X64).unwrap().is_none());
     // SAFETY: 与上述映射相同，全部编辑在夹具独占期间执行。
     unsafe {
         Fixture::errno(
-            space.map([PAGE, PAGE, rx as u64, SHARED as u64, 11, 0]),
+            space.map([image_size, image_size, rx as u64, SHARED as u64, 11, 0]),
             libc::EINVAL,
         );
         space.unmap(0, CAPACITY).unwrap();
         space
-            .map([0, PAGE, rx as u64, SHARED as u64, 11, 0])
+            .map([0, image_size, rx as u64, SHARED as u64, 11, 0])
             .unwrap();
     }
     assert_eq!(space.execution_config(), Some(&second));
+    let second_enter = space.execution_entry(0, Isa::A64).unwrap().unwrap();
+    assert_eq!(
+        (
+            second_enter.nan_mode,
+            second_enter.native_code_bitmap,
+            second_enter.native_code_va_limit
+        ),
+        (
+            second.nan_mode,
+            second.native_code_bitmap,
+            second.native_code_va_limit
+        )
+    );
+    // 二元分区：bitmap != 0 时仅绑定 Enter 与 EnterPacked，bridge/syscall/callback 入口全为 None。
     assert_eq!(
         space
-            .execution_entry(0, Isa::A64)
+            .execution_entry(EXECUTION_ENTER_PACKED as u64, Isa::A64)
             .unwrap()
             .unwrap()
-            .nan_mode,
-        second.nan_mode
+            .entry,
+        ExecutionEntry::EnterPacked
     );
+    for (offset, isa) in [
+        (EXECUTION_RETURN, Isa::A64),
+        (EXECUTION_SYSCALL_RESTART, Isa::A64),
+        (EXECUTION_SYSCALL_RESUME, Isa::A64),
+        (EXECUTION_CALL, Isa::A64),
+        (EXECUTION_CALLBACK_RETURN, Isa::X64),
+    ] {
+        assert!(
+            space.execution_entry(offset as u64, isa).unwrap().is_none(),
+            "offset={offset} must not bind when native_code_bitmap != 0"
+        );
+    }
 }
 
 #[test]
 fn native_code_bitmap_validates_window_bounds() {
     use crate::bootstrap::DescriptorKind;
-    use asl_abi_shim::{EXECUTION_ISA_X64, ExecutionConfig};
+    use asl_abi_shim::{EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, ExecutionConfig};
 
+    let image_size = EXECUTION_IMAGE_SIZE as u64;
     let ok_cfg = ExecutionConfig {
         isa: EXECUTION_ISA_X64,
-        native_code_bitmap: PAGE,
+        native_code_bitmap: image_size,
         ..ExecutionConfig::default()
     };
     let bad_cfg = ExecutionConfig {
@@ -148,11 +179,11 @@ fn native_code_bitmap_validates_window_bounds() {
     // SAFETY: 夹具独占窗口。
     unsafe {
         Fixture::errno(
-            space.map([0, PAGE, rx as u64, SHARED as u64, 11, 0]),
+            space.map([0, image_size, rx as u64, SHARED as u64, 11, 0]),
             libc::EINVAL,
         );
         space
-            .map([0, PAGE, rx as u64, SHARED as u64, 10, 0])
+            .map([0, image_size, rx as u64, SHARED as u64, 10, 0])
             .unwrap();
     }
     // 稀疏未映射的位图页按 false 处理，不报错。

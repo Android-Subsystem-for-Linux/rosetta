@@ -16,8 +16,8 @@ add x16, x27, x0
 ldp x1, x2, [x16, #0]
 ldp x3, x4, [x16, #16]
 ldr x13, [x16, #32]
-// 拒绝未知 view.flags 位，并对称校验目标 ISA（X64/X86）是否获当前地址空间授权。
-bic x16, x4, #{view_flags_mask}
+// 拒绝未知 view.flags 位与仅限 packed 的 VOLATILE_YMM，并对称校验目标 ISA 是否获授权。
+bic x16, x4, #{enter_view_flags_mask}
 cbnz x16, shim_interwork_enter_slow
 ldr w16, [x28, #{allowed_isa}]
 ubfx x17, x4, #{view_mode_x86_bit}, #1

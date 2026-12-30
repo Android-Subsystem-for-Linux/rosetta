@@ -17,12 +17,12 @@ struct DirectGuest {
 
 impl DirectGuest {
     const IMAGE: u64 = 0x10000;
-    const CALLER: u64 = 0x11000;
-    const X64_CODE: u64 = 0x12000;
-    const STATE: u64 = 0x13000;
-    const STACK: u64 = 0x14000;
-    const SLOT: u64 = 0x1b000;
-    const BUF: u64 = 0x1c000;
+    const CALLER: u64 = 0x14000;
+    const X64_CODE: u64 = 0x15000;
+    const STATE: u64 = 0x16000;
+    const STACK: u64 = 0x17000;
+    const SLOT: u64 = 0x1e000;
+    const BUF: u64 = 0x1f000;
     const VIEW: u64 = Self::STATE + 0x500;
 
     fn map(fixture: &Fixture, x64_code: &[u8]) -> Self {
@@ -32,9 +32,6 @@ impl DirectGuest {
         rustix::fs::ftruncate(&image, EXECUTION_IMAGE_SIZE as u64).unwrap();
         let mut config = ExecutionConfig {
             isa: EXECUTION_ISA_X64,
-            nan_mode: 1,
-            round_mode: 1,
-            bridge_cache: 0,
             ..ExecutionConfig::default()
         };
         config.syscall_map[39] = ExecutionConfig::encode_syscall(libc::SYS_getpid as u16);
@@ -46,9 +43,9 @@ impl DirectGuest {
             rustix::fs::memfd_create(c"shim-test-direct-x64", rustix::fs::MemfdFlags::CLOEXEC)
                 .unwrap();
         rustix::fs::ftruncate(&backing, 6 * PAGE).unwrap();
-        // CALLER: bl IMAGE; mov x8, #SYS_getpid; svc #0
+        // CALLER (0x14000): bl IMAGE (0x10000, delta -0x4000); mov x8, #SYS_getpid; svc #0
         let caller_words = [
-            0x97ff_fc00u32,
+            0x97ff_f000u32,
             0xd280_0008 | ((libc::SYS_getpid as u32) << 5),
             0xd400_0001,
         ];
@@ -80,7 +77,7 @@ impl DirectGuest {
                 (4, 13, 0, backing_dup),
             ],
         );
-        fixture.map(Self::IMAGE, PAGE, RX, 12, 0, false);
+        fixture.map(Self::IMAGE, EXECUTION_IMAGE_SIZE as u64, RX, 12, 0, false);
         fixture.map(Self::CALLER, PAGE, RX, 13, 0, false);
         fixture.map(Self::X64_CODE, PAGE, RX, 13, PAGE, false);
         fixture.map(Self::STATE, PAGE, RW, 13, 2 * PAGE, false);

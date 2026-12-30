@@ -36,6 +36,9 @@ pub(super) fn header(output: &Path, source: &Path) -> Result<()> {
                 "ExecutionEvent",
                 "ExecutionBridge",
                 "ExecutionBridgeCache",
+                "ExecutionNanMode",
+                "ExecutionRoundMode",
+                "ExecutionTsoMode",
                 "ExecutionConfig",
             ]
             .map(str::to_owned)

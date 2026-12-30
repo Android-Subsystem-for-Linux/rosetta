@@ -11,10 +11,15 @@ mod codec;
     reason = "isolated MAP_SHARED mmap wrapper for SHC3 persistent cache"
 )]
 mod mmap;
+mod pool;
 mod store;
 #[cfg(test)]
 pub(in crate::runtime) mod tests;
 mod worker;
+
+pub(super) use pool::CachePool;
+#[cfg(test)]
+pub(in crate::runtime) use pool::MAX_ACTIVE_TARGETS;
 
 use self::{
     codec::decode_envelope,

@@ -117,6 +117,16 @@ impl PackedFixture {
         let config = ExecutionConfig {
             isa: EXECUTION_ISA_X64,
             native_code_bitmap: BITMAP,
+            native_code_va_limit: CAPACITY as u64,
+            ..ExecutionConfig::default()
+        };
+        let binding = ExecutionBinding::at(IMAGE, offset as u64, &config).unwrap();
+        self.publish(Source::for_execution_entry(IMAGE + offset as u64, binding).unwrap())
+    }
+
+    pub(super) fn publish_unpacked_entry(&mut self, offset: usize) -> Arc<Executable> {
+        let config = ExecutionConfig {
+            isa: EXECUTION_ISA_X64,
             ..ExecutionConfig::default()
         };
         let binding = ExecutionBinding::at(IMAGE, offset as u64, &config).unwrap();
@@ -160,6 +170,7 @@ impl PackedFixture {
         state.window_size = CAPACITY as u64;
         state.x64_features = std::ptr::from_ref(features) as u64;
         state.native_code_bitmap = BITMAP;
+        state.native_code_va_limit = CAPACITY as u64;
         state
     }
 }

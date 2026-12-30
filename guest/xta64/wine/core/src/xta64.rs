@@ -59,14 +59,19 @@ unsafe fn syscall6(
     ret
 }
 
-/// 打开 `/dev/xta64`，经 `SHIM_PREPARE_EXECUTION` 创建并映射 4 KiB 只读执行映像，随即关闭临时 FD。
+/// 打开 `/dev/xta64`，经 `SHIM_PREPARE_EXECUTION` 创建并映射 16 KiB 只读执行映像，随即关闭临时 FD。
 ///
 /// 成功返回映射基址（非零）；失败返回负的 Linux errno。
 #[cfg(any(target_arch = "aarch64", target_arch = "arm64ec"))]
-pub fn open_prepare_map(isa: u32, native_code_bitmap: u64) -> Result<usize, isize> {
+pub fn open_prepare_map(
+    isa: u32,
+    native_code_bitmap: u64,
+    native_code_va_limit: u64,
+) -> Result<usize, isize> {
     let config = ExecutionConfig {
         isa,
         native_code_bitmap,
+        native_code_va_limit,
         ..ExecutionConfig::default()
     };
     // SAFETY: 参数均符合 Linux AArch64 openat/ioctl/mmap/close ABI，FD 在返回前全部关闭。

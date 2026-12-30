@@ -407,20 +407,22 @@ impl ExecutionThread {
             }
             return Ok(Stop::Fault(Fault::software(libc::SIGFPE, code, frame.pc)));
         }
-        let software_fault = match kind {
-            ExitKind::StackAlignment => Some((libc::SIGBUS, libc::BUS_ADRALN, frame.sp)),
-            ExitKind::UndefinedInstruction => Some((
-                libc::SIGILL,
-                linux_raw_sys::general::ILL_ILLOPC as i32,
-                frame.pc,
-            )),
-            _ => None,
-        };
-        if let Some((signal, code, address)) = software_fault {
+        if kind == ExitKind::StackAlignment {
             if frame.isa() != crate::source::Isa::A64 {
                 return Err(io::Error::other("A64 software fault requires an A64 frame"));
             }
-            return Ok(Stop::Fault(Fault::software(signal, code, address)));
+            return Ok(Stop::Fault(Fault::software(
+                libc::SIGBUS,
+                libc::BUS_ADRALN,
+                frame.sp,
+            )));
+        }
+        if kind == ExitKind::UndefinedInstruction {
+            return Ok(Stop::Fault(Fault::software(
+                libc::SIGILL,
+                linux_raw_sys::general::ILL_ILLOPC as i32,
+                frame.pc,
+            )));
         }
         if frame.isa() == crate::source::Isa::X64 && kind == ExitKind::Syscall {
             frame.gpr[1] = frame.pc;

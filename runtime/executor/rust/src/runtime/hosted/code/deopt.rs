@@ -52,6 +52,40 @@ impl Code {
             .is_some()
     }
 
+    #[inline]
+    #[allow(
+        dead_code,
+        reason = "TSO unaligned PC query seam reserved for module D"
+    )]
+    pub(in super::super) fn is_tso_unaligned(&self, pc: u64) -> bool {
+        self.tso_unaligned_pcs.contains(&pc)
+    }
+
+    /// `page`（4 KiB 对齐）内是否存在非对齐 TSO 去优化 PC，用于绕过 SHC3 前置快速缓存探测。
+    pub(in super::super) fn has_tso_unaligned_in_page(&self, page: u64) -> bool {
+        if self.tso_unaligned_pcs.is_empty() {
+            return false;
+        }
+        self.tso_unaligned_pcs
+            .range(page..page.saturating_add(AddressSpace::PAGE_SIZE))
+            .next()
+            .is_some()
+    }
+
+    /// 按源码覆盖区间提取非对齐 TSO 去优化 PC 集合；无交集返回 `None`。
+    pub(in super::super) fn tso_unaligned_plan(&self, source: &Source) -> Option<BTreeSet<u64>> {
+        if self.tso_unaligned_pcs.is_empty() {
+            return None;
+        }
+        let mut pcs = BTreeSet::new();
+        for segment in source.segments() {
+            for &pc in self.tso_unaligned_pcs.range(segment.start()..segment.end()) {
+                pcs.insert(pc);
+            }
+        }
+        (!pcs.is_empty()).then_some(pcs)
+    }
+
     /// 按源码覆盖区间生成局部 Soft-MMU 去优化计划（启用块首快慢分流与 A64 块级 SP 缓存）；
     /// 无交集返回 `None`（保持 `Direct` 零开销）。
     pub(in super::super) fn soft_mmu_plan(&self, source: &Source) -> Option<SoftMmuPlan> {

@@ -67,7 +67,9 @@ impl Gate {
     }
 
     fn validate_enter_view(flags: u64, allowed_isa: u32) -> io::Result<Isa> {
-        if flags & !asl_abi_shim::EXECUTION_VIEW_FLAGS_MASK != 0 {
+        const ENTER_FLAGS_MASK: u64 =
+            asl_abi_shim::EXECUTION_VIEW_FLAGS_MASK & !asl_abi_shim::EXECUTION_VIEW_VOLATILE_YMM;
+        if flags & !ENTER_FLAGS_MASK != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("invalid execution view flags: {flags:#x}"),
@@ -93,6 +95,32 @@ impl Gate {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("{operation} requires Isa::X64, got {isa:?}"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_packed_view(flags: u64, allowed_isa: u32) -> io::Result<()> {
+        const PACKED_FLAGS_MASK: u64 =
+            asl_abi_shim::EXECUTION_VIEW_FLAGS_MASK & !asl_abi_shim::EXECUTION_VIEW_MODE_X86;
+        if flags & !PACKED_FLAGS_MASK != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid packed execution view flags: {flags:#x}"),
+            ));
+        }
+        if flags & asl_abi_shim::EXECUTION_VIEW_VOLATILE_YMM != 0
+            && flags & asl_abi_shim::EXECUTION_VIEW_ZERO_YMM != 0
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "EXECUTION_VIEW_VOLATILE_YMM and EXECUTION_VIEW_ZERO_YMM are mutually exclusive",
+            ));
+        }
+        if allowed_isa & asl_abi_shim::EXECUTION_ISA_X64 == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("EXECUTION_ENTER_PACKED requires Isa::X64, config isa={allowed_isa:#x}"),
             ));
         }
         Ok(())
@@ -167,8 +195,9 @@ impl Gate {
         unsafe {
             Self::read(window, view_addr, view.as_mut_bytes())?;
         }
-        Self::validate_x64_only_view(view.flags, frame.allowed_isa, "EXECUTION_ENTER_PACKED")?;
+        Self::validate_packed_view(view.flags, frame.allowed_isa)?;
         Self::host(window, view.registers, size_of::<ExecutionRegisters>())?;
+        let volatile_ymm = view.flags & asl_abi_shim::EXECUTION_VIEW_VOLATILE_YMM != 0;
         // SAFETY: 同上；门铃触发前把实时寄存器落盘至 view.registers，满足冷退全局不变量。
         if unsafe { Self::check_doorbell(window, view.doorbell)? } {
             let scalars = [rflags, target_pc];
@@ -177,6 +206,10 @@ impl Gate {
                 Self::write(window, view.registers, frame.gpr[..16].as_bytes())?;
                 Self::write(window, view.registers + 128, scalars.as_bytes())?;
                 Self::write(window, view.registers + 144, frame.q[..16].as_bytes())?;
+                if volatile_ymm {
+                    static ZERO_YMM: [[u8; 16]; 16] = [[0; 16]; 16];
+                    Self::write(window, view.registers + 400, ZERO_YMM.as_bytes())?;
+                }
             }
             frame.pc = frame.gpr[30];
             frame.gpr[19] = ExecutionExit::Retry as u64;
@@ -189,7 +222,9 @@ impl Gate {
         unsafe {
             Self::read(window, view.segments, segments.as_mut_bytes())?;
             Self::read(window, view.floating_point, floating.as_mut_bytes())?;
-            Self::read(window, view.registers + 400, ymm_hi.as_mut_bytes())?;
+            if !volatile_ymm {
+                Self::read(window, view.registers + 400, ymm_hi.as_mut_bytes())?;
+            }
         }
         frame.begin_execution_packed(view, view_addr);
         frame.q[16..32].copy_from_slice(&ymm_hi);
@@ -284,6 +319,12 @@ impl Gate {
                 "syscall resume stack record has empty execution view",
             ));
         }
+        if call.packed != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "syscall resume cannot restore a packed execution call",
+            ));
+        }
         Self::validate_x64_only_view(
             call.state.flags,
             frame.allowed_isa,
@@ -293,23 +334,10 @@ impl Gate {
         let doorbell_set = unsafe { Self::check_doorbell(window, call.state.doorbell)? };
         let ret_val = frame.gpr[0];
         if doorbell_set {
-            let is_packed = call.packed != 0;
-            if is_packed {
-                // SAFETY: 门铃触发且 packed 约定要求向调用方直返实时 GPR/XMM/RFLAGS。
-                unsafe {
-                    Self::read(window, call.state.registers, registers.as_mut_bytes())?;
-                }
-            }
             // 直通 syscall 已完成，将更新后的 RAX 写回公开视图后以 Retry 交回调用方。
             // SAFETY: 同上；写故障不改写 Frame，支持幂等重试。
             unsafe { Self::write(window, call.state.registers, ret_val.as_bytes())? };
             frame.execution = call;
-            if is_packed {
-                frame.gpr[..16].copy_from_slice(&registers.gpr);
-                frame.gpr[0] = ret_val;
-                frame.q = registers.vectors;
-                frame.flags = registers.flags;
-            }
             frame.resume_execution(ExecutionExit::Retry as u64, 0);
             return Ok(());
         }

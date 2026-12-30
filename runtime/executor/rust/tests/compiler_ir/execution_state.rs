@@ -82,16 +82,52 @@ fn state_views_restore_the_aapcs64_caller_and_export_x64_results() {
 
 #[test]
 fn identical_bytes_do_not_grant_an_execution_entry_to_ordinary_source() {
+    use asl_abi_shim::{
+        EXECUTION_CALL, EXECUTION_CALLBACK_RETURN, EXECUTION_ENTER_PACKED, EXECUTION_ISA_X86,
+        EXECUTION_SYSCALL_RESTART, EXECUTION_SYSCALL_RESUME,
+    };
+
     let config = ExecutionConfig {
         isa: EXECUTION_ISA_X64,
-        nan_mode: 1,
-        round_mode: 1,
-        bridge_cache: 0,
         ..ExecutionConfig::default()
     };
     let binding = ExecutionBinding::at(0x1000, EXECUTION_ENTER as u64, &config).unwrap();
     assert_eq!(binding.return_address(), 0x1000 + EXECUTION_RETURN as u64);
     assert!(ExecutionBinding::at(0x1000, 28, &config).is_none());
+    // 严格二元分区：bitmap == 0 时不绑定 EnterPacked；x86-only 仅绑定 Enter。
+    assert!(ExecutionBinding::at(0x1000, EXECUTION_ENTER_PACKED as u64, &config).is_none());
+    let x86_only = ExecutionConfig {
+        isa: EXECUTION_ISA_X86,
+        ..ExecutionConfig::default()
+    };
+    assert!(ExecutionBinding::at(0x1000, EXECUTION_ENTER as u64, &x86_only).is_some());
+    for offset in [
+        EXECUTION_RETURN,
+        EXECUTION_SYSCALL_RESTART,
+        EXECUTION_SYSCALL_RESUME,
+        EXECUTION_CALL,
+        EXECUTION_CALLBACK_RETURN,
+        EXECUTION_ENTER_PACKED,
+    ] {
+        assert!(ExecutionBinding::at(0x1000, offset as u64, &x86_only).is_none());
+    }
+    let bitmap_cfg = ExecutionConfig {
+        isa: EXECUTION_ISA_X64,
+        native_code_bitmap: 0x4000,
+        ..ExecutionConfig::default()
+    };
+    assert!(ExecutionBinding::at(0x1000, EXECUTION_ENTER as u64, &bitmap_cfg).is_some());
+    assert!(ExecutionBinding::at(0x1000, EXECUTION_ENTER_PACKED as u64, &bitmap_cfg).is_some());
+    for offset in [
+        EXECUTION_RETURN,
+        EXECUTION_SYSCALL_RESTART,
+        EXECUTION_SYSCALL_RESUME,
+        EXECUTION_CALL,
+        EXECUTION_CALLBACK_RETURN,
+    ] {
+        assert!(ExecutionBinding::at(0x1000, offset as u64, &bitmap_cfg).is_none());
+    }
+
     let service = Source::for_execution_entry(0x1000, binding).unwrap();
     let ordinary = Source::new(Isa::A64, 0x1000, service.segments()[0].bytes()).unwrap();
     let features = A64Features::new(false, false);
@@ -113,4 +149,18 @@ fn identical_bytes_do_not_grant_an_execution_entry_to_ordinary_source() {
         })
     ));
     assert!(Block::scan(0x1004, service.source().clone(), features).is_err());
+}
+
+#[test]
+fn exit_kind_accepts_variable_x86_lengths_for_undefined_and_unsupported() {
+    for kind in [
+        ExitKind::UndefinedInstruction,
+        ExitKind::UnsupportedInstruction,
+    ] {
+        assert!(ExitKind::decode(kind.encode(0)).is_err());
+        assert!(ExitKind::decode(kind.encode(16)).is_err());
+        for length in 1..=15 {
+            assert_eq!(ExitKind::decode(kind.encode(length)), Ok((kind, length)));
+        }
+    }
 }

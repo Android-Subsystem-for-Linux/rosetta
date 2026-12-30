@@ -3,7 +3,8 @@
 
 use asl_abi_shim::{
     EXECUTION_CALL, EXECUTION_ENTER, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, EXECUTION_ISA_X86,
-    ExecutionConfig, ExecutionEvent, ExecutionStateView, SHIM_PREPARE_EXECUTION,
+    ExecutionConfig, ExecutionEvent, ExecutionNanMode, ExecutionRoundMode, ExecutionStateView,
+    SHIM_PREPARE_EXECUTION,
 };
 use std::sync::OnceLock;
 
@@ -40,13 +41,25 @@ unsafe fn prepare() -> Entries {
         if device < 0 {
             fail(c"open /dev/xta64");
         }
+        // Box64 环境变量编码：fastnan 0=Precise/1=Native，fastround 0=Precise/1=Native/2=IntToFloat；
+        // ABI v2 零值即最优默认（0=Native/1=Precise/2=IntToFloat），此处显式映射。
+        let nan_mode = if crate::ffi::env_fast_nan() == 0 {
+            ExecutionNanMode::Precise as u8
+        } else {
+            ExecutionNanMode::Native as u8
+        };
+        let round_mode = match crate::ffi::env_fast_round() {
+            0 => ExecutionRoundMode::Precise as u8,
+            2 => ExecutionRoundMode::IntegerToFloat as u8,
+            _ => ExecutionRoundMode::Native as u8,
+        };
         let config = ExecutionConfig {
             isa: EXECUTION_ISA_X64 | EXECUTION_ISA_X86,
-            nan_mode: crate::ffi::env_fast_nan() as u16,
-            round_mode: crate::ffi::env_fast_round() as u16,
+            nan_mode,
+            round_mode,
             bridge_cache: crate::bridges::cache_address() as u64,
-            native_code_bitmap: 0,
             syscall_map: crate::syscalls::direct_map(),
+            ..ExecutionConfig::default()
         };
         let image = libc::ioctl(
             device,

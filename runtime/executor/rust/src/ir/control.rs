@@ -27,7 +27,7 @@ pub enum ExitKind {
     Syscall,
     /// A64 访存使用未按 16 字节对齐的逻辑 SP，冷出口转为 SIGBUS。
     StackAlignment,
-    /// A64 guest 不具备源指令要求的特性，保留原 PC 并报告 SIGILL。
+    /// guest 不具备源指令要求的特性或架构禁止该编码，保留原 PC 并报告 SIGILL。
     UndefinedInstruction,
     /// Frame 中暂存的 IC IVAU 行须在继续前交给运行时撤销；由 DSB 在有暂存行时、
     /// 或暂存区已满的 IC 触发。目标 PC 已写入 Frame，冷退场不调整。
@@ -186,7 +186,9 @@ impl ExitKind {
             || (kind == Self::Syscall && length == 0)
             || (matches!(
                 kind,
-                Self::X64GeneralProtection
+                Self::UndefinedInstruction
+                    | Self::UnsupportedInstruction
+                    | Self::X64GeneralProtection
                     | Self::X64Breakpoint
                     | Self::X64DivideError
                     | Self::X64InvalidOperation
@@ -201,9 +203,7 @@ impl ExitKind {
             || (matches!(
                 kind,
                 Self::StackAlignment
-                    | Self::UndefinedInstruction
                     | Self::CacheSync
-                    | Self::UnsupportedInstruction
                     | Self::ExecutionEnter
                     | Self::ExecutionReturn
                     | Self::ExecutionSyscallRestart

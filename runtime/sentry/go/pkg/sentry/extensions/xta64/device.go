@@ -83,26 +83,46 @@ func (*deviceFD) Ioctl(ctx context.Context, io usermem.IO, _ uintptr, args arch.
 
 func validConfig(config []byte) bool {
 	isa := binary.LittleEndian.Uint32(config[ConfigISA:])
+	flags := binary.LittleEndian.Uint32(config[ConfigFlags:])
+	nanMode := config[ConfigNaNMode]
+	roundMode := config[ConfigRoundMode]
+	tsoMode := config[ConfigTSOMode]
+	pad := config[ConfigPad]
+	cpuFeatures := binary.LittleEndian.Uint32(config[ConfigCPUFeatures:])
 	cache := binary.LittleEndian.Uint64(config[ConfigBridgeCache:])
 	bitmap := binary.LittleEndian.Uint64(config[ConfigNativeCodeBitmap:])
+	vaLimit := binary.LittleEndian.Uint64(config[ConfigNativeCodeVALimit:])
 	if isa == 0 || isa&^uint32(ISAMask) != 0 ||
-		binary.LittleEndian.Uint16(config[ConfigNaNMode:]) >= NaNModes ||
-		binary.LittleEndian.Uint16(config[ConfigRoundMode:]) >= RoundModes ||
-		cache%BridgeCacheAlign != 0 || cache > math.MaxUint64-BridgeCacheSize ||
-		(bitmap != 0 && (bitmap%NativeCodeBitmapAlign != 0 || isa&ISAX64 == 0 || bitmap > math.MaxUint64-NativeCodeBitmapAlign)) {
+		flags != 0 ||
+		nanMode >= NaNModes ||
+		roundMode >= RoundModes ||
+		tsoMode >= TSOModes ||
+		pad != 0 ||
+		cpuFeatures&^uint32(CPUFeaturesMask) != 0 ||
+		cache%BridgeCacheAlign != 0 || cache > math.MaxUint64-BridgeCacheSize {
+		return false
+	}
+	if bitmap != 0 && (bitmap%NativeCodeBitmapAlign != 0 ||
+		isa&ISAX64 == 0 ||
+		bitmap > math.MaxUint64-NativeCodeBitmapAlign ||
+		cache != 0) {
+		return false
+	}
+	if vaLimit != 0 && (bitmap == 0 || vaLimit%NativeCodeBitmapAlign != 0) {
 		return false
 	}
 	for i := range SyscallSlots {
 		offset := ConfigSyscallMap + i*2
-		if binary.LittleEndian.Uint16(config[offset:]) > SyscallMax {
+		entry := binary.LittleEndian.Uint16(config[offset:])
+		if entry > SyscallMax || (bitmap != 0 && entry != 0) {
 			return false
 		}
 	}
 	return true
 }
 
-// newImageFD writes the configuration into a fresh one-page memfd. The image
-// never changes afterwards, and only its read-only mappings are exposed.
+// newImageFD writes the configuration into a fresh 16 KiB (ImageSize) memfd.
+// The image never changes afterwards, and only its read-only mappings are exposed.
 func newImageFD(t *kernel.Task, config []byte) (*vfs.FileDescription, error) {
 	memfd, err := unix.MemfdCreate("shim-execution", unix.MFD_CLOEXEC)
 	if err != nil {

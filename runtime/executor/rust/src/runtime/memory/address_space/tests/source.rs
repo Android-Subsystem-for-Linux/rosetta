@@ -73,9 +73,11 @@ fn native_code_bitmap_reads_set_clear_and_cross_page_ranges() {
     };
     use zerocopy::IntoBytes;
 
+    let bitmap = EXECUTION_IMAGE_SIZE as u64;
     let cfg = ExecutionConfig {
         isa: EXECUTION_ISA_X64,
-        native_code_bitmap: PAGE,
+        native_code_bitmap: bitmap,
+        native_code_va_limit: 4 * PAGE,
         ..ExecutionConfig::default()
     };
     let image = rustix::fs::memfd_create(c"shim-exec", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
@@ -95,11 +97,23 @@ fn native_code_bitmap_reads_set_clear_and_cross_page_ranges() {
         .unwrap();
     let mut space = Fixture::space(table);
     // SAFETY: 夹具独占窗口。
-    unsafe { space.map(Fixture::arguments(0, PAGE, RX, SHARED, 0)) }.unwrap();
-    Fixture::anonymous(&mut space, PAGE, PAGE, RW);
-    Fixture::store(space.guest_host_va(PAGE), 1u8 << 3);
+    unsafe {
+        space.map(Fixture::arguments(
+            0,
+            EXECUTION_IMAGE_SIZE as u64,
+            RX,
+            SHARED,
+            0,
+        ))
+    }
+    .unwrap();
+    Fixture::anonymous(&mut space, bitmap, PAGE, RW);
+    // 置位第 3 页与第 5 页，但 native_code_va_limit = 4 * PAGE 截断第 5 页。
+    Fixture::store(space.guest_host_va(bitmap), (1u8 << 3) | (1u8 << 5));
     assert!(space.is_native_code(3 * PAGE).unwrap());
     assert!(!space.is_native_code(2 * PAGE).unwrap());
+    assert!(!space.is_native_code(4 * PAGE).unwrap());
+    assert!(!space.is_native_code(5 * PAGE).unwrap());
     assert!(space.range_has_native_code(2 * PAGE + 0xff0, 0x20).unwrap());
     assert!(!space.range_has_native_code(2 * PAGE, PAGE).unwrap());
 }

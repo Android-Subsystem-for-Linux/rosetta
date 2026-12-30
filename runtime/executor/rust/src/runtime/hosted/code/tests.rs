@@ -1,3 +1,4 @@
+mod cache_pool;
 mod deopt;
 mod native;
 pub(in crate::runtime) mod observation;
@@ -5,8 +6,8 @@ mod reads;
 mod segments;
 
 use super::*;
-use crate::target::{A64Features, X64AddressWidth};
-use asl_abi_shim::{EXECUTION_ISA_X64, ExecutionConfig};
+use crate::target::{A64Features, X64AddressWidth, X64TsoMode};
+use asl_abi_shim::{EXECUTION_CPU_DISABLE_AVX, EXECUTION_ISA_X64, ExecutionConfig};
 
 impl Code {
     /// 生产路径在锁外准备、锁内发布；测试在同一处按当前编译条件完成两步。
@@ -172,12 +173,12 @@ fn persistent_candidates_distinguish_entries_within_the_same_source() {
     let directory = crate::runtime::cache::tests::Directory::new();
     let mut code = Code::new(target, Code::ARENA_BYTES, directory.path()).unwrap();
     let first = code.publish(first).unwrap();
-    code.translator.cache.flush();
+    code.translator.pool.flush_all();
     let second = code.publish(second).unwrap();
     assert_eq!(first.entry(), 0x1000);
     assert_eq!(second.entry(), 0x1010);
-    code.translator.cache.flush();
-    assert_eq!(code.translator.cache.len(), 2);
+    code.translator.pool.flush_all();
+    assert_eq!(code.translator.pool.len_for(target), 2);
 }
 
 #[test]
@@ -194,13 +195,13 @@ fn rewritten_pages_bypass_the_persistent_cache() {
     let directory = crate::runtime::cache::tests::Directory::new();
     let mut code = Code::new(target, Code::ARENA_BYTES, directory.path()).unwrap();
     code.publish(block(1)).unwrap();
-    code.translator.cache.flush();
-    assert_eq!(code.translator.cache.len(), 1);
+    code.translator.pool.flush_all();
+    assert_eq!(code.translator.pool.len_for(target), 1);
     code.revoke(0x1000, Isa::A64);
     let replacement = code.publish(block(2)).unwrap();
     assert_eq!(replacement.entry(), 0x1000);
-    code.translator.cache.flush();
-    assert_eq!(code.translator.cache.len(), 1);
+    code.translator.pool.flush_all();
+    assert_eq!(code.translator.pool.len_for(target), 1);
 }
 
 #[test]
@@ -375,7 +376,7 @@ fn concurrent_same_epoch_full_flushes_coalesce_and_preserve_new_code() {
 }
 
 #[test]
-fn another_execution_config_retires_x64_artifacts_and_bypasses_the_persistent_cache() {
+fn another_execution_config_retires_x64_artifacts_and_isolates_persistent_cache() {
     let features = A64Features::new(false, false);
     let target = Target::new(features, features)
         .unwrap()
@@ -398,9 +399,6 @@ fn another_execution_config_retires_x64_artifacts_and_bypasses_the_persistent_ca
     let default = code.publish(x64()).unwrap();
     let native = ExecutionConfig {
         isa: EXECUTION_ISA_X64,
-        nan_mode: 1,
-        round_mode: 1,
-        bridge_cache: 0,
         ..ExecutionConfig::default()
     };
     code.select_x64(&native).unwrap();
@@ -408,23 +406,28 @@ fn another_execution_config_retires_x64_artifacts_and_bypasses_the_persistent_ca
     let revision = code.revision();
 
     let precise = ExecutionConfig {
-        nan_mode: 0,
-        round_mode: 0,
+        nan_mode: 1,
+        round_mode: 1,
+        tso_mode: 2,
+        cpu_features: EXECUTION_CPU_DISABLE_AVX,
         ..native
     };
     code.select_x64(&precise).unwrap();
     assert_ne!(code.revision(), revision);
     assert!(code.get(0x1000, Isa::X64).is_none());
     assert!(Arc::ptr_eq(&a64, &code.get(0x1000, Isa::A64).unwrap()));
-    code.translator.cache.flush();
-    let cached = code.translator.cache.len();
+    code.translator.pool.flush_all();
+    let base_cached = code.translator.pool.len_for(target);
     let recompiled = code.publish(x64()).unwrap();
     let expected = target
         .with_x64_fast_nan(false)
-        .with_x64_fast_round(X64FastRound::Precise);
+        .with_x64_fast_round(X64FastRound::Precise)
+        .with_x64_tso(X64TsoMode::ScalarTso)
+        .with_x64_cpu_features(EXECUTION_CPU_DISABLE_AVX);
     assert_eq!(recompiled.target(), expected);
-    code.translator.cache.flush();
-    assert_eq!(code.translator.cache.len(), cached);
+    code.translator.pool.flush_all();
+    assert_eq!(code.translator.pool.len_for(target), base_cached);
+    assert_eq!(code.translator.pool.len_for(expected), 1);
 }
 
 #[test]
@@ -447,7 +450,7 @@ fn publication_loads_the_persistent_artifact_before_compiling() {
         cache.flush();
     }
     let mut code = Code::new(target, Code::ARENA_BYTES, directory.path()).unwrap();
-    code.translator.cache.flush();
+    code.translator.pool.flush_all();
     let published = code
         .publish(Block::linear(source, features).unwrap())
         .unwrap();
@@ -488,8 +491,8 @@ fn address_space_release_drops_jump_table_leaves_and_rewritten_history() {
         let x64 = code.publish(x64_block(pc)).unwrap();
         code.admit_native(&x64).unwrap();
     }
-    code.translator.cache.flush();
-    let initial_cached = code.translator.cache.len();
+    code.translator.pool.flush_all();
+    let initial_cached = code.translator.pool.len_for(target);
     code.revoke(pcs[0], Isa::A64);
     assert!(code.rewritten_page(pcs[0]));
     let tables = code.tables();
@@ -520,8 +523,8 @@ fn address_space_release_drops_jump_table_leaves_and_rewritten_history() {
     code.admit_native(&fresh).unwrap();
     let fresh_x64 = code.publish(x64_block(pcs[1])).unwrap();
     code.admit_native(&fresh_x64).unwrap();
-    code.translator.cache.flush();
-    assert_eq!(code.translator.cache.len(), initial_cached + 1);
+    code.translator.pool.flush_all();
+    assert_eq!(code.translator.pool.len_for(target), initial_cached + 1);
     let active_leaves: Vec<(u64, u64)> = tables
         .leaf_ranges(Isa::A64)
         .into_iter()

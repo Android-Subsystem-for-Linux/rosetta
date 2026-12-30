@@ -1,9 +1,12 @@
 #![no_std]
 
-use asl_abi_shim::{EXECUTION_ENTER_PACKED, EXECUTION_ISA_X64, ExecutionExit};
+use asl_abi_shim::{
+    EXECUTION_ENTER_PACKED, EXECUTION_ISA_X64, EXECUTION_VIEW_VOLATILE_YMM, ExecutionExit,
+    ExecutionStateView,
+};
 use core::{
     ffi::c_void,
-    mem::size_of,
+    mem::{offset_of, size_of},
     ptr,
     sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
@@ -47,6 +50,8 @@ core::arch::global_asm!(
     ec_va_limit = sym ARM64EC_VA_LIMIT,
     cold_exit = sym arm64ec_handle_cold_exit,
     yield_suspend = sym arm64ec_yield_via_ntcontinue,
+    view_flags_off = const offset_of!(ExecutionStateView, flags),
+    volatile_ymm = const EXECUTION_VIEW_VOLATILE_YMM,
 );
 
 #[inline(always)]
@@ -236,7 +241,12 @@ unsafe fn query_user_va_limit() -> u64 {
         )
     };
     if st >= 0 && basic.maximum_user_mode_address != 0 {
-        basic.maximum_user_mode_address.min(MAX_USER_VA_CAP)
+        // `MaximumUserModeAddress` 为含端点地址（如 0x7fff_fffe_ffff），先钳位再转为排他 4 KiB 对齐上界。
+        basic
+            .maximum_user_mode_address
+            .min(MAX_USER_VA_CAP - 1)
+            .saturating_add(1)
+            .next_multiple_of(4096)
     } else {
         MAX_USER_VA_CAP
     }
@@ -263,8 +273,13 @@ pub extern "system" fn ProcessInit() -> i32 {
         });
         KI_USER_EXCEPTION_DISPATCHER.store(resolved.unwrap_or(aux), Ordering::Release);
 
-        ARM64EC_VA_LIMIT.store(query_user_va_limit(), Ordering::Release);
-        let Ok(base) = xta64::open_prepare_map(EXECUTION_ISA_X64, current_ec_bitmap()) else {
+        let va_limit = query_user_va_limit();
+        ARM64EC_VA_LIMIT.store(va_limit, Ordering::Release);
+        let bitmap = current_ec_bitmap();
+        if bitmap == 0 {
+            return STATUS_UNSUCCESSFUL;
+        }
+        let Ok(base) = xta64::open_prepare_map(EXECUTION_ISA_X64, bitmap, va_limit) else {
             return STATUS_UNSUCCESSFUL;
         };
         let stub = match xta64::alloc_rx_stub_page(0, &[(0, &[0xC3])]) {

@@ -241,14 +241,14 @@ fn malformed_immediate_fixed_fields_are_not_accepted_as_dit() {
 }
 
 #[test]
-fn undefined_exit_is_kind_seven_and_requires_exact_a64_length() {
+fn undefined_exit_is_kind_seven_and_requires_valid_instruction_length() {
     for length in 0..=u8::MAX {
         let exit = ExitKind::UndefinedInstruction.encode(length);
         assert_eq!(exit & 255, 7);
-        if length == 4 {
+        if (1..=15).contains(&length) {
             assert_eq!(
                 ExitKind::decode(exit),
-                Ok((ExitKind::UndefinedInstruction, 4))
+                Ok((ExitKind::UndefinedInstruction, length))
             );
             assert_eq!(ExitKind::recover_pc(exit, 0x1_0000_1000), Ok(0x1_0000_1000));
         } else {

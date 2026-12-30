@@ -35,6 +35,7 @@ fn emit_shim_go(output: &Path) -> Result<()> {
         ("PrepareExecution", SHIM_PREPARE_EXECUTION as u64),
         ("ConfigSize", size_of::<ExecutionConfig>() as u64),
         ("ConfigISA", offset_of!(ExecutionConfig, isa) as u64),
+        ("ConfigFlags", offset_of!(ExecutionConfig, flags) as u64),
         (
             "ConfigNaNMode",
             offset_of!(ExecutionConfig, nan_mode) as u64,
@@ -44,12 +45,25 @@ fn emit_shim_go(output: &Path) -> Result<()> {
             offset_of!(ExecutionConfig, round_mode) as u64,
         ),
         (
+            "ConfigTSOMode",
+            offset_of!(ExecutionConfig, tso_mode) as u64,
+        ),
+        ("ConfigPad", offset_of!(ExecutionConfig, _pad) as u64),
+        (
+            "ConfigCPUFeatures",
+            offset_of!(ExecutionConfig, cpu_features) as u64,
+        ),
+        (
             "ConfigBridgeCache",
             offset_of!(ExecutionConfig, bridge_cache) as u64,
         ),
         (
             "ConfigNativeCodeBitmap",
             offset_of!(ExecutionConfig, native_code_bitmap) as u64,
+        ),
+        (
+            "ConfigNativeCodeVALimit",
+            offset_of!(ExecutionConfig, native_code_va_limit) as u64,
         ),
         (
             "ConfigSyscallMap",
@@ -68,6 +82,8 @@ fn emit_shim_go(output: &Path) -> Result<()> {
         ("ISAMask", EXECUTION_ISA_MASK as u64),
         ("NaNModes", EXECUTION_NAN_MODES as u64),
         ("RoundModes", EXECUTION_ROUND_MODES as u64),
+        ("TSOModes", EXECUTION_TSO_MODES as u64),
+        ("CPUFeaturesMask", EXECUTION_CPU_FEATURES_MASK as u64),
         ("ImageSize", EXECUTION_IMAGE_SIZE as u64),
         ("ImageConfig", EXECUTION_CONFIG as u64),
     ];

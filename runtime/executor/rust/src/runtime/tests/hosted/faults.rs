@@ -115,12 +115,12 @@ fn execution_park_handles_watched_stack_record_without_killing_executor() {
     }
 
     const IMAGE: u64 = 0x10000;
-    const CALLER: u64 = 0x11000;
-    const X64_CODE: u64 = 0x12000;
-    const X64_CODE_FAULT: u64 = 0x12010;
-    const STATE: u64 = 0x13000;
-    const STACK: u64 = 0x14000;
-    const BRIDGE: u64 = 0x15000;
+    const CALLER: u64 = 0x14000;
+    const X64_CODE: u64 = 0x15000;
+    const X64_CODE_FAULT: u64 = 0x15010;
+    const STATE: u64 = 0x16000;
+    const STACK: u64 = 0x17000;
+    const BRIDGE: u64 = 0x18000;
     const CACHE: u64 = 0x20000;
     const CACHE_BYTES: u64 = size_of::<ExecutionBridgeCache>() as u64;
     const VIEW: u64 = STATE + 0x500;
@@ -133,8 +133,6 @@ fn execution_park_handles_watched_stack_record_without_killing_executor() {
     rustix::fs::ftruncate(&image, EXECUTION_IMAGE_SIZE as u64).unwrap();
     let config = ExecutionConfig {
         isa: EXECUTION_ISA_X64,
-        nan_mode: 1,
-        round_mode: 1,
         bridge_cache: CACHE,
         ..ExecutionConfig::default()
     };
@@ -144,8 +142,8 @@ fn execution_park_handles_watched_stack_record_without_killing_executor() {
         rustix::fs::memfd_create(c"shim-test-park-backing", rustix::fs::MemfdFlags::CLOEXEC)
             .unwrap();
     rustix::fs::ftruncate(&backing, 5 * PAGE + CACHE_BYTES).unwrap();
-    // CALLER: bl IMAGE
-    rustix::io::pwrite(&backing, &0x97ff_fc00_u32.to_le_bytes(), 0).unwrap();
+    // CALLER (0x14000): bl IMAGE (0x10000, delta -0x4000)
+    rustix::io::pwrite(&backing, &0x97ff_f000_u32.to_le_bytes(), 0).unwrap();
     // X64_CODE (+0x00) 与 X64_CODE_FAULT (+0x10): 各自放 0xcc 命中不同 bridge 槽。
     rustix::io::pwrite(&backing, &[0xcc, 0xc3], PAGE).unwrap();
     rustix::io::pwrite(&backing, &[0xcc, 0xc3], PAGE + 0x10).unwrap();
@@ -174,16 +172,16 @@ fn execution_park_handles_watched_stack_record_without_killing_executor() {
         doorbell: 0,
     };
     rustix::io::pwrite(&backing, view.as_bytes(), 2 * PAGE + 0x500).unwrap();
-    // STACK (RWX): 0x14000 放一条 `ret`，供 BRIDGE 调用以使 STACK 变为监视页。
+    // STACK (RWX): 0x17000 放一条 `ret`，供 BRIDGE 调用以使 STACK 变为监视页。
     rustix::io::pwrite(&backing, &0xd65f_03c0_u32.to_le_bytes(), 3 * PAGE).unwrap();
-    // BRIDGE: 0x15000 (syscall 路径): bl STACK; mov x8, #SYS_getpid; svc #0
-    //         0x15010 (fault 路径):   bl STACK; mov x9, xzr; ldr x9, [x9]
+    // BRIDGE: 0x18000 (syscall 路径): bl STACK (delta -0x1000); mov x8, #SYS_getpid; svc #0
+    //         0x18010 (fault 路径):   bl STACK (delta -0x1010); mov x9, xzr; ldr x9, [x9]
     let bridge_words = [
-        0x97ff_fc00_u32,                                // bl 0x14000
+        0x97ff_fc00_u32,                                // bl 0x17000
         0xd280_0008 | ((libc::SYS_getpid as u32) << 5), // mov x8, #SYS_getpid
         0xd400_0001,                                    // svc #0
         0xd503_201f,                                    // nop (对齐到 +0x10)
-        0x97ff_fbfc,                                    // bl 0x14000 (from 0x15010)
+        0x97ff_fbfc,                                    // bl 0x17000 (from 0x18010)
         0xaa1f_03e9,                                    // mov x9, xzr
         0xf940_0129,                                    // ldr x9, [x9]
     ];
@@ -215,7 +213,7 @@ fn execution_park_handles_watched_stack_record_without_killing_executor() {
             (4, 13, 0, backing_dup),
         ],
     );
-    fixture.map(IMAGE, PAGE, RX, 12, 0, false);
+    fixture.map(IMAGE, EXECUTION_IMAGE_SIZE as u64, RX, 12, 0, false);
     fixture.map(CALLER, PAGE, RX, 13, 0, false);
     fixture.map(X64_CODE, PAGE, RX, 13, PAGE, false);
     fixture.map(STATE, PAGE, RW, 13, 2 * PAGE, false);

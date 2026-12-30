@@ -45,6 +45,8 @@ pub(super) struct State {
     execution_isa: AtomicU32,
     /// 当前地址空间执行映像配置的原生代码位图地址；0 表示禁用。
     native_code_bitmap: AtomicU64,
+    /// 当前地址空间执行映像配置的原生代码位图有效排他 VA 上界（已按 `window_size` 钳位）。
+    native_code_va_limit: AtomicU64,
     /// 与 `Code.x64_features` 共享的只读特性位图，无锁传入 `Frame.x64_features`。
     x64_features: Arc<AtomicU32>,
     instruction_line: u64,
@@ -107,6 +109,7 @@ impl State {
                 asl_abi_shim::EXECUTION_SYSCALL_SLOTS],
             execution_isa: AtomicU32::new(0),
             native_code_bitmap: AtomicU64::new(0),
+            native_code_va_limit: AtomicU64::new(0),
             x64_features,
             instruction_line: Self::cache_geometry()?,
             window_base,
@@ -129,7 +132,17 @@ impl State {
         self.execution_isa.store(isa, Ordering::Release);
     }
 
-    pub(super) fn set_native_code_bitmap(&self, bitmap: u64) {
+    pub(super) fn set_native_code_config(&self, bitmap: u64, va_limit: u64) {
+        let effective_limit = if bitmap == 0 {
+            0
+        } else if va_limit != 0 {
+            va_limit.min(self.window_size)
+        } else {
+            self.window_size
+        };
+        // 先发布上界再发布位图地址：热路径先查 bitmap!=0 再读 va_limit，Release/Acquire 保证可见性。
+        self.native_code_va_limit
+            .store(effective_limit, Ordering::Release);
         self.native_code_bitmap.store(bitmap, Ordering::Release);
     }
 
@@ -139,6 +152,7 @@ impl State {
         }
         self.execution_isa.store(0, Ordering::Release);
         self.native_code_bitmap.store(0, Ordering::Release);
+        self.native_code_va_limit.store(0, Ordering::Release);
     }
 
     pub(super) fn notify(&self) -> io::Result<()> {
