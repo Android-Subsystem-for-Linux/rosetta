@@ -9,12 +9,14 @@ import os
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 import zipfile
 
 from bazel.rules.apk_audit import (
     add_common_audit_args,
     check_baseline_profile,
     check_elf_16k,
+    check_forbid_debuggable,
     check_forbidden_asset_prefixes,
     check_no_raw_erofs_assets,
     check_zstd_asset,
@@ -22,6 +24,37 @@ from bazel.rules.apk_audit import (
     zip_entry_data_offset,
 )
 from bazel.rules.elf_audit import ELF_PAGE_SIZE
+
+_ANDROID_DEBUGGABLE_ATTR = "{http://schemas.android.com/apk/res/android}debuggable"
+
+
+def parse_aab_manifest_debuggable(manifest_xml: str, *, context: str = "") -> bool | None:
+    """Returns <application android:debuggable> boolean from bundletool dump manifest XML."""
+    tag = f"{context}: " if context else ""
+    try:
+        root = ET.fromstring(manifest_xml)
+    except ET.ParseError as exc:
+        sys.exit(f"{tag}failed to parse AAB AndroidManifest.xml: {exc}")
+    app = root.find("application")
+    if app is None:
+        return None
+    raw = app.attrib.get(_ANDROID_DEBUGGABLE_ATTR)
+    if raw is None:
+        return None
+    normalized = raw.strip().lower()
+    if normalized in ("false", "0", "0x0"):
+        return False
+    if normalized in ("true", "1", "0x1", "0xffffffff", "-1"):
+        return True
+    sys.exit(f"{tag}unrecognized android:debuggable={raw!r} on <application>")
+
+
+def check_aab_manifest_forbid_debuggable(manifest_xml: str, *, context: str = "") -> None:
+    """Fails if bundletool dump manifest XML declares android:debuggable != false."""
+    tag = f"{context}: " if context else ""
+    debuggable = parse_aab_manifest_debuggable(manifest_xml, context=context)
+    if debuggable is True:
+        sys.exit(f"{tag}release AAB must not set android:debuggable='true' on <application>")
 
 
 def _split_module_spec(spec: str) -> tuple[str, str]:
@@ -138,6 +171,12 @@ def _verify_bundletool_build_apks(
 
         for apk_path in apk_paths:
             apk_name = os.path.basename(apk_path)
+            if args.forbid_debuggable and args.aapt2:
+                xml = subprocess.check_output(
+                    [args.aapt2, "dump", "xmltree", "--file", "AndroidManifest.xml", apk_path],
+                    text=True,
+                )
+                check_forbid_debuggable(xml, context=apk_name)
             if args.zipalign:
                 za = subprocess.run(
                     [args.zipalign, "-c", "-P", "16", "4", apk_path],
@@ -217,6 +256,18 @@ def audit_aab(
     )
     if val.returncode != 0:
         sys.exit(f"bundletool validate failed:\n{val.stdout}\n{val.stderr}")
+
+    dump = subprocess.run(
+        [args.bundletool, "dump", "manifest", f"--bundle={args.aab}"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if dump.returncode != 0:
+        sys.exit(f"bundletool dump manifest failed:\n{dump.stdout}\n{dump.stderr}")
+    debuggable = parse_aab_manifest_debuggable(dump.stdout, context=args.aab)
+    if args.forbid_debuggable:
+        check_aab_manifest_forbid_debuggable(dump.stdout, context=args.aab)
 
     if args.jarsigner:
         verify = subprocess.run(
@@ -324,9 +375,10 @@ def audit_aab(
         built_count = _verify_bundletool_build_apks(args, expected_modules, mod_sos, mod_stored)
         built_apks_note = f", {built_count} bundletool split APKs verified"
 
+    debuggable_tag = f", debuggable={str(debuggable).lower()}" if debuggable is not None else ""
     return (
         f"OK: audited {args.aab} ({len(discovered_modules)} module(s), {total_sos} 16KB .so, "
-        f"{total_assets} build-derived assets, {total_dexes} DEX{built_apks_note})\n"
+        f"{total_assets} build-derived assets, {total_dexes} DEX{built_apks_note}{debuggable_tag})\n"
     )
 
 

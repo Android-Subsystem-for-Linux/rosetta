@@ -71,6 +71,46 @@ _HAS_CODE_FALSE_RE = re.compile(
     r"=(?:\([^)]*\))?(false|0x0|0)\b",
     re.IGNORECASE,
 )
+_DEBUGGABLE_ATTR_RE = re.compile(
+    r"^A:\s+(?:http://schemas\.android\.com/apk/res/)?android:debuggable\([^)]*\)"
+    r"=(?:\([^)]*\))?(\S+)",
+    re.IGNORECASE,
+)
+_BOOL_TRUE_TOKENS = frozenset({"true", "0xffffffff", "-1", "0x1", "1"})
+_BOOL_FALSE_TOKENS = frozenset({"false", "0x0", "0"})
+
+
+def parse_application_debuggable(xml: str) -> bool | None:
+    """Extracts android:debuggable on <application> from aapt2 xmltree output."""
+    in_application = False
+    for raw_line in xml.splitlines():
+        stripped = raw_line.lstrip(" ")
+        if stripped.startswith("E: "):
+            in_application = stripped.startswith("E: application ")
+            continue
+        if not in_application:
+            continue
+        match = _DEBUGGABLE_ATTR_RE.match(stripped)
+        if not match:
+            continue
+        token = match.group(1).lower()
+        if token in _BOOL_TRUE_TOKENS:
+            return True
+        if token in _BOOL_FALSE_TOKENS:
+            return False
+        raise ValueError(f"Unrecognized android:debuggable attribute value: {stripped!r}")
+    return None
+
+
+def check_forbid_debuggable(xml: str, *, context: str = "") -> None:
+    """Fails if <application> sets android:debuggable=\"true\" (or a non-boolean literal)."""
+    tag = f"{context}: " if context else ""
+    try:
+        debuggable = parse_application_debuggable(xml)
+    except ValueError as exc:
+        sys.exit(f"{tag}{exc}")
+    if debuggable is True:
+        sys.exit(f'{tag}release artifact must not set android:debuggable="true" on <application>')
 
 
 def check_service_fgs_types(xml: str, specs: list[str]) -> None:
@@ -385,6 +425,9 @@ def audit_apk(
         if count < min_count:
             sys.exit(f"Expected >= {min_count} services with process prefix {prefix}, got {count}")
     check_service_fgs_types(xml, args.expected_service_fgs_types)
+    debuggable = parse_application_debuggable(xml)
+    if args.forbid_debuggable:
+        check_forbid_debuggable(xml, context=args.apk)
 
     is_split = bool(args.require_feature_split or args.expected_split_name)
     has_code_false = check_feature_split_manifest(
@@ -471,9 +514,20 @@ def audit_apk(
         if args.require_baseline_profile:
             check_baseline_profile(zf, infos, "assets/dexopt", require_stored=True)
 
+    if is_split and (not has_code_false or dexes) and not args.base_apk_no_class_overlap:
+        sys.exit(
+            "Feature split APK with code (hasCode != false) requires "
+            "--base-apk-no-class-overlap to verify DEX class disjointness"
+        )
+
     if args.base_apk_no_class_overlap and dexes:
         split_classes = collect_apk_dex_classes(args.apk)
         base_classes = collect_apk_dex_classes(args.base_apk_no_class_overlap)
+        if not base_classes:
+            sys.exit(
+                f"Base APK {args.base_apk_no_class_overlap} contains no DEX classes "
+                "(cannot verify feature split class disjointness)"
+            )
         overlap = sorted(split_classes & base_classes)
         if overlap:
             sample = ", ".join(overlap[:10])
@@ -483,11 +537,12 @@ def audit_apk(
             )
 
     split_tag = f", split={args.expected_split_name}" if args.expected_split_name else ""
+    debuggable_tag = f", debuggable={str(debuggable).lower()}" if debuggable is not None else ""
     return (
         f"OK: audited {args.apk} ({len(all_sos)} 16KB .so, "
         f"{len(expected_stored_assets)} stored assets, "
         f"{len(expected_compressed_assets)} compressed assets, "
-        f"{len(dexes)} stored DEX{split_tag})\n"
+        f"{len(dexes)} stored DEX{split_tag}{debuggable_tag})\n"
     )
 
 
@@ -500,6 +555,7 @@ def add_common_audit_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--forbidden-asset-prefix", action="append", default=[])
     parser.add_argument("--required-nonempty-entry", action="append", default=[])
     parser.add_argument("--require-baseline-profile", action="store_true")
+    parser.add_argument("--forbid-debuggable", action="store_true")
     parser.add_argument("--erofs-lib-prefix", default="")
     parser.add_argument("--erofs-note-name", default="")
     parser.add_argument("--erofs-note-type", default="")

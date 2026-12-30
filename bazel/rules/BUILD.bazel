@@ -103,6 +103,7 @@ exports_files([
     "py_proto_codegen.py",
     "py_toolchain.bzl",
     "qemu_test.bzl",
+    "relink_release_manifest.py",
     "remote_deps.bzl",
     "repo_facts.bzl",
     "splash_portraits.bzl",
@@ -137,6 +138,7 @@ py_library(
         "pack_tar.py",
         "process_manifest_codegen.py",
         "py_host_entry.py",
+        "relink_release_manifest.py",
         "stage_bundle.py",
     ],
     deps = [
@@ -164,12 +166,25 @@ py_binary(
 )
 
 py_binary(
+    name = "relink_release_manifest_tool",
+    main_module = "bazel.rules.relink_release_manifest",
+    deps = [":rules_py_lib"],
+)
+
+py_binary(
     name = "protoc_gen_grpclib",
     srcs = ["protoc_gen_grpclib.py"],
     deps = [
         "@host_pypi//grpclib",
         "@host_pypi//protobuf",
     ],
+)
+
+py_test(
+    name = "apk_audit_test",
+    size = "small",
+    srcs = ["apk_audit_test.py"],
+    deps = [":rules_py_lib"],
 )
 
 py_test(

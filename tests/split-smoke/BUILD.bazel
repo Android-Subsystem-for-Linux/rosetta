@@ -78,7 +78,7 @@ android_binary(
 [
     pack_apk(
         name = base_name,
-        base_apk = ":smoke_base_bin.apk",
+        base_binary = ":smoke_base_bin",
         build_mode = mode,
         native_libs = {
             ":base_erofs_so": "arm64-v8a/libasl.erofs.core.so",
@@ -147,6 +147,16 @@ aab_audit_test(
 apk_audit_test(
     name = "smoke_base_audit_test",
     apk = ":smoke_base",
+    required_nonempty_entries = [
+        "META-INF/services/com.example.splitsmoke.SmokeContract",
+        "assets/smoke/base-marker.txt",
+        "lib/arm64-v8a/libasl.erofs.core.so",
+    ],
+)
+
+apk_audit_test(
+    name = "smoke_base_release_audit_test",
+    apk = ":smoke_base_release",
     required_nonempty_entries = [
         "META-INF/services/com.example.splitsmoke.SmokeContract",
         "assets/smoke/base-marker.txt",

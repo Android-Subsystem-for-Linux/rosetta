@@ -474,6 +474,7 @@ _FAT_REQUIRED_ENTRIES = _BASE_REQUIRED_ENTRIES + [
         erofs_note_type = "0x41534c01",
         erofs_note_version = 1,
         fgs_manifests = [":supervisor_fgs_manifest_info"],
+        forbid_debuggable = (mode == "release"),
         forbidden_asset_prefixes = [
             "features/",
             "host/",
@@ -517,6 +518,7 @@ _FAT_REQUIRED_ENTRIES = _BASE_REQUIRED_ENTRIES + [
         erofs_note_type = "0x41534c01",
         erofs_note_version = 1,
         fgs_manifests = [":supervisor_fgs_manifest_info"],
+        forbid_debuggable = (mode == "release"),
         forbidden_asset_prefixes = ["mnt/"],
         forbidden_entries = SPLIT_AGGREGATES.forbidden_monolithic_entries,
         min_process_prefix_counts = {":employee": "512"},
@@ -533,6 +535,7 @@ _FAT_REQUIRED_ENTRIES = _BASE_REQUIRED_ENTRIES + [
         erofs_note_name = "ASL_EROFS",
         erofs_note_type = "0x41534c01",
         erofs_note_version = 1,
+        forbid_debuggable = (mode == "release"),
         forbidden_asset_prefixes = ["mnt/"],
         required_nonempty_entries = _BASE_REQUIRED_ENTRIES + SPLIT_AGGREGATES.aab_feature_required_entries,
     )

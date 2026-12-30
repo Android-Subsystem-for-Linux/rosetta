@@ -108,12 +108,17 @@ def _apk_audit_test_impl(ctx):
     )
     expected_split = ctx.attr.expected_split_name
     base_apk_file = ctx.file.base_apk
+    forbid_debuggable = ctx.attr.forbid_debuggable
     if ApkPackInfo in ctx.attr.apk:
         info = ctx.attr.apk[ApkPackInfo]
         if not expected_split and info.split_name:
             expected_split = info.split_name
         if not base_apk_file and info.base_apk:
             base_apk_file = info.base_apk
+        if info.build_mode == "release":
+            forbid_debuggable = True
+    if forbid_debuggable:
+        args.append("--forbid-debuggable")
     if expected_split or ctx.attr.require_feature_split:
         args.append("--require-feature-split")
     if expected_split:
@@ -149,6 +154,7 @@ apk_audit_test = rule(
         "base_apk": attr.label(allow_single_file = [".apk"]),
         "expected_split_name": attr.string(default = ""),
         "fgs_manifests": attr.label_list(providers = [FgsManifestInfo]),
+        "forbid_debuggable": attr.bool(default = False),
         "forbidden_asset_prefixes": attr.string_list(),
         "forbidden_entries": attr.string_list(),
         "min_process_prefix_counts": attr.string_dict(),
@@ -186,6 +192,11 @@ def _aab_audit_test_impl(ctx):
         report.path,
     ]
     _append_erofs_audit_args(args, ctx)
+    forbid_debuggable = ctx.attr.forbid_debuggable or (
+        ApkPackInfo in ctx.attr.aab and ctx.attr.aab[ApkPackInfo].build_mode == "release"
+    )
+    if forbid_debuggable:
+        args.append("--forbid-debuggable")
     if ctx.attr.require_signature:
         args.extend(["--jarsigner", jarsigner])
     if ctx.attr.verify_build_apks:
@@ -231,6 +242,7 @@ aab_audit_test = rule(
     test = True,
     attrs = {
         "aab": attr.label(allow_single_file = [".aab"], mandatory = True),
+        "forbid_debuggable": attr.bool(default = False),
         "forbidden_asset_prefixes": attr.string_list(),
         "require_signature": attr.bool(default = True),
         "required_nonempty_entries": attr.string_list(),

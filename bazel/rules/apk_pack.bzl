@@ -17,6 +17,7 @@ ApkPackInfo = provider(
         "stored_asset_dir_specs": "List of (apk_prefix, File) pairs for stored_asset_dirs.",
         "compressed_asset_dir_specs": "List of (apk_prefix, File) pairs for compressed_asset_dirs.",
         "has_baseline_profile": "Bool indicating whether baseline_profile was provided.",
+        "build_mode": "Build mode ('debug' or 'release').",
         "split_name": "Dynamic feature split name (empty string for base APK).",
         "base_apk": "Base APK File for feature splits (None for base APK).",
     },
@@ -116,14 +117,70 @@ def _resolve_base_resource_apk(ctx, rule_name):
         return res_apk
     return ctx.file.base_apk
 
+def _relink_release_base_apk(ctx, android_sdk, base_apk_file, resource_apk_file, merged_manifest):
+    ext = ("." + base_apk_file.extension) if base_apk_file.extension else ".apk"
+    out = ctx.actions.declare_file(ctx.attr.name + "_release_manifest_base" + ext)
+    ctx.actions.run(
+        mnemonic = "RelinkReleaseManifest",
+        progress_message = "Relinking non-debuggable release manifest for %{label}",
+        executable = ctx.executable._relink_release_manifest,
+        tools = [android_sdk.aapt2],
+        arguments = [
+            "--aapt2",
+            android_sdk.aapt2.executable.path,
+            "--android-jar",
+            android_sdk.android_jar.path,
+            "--resource-apk",
+            resource_apk_file.path,
+            "--base-apk",
+            base_apk_file.path,
+            "--manifest",
+            merged_manifest.path,
+            "--out-apk",
+            out.path,
+        ],
+        inputs = [android_sdk.android_jar, resource_apk_file, base_apk_file, merged_manifest],
+        outputs = [out],
+    )
+    return out
+
 def _pack_apk_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
     out_apk = ctx.actions.declare_file(ctx.attr.name + ".apk")
     resource_jars = collect_runtime_jars(ctx.attr.deps)
-    base_apk_file = _resolve_base_resource_apk(ctx, "pack_apk")
-    using_resource_apk = ctx.attr.base_binary != None
-    if using_resource_apk and not ctx.file.dex_zip:
-        fail("pack_apk %s using base_binary (.ap_) requires dex_zip" % ctx.label)
+    has_apk = ctx.file.base_apk != None
+    has_bin = ctx.attr.base_binary != None
+    if has_apk == has_bin:
+        fail("pack_apk %s must set exactly one of base_apk or base_binary" % ctx.label)
+
+    using_resource_apk = False
+    if has_bin:
+        ide_info = ctx.attr.base_binary[AndroidIdeInfo]
+        res_apk = ide_info.resource_apk
+        if res_apk == None:
+            fail("pack_apk %s base_binary %s has no AndroidIdeInfo.resource_apk" % (ctx.label, ctx.attr.base_binary.label))
+        if ctx.file.dex_zip:
+            base_apk_file = res_apk
+            using_resource_apk = True
+        else:
+            if ide_info.signed_apk == None:
+                fail("pack_apk %s base_binary %s without dex_zip has no AndroidIdeInfo.signed_apk" % (ctx.label, ctx.attr.base_binary.label))
+            base_apk_file = ide_info.signed_apk
+        if ctx.attr.build_mode == "release":
+            merged_manifest = ide_info.generated_manifest
+            if merged_manifest == None:
+                fail("pack_apk %s release build requires AndroidIdeInfo.generated_manifest on %s" % (ctx.label, ctx.attr.base_binary.label))
+            base_apk_file = _relink_release_base_apk(
+                ctx,
+                android_sdk,
+                base_apk_file,
+                res_apk,
+                merged_manifest,
+            )
+    else:
+        if ctx.attr.build_mode == "release":
+            fail("pack_apk %s with build_mode = 'release' requires base_binary so AndroidManifest.xml can be relinked without --debug-mode" % ctx.label)
+        base_apk_file = ctx.file.base_apk
 
     args = ctx.actions.args()
     args.use_param_file("@%s", use_always = True)
@@ -176,6 +233,7 @@ def _pack_apk_impl(ctx):
             stored_asset_dir_specs = packed.stored_asset_dirs,
             compressed_asset_dir_specs = packed.compressed_asset_dirs,
             has_baseline_profile = bool(ctx.file.baseline_profile),
+            build_mode = ctx.attr.build_mode,
             split_name = "",
             base_apk = None,
         ),
@@ -208,6 +266,11 @@ _pack_apk_raw = rule(
         ),
         "_apk_packer": attr.label(
             default = Label("//tools/apk-packer/apk:apk_packer"),
+            executable = True,
+            cfg = "exec",
+        ),
+        "_relink_release_manifest": attr.label(
+            default = Label("//bazel/rules:relink_release_manifest_tool"),
             executable = True,
             cfg = "exec",
         ),
@@ -327,6 +390,7 @@ def _pack_feature_split_impl(ctx):
             stored_asset_dir_specs = packed.stored_asset_dirs,
             compressed_asset_dir_specs = packed.compressed_asset_dirs,
             has_baseline_profile = False,
+            build_mode = ctx.attr.build_mode,
             split_name = ctx.attr.split_name,
             base_apk = ctx.file.base_apk,
         ),
