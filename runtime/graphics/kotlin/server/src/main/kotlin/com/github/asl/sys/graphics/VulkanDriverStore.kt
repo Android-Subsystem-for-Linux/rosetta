@@ -5,6 +5,7 @@ import android.os.Build
 import android.system.Os
 import android.system.OsConstants
 import com.github.asl.foundation.io.Elf64Inspector
+import com.github.asl.foundation.io.HexIds
 import com.github.asl.foundation.io.writeAtomic0600
 import com.github.asl.foundation.os.DeviceSocInfo
 import com.github.asl.foundation.os.ProcessContext
@@ -154,7 +155,7 @@ class VulkanDriverStore internal constructor(
             val staged = VulkanDriverPackageReader.stage(tempFile, stagingDir, displayName)
             val primarySo = File(stagingDir, staged.libraryName)
             val elfInfo = validatePrimaryElf(primarySo)
-            val hex16 = VulkanDriverPackageReader.sha256Hex16(primarySo)
+            val hex16 = HexIds.sha256Hex16(primarySo)
             val record = buildCustomRecord(hex16, staged, elfInfo, displayName)
             withStoreLock {
                 installStagedDriver(hex16, stagingDir, record)

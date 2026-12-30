@@ -38,6 +38,7 @@ _COMMON_DEPS = [
     "@crates//:rustix",
     "@crates//:thiserror",
     "@crates//:uniffi",
+    "@crates//:zip",
 ]
 
 _SRCS = glob(["src/**/*.rs"])

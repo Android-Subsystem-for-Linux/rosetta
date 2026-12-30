@@ -120,7 +120,8 @@ object ProcessContext {
         }
     }
 
-    internal fun formatFingerprint(info: ApplicationInfo?): String {
+    /** Deterministic fingerprint of base + sorted split APK paths from [info]. */
+    fun formatFingerprint(info: ApplicationInfo?): String {
         if (info == null) return ""
         val source = info.sourceDir.orEmpty()
         val splits = info.splitSourceDirs

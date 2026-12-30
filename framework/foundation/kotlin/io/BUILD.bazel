@@ -48,8 +48,20 @@ kt_jvm_library(
 
 java_test(
     name = "asset_slices_test",
+    data = [
+        "//framework/foundation/rust/jni:asl_foundation_jni_host_so",
+    ],
+    jvm_flags = [
+        "-Djna.library.path=framework/foundation/rust/jni/host",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
     test_class = "com.github.asl.foundation.io.AssetSlicesTest",
-    runtime_deps = [":unit_tests_lib"],
+    # Desktop JNA JAR bundles host libjnidispatch.so and must precede the Android AAR classes.
+    # do not sort
+    runtime_deps = [
+        "@build_tools_maven//:net_java_dev_jna_jna",
+        ":unit_tests_lib",
+    ],
 )
 
 java_test(

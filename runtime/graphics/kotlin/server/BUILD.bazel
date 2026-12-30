@@ -72,9 +72,26 @@ kt_jvm_library(
     for test_name, cls in [
         ("graphics_arguments_test", "GraphicsArgumentsTest"),
         ("graphics_sockets_test", "GraphicsSocketsTest"),
-        ("vulkan_driver_store_test", "VulkanDriverStoreTest"),
     ]
 ]
+
+java_test(
+    name = "vulkan_driver_store_test",
+    data = [
+        "//framework/foundation/rust/jni:asl_foundation_jni_host_so",
+    ],
+    jvm_flags = [
+        "-Djna.library.path=framework/foundation/rust/jni/host",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    test_class = "com.github.asl.sys.graphics.VulkanDriverStoreTest",
+    # Desktop JNA JAR bundles host libjnidispatch.so and must precede the Android AAR classes.
+    # do not sort
+    runtime_deps = [
+        "@build_tools_maven//:net_java_dev_jna_jna",
+        ":unit_tests_lib",
+    ],
+)
 
 ktlint_test(
     name = "test_ktlint_test",

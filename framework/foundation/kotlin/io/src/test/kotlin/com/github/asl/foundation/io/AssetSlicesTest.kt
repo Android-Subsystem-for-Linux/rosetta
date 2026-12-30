@@ -13,9 +13,7 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.channels.FileChannel
 import java.nio.file.Files
-import java.nio.file.StandardOpenOption
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -62,7 +60,7 @@ class AssetSlicesTest {
     private class ZipSpec(
         val name: String,
         val payload: ByteArray,
-        val method: Int = ApkErofsLocator.ZIP_STORED,
+        val method: Int = ZIP_STORED,
         val lfhExtraPad: Int = 0,
         val gpFlags: Int = 0,
         val forceZip64Extra: Boolean = false,
@@ -110,9 +108,8 @@ class AssetSlicesTest {
 
             // Fake EOCD signature buried in comment, APK Signing Block before CD, LFH-only padding,
             // and GP bit 3 (Data Descriptor) enabled.
-            val fakeComment = ByteArray(40).also {
-                ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).putInt(0, 0x06054b50)
-            }
+            val fakeComment =
+                "PK\u0005\u0006 fake eocd comment tail padding!".toByteArray(Charsets.US_ASCII)
             val apkPath = File(dir, "aligned.apk")
             val entryName = ApkErofsLocator.apkEntryName("features/graphics.erofs")
             writeZip(
@@ -132,14 +129,10 @@ class AssetSlicesTest {
                 alignStoredTo = 16_384,
             )
 
-            FileChannel.open(apkPath.toPath(), StandardOpenOption.READ).use { ch ->
-                val info = requireNotNull(ApkErofsLocator.findZipEntry(ch, ch.size(), entryName))
-                assertEquals(ApkErofsLocator.ZIP_STORED, info.method)
-                assertEquals(0L, (info.dataOffset + 16_384L) % 16_384L)
-                val parsed = ApkErofsLocator.parseErofsElfNote(ch, info.dataOffset, info.uncompSize)
-                assertEquals(16_384L, parsed.offset)
-                assertEquals(erofsPayload.size.toLong(), parsed.size)
-            }
+            val loc4 = ApkErofsLocator.locateApkPayload(apkPath, entryName)
+            assertEquals(0L, (loc4.entryDataOffset + loc4.payloadOffset) % 16_384L)
+            assertEquals(16_384L, loc4.payloadOffset)
+            assertEquals(erofsPayload.size.toLong(), loc4.payloadSize)
 
             // ZIP64 EOCD locator + conditional 0x0001 extra field + p_align=8 note.
             val zip64Apk = File(dir, "zip64.apk")
@@ -150,13 +143,10 @@ class AssetSlicesTest {
                 comment = ByteArray(0),
                 zip64 = true,
             )
-            FileChannel.open(zip64Apk.toPath(), StandardOpenOption.READ).use { ch ->
-                val info = requireNotNull(ApkErofsLocator.findZipEntry(ch, ch.size(), entryName))
-                assertEquals(so8.size.toLong(), info.uncompSize)
-                val parsed = ApkErofsLocator.parseErofsElfNote(ch, info.dataOffset, info.uncompSize)
-                assertEquals(16_384L, parsed.offset)
-                assertEquals(erofsPayload.size.toLong(), parsed.size)
-            }
+            val loc8 = ApkErofsLocator.locateApkPayload(zip64Apk, entryName)
+            assertEquals(so8.size.toLong(), loc8.entrySize)
+            assertEquals(16_384L, loc8.payloadOffset)
+            assertEquals(erofsPayload.size.toLong(), loc8.payloadSize)
 
             // Encrypted entry (GP bit 0) is rejected explicitly.
             val encApk = File(dir, "encrypted.apk")
@@ -167,10 +157,8 @@ class AssetSlicesTest {
                 comment = ByteArray(0),
                 zip64 = false,
             )
-            FileChannel.open(encApk.toPath(), StandardOpenOption.READ).use { ch ->
-                assertThrows(IOException::class.java) {
-                    ApkErofsLocator.findZipEntry(ch, ch.size(), entryName)
-                }
+            assertThrows(IOException::class.java) {
+                ApkErofsLocator.locateApkPayload(encApk, entryName)
             }
         } finally {
             dir.deleteRecursively()
@@ -178,7 +166,7 @@ class AssetSlicesTest {
     }
 
     @Test
-    fun resolverCoversNativeLibDirectAlignedFallbackDeflatedAndIsolation() {
+    fun resolverCoversNativeLibDirectAlignedUnalignedFallbackDeflatedRejectAndIsolation() {
         val dir = Files.createTempDirectory("asset-slices-resolver-").toFile()
         try {
             val cacheDir = File(dir, "cache")
@@ -189,7 +177,7 @@ class AssetSlicesTest {
             val soName = ApkErofsLocator.soFileName("fonts.erofs")
 
             // Seed stale staging under the active cache directory.
-            val newScopeDir = File(File(cacheDir, "asset-fd"), AssetSlices.sha256Hex("fonts.erofs"))
+            val newScopeDir = File(File(cacheDir, "asset-fd"), HexIds.sha256Hex32("fonts.erofs"))
                 .apply { mkdirs() }
             File(newScopeDir, "stale").writeText("stale")
 
@@ -257,12 +245,34 @@ class AssetSlicesTest {
             assertEquals(erofsPayload.size.toLong(), stagedFromReject.length)
             assertArrayEquals(erofsPayload, File(stagedFromReject.path).readBytes())
 
-            // (4) DEFLATED APK inflates via ZipFile and strips ELF64 header into cache.
+            // (4) Unaligned ZIP_STORED APK stages raw EROFS payload into cache at offset 0.
+            val unalignedApk = File(dir, "unaligned.apk")
+            writeZip(
+                target = unalignedApk,
+                entries = listOf(ZipSpec(entryName, soBytes, lfhExtraPad = 7)),
+                insertSigningBlock = false,
+                comment = ByteArray(0),
+                zip64 = false,
+                alignStoredTo = 1,
+            )
+            val unalignedCtx = TestContext(
+                ApplicationInfo().apply {
+                    nativeLibraryDir = emptyLibDir.path
+                    sourceDir = unalignedApk.path
+                },
+                cacheDir,
+            )
+            val unalignedLoc = resolver.locateErofsSlice(unalignedCtx, "fonts.erofs", "asset-fd")
+            assertEquals(0L, unalignedLoc.offset)
+            assertEquals(erofsPayload.size.toLong(), unalignedLoc.length)
+            assertArrayEquals(erofsPayload, File(unalignedLoc.path).readBytes())
+
+            // (5) Non-STORED (DEFLATED) APK entry is explicitly rejected with IOException.
             val deflatedApk = File(dir, "deflated.apk")
             writeZip(
                 target = deflatedApk,
                 entries = listOf(
-                    ZipSpec(entryName, soBytes, method = ApkErofsLocator.ZIP_DEFLATED),
+                    ZipSpec(entryName, soBytes, method = ZIP_DEFLATED),
                 ),
                 insertSigningBlock = false,
                 comment = ByteArray(0),
@@ -275,10 +285,9 @@ class AssetSlicesTest {
                 },
                 cacheDir,
             )
-            val deflatedLoc = resolver.locateErofsSlice(deflatedCtx, "fonts.erofs", "asset-fd")
-            assertEquals(0L, deflatedLoc.offset)
-            assertEquals(erofsPayload.size.toLong(), deflatedLoc.length)
-            assertArrayEquals(erofsPayload, File(deflatedLoc.path).readBytes())
+            assertThrows(IOException::class.java) {
+                resolver.locateErofsSlice(deflatedCtx, "fonts.erofs", "asset-fd")
+            }
 
             // (5) Process-app cache retries liveAppInfo once on miss and on ENOENT.
             val splitApk = File(dir, "split_graphics.apk")
@@ -500,11 +509,9 @@ class AssetSlicesTest {
             hdr.putInt(type)
             notes.write(hdr.array())
             notes.write(name)
-            val namePad = alignPad(name.size, pAlign.toInt())
-            notes.write(ByteArray(namePad))
+            notes.write(ByteArray(alignPad(notes.size(), pAlign.toInt())))
             notes.write(desc)
-            val descPad = alignPad(desc.size, pAlign.toInt())
-            notes.write(ByteArray(descPad))
+            notes.write(ByteArray(alignPad(notes.size(), pAlign.toInt())))
         }
         if (prependDummyNote) {
             // Length 5 forces distinct offsets between 4-byte and 8-byte alignment.
@@ -578,14 +585,14 @@ class AssetSlicesTest {
         for (spec in entries) {
             val nameBytes = spec.name.toByteArray(Charsets.UTF_8)
             val crc = CRC32().apply { update(spec.payload) }.value
-            val compBytes = if (spec.method == ApkErofsLocator.ZIP_DEFLATED) {
+            val compBytes = if (spec.method == ZIP_DEFLATED) {
                 deflateRaw(spec.payload)
             } else {
                 spec.payload
             }
             val lfhOffset = out.size().toLong()
             var extraLen = spec.lfhExtraPad
-            if (spec.method == ApkErofsLocator.ZIP_STORED && alignStoredTo > 1) {
+            if (spec.method == ZIP_STORED && alignStoredTo > 1) {
                 val baseData = lfhOffset + 30L + nameBytes.size + extraLen
                 val rem = (baseData % alignStoredTo).toInt()
                 if (rem != 0) extraLen += alignStoredTo - rem
@@ -714,5 +721,10 @@ class AssetSlicesTest {
         }
         deflater.end()
         return out.toByteArray()
+    }
+
+    private companion object {
+        const val ZIP_STORED = 0
+        const val ZIP_DEFLATED = 8
     }
 }

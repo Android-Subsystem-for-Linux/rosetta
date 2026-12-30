@@ -9,6 +9,7 @@ pub mod erofs;
 mod fd_slice;
 pub mod uds;
 mod wake;
+pub mod zip_inspect;
 
 uniffi::setup_scaffolding!();
 
@@ -27,4 +28,8 @@ pub use erofs::{
 pub use uds::{
     NativePeerCredentials, NativeUnixAddress, NativeUnixNamespace, NativeUnixServerSocket,
     NativeUnixSocket, UnixSocketError,
+};
+pub use zip_inspect::{
+    NativeApkErofsLocation, NativeErofsPayloadRange, ZipInspectError, locate_apk_erofs_payload,
+    locate_elf_erofs_payload, scan_apk_erofs_entries, verify_zip_no_symlinks,
 };

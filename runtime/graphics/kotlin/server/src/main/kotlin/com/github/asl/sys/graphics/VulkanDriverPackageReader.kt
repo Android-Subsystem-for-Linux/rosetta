@@ -1,12 +1,9 @@
 package com.github.asl.sys.graphics
 
+import com.github.asl.foundation.io.ZipArchiveInspector
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.io.RandomAccessFile
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.security.MessageDigest
 import java.util.zip.ZipFile
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -35,15 +32,6 @@ internal object VulkanDriverPackageReader {
     private const val DEFAULT_RAW_LIB_NAME = "driver.so"
     private const val COPY_BUFFER_BYTES = 64 * 1024
     private const val MAX_META_BYTES = 1024L * 1024L
-    private const val HEX_16_BYTES = 8
-    private const val EOCD_SIG = 0x06054b50
-    private const val CD_SIG = 0x02014b50
-    private const val EOCD_MIN_BYTES = 22
-    private const val MAX_ZIP_COMMENT_BYTES = 65_535
-    private const val CD_HEADER_BYTES = 46
-    private const val UNIX_HOST_OS = 3
-    private const val POSIX_TYPE_MASK = 0xF000
-    private const val POSIX_SYMLINK = 0xA000
 
     private val ZIP_MAGIC = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
     private val ELF_MAGIC = byteArrayOf(0x7F, 0x45, 0x4C, 0x46)
@@ -55,19 +43,6 @@ internal object VulkanDriverPackageReader {
             ImportKind.ZIP -> extractZipPackage(sourceFile, stagingDir, displayName)
             ImportKind.ELF -> copyRawElf(sourceFile, stagingDir, displayName)
         }
-    }
-
-    fun sha256Hex16(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(COPY_BUFFER_BYTES)
-        file.inputStream().use { input ->
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        return digest.digest().toHexString(0, HEX_16_BYTES)
     }
 
     fun isSafeName(name: String): Boolean = name.isNotEmpty() &&
@@ -103,7 +78,11 @@ internal object VulkanDriverPackageReader {
         stagingDir: File,
         displayName: String,
     ): StagedDriver {
-        assertNoZipSymlinks(zipFile, displayName)
+        ZipArchiveInspector.assertNoSymlinks(
+            zipFile = zipFile,
+            maxEntries = VulkanDriverCatalog.MAX_ZIP_ENTRIES,
+            displayName = displayName,
+        )
         var entryCount = 0
         var totalBytes = 0L
         val seenNames = HashSet<String>()
@@ -205,79 +184,6 @@ internal object VulkanDriverPackageReader {
                 "(found ${soFiles.size})"
         }
         return soFiles.single().name
-    }
-
-    private fun assertNoZipSymlinks(zipFile: File, displayName: String) {
-        RandomAccessFile(zipFile, "r").use { raf ->
-            val fileLen = raf.length()
-            require(fileLen >= EOCD_MIN_BYTES) { "Truncated ZIP archive: '$displayName'" }
-            val searchStart = maxOf(0L, fileLen - EOCD_MIN_BYTES - MAX_ZIP_COMMENT_BYTES)
-            val tail = ByteArray((fileLen - searchStart).toInt())
-            raf.seek(searchStart)
-            raf.readFully(tail)
-            val buf = ByteBuffer.wrap(tail).order(ByteOrder.LITTLE_ENDIAN)
-            val eocdPos = findEocdOffset(buf, tail.size, displayName)
-            val totalEntries = buf.getShort(eocdPos + 10).toInt() and 0xFFFF
-            val cdOffset = buf.getInt(eocdPos + 16).toLong() and 0xFFFFFFFFL
-            require(totalEntries != 0xFFFF && cdOffset != 0xFFFFFFFFL) {
-                "Unsupported ZIP64 archive: '$displayName'"
-            }
-            require(totalEntries <= VulkanDriverCatalog.MAX_ZIP_ENTRIES) {
-                "Archive '$displayName' exceeds maximum entry count " +
-                    "(${VulkanDriverCatalog.MAX_ZIP_ENTRIES})"
-            }
-            scanCentralDirectoryForSymlinks(raf, cdOffset, totalEntries, fileLen, displayName)
-        }
-    }
-
-    private fun findEocdOffset(buf: ByteBuffer, tailLen: Int, displayName: String): Int {
-        for (pos in tailLen - EOCD_MIN_BYTES downTo 0) {
-            if (buf.getInt(pos) == EOCD_SIG) {
-                val commentLen = buf.getShort(pos + 20).toInt() and 0xFFFF
-                if (pos + EOCD_MIN_BYTES + commentLen == tailLen) return pos
-            }
-        }
-        throw IllegalArgumentException("Missing ZIP end-of-central-directory: '$displayName'")
-    }
-
-    private fun scanCentralDirectoryForSymlinks(
-        raf: RandomAccessFile,
-        cdOffset: Long,
-        totalEntries: Int,
-        fileLen: Long,
-        displayName: String,
-    ) {
-        var cursor = cdOffset
-        val header = ByteArray(CD_HEADER_BYTES)
-        val headerBuf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
-        repeat(totalEntries) {
-            require(cursor + CD_HEADER_BYTES <= fileLen) {
-                "Truncated ZIP central directory in '$displayName'"
-            }
-            raf.seek(cursor)
-            raf.readFully(header)
-            require(headerBuf.getInt(0) == CD_SIG) {
-                "Corrupt ZIP central directory signature in '$displayName'"
-            }
-            val versionMadeBy = headerBuf.getShort(4).toInt() and 0xFFFF
-            val nameLen = headerBuf.getShort(28).toInt() and 0xFFFF
-            val extraLen = headerBuf.getShort(30).toInt() and 0xFFFF
-            val commentLen = headerBuf.getShort(32).toInt() and 0xFFFF
-            val extAttrs = headerBuf.getInt(38)
-            val nameEnd = cursor + CD_HEADER_BYTES + nameLen
-            require(nameEnd <= fileLen) { "Truncated ZIP entry name in '$displayName'" }
-            val hostOs = (versionMadeBy ushr 8) and 0xFF
-            val posixType = (extAttrs ushr 16) and POSIX_TYPE_MASK
-            if (hostOs == UNIX_HOST_OS && posixType == POSIX_SYMLINK) {
-                val nameBytes = ByteArray(nameLen)
-                raf.readFully(nameBytes)
-                val name = nameBytes.decodeToString()
-                throw IllegalArgumentException(
-                    "Archive '$displayName' contains forbidden symlink entry '$name'",
-                )
-            }
-            cursor = nameEnd + extraLen + commentLen
-        }
     }
 
     private fun copyBounded(
