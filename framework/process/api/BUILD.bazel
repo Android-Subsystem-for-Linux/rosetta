@@ -37,7 +37,7 @@ kt_android_module(
         ":employee_slots_consts",
         "//contracts/parcel/process",
         "//framework/binder/runtime",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_lifecycle_lifecycle_service",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",

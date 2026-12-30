@@ -1,0 +1,131 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_android_module(
+    name = "io",
+    custom_package = "com.github.asl.foundation.io",
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
+    manifest = None,
+    deps = [
+        "//framework/foundation/kotlin:foundation_uniffi",
+        "//framework/foundation/kotlin/core",
+        "@android_maven//:androidx_annotation_annotation",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
+kt_jvm_library(
+    name = "android_test_lib",
+    testonly = True,
+    srcs = glob(["src/androidTest/kotlin/**/*.kt"]),
+    associates = [":io"],
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "@android_maven//:androidx_test_ext_junit",
+        "@android_maven//:junit_junit",
+    ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":io"],
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//framework/foundation/kotlin:foundation_uniffi",
+        "//framework/foundation/kotlin/core",
+        "@android_maven//:junit_junit",
+        "@android_maven//:net_java_dev_jna_jna",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+    ],
+)
+
+java_test(
+    name = "asset_slices_test",
+    test_class = "com.github.asl.foundation.io.AssetSlicesTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+java_test(
+    name = "elf64_inspector_jvm_test",
+    data = [
+        "//framework/foundation/rust/jni:asl_foundation_jni_host_so",
+    ],
+    jvm_flags = [
+        "-Djna.library.path=framework/foundation/rust/jni/host",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    test_class = "com.github.asl.foundation.io.Elf64InspectorJvmTest",
+    # Desktop JNA JAR bundles host libjnidispatch.so and must precede the Android AAR classes.
+    # do not sort
+    runtime_deps = [
+        "@build_tools_maven//:net_java_dev_jna_jna",
+        ":unit_tests_lib",
+    ],
+)
+
+java_test(
+    name = "erofs_archive_jvm_test",
+    data = [
+        "//framework/foundation/rust/jni:asl_foundation_jni_host_so",
+        "//framework/foundation/rust/jni:erofs_fixture_image",
+        "//framework/foundation/rust/jni:erofs_fixture_large",
+        "//framework/foundation/rust/jni:erofs_fixture_small",
+    ],
+    jvm_flags = [
+        "-Djna.library.path=framework/foundation/rust/jni/host",
+        "-Dasl.erofs.img=$(rootpath //framework/foundation/rust/jni:erofs_fixture_image)",
+        "-Dasl.erofs.large=$(rootpath //framework/foundation/rust/jni:erofs_fixture_large)",
+        "-Dasl.erofs.small=$(rootpath //framework/foundation/rust/jni:erofs_fixture_small)",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    test_class = "com.github.asl.foundation.io.ErofsArchiveJvmTest",
+    # Desktop JNA JAR bundles host libjnidispatch.so and must precede the Android AAR classes.
+    # do not sort
+    runtime_deps = [
+        "@build_tools_maven//:net_java_dev_jna_jna",
+        ":unit_tests_lib",
+    ],
+)
+
+java_test(
+    name = "shared_byte_channel_native_jvm_test",
+    data = [
+        "//framework/foundation/rust/jni:asl_foundation_jni_host_so",
+    ],
+    jvm_flags = [
+        "-Djna.library.path=framework/foundation/rust/jni/host",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    test_class = "com.github.asl.foundation.io.SharedByteChannelNativeJvmTest",
+    # Desktop JNA JAR bundles host libjnidispatch.so and must precede the Android AAR classes.
+    # do not sort
+    runtime_deps = [
+        "@build_tools_maven//:net_java_dev_jna_jna",
+        ":unit_tests_lib",
+    ],
+)
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob([
+        "src/androidTest/kotlin/**/*.kt",
+        "src/test/kotlin/**/*.kt",
+    ]),
+)
+
+kotlin_analysis_target(
+    name = "android_test_lib_kotlin_analysis",
+    targets = [":android_test_lib"],
+)
+
+kotlin_analysis_target(
+    name = "unit_tests_lib_kotlin_analysis",
+    targets = [":unit_tests_lib"],
+)

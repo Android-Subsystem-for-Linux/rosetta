@@ -161,7 +161,7 @@ java_test(
     # do not sort
     runtime_deps = [
         ":patched_context_wrapper",
-        "//framework/foundation/kotlin:process_context_jvm_test_stub",
+        "//framework/foundation/kotlin/core:process_context_jvm_test_stub",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         ":base_transformed",
         ":e2e_test_lib",

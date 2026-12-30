@@ -397,7 +397,8 @@ EOF""" % (ANDROID_MIN_SDK, ANDROID_TARGET_SDK),
     for name, target, out in [
         ("app_android_test_jar_file", "//app/base:app_android_test_lib", "app_android_test_classes.jar"),
         ("binder_discovery_android_test_jar_file", "//framework/binder/discovery:android_test_lib", "binder_discovery_android_test_classes.jar"),
-        ("foundation_android_test_jar_file", "//framework/foundation/kotlin:android_test_lib", "foundation_android_test_classes.jar"),
+        ("foundation_core_android_test_jar_file", "//framework/foundation/kotlin/core:android_test_lib", "foundation_core_android_test_classes.jar"),
+        ("foundation_io_android_test_jar_file", "//framework/foundation/kotlin/io:android_test_lib", "foundation_io_android_test_classes.jar"),
         ("graphics_android_test_jar_file", "//runtime/graphics/kotlin/server:android_test_lib", "graphics_android_test_classes.jar"),
     ]
 ]
@@ -409,7 +410,8 @@ java_import(
         ":app_android_test_jar_file",
         ":binder_discovery_android_test_jar_file",
         ":graphics_android_test_jar_file",
-        ":foundation_android_test_jar_file",
+        ":foundation_core_android_test_jar_file",
+        ":foundation_io_android_test_jar_file",
     ],
     deps = [
         "@android_maven//:androidx_test_ext_junit",

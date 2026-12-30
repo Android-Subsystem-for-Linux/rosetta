@@ -1,0 +1,58 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
+load("//bazel/rules:kt_android.bzl", "kt_android_module")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_android_module(
+    name = "uds",
+    custom_package = "com.github.asl.foundation.uds",
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
+    manifest = None,
+    proguard_specs = ["consumer-rules.pro"],
+    deps = [
+        "//framework/foundation/kotlin:foundation_uniffi",
+    ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":uds"],
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "//framework/foundation/kotlin:foundation_uniffi",
+        "@android_maven//:junit_junit",
+    ],
+)
+
+java_test(
+    name = "unix_socket_native_jvm_test",
+    data = [
+        "//framework/foundation/rust/jni:asl_foundation_jni_host_so",
+    ],
+    jvm_flags = [
+        "-Djna.library.path=framework/foundation/rust/jni/host",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    test_class = "com.github.asl.foundation.uds.UnixSocketNativeJvmTest",
+    # Desktop JNA JAR bundles host libjnidispatch.so and must precede the Android AAR classes.
+    # do not sort
+    runtime_deps = [
+        "@build_tools_maven//:net_java_dev_jna_jna",
+        ":unit_tests_lib",
+    ],
+)
+
+ktlint_test(
+    name = "test_ktlint_test",
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+)
+
+kotlin_analysis_target(
+    name = "unit_tests_lib_kotlin_analysis",
+    targets = [":unit_tests_lib"],
+)

@@ -40,7 +40,7 @@ kt_android_module(
     ],
     deps = [
         "//contracts/proto:grpcjsb_jvm",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
         "@android_maven//:androidx_webkit_webkit",
         "@android_maven//:com_google_protobuf_protobuf_java",
         "@android_maven//:io_grpc_grpc_api",
@@ -68,7 +68,7 @@ kt_jvm_library(
         ":echo_test_jvm",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "//contracts/proto:grpcjsb_jvm",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
         "@android_maven//:com_google_protobuf_protobuf_java",
         "@android_maven//:io_grpc_grpc_api",
         "@android_maven//:io_grpc_grpc_kotlin_stub",

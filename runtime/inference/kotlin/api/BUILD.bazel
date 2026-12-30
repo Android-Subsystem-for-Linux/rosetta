@@ -13,7 +13,7 @@ kt_android_module(
     manifest = None,
     proguard_specs = ["backend-api-consumer-rules.pro"],
     deps = [
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
     ],
 )
 
@@ -24,7 +24,7 @@ kt_jvm_library(
     associates = [":api"],
     deps = [
         "//bazel/toolchains/android_sdk:mockable_android_jar",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
         "@android_maven//:junit_junit",
     ],
 )

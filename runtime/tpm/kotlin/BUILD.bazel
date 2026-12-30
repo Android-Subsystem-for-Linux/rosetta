@@ -27,7 +27,7 @@ kt_android_module(
         ":tpm_uniffi",
         "//contracts/parcel/process",
         "//framework/container/kotlin/driver",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
         "//framework/process/api",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_core_core",
@@ -46,7 +46,7 @@ kt_jvm_library(
         ":tpm_uniffi",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "//framework/container/kotlin/driver",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
         "@android_maven//:junit_junit",
     ],
 )

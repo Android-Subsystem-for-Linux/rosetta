@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [内核装配](capabilities.md) · [容器引擎](../engine/overview.md#容器网络) · [checkpoint](checkpoint.md) · [网络实测](../../results/network.md) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`framework/netstack/` · `framework/foundation/kotlin/src/main/kotlin/com/github/asl/foundation/net/` · `contracts/abi/go/netring/` · `runtime/engine/go/` · `runtime/sentry/go/pkg/sentry/boot/`
+> 对应代码：`framework/netstack/` · `framework/foundation/kotlin/net/` · `contracts/abi/go/netring/` · `runtime/engine/go/` · `runtime/sentry/go/pkg/sentry/boot/`
 
 **容器默认经 `eth0` 与 Sentry 进程内用户态 NAT 网关（`sandbox` 模式）访问外网，无需 root、TUN 或 VpnService；追求接近原生吞吐与延迟时可选 `host` 模式经 `hostinet` 直通宿主内核网络栈；`none` 模式则仅保留 `lo`，供容器引擎动态加入 `netring` 共享内存网卡。** 本页涵盖全部三种网络模式、转发/DNS 规则、多网络路由绑定（`dev.asl.network.bind`）、端口发布与 `netring`/`Connect`/`Redirect` 契约；Docker 二层虚拟网桥与 `127.0.0.11` 内嵌解析器见[容器引擎](../engine/overview.md#容器网络)。
 

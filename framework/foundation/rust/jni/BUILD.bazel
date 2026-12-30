@@ -171,7 +171,7 @@ erofs_image(
         ":erofs_fixture_layer": "",
         ":erofs_fixture_nested_layer": "",
     },
-    visibility = ["//framework/foundation/kotlin:__pkg__"],
+    visibility = ["//framework/foundation/kotlin/io:__pkg__"],
 )
 
 rust_test(

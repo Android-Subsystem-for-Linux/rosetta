@@ -15,11 +15,12 @@ kt_android_module(
     proguard_specs = ["driver-consumer-rules.pro"],
     exports = [
         "//contracts/parcel/process",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
     ],
     deps = [
         "//contracts/parcel/process",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
+        "//framework/foundation/kotlin/io",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
@@ -34,7 +35,7 @@ kt_jvm_library(
     deps = [
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "//contracts/parcel/process",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
         "@android_maven//:junit_junit",
     ],
 )

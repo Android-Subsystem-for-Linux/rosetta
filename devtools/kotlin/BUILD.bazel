@@ -26,7 +26,8 @@ kt_android_module(
         "//framework/binder/discovery",
         "//framework/binder/runtime",
         "//framework/container/kotlin/control",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
+        "//framework/foundation/kotlin/io",
         "//framework/process/api",
         "@android_maven//:io_grpc_grpc_okhttp",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
@@ -64,7 +65,7 @@ java_test(
     # process_context_jvm_test_stub must precede mockable_android_jar on the runtime classpath.
     # do not sort
     runtime_deps = [
-        "//framework/foundation/kotlin:process_context_jvm_test_stub",
+        "//framework/foundation/kotlin/core:process_context_jvm_test_stub",
         ":unit_tests_lib",
     ],
 )
@@ -75,7 +76,7 @@ java_test(
     # process_context_jvm_test_stub must precede mockable_android_jar on the runtime classpath.
     # do not sort
     runtime_deps = [
-        "//framework/foundation/kotlin:process_context_jvm_test_stub",
+        "//framework/foundation/kotlin/core:process_context_jvm_test_stub",
         ":unit_tests_lib",
     ],
 )
@@ -86,7 +87,7 @@ java_test(
     # process_context_jvm_test_stub must precede mockable_android_jar on the runtime classpath.
     # do not sort
     runtime_deps = [
-        "//framework/foundation/kotlin:process_context_jvm_test_stub",
+        "//framework/foundation/kotlin/core:process_context_jvm_test_stub",
         ":unit_tests_lib",
     ],
 )

@@ -23,7 +23,7 @@ kt_android_module(
     ],
     deps = [
         "//framework/binder/runtime",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
         "@android_maven//:androidx_core_core",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
     ],

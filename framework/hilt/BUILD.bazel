@@ -19,7 +19,7 @@ kt_android_module(
         "@android_maven//:com_google_dagger_hilt_android",
     ],
     deps = [
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
         "@android_maven//:androidx_fragment_fragment",
         "@android_maven//:androidx_lifecycle_lifecycle_common",
         "@android_maven//:androidx_lifecycle_lifecycle_viewmodel",
@@ -34,7 +34,7 @@ kt_jvm_library(
     associates = [":hilt_impl"],
     deps = [
         "//bazel/toolchains/android_sdk:mockable_android_jar",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
         "@android_maven//:androidx_fragment_fragment",
         "@android_maven//:androidx_lifecycle_lifecycle_common",
         "@android_maven//:androidx_lifecycle_lifecycle_runtime",

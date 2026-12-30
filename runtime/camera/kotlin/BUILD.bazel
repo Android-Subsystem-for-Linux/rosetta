@@ -33,7 +33,7 @@ kt_android_module(
         ":camera_uniffi",
         "//contracts/parcel/process",
         "//framework/container/kotlin/driver",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
         "//framework/process/api",
         "@android_maven//:androidx_annotation_annotation",
         "@android_maven//:androidx_annotation_annotation_experimental",

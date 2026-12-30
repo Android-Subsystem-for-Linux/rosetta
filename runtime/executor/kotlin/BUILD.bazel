@@ -18,7 +18,7 @@ kt_android_module(
         ":executor_uniffi",
         "//contracts/parcel/hosted",
         "//contracts/parcel/process",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
         "//framework/process/api",
         "@android_maven//:com_google_auto_service_auto_service_annotations",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",

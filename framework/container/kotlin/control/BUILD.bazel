@@ -10,13 +10,13 @@ kt_android_module(
     exports = [
         "//contracts/parcel/hosted",
         "//framework/binder/runtime",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/io",
     ],
     deps = [
         "//contracts/parcel/hosted",
         "//contracts/parcel/process",
         "//framework/binder/runtime",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/io",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
     ],
 )

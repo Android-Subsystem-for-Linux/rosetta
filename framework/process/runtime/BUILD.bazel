@@ -27,7 +27,7 @@ kt_android_module(
     deps = [
         "//contracts/parcel/process",
         "//framework/binder/runtime",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
         "//framework/process/api",
         "//framework/process/api:employee_slots_manifest",
         "//framework/startup/hilt",

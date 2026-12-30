@@ -29,7 +29,7 @@ _DEPS = [
     "//app/base:app_base_lib",
     "//contracts/parcel/graphics",
     "//contracts/proto:dashboard_display_jvm",
-    "//framework/foundation/kotlin",
+    "//framework/foundation/kotlin/core",
     "//framework/grpcjsb/kotlin",
     "//framework/hilt",
     "//framework/process/api",

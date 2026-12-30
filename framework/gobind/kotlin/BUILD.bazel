@@ -17,7 +17,7 @@ kt_android_module(
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
     ],
     deps = [
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
         "@android_maven//:net_java_dev_jna_jna",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
     ],

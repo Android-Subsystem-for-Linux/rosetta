@@ -38,7 +38,8 @@ kt_android_module(
         "//contracts/parcel/process",
         "//framework/binder/runtime",
         "//framework/container/kotlin/driver",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
+        "//framework/foundation/kotlin/io",
         "//framework/process/api",
         "//runtime/graphics/kotlin/api",
         "@android_maven//:androidx_annotation_annotation",
@@ -56,7 +57,8 @@ kt_jvm_library(
     deps = [
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "//contracts/parcel/graphics",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
+        "//framework/foundation/kotlin/io",
         "@android_maven//:junit_junit",
     ],
 )
@@ -90,7 +92,7 @@ kt_jvm_library(
     deps = [
         ":graphics_uniffi",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
-        "//framework/foundation/kotlin",
+        "//framework/foundation/kotlin/core",
         "@android_maven//:androidx_test_ext_junit",
         "@android_maven//:androidx_test_monitor",
         "@android_maven//:junit_junit",
