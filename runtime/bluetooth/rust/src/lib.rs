@@ -40,7 +40,7 @@ pub use types::{
 mod android_api {
     use std::{
         path::PathBuf,
-        sync::{Arc, Mutex, Once, RwLock},
+        sync::{Arc, Mutex, RwLock},
     };
 
     use tokio::runtime::{Builder, Runtime};
@@ -53,16 +53,12 @@ mod android_api {
         },
     };
 
-    static LOGGER_INIT: Once = Once::new();
-
     fn init_logger() {
-        LOGGER_INIT.call_once(|| {
-            android_logger::init_once(
-                android_logger::Config::default()
-                    .with_max_level(log::LevelFilter::Info)
-                    .with_tag("BluetoothNative"),
-            );
-        });
+        android_logger::init_once(
+            android_logger::Config::default()
+                .with_max_level(log::LevelFilter::Info)
+                .with_tag("BluetoothNative"),
+        );
     }
 
     fn build_runtime() -> Result<Runtime, BluetoothError> {

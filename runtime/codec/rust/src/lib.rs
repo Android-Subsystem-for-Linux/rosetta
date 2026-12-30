@@ -31,13 +31,9 @@ uniffi::setup_scaffolding!();
 
 #[cfg(target_os = "android")]
 pub(crate) fn init_android_logger() {
-    use std::sync::Once;
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        android_logger::init_once(
-            android_logger::Config::default()
-                .with_max_level(log::LevelFilter::Info)
-                .with_tag("AslCodec"),
-        );
-    });
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_max_level(log::LevelFilter::Info)
+            .with_tag("AslCodec"),
+    );
 }

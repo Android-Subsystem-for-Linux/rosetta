@@ -249,35 +249,15 @@ mod tests {
     use super::write_nv12_coded_to_sealed_fd;
 
     fn make_sealed_fd(size: u64) -> OwnedFd {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        {
-            use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, ftruncate, memfd_create};
-            let fd = memfd_create(
-                "asl-nv12-test",
-                MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
-            )
-            .expect("memfd_create");
-            ftruncate(&fd, size).expect("ftruncate");
-            fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::GROW).expect("seals");
-            fd
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        {
-            use std::sync::atomic::{AtomicU64, Ordering};
-            static SEQ: AtomicU64 = AtomicU64::new(0);
-            let id = SEQ.fetch_add(1, Ordering::Relaxed);
-            let path =
-                std::env::temp_dir().join(format!("asl-nv12-test-{}-{id}.tmp", std::process::id()));
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .expect("create temp file");
-            let _ = std::fs::remove_file(&path);
-            file.set_len(size).expect("set_len");
-            file.into()
-        }
+        use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, ftruncate, memfd_create};
+        let fd = memfd_create(
+            "asl-nv12-test",
+            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+        )
+        .expect("memfd_create");
+        ftruncate(&fd, size).expect("ftruncate");
+        fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::GROW).expect("seals");
+        fd
     }
 
     #[test]

@@ -12,9 +12,7 @@ pub use android_api::{NativeTpmSession, TpmError, TpmStateStore};
 #[cfg(target_os = "android")]
 mod android_api {
     use crate::session::{StateBackend, TpmServer};
-    use std::sync::{Arc, Once};
-
-    static LOG_INIT: Once = Once::new();
+    use std::sync::Arc;
 
     #[derive(Debug, thiserror::Error, uniffi::Error)]
     #[uniffi(flat_error)]
@@ -76,13 +74,11 @@ mod android_api {
             socket_path: String,
             store: Arc<dyn TpmStateStore>,
         ) -> Result<Arc<Self>, TpmError> {
-            LOG_INIT.call_once(|| {
-                android_logger::init_once(
-                    android_logger::Config::default()
-                        .with_max_level(log::LevelFilter::Info)
-                        .with_tag("AslTpm"),
-                );
-            });
+            android_logger::init_once(
+                android_logger::Config::default()
+                    .with_max_level(log::LevelFilter::Info)
+                    .with_tag("AslTpm"),
+            );
             let backend: Arc<dyn StateBackend> = Arc::new(ForeignBackend(store));
             let server = TpmServer::open(socket_path, backend)
                 .map_err(|err| TpmError::Message(err.to_string()))?;

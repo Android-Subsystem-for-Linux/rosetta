@@ -25,7 +25,7 @@ pub use protocol::{
 #[cfg(target_os = "android")]
 mod android_api {
     use std::path::PathBuf;
-    use std::sync::{Arc, Once, RwLock};
+    use std::sync::{Arc, RwLock};
 
     use asl_foundation::sync::RwLockUnpoisonExt;
     use asl_media::ahb_pool::{AhbPoolSender, AndroidAhbTransport};
@@ -35,8 +35,6 @@ mod android_api {
     use crate::server::{
         CameraServer, HwFrameSink, HwStartParams, HwStreamFactory, HwStreamHandle,
     };
-
-    static LOG_INIT: Once = Once::new();
 
     impl HwStreamHandle for AndroidHwStream {
         fn window_ptr(&self) -> u64 {
@@ -88,13 +86,11 @@ mod android_api {
             devices: Vec<NativeCameraDeviceInfo>,
             host: Arc<dyn CameraHost>,
         ) -> Result<Arc<Self>, CameraError> {
-            LOG_INIT.call_once(|| {
-                android_logger::init_once(
-                    android_logger::Config::default()
-                        .with_max_level(log::LevelFilter::Info)
-                        .with_tag("AslCamera"),
-                );
-            });
+            android_logger::init_once(
+                android_logger::Config::default()
+                    .with_max_level(log::LevelFilter::Info)
+                    .with_tag("AslCamera"),
+            );
             let server = CameraServer::start(
                 PathBuf::from(socket_path),
                 devices,

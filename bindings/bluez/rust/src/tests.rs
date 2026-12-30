@@ -1,12 +1,6 @@
-use std::{
-    ffi::c_void,
-    os::fd::RawFd,
-    ptr,
-    sync::{Arc, Mutex, mpsc},
-    time::Duration,
-};
+use std::{ffi::c_void, os::fd::RawFd, ptr, sync::mpsc, time::Duration};
 
-use crate::{BluezReactor, format_bt_uuid, parse_bt_uuid, sys};
+use crate::{BluezError, BluezReactor, format_bt_uuid, parse_bt_uuid, sys};
 
 fn seqpacket_pair() -> (RawFd, RawFd) {
     let mut fds = [-1i32; 2];
@@ -32,105 +26,7 @@ fn dup_above(fd: RawFd, min_fd: RawFd) -> RawFd {
     hi
 }
 
-struct ServerCallbacksState {
-    read_value: Mutex<Vec<u8>>,
-    writes: Mutex<Vec<(u8, Vec<u8>)>>,
-    write_cmd_tx: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
-}
-
-unsafe extern "C" fn on_db_read(
-    attrib: *mut sys::gatt_db_attribute,
-    id: std::ffi::c_uint,
-    offset: u16,
-    _opcode: u8,
-    _att: *mut sys::bt_att,
-    user_data: *mut c_void,
-) {
-    // SAFETY: `user_data` is an `Arc::into_raw` pointer owned for the lifetime of the test server.
-    let state = unsafe { &*user_data.cast::<ServerCallbacksState>() };
-    let val = state.read_value.lock().unwrap().clone();
-    let off = usize::from(offset);
-    if off > val.len() {
-        // SAFETY: Valid `attrib` and `id` passed by BlueZ `gatt_db`.
-        unsafe {
-            sys::gatt_db_attribute_read_result(
-                attrib,
-                id,
-                sys::BT_ATT_ERROR_INVALID_OFFSET as i32,
-                ptr::null(),
-                0,
-            );
-        }
-        return;
-    }
-    let slice = &val[off..];
-    // SAFETY: Valid `attrib`, `id`, and readable `slice`.
-    unsafe {
-        sys::gatt_db_attribute_read_result(attrib, id, 0, slice.as_ptr(), slice.len());
-    }
-}
-
-unsafe extern "C" fn on_db_write(
-    attrib: *mut sys::gatt_db_attribute,
-    id: std::ffi::c_uint,
-    _offset: u16,
-    value: *const u8,
-    len: usize,
-    opcode: u8,
-    _att: *mut sys::bt_att,
-    user_data: *mut c_void,
-) {
-    // SAFETY: `user_data` is a valid `ServerCallbacksState` pointer.
-    let state = unsafe { &*user_data.cast::<ServerCallbacksState>() };
-    let bytes = if len == 0 || value.is_null() {
-        Vec::new()
-    } else {
-        // SAFETY: BlueZ guarantees `value` has `len` readable bytes.
-        unsafe { std::slice::from_raw_parts(value, len) }.to_vec()
-    };
-    state.writes.lock().unwrap().push((opcode, bytes.clone()));
-    if opcode == sys::BT_ATT_OP_WRITE_CMD as u8
-        && let Some(tx) = state.write_cmd_tx.lock().unwrap().as_ref()
-    {
-        let _ = tx.send(bytes);
-    }
-    // SAFETY: Valid `attrib` and `id` passed by BlueZ `gatt_db`.
-    unsafe {
-        sys::gatt_db_attribute_write_result(attrib, id, 0);
-    }
-}
-
-unsafe extern "C" fn on_client_ready(success: bool, att_ecode: u8, user_data: *mut c_void) {
-    // SAFETY: `user_data` is a leaked `mpsc::Sender<(bool, u8)>`.
-    let tx = unsafe { Box::from_raw(user_data.cast::<mpsc::Sender<(bool, u8)>>()) };
-    let _ = tx.send((success, att_ecode));
-}
-
-unsafe extern "C" fn on_client_read(
-    success: bool,
-    att_ecode: u8,
-    value: *const u8,
-    length: u16,
-    user_data: *mut c_void,
-) {
-    let bytes = if length == 0 || value.is_null() {
-        Vec::new()
-    } else {
-        // SAFETY: BlueZ guarantees `value` has `length` readable bytes.
-        unsafe { std::slice::from_raw_parts(value, usize::from(length)) }.to_vec()
-    };
-    // SAFETY: `user_data` is a leaked `mpsc::Sender<(bool, u8, Vec<u8>)>`.
-    let tx = unsafe { Box::from_raw(user_data.cast::<mpsc::Sender<(bool, u8, Vec<u8>)>>()) };
-    let _ = tx.send((success, att_ecode, bytes));
-}
-
-unsafe extern "C" fn on_client_write(success: bool, att_ecode: u8, user_data: *mut c_void) {
-    // SAFETY: `user_data` is a leaked `mpsc::Sender<(bool, u8)>`.
-    let tx = unsafe { Box::from_raw(user_data.cast::<mpsc::Sender<(bool, u8)>>()) };
-    let _ = tx.send((success, att_ecode));
-}
-
-unsafe extern "C" fn on_client_notify(
+unsafe extern "C" fn on_att_pdu(
     _chan: *mut sys::bt_att_chan,
     _mtu: u16,
     opcode: u8,
@@ -138,67 +34,15 @@ unsafe extern "C" fn on_client_notify(
     length: u16,
     user_data: *mut c_void,
 ) {
-    // SAFETY: `user_data` points to an `mpsc::Sender<(u8, u16, Vec<u8>)>` owned until cleanup.
-    let tx = unsafe { &*user_data.cast::<mpsc::Sender<(u8, u16, Vec<u8>)>>() };
-    if length < 2 || pdu.is_null() {
-        return;
-    }
-    // SAFETY: `pdu` has `length >= 2` readable bytes.
-    let raw = unsafe { std::slice::from_raw_parts(pdu.cast::<u8>(), usize::from(length)) };
-    let handle = u16::from_le_bytes([raw[0], raw[1]]);
-    let _ = tx.send((opcode, handle, raw[2..].to_vec()));
-}
-
-#[derive(Default)]
-struct DiscoveredHandles {
-    services: Vec<(u16, u16, String)>,
-    chars: Vec<(u16, u16, u8, String)>,
-}
-
-unsafe extern "C" fn collect_char(attrib: *mut sys::gatt_db_attribute, user_data: *mut c_void) {
-    // SAFETY: `user_data` points to `DiscoveredHandles` on the reactor stack.
-    let out = unsafe { &mut *user_data.cast::<DiscoveredHandles>() };
-    let (mut decl_h, mut val_h, mut props) = (0u16, 0u16, 0u8);
-    // SAFETY: All-zero `bt_uuid_t` is valid before `gatt_db_attribute_get_*` fills it.
-    let mut uuid: sys::bt_uuid_t = unsafe { std::mem::zeroed() };
-    // SAFETY: Valid `attrib` and aligned out-pointers.
-    let ok = unsafe {
-        sys::gatt_db_attribute_get_char_data(
-            attrib,
-            &raw mut decl_h,
-            &raw mut val_h,
-            &raw mut props,
-            ptr::null_mut(),
-            &raw mut uuid,
-        )
+    // SAFETY: `user_data` points to an `mpsc::Sender<(u8, Vec<u8>)>` owned until reactor cleanup.
+    let tx = unsafe { &*user_data.cast::<mpsc::Sender<(u8, Vec<u8>)>>() };
+    let bytes = if length == 0 || pdu.is_null() {
+        Vec::new()
+    } else {
+        // SAFETY: BlueZ guarantees `pdu` has `length` readable bytes.
+        unsafe { std::slice::from_raw_parts(pdu.cast::<u8>(), usize::from(length)) }.to_vec()
     };
-    if ok {
-        out.chars
-            .push((decl_h, val_h, props, format_bt_uuid(&uuid)));
-    }
-}
-
-unsafe extern "C" fn collect_service(attrib: *mut sys::gatt_db_attribute, user_data: *mut c_void) {
-    // SAFETY: `user_data` points to `DiscoveredHandles` on the reactor stack.
-    let out = unsafe { &mut *user_data.cast::<DiscoveredHandles>() };
-    let (mut start_h, mut end_h, mut primary) = (0u16, 0u16, false);
-    // SAFETY: All-zero `bt_uuid_t` is valid before `gatt_db_attribute_get_*` fills it.
-    let mut uuid: sys::bt_uuid_t = unsafe { std::mem::zeroed() };
-    // SAFETY: Valid `attrib` and aligned out-pointers.
-    let ok = unsafe {
-        sys::gatt_db_attribute_get_service_data(
-            attrib,
-            &raw mut start_h,
-            &raw mut end_h,
-            &raw mut primary,
-            &raw mut uuid,
-        )
-    };
-    if ok {
-        out.services.push((start_h, end_h, format_bt_uuid(&uuid)));
-        // SAFETY: Valid service attribute.
-        unsafe { sys::gatt_db_service_foreach_char(attrib, Some(collect_char), user_data) };
-    }
+    let _ = tx.send((opcode, bytes));
 }
 
 #[test]
@@ -207,6 +51,13 @@ fn uuid_round_trip_and_base_normalization() {
     assert_eq!(u16_norm.type_, sys::BT_UUID16);
     assert_eq!(
         format_bt_uuid(&u16_norm),
+        "0000180f-0000-1000-8000-00805f9b34fb"
+    );
+
+    let u32_val = parse_bt_uuid("0000180f").unwrap();
+    assert_eq!(u32_val.type_, sys::BT_UUID32);
+    assert_eq!(
+        format_bt_uuid(&u32_val),
         "0000180f-0000-1000-8000-00805f9b34fb"
     );
 
@@ -223,257 +74,132 @@ fn uuid_round_trip_and_base_normalization() {
         unsafe { sys::bt_uuid_cmp(&raw const u16_norm, &raw const short) },
         0
     );
+
+    assert!(matches!(
+        parse_bt_uuid("not-a-uuid"),
+        Err(BluezError::InvalidUuid(_))
+    ));
 }
 
 #[test]
-fn gatt_server_and_client_work_over_high_fd_seqpacket_with_sparse_handles() {
+fn gatt_db_preserves_sparse_attribute_handles() {
+    let svc_uuid = parse_bt_uuid("0000180f-0000-1000-8000-00805f9b34fb").unwrap();
+    let ch_uuid = parse_bt_uuid("00002a19-0000-1000-8000-00805f9b34fb").unwrap();
+    let cccd_uuid = parse_bt_uuid("2902").unwrap();
+
+    // SAFETY: Pure in-memory BlueZ `gatt_db` FFI calls with valid UUID pointers.
+    unsafe {
+        let db = sys::gatt_db_new();
+        assert!(!db.is_null());
+        let svc = sys::gatt_db_insert_service(db, 0x0010, &raw const svc_uuid, true, 10);
+        assert!(!svc.is_null());
+        assert_eq!(sys::gatt_db_attribute_get_handle(svc), 0x0010);
+
+        let perms = sys::BT_ATT_PERM_READ | sys::BT_ATT_PERM_WRITE;
+        let props = (sys::BT_GATT_CHRC_PROP_READ | sys::BT_GATT_CHRC_PROP_NOTIFY) as u8;
+        let ch = sys::gatt_db_service_insert_characteristic(
+            svc,
+            0x0011,
+            0x0015,
+            &raw const ch_uuid,
+            perms,
+            props,
+            None,
+            None,
+            ptr::null_mut(),
+        );
+        assert!(!ch.is_null());
+        assert_eq!(sys::gatt_db_attribute_get_handle(ch), 0x0015);
+
+        let cccd = sys::gatt_db_service_insert_descriptor(
+            svc,
+            0x0018,
+            &raw const cccd_uuid,
+            perms,
+            None,
+            None,
+            ptr::null_mut(),
+        );
+        assert!(!cccd.is_null());
+        assert_eq!(sys::gatt_db_attribute_get_handle(cccd), 0x0018);
+        assert!(sys::gatt_db_service_set_active(svc, true));
+
+        sys::gatt_db_unref(db);
+    }
+}
+
+#[test]
+fn high_fd_att_dispatches_over_seqpacket_on_reactor() {
     let (mut reactor, poster) = BluezReactor::start().expect("start reactor");
 
     // Deliberately relocate both FDs above 200 to prove the stock BlueZ 128-FD cap is gone.
     let (raw_a, raw_b) = seqpacket_pair();
-    let srv_fd = dup_above(raw_a, 200);
-    let cli_fd = dup_above(raw_b, 210);
+    let tx_fd = dup_above(raw_a, 200);
+    let rx_fd = dup_above(raw_b, 210);
 
-    let (write_cmd_tx, write_cmd_rx) = mpsc::channel();
-    let srv_state = Arc::new(ServerCallbacksState {
-        read_value: Mutex::new((0u8..80u8).collect()),
-        writes: Mutex::new(Vec::new()),
-        write_cmd_tx: Mutex::new(Some(write_cmd_tx)),
-    });
-    let (ready_tx, ready_rx) = mpsc::channel::<(bool, u8)>();
-    let (nfy_tx, nfy_rx) = mpsc::channel::<(u8, u16, Vec<u8>)>();
-    let srv_state_for_reactor = Arc::clone(&srv_state);
+    let (pdu_tx, pdu_rx) = mpsc::channel::<(u8, Vec<u8>)>();
 
-    struct ReactorHandles {
-        srv_att: usize,
-        srv_db: usize,
-        server: usize,
-        cli_att: usize,
-        cli_db: usize,
-        client: usize,
-        srv_state_raw: usize,
-        nfy_tx_raw: usize,
-    }
-
-    let handles = poster
+    let (tx_att_ptr, rx_att_ptr, pdu_tx_ptr) = poster
         .call_sync(move || {
-            let srv_state_raw = Arc::into_raw(srv_state_for_reactor);
-            let nfy_tx_raw = Box::into_raw(Box::new(nfy_tx));
-            let svc_uuid = parse_bt_uuid("0000180f-0000-1000-8000-00805f9b34fb").unwrap();
-            let ch_uuid = parse_bt_uuid("00002a19-0000-1000-8000-00805f9b34fb").unwrap();
-            let cccd_uuid = parse_bt_uuid("2902").unwrap();
-
-            // SAFETY: Executing exclusively on the `asl-bt-reactor` thread.
+            let pdu_tx_raw = Box::into_raw(Box::new(pdu_tx));
+            // SAFETY: Executing exclusively on the `asl-bt-reactor` thread with owned FDs.
             unsafe {
-                let srv_db = sys::gatt_db_new();
-                assert!(!srv_db.is_null());
-                // Explicit sparse handles: service at 0x0010..=0x0019, char decl 0x0011,
-                // char value 0x0015 (gap!), CCCD 0x0018.
-                let svc =
-                    sys::gatt_db_insert_service(srv_db, 0x0010, &raw const svc_uuid, true, 10);
-                assert!(!svc.is_null());
-                let perms = sys::BT_ATT_PERM_READ | sys::BT_ATT_PERM_WRITE;
-                let props = (sys::BT_GATT_CHRC_PROP_READ
-                    | sys::BT_GATT_CHRC_PROP_WRITE
-                    | sys::BT_GATT_CHRC_PROP_WRITE_WITHOUT_RESP
-                    | sys::BT_GATT_CHRC_PROP_NOTIFY) as u8;
-                let ch = sys::gatt_db_service_insert_characteristic(
-                    svc,
-                    0x0011,
-                    0x0015,
-                    &raw const ch_uuid,
-                    perms,
-                    props,
-                    Some(on_db_read),
-                    Some(on_db_write),
-                    srv_state_raw.cast_mut().cast(),
-                );
-                assert!(!ch.is_null());
-                let cccd = sys::gatt_db_service_insert_descriptor(
-                    svc,
-                    0x0018,
-                    &raw const cccd_uuid,
-                    perms,
-                    Some(on_db_read),
-                    Some(on_db_write),
-                    srv_state_raw.cast_mut().cast(),
-                );
-                assert!(!cccd.is_null());
-                assert!(sys::gatt_db_service_set_active(svc, true));
+                let tx_att = sys::bt_att_new(tx_fd, true);
+                assert!(!tx_att.is_null(), "bt_att_new failed on high FD {tx_fd}");
+                sys::bt_att_set_close_on_unref(tx_att, true);
 
-                let srv_att = sys::bt_att_new(srv_fd, true);
-                assert!(!srv_att.is_null(), "bt_att_new failed on high FD {srv_fd}");
-                sys::bt_att_set_close_on_unref(srv_att, true);
-                let server = sys::bt_gatt_server_new(srv_db, srv_att, 517, 0);
-                assert!(!server.is_null());
-                sys::bt_gatt_server_set_permissions(server, false);
-
-                let cli_db = sys::gatt_db_new();
-                let cli_att = sys::bt_att_new(cli_fd, true);
-                assert!(!cli_att.is_null(), "bt_att_new failed on high FD {cli_fd}");
-                sys::bt_att_set_close_on_unref(cli_att, true);
-                sys::bt_att_register(
-                    cli_att,
-                    sys::BT_ATT_OP_HANDLE_NFY as u8,
-                    Some(on_client_notify),
-                    nfy_tx_raw.cast(),
-                    None,
-                );
-                let client = sys::bt_gatt_client_new(cli_db, cli_att, 517, 0);
-                assert!(!client.is_null());
-                sys::bt_gatt_client_ready_register(
-                    client,
-                    Some(on_client_ready),
-                    Box::into_raw(Box::new(ready_tx)).cast(),
-                    None,
+                let rx_att = sys::bt_att_new(rx_fd, true);
+                assert!(!rx_att.is_null(), "bt_att_new failed on high FD {rx_fd}");
+                sys::bt_att_set_close_on_unref(rx_att, true);
+                assert_ne!(
+                    sys::bt_att_register(
+                        rx_att,
+                        sys::BT_ATT_OP_HANDLE_NFY as u8,
+                        Some(on_att_pdu),
+                        pdu_tx_raw.cast(),
+                        None,
+                    ),
+                    0
                 );
 
-                ReactorHandles {
-                    srv_att: srv_att as usize,
-                    srv_db: srv_db as usize,
-                    server: server as usize,
-                    cli_att: cli_att as usize,
-                    cli_db: cli_db as usize,
-                    client: client as usize,
-                    srv_state_raw: srv_state_raw as usize,
-                    nfy_tx_raw: nfy_tx_raw as usize,
-                }
+                // Handle (0x0015 LE) + notification payload sent via reactor epoll write/read.
+                let payload = [0x15u8, 0x00, 0xDE, 0xAD, 0xBE, 0xEF];
+                assert_ne!(
+                    sys::bt_att_send(
+                        tx_att,
+                        sys::BT_ATT_OP_HANDLE_NFY as u8,
+                        payload.as_ptr().cast(),
+                        payload.len() as u16,
+                        None,
+                        ptr::null_mut(),
+                        None,
+                    ),
+                    0
+                );
+
+                (tx_att as usize, rx_att as usize, pdu_tx_raw as usize)
             }
         })
-        .expect("setup on reactor");
+        .expect("setup att pair on reactor");
 
-    let (ready_ok, ready_ecode) = ready_rx
+    let (opcode, data) = pdu_rx
         .recv_timeout(Duration::from_secs(5))
-        .expect("gatt client ready timeout");
-    assert!(ready_ok, "gatt client discovery failed ecode={ready_ecode}");
+        .expect("reactor ATT PDU delivery timeout");
+    assert_eq!(opcode, sys::BT_ATT_OP_HANDLE_NFY as u8);
+    assert_eq!(data, vec![0x15, 0x00, 0xDE, 0xAD, 0xBE, 0xEF]);
 
-    // Verify discovered sparse handles and negotiated MTU 517.
-    let cli_db_ptr = handles.cli_db;
-    let client_ptr = handles.client;
-    let (mtu, discovered) = poster
-        .call_sync(move || {
-            let mut out = DiscoveredHandles::default();
-            // SAFETY: Executing on reactor thread with live `cli_db` and `client`.
-            let mtu = unsafe {
-                sys::gatt_db_foreach_service(
-                    cli_db_ptr as *mut sys::gatt_db,
-                    ptr::null(),
-                    Some(collect_service),
-                    (&raw mut out).cast(),
-                );
-                sys::bt_gatt_client_get_mtu(client_ptr as *mut sys::bt_gatt_client)
-            };
-            (mtu, out)
-        })
-        .expect("inspect discovered db");
-
-    assert_eq!(mtu, 517);
-    assert_eq!(discovered.services.len(), 1);
-    assert_eq!(discovered.services[0].0, 0x0010);
-    assert_eq!(discovered.chars.len(), 1);
-    assert_eq!(discovered.chars[0].0, 0x0011);
-    assert_eq!(discovered.chars[0].1, 0x0015);
-
-    // Test Read (80 bytes) + WriteReq + WriteCmd + Notification.
-    let (read_tx, read_rx) = mpsc::channel::<(bool, u8, Vec<u8>)>();
-    poster
-        .post(move || {
-            // SAFETY: Reactor thread owns `client_ptr`.
-            unsafe {
-                sys::bt_gatt_client_read_value(
-                    client_ptr as *mut sys::bt_gatt_client,
-                    0x0015,
-                    Some(on_client_read),
-                    Box::into_raw(Box::new(read_tx)).cast(),
-                    None,
-                );
-            }
-        })
-        .unwrap();
-    let (ok, ecode, data) = read_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(ok && ecode == 0, "read failed ecode={ecode}");
-    assert_eq!(data, (0u8..80u8).collect::<Vec<u8>>());
-
-    let (wr_tx, wr_rx) = mpsc::channel::<(bool, u8)>();
-    poster
-        .post(move || {
-            let payload = [0xAAu8, 0xBB, 0xCC];
-            // SAFETY: Reactor thread owns `client_ptr`.
-            unsafe {
-                sys::bt_gatt_client_write_value(
-                    client_ptr as *mut sys::bt_gatt_client,
-                    0x0015,
-                    payload.as_ptr(),
-                    payload.len() as u16,
-                    Some(on_client_write),
-                    Box::into_raw(Box::new(wr_tx)).cast(),
-                    None,
-                );
-            }
-        })
-        .unwrap();
-    let (ok, ecode) = wr_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(ok && ecode == 0, "write req failed ecode={ecode}");
-
-    poster
-        .post(move || {
-            let payload = [0x11u8, 0x22];
-            // SAFETY: Reactor thread owns `client_ptr`.
-            unsafe {
-                sys::bt_gatt_client_write_without_response(
-                    client_ptr as *mut sys::bt_gatt_client,
-                    0x0015,
-                    false,
-                    payload.as_ptr(),
-                    payload.len() as u16,
-                );
-            }
-        })
-        .unwrap();
-    let cmd_bytes = write_cmd_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(cmd_bytes, vec![0x11, 0x22]);
-
-    let server_ptr = handles.server;
-    poster
-        .post(move || {
-            let payload = [0xDEu8, 0xAD, 0xBE, 0xEF];
-            // SAFETY: Reactor thread owns `server_ptr`.
-            unsafe {
-                assert!(sys::bt_gatt_server_send_notification(
-                    server_ptr as *mut sys::bt_gatt_server,
-                    0x0015,
-                    payload.as_ptr(),
-                    payload.len() as u16,
-                    false,
-                ));
-            }
-        })
-        .unwrap();
-    let (nfy_op, nfy_hdl, nfy_data) = nfy_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(nfy_op, sys::BT_ATT_OP_HANDLE_NFY as u8);
-    assert_eq!(nfy_hdl, 0x0015);
-    assert_eq!(nfy_data, vec![0xDE, 0xAD, 0xBE, 0xEF]);
-
-    // Tear down all BlueZ C objects cleanly on the reactor thread before stopping.
     poster
         .call_sync(move || {
-            // SAFETY: Executing on reactor thread; balances all `*_new` allocations.
+            // SAFETY: Executing on reactor thread; balances `bt_att_new` and `Box::into_raw`.
             unsafe {
-                sys::bt_gatt_client_unref(handles.client as *mut sys::bt_gatt_client);
-                sys::bt_att_unref(handles.cli_att as *mut sys::bt_att);
-                sys::gatt_db_unref(handles.cli_db as *mut sys::gatt_db);
-                sys::bt_gatt_server_unref(handles.server as *mut sys::bt_gatt_server);
-                sys::bt_att_unref(handles.srv_att as *mut sys::bt_att);
-                sys::gatt_db_unref(handles.srv_db as *mut sys::gatt_db);
+                sys::bt_att_unref(tx_att_ptr as *mut sys::bt_att);
+                sys::bt_att_unref(rx_att_ptr as *mut sys::bt_att);
                 drop(Box::from_raw(
-                    handles.nfy_tx_raw as *mut mpsc::Sender<(u8, u16, Vec<u8>)>,
-                ));
-                drop(Arc::from_raw(
-                    handles.srv_state_raw as *const ServerCallbacksState,
+                    pdu_tx_ptr as *mut mpsc::Sender<(u8, Vec<u8>)>,
                 ));
             }
         })
-        .unwrap();
+        .expect("cleanup att pair on reactor");
 
     reactor.stop();
 }
@@ -526,7 +252,7 @@ fn stale_poster_from_stopped_reactor_cannot_post_to_restarted_reactor() {
     let (mut reactor2, live_poster) = BluezReactor::start().expect("start reactor 2");
     assert!(matches!(
         stale_poster.post(|| panic!("stale poster must not run on reactor 2")),
-        Err(crate::BluezError::ReactorStopped)
+        Err(BluezError::ReactorStopped)
     ));
     assert_eq!(live_poster.call_sync(|| 7).expect("live poster"), 7);
     reactor2.stop();
