@@ -5,7 +5,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil"
@@ -13,13 +12,12 @@ import (
 
 type (
 	Module struct {
-		service      *JobService
-		environments environmentInternal.RemoteProxy
+		service *JobService
 	}
 )
 
-func New(service *JobService, environments environmentInternal.RemoteProxy) *Module {
-	return &Module{service: service, environments: environments}
+func New(service *JobService) *Module {
+	return &Module{service: service}
 }
 
 func (m *Module) Service() *JobService {
@@ -31,16 +29,15 @@ func (m *Module) Service() *JobService {
 
 func (m *Module) RegisterRoutes(api huma.API) {
 	if m == nil {
-		RegisterJobSchedules(api, nil, nil)
+		RegisterJobSchedules(api, nil)
 		return
 	}
-	RegisterJobSchedules(api, m.service, m.environments.ProxyJSONRequest)
+	RegisterJobSchedules(api, m.service)
 }
 
-func RegisterJobSchedules(api huma.API, jobSvc *JobService, proxyRemoteJSON handlerutil.RemoteJSONProxy) {
+func RegisterJobSchedules(api huma.API, jobSvc *JobService) {
 	h := &JobSchedulesHandler{
-		jobService:      jobSvc,
-		proxyRemoteJSON: proxyRemoteJSON,
+		jobService: jobSvc,
 	}
 
 	middleware.RegisterWithPermission(api, huma.Operation{

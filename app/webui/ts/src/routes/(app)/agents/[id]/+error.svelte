@@ -7,6 +7,6 @@
 
 <ResourceErrorPage
 	fallbackTitle={m.error_generic()}
-	backLabel={m.common_back_to({ resource: m.environments_title() })}
-	backHref={resolve('/(app)/agents')}
+	backLabel={m.error_go_to_dashboard()}
+	backHref={resolve('/(app)/dashboard')}
 />

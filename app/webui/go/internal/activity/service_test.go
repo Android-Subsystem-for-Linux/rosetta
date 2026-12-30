@@ -14,26 +14,16 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
-	"kit.getarcane.app/sys/crypto"
-
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
-	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
-	gitrepoInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/gitrepo"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
-	registryInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/registry"
-	s3Internal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/s3"
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/activity"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent/agenttest"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/pagination"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
-
-type activityTestVariableSyncer struct{}
 
 func setupActivityServiceTestDB(t *testing.T) *database.DB {
 	t.Helper()
@@ -879,86 +869,6 @@ func TestJobActivityVisibilityFiltersBeforePagination(t *testing.T) {
 	require.EqualValues(t, 2, deleted)
 }
 
-func TestSyncResourcesToEnvironmentOutcomes(t *testing.T) {
-	paths := []string{"/api/registries/sync", "/api/backups/s3/sync", "/api/git/repositories/sync"}
-	cases := []struct {
-		name     string
-		failures map[string]string
-		groups   string
-	}{
-		{name: "success"},
-		{name: "registry failure", failures: map[string]string{paths[0]: "status"}, groups: "container registries"},
-		{name: "S3 failure", failures: map[string]string{paths[1]: "status"}, groups: "S3 destinations"},
-		{name: "repository failure", failures: map[string]string{paths[2]: "status"}, groups: "git repositories"},
-		{name: "multiple failures", failures: map[string]string{paths[0]: "status", paths[2]: "status"}, groups: "container registries, git repositories"},
-		{name: "all fail", failures: map[string]string{paths[0]: "status", paths[1]: "status", paths[2]: "status"}, groups: "container registries, S3 destinations, git repositories"},
-		{name: "malformed response", failures: map[string]string{paths[0]: "malformed"}, groups: "container registries"},
-		{name: "agent reports failure", failures: map[string]string{paths[0]: "false"}, groups: "container registries"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			db := setupActivityServiceTestDB(t)
-			require.NoError(t, db.AutoMigrate(&environmentInternal.Environment{}, &registryInternal.ContainerRegistry{}, &gitrepoInternal.GitRepository{}, &s3Internal.S3Destination{}))
-			sqlDB, err := db.DB.DB()
-			require.NoError(t, err)
-			sqlDB.SetMaxOpenConns(1)
-			t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-			crypto.InitEncryption(crypto.Config{EncryptionKey: "test-encryption-key-for-testing-32bytes-min", Environment: "test"})
-			var mu sync.Mutex
-			var calls []string
-			agentHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				mu.Lock()
-				calls = append(calls, r.URL.Path)
-				mu.Unlock()
-				switch tc.failures[r.URL.Path] {
-				case "status":
-					http.Error(w, "private-agent-response", http.StatusUnauthorized)
-				case "malformed":
-					_, _ = w.Write([]byte("private-agent-response"))
-				case "false":
-					_, _ = w.Write([]byte(`{"success":false,"data":{"message":"private-agent-response"}}`))
-				default:
-					_, _ = w.Write([]byte(`{"success":true}`))
-				}
-			})
-			tunnels := agent.NewTunnelRegistry()
-			agenttest.ConnectFakeAgent(t, tunnels, "remote", agentHandler)
-			require.NoError(t, db.Create(&environmentInternal.Environment{ID: "remote", Name: "Remote", ApiUrl: "agent://remote", AccessToken: new("agent-token"), Enabled: true}).Error)
-			service := environmentInternal.NewEnvironmentService(environmentInternal.EnvironmentServiceParams{
-				DB:              db,
-				Tunnels:         tunnels,
-				RemoteTransport: environmentInternal.NewRemoteTransport(db, nil, tunnels),
-				VariableSyncer:  activityTestVariableSyncer{},
-			})
-			activityService := NewActivityService(db, nil)
-			id, err := service.SyncResourcesToEnvironment(t.Context(), "remote", &types.Actor{ID: "operator", Username: "operator"}, activityService)
-			require.NotEmpty(t, id)
-			var recorded Activity
-			require.NoError(t, db.First(&recorded, "id = ?", id).Error)
-			require.NotNil(t, recorded.EndedAt)
-			require.NotNil(t, recorded.DurationMs)
-			require.Equal(t, "remote", recorded.EnvironmentID)
-			if tc.groups == "" {
-				require.NoError(t, err)
-				require.Equal(t, types.ActivityStatusSuccess, recorded.Status)
-				require.Equal(t, "Environment synced successfully", recorded.LatestMessage)
-				require.Nil(t, recorded.Error)
-			} else {
-				require.EqualError(t, err, "Failed to sync "+tc.groups+". Other resource groups may have synced successfully. Check the manager logs, correct the failed sync, and retry.")
-				require.Equal(t, types.ActivityStatusFailed, recorded.Status)
-				require.NotNil(t, recorded.Error)
-				require.Equal(t, err.Error(), *recorded.Error)
-				require.Equal(t, err.Error(), recorded.LatestMessage)
-				require.NotContains(t, err.Error(), "private-agent-response")
-				require.NotContains(t, err.Error(), "agent-token")
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			require.Equal(t, paths, calls)
-		})
-	}
-}
-
 func TestActivityService_StartActivityWithIDIsIdempotent(t *testing.T) {
 	db := setupActivityServiceTestDB(t)
 	service := NewActivityService(db, nil)
@@ -1031,12 +941,6 @@ func TestAggregateActivitiesKeepsActiveFirst(t *testing.T) {
 	require.Equal(t, "done", body.Data[1].ID)
 	require.Len(t, body.FailedEnvironments, 1)
 }
-
-func (activityTestVariableSyncer) SyncEnvironment(context.Context, string) error {
-	return nil
-}
-
-func (activityTestVariableSyncer) ForgetSyncState(string) {}
 
 func TestAggregateActivitiesLimitsEachEnvironment(t *testing.T) {
 	now := time.Now()

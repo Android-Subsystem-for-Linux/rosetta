@@ -122,12 +122,10 @@ class SettingsService extends BaseAPIService {
 				if (meta.scope !== 'environment') appWideMeta.set(meta.key, meta);
 			}
 		}
-		const managerRuntime = (manager ?? main).runtime;
 		return this.normalize({
 			settings: [...Object.values(environment.meta).filter((meta) => meta.scope === 'environment'), ...appWideMeta.values()],
 			runtime: {
-				...environment.runtime,
-				agentMTLSManagerCAAvailable: managerRuntime.agentMTLSManagerCAAvailable
+				...environment.runtime
 			},
 			readOnly: [environment, main, manager, authentication].some((source) => source?.readOnly)
 		});

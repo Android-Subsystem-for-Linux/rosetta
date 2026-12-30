@@ -2,14 +2,11 @@ package notification
 
 import (
 	"context"
-	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/notification/children/templates"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil"
@@ -20,7 +17,6 @@ import (
 type (
 	NotificationHandler struct {
 		notificationService *NotificationService
-		config              *config.Config
 	}
 
 	GetAllNotificationSettingsOutput struct {
@@ -53,11 +49,6 @@ type (
 		Type     string `query:"type" default:"simple"`
 	}
 
-	DispatchNotificationInput struct {
-		Body   types.NotificationDispatchRequest
-		APIKey string `header:"X-API-Key" doc:"Remote environment access token"`
-	}
-
 	PreviewEmailTemplateInput struct {
 		Body types.EmailTemplatePreviewRequest
 	}
@@ -73,17 +64,7 @@ func toNotificationSettingsDTO(setting NotificationSettings) types.NotificationS
 	}
 }
 
-func (h *NotificationHandler) rejectOnAgent() error {
-	if h.config.AgentEnabled {
-		return huma.Error400BadRequest("notifications are managed on the Arcane manager")
-	}
-	return nil
-}
-
 func (h *NotificationHandler) GetAllNotificationSettings(ctx context.Context, _ *struct{}) (*GetAllNotificationSettingsOutput, error) {
-	if err := h.rejectOnAgent(); err != nil {
-		return nil, err
-	}
 	settings, err := h.notificationService.GetAllSettings(ctx)
 	if err != nil {
 		return nil, huma.Error500InternalServerError("Failed to list notification settings: " + err.Error())
@@ -98,9 +79,6 @@ func (h *NotificationHandler) GetAllNotificationSettings(ctx context.Context, _ 
 }
 
 func (h *NotificationHandler) GetNotificationSettings(ctx context.Context, input *GetNotificationSettingsInput) (*GetNotificationSettingsOutput, error) {
-	if err := h.rejectOnAgent(); err != nil {
-		return nil, err
-	}
 	provider := notifications.NotificationProvider(input.Provider)
 
 	settings, err := h.notificationService.GetSettingsByProvider(ctx, provider)
@@ -112,9 +90,6 @@ func (h *NotificationHandler) GetNotificationSettings(ctx context.Context, input
 }
 
 func (h *NotificationHandler) CreateOrUpdateNotificationSettings(ctx context.Context, input *CreateOrUpdateNotificationSettingsInput) (*CreateOrUpdateNotificationSettingsOutput, error) {
-	if err := h.rejectOnAgent(); err != nil {
-		return nil, err
-	}
 	provider := notifications.NotificationProvider(input.Body.Provider)
 	if !notifications.IsValidNotificationProvider(provider) {
 		return nil, huma.Error400BadRequest("invalid provider")
@@ -138,9 +113,6 @@ func (h *NotificationHandler) CreateOrUpdateNotificationSettings(ctx context.Con
 }
 
 func (h *NotificationHandler) DeleteNotificationSettings(ctx context.Context, input *DeleteNotificationSettingsInput) (*handlerutil.Out[types.MessageResponse], error) {
-	if err := h.rejectOnAgent(); err != nil {
-		return nil, err
-	}
 	provider := notifications.NotificationProvider(input.Provider)
 
 	if err := h.notificationService.DeleteSettings(ctx, provider); err != nil {
@@ -151,9 +123,6 @@ func (h *NotificationHandler) DeleteNotificationSettings(ctx context.Context, in
 }
 
 func (h *NotificationHandler) TestNotification(ctx context.Context, input *NotificationSettingsActionInput) (*handlerutil.Out[types.NotificationTestResponse], error) {
-	if err := h.rejectOnAgent(); err != nil {
-		return nil, err
-	}
 	provider := notifications.NotificationProvider(input.Provider)
 
 	warning, err := h.notificationService.TestNotification(ctx, provider, input.Type)
@@ -170,44 +139,14 @@ func (h *NotificationHandler) TestNotification(ctx context.Context, input *Notif
 }
 
 func (h *NotificationHandler) GetDefaultEmailTemplate(_ context.Context, _ *struct{}) (*handlerutil.Out[types.EmailTemplate], error) {
-	if err := h.rejectOnAgent(); err != nil {
-		return nil, err
-	}
 	return handlerutil.OK(templates.DefaultEmailTemplate()), nil
 }
 
 func (h *NotificationHandler) PreviewEmailTemplate(ctx context.Context, input *PreviewEmailTemplateInput) (*handlerutil.Out[types.EmailTemplatePreview], error) {
-	if err := h.rejectOnAgent(); err != nil {
-		return nil, err
-	}
 	subject, html, err := h.notificationService.PreviewEmailTemplate(ctx, input.Body.EmailTemplate, input.Body.Type)
 	if err != nil {
 		return nil, handlerutil.APIError(err)
 	}
 	//exhaustruct:enforce
 	return handlerutil.OK(types.EmailTemplatePreview{Subject: subject, HTML: html}), nil
-}
-
-func (h *NotificationHandler) DispatchNotification(ctx context.Context, input *DispatchNotificationInput) (*handlerutil.Out[types.NotificationDispatchResponse], error) {
-	if err := h.rejectOnAgent(); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(input.APIKey) == "" {
-		return nil, huma.Error401Unauthorized("missing remote environment access token")
-	}
-	dispatchResponse, err := h.notificationService.DispatchNotification(ctx, input.APIKey, input.Body)
-	if err != nil {
-		if errors.Is(err, ErrUnsupportedDispatchKind) {
-			return nil, huma.Error400BadRequest("unsupported dispatch kind")
-		}
-		if errors.Is(err, ErrUnauthorizedNotificationDispatch) {
-			return nil, huma.Error401Unauthorized("unauthorized")
-		}
-		if errors.Is(err, common.ErrValidation) {
-			return nil, huma.Error400BadRequest(err.Error())
-		}
-		return nil, huma.Error500InternalServerError("dispatch failed")
-	}
-
-	return handlerutil.OK(dispatchResponse), nil
 }

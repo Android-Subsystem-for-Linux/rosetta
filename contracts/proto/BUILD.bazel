@@ -14,7 +14,6 @@ exports_files([
     "asl/hosted/executor.proto",
     "asl/hosted/stream.proto",
     "asl/hosted/trace.proto",
-    "asl/webui/tunnel.proto",
     "gobind/ir.proto",
     "grpcjsb/frame.proto",
 ])
@@ -137,34 +136,5 @@ ts_proto_library(
         "dashboard_display_ts/asl/dashboard/display.client.ts",
         "dashboard_display_ts/asl/dashboard/display.ts",
         "dashboard_display_ts/google/protobuf/empty.ts",
-    ],
-)
-
-go_proto_gen(
-    name = "webui_tunnel_proto",
-    outs = [
-        "asl/webui/tunnel.pb.go",
-        "asl/webui/tunnel_grpc.pb.go",
-    ],
-    api_level = "API_OPAQUE",
-    grpc = True,
-    import_root = "contracts/proto",
-    protos = ["asl/webui/tunnel.proto"],
-    require_unimplemented_servers = False,
-)
-
-go_library(
-    name = "webui_tunnel_go_proto",
-    srcs = [
-        "asl/webui/tunnel.pb.go",
-        "asl/webui/tunnel_grpc.pb.go",
-    ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/webui",
-    deps = [
-        "@org_golang_google_grpc//:grpc",
-        "@org_golang_google_grpc//codes",
-        "@org_golang_google_grpc//status",
-        "@org_golang_google_protobuf//reflect/protoreflect",
-        "@org_golang_google_protobuf//runtime/protoimpl",
     ],
 )

@@ -15,7 +15,6 @@ go_library(
         "//app/webui/go/internal/common",
         "//app/webui/go/internal/database",
         "//app/webui/go/internal/docker",
-        "//app/webui/go/internal/environment",
         "//app/webui/go/internal/middleware",
         "//app/webui/go/internal/s3",
         "//app/webui/go/internal/scheduler/entityjobs",

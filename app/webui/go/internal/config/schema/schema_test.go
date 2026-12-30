@@ -75,9 +75,7 @@ var (
 	expectedSettingKeys = []string{
 		"activityHistoryMaxEntries",
 		"activityHistoryRetentionDays",
-		"agentTunnelStreamWindowMb",
 		"allEnvironmentsLimit",
-		"analyticsEnabled",
 		"authLocalEnabled",
 		"authPasswordMinLength",
 		"authPasswordRequireLowercase",
@@ -135,10 +133,7 @@ var (
 		"gitSyncMaxTotalSizeMb",
 		"gitSyncTimeout",
 		"githubToken",
-		"gpuMonitoringEnabled",
-		"gpuType",
 		"hstsEnabled",
-		"http2ReceiveWindowMb",
 		"httpClientTimeout",
 		"imageAutoPatchApproval",
 		"imageAutoPatchDeploy",
@@ -174,7 +169,6 @@ var (
 		"projectOperationTimeout",
 		"projectScanMaxDepth",
 		"projectScanSkipDirs",
-		"projectTransferTimeout",
 		"projectWorkspaceMaxDepth",
 		"projectWorkspaceMaxEntries",
 		"projectWorkspaceMaxFileSizeMb",
@@ -213,10 +207,7 @@ var (
 		"trivyServerToken",
 		"trivyServerUrl",
 		"unmanagedBackupRetentionDays",
-		"updateCheckEnabled",
 		"updateCheckRegistry",
-		"upgradeLogRetentionDays",
-		"upgradeMaxParallelAgents",
 		"volumeHelperIdleTimeout",
 		"volumeOperationTimeout",
 		"volumeWorkspaceMaxEntries",
@@ -294,11 +285,11 @@ func TestGenerate_SettingsMatchModelMetadata(t *testing.T) {
 	assert.Equal(t, new(50.0), avatarSize.Max)
 	assert.Equal(t, "manager", avatarSize.Scope)
 
-	gpuType, ok := entries["gpuType"]
+	buildProvider, ok := entries["buildProvider"]
 	require.True(t, ok)
-	assert.Equal(t, []string{"auto", "nvidia", "amd", "intel"}, gpuType.Values)
-	assert.Equal(t, "environment", gpuType.Scope)
-	assert.Nil(t, gpuType.Min)
+	assert.Equal(t, []string{"local", "depot"}, buildProvider.Values)
+	assert.Equal(t, "environment", buildProvider.Scope)
+	assert.Nil(t, buildProvider.Min)
 
 	dockerHost, ok := entries["dockerHost"]
 	require.True(t, ok)

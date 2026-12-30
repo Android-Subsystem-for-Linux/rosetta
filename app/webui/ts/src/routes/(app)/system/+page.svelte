@@ -28,7 +28,7 @@
 		{
 			id: 'integrations',
 			title: m.integrations(),
-			urls: [resolve('/(app)/system/notifications'), resolve('/(app)/system/webhooks')]
+			urls: [resolve('/(app)/system/notifications')]
 		},
 		{
 			id: 'backups',

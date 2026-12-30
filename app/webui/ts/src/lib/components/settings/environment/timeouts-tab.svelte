@@ -23,7 +23,6 @@
 		| 'volumeOperationTimeout'
 		| 'networkOperationTimeout'
 		| 'projectOperationTimeout'
-		| 'projectTransferTimeout'
 		| 'gitOperationTimeout'
 		| 'gitSyncTimeout'
 		| 'httpClientTimeout'
@@ -232,15 +231,6 @@
 			'1-3600',
 			[m.common_restart(), m.lifecycle_scripts(), m.volumes_workspace_backup()]
 		)}
-		{@render timeout(
-			'projectTransferTimeout',
-			'project-transfer-timeout',
-			m.project_transfer_timeout(),
-			m.project_transfer_timeout_description(),
-			1800,
-			'60-14400',
-			[m.transfer()]
-		)}
 	</SettingsSection>{/snippet}
 {#snippet gitOperations()}<SettingsSection title={m.timeouts_git_operations()}>
 		{@render timeout(
@@ -311,7 +301,7 @@
 		{
 			title: m.project_operations(),
 			content: projectOperations,
-			available: !!(formInputs.projectOperationTimeout || formInputs.projectTransferTimeout)
+			available: !!formInputs.projectOperationTimeout
 		},
 		{ title: m.timeouts_git_operations(), content: gitOperations },
 		{

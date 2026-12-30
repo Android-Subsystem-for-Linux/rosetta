@@ -48,7 +48,6 @@ go_test(
         "//app/webui/go/types",
         "@com_github_go_openapi_testify_v2//assert",
         "@com_github_go_openapi_testify_v2//require",
-        "@com_github_pires_go_proxyproto//:go-proxyproto",
     ],
 )
 

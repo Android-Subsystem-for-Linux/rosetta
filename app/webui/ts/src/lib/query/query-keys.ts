@@ -76,8 +76,7 @@ export const queryKeys = {
 		detail: (environmentId: string) => ['environment', environmentId] as const,
 		settingsAll: ['environment-settings'] as const,
 		settings: (environmentId: string) => ['environment-settings', environmentId] as const,
-		settingsAcross: (scope: string) => ['environment-settings', scope, 'across'] as const,
-		enrollmentTokens: ['enrollment-tokens'] as const
+		settingsAcross: (scope: string) => ['environment-settings', scope, 'across'] as const
 	},
 	gitRepositories: {
 		all: ['git-repositories'] as const,
@@ -231,10 +230,6 @@ export const queryKeys = {
 		all: ['ports'] as const,
 		list: (environmentId: string, options: SearchPaginationSortRequest) =>
 			['ports', environmentId, stableSerialize(options)] as const
-	},
-	webhooks: {
-		all: ['webhooks'] as const,
-		list: (scope: string, options: SearchPaginationSortRequest) => ['webhooks', scope, stableSerialize(options)] as const
 	},
 	gitOpsSyncs: {
 		all: ['gitops-syncs'] as const,

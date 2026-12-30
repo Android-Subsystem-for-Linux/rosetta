@@ -232,11 +232,7 @@ func TestConfig_DockerSecretsFileSupport(t *testing.T) {
 
 func TestConfig_OptionsToLower(t *testing.T) {
 	origLogLevel := os.Getenv("WEBUI_LOG_LEVEL")
-	origAgentTransport := os.Getenv("WEBUI_AGENT_TRANSPORT")
-	origAgentMTLSMode := os.Getenv("WEBUI_AGENT_MTLS_MODE")
 	defer restoreEnv("WEBUI_LOG_LEVEL", origLogLevel)
-	defer restoreEnv("WEBUI_AGENT_TRANSPORT", origAgentTransport)
-	defer restoreEnv("WEBUI_AGENT_MTLS_MODE", origAgentMTLSMode)
 
 	t.Run("LogLevel is converted to lowercase", func(t *testing.T) {
 		setEnv(t, "WEBUI_LOG_LEVEL", "DEBUG")
@@ -250,20 +246,6 @@ func TestConfig_OptionsToLower(t *testing.T) {
 
 		cfg := mustLoad(t)
 		assert.Equal(t, "warn", cfg.LogLevel)
-	})
-
-	t.Run("AgentTransport is converted to lowercase", func(t *testing.T) {
-		setEnv(t, "WEBUI_AGENT_TRANSPORT", "GRPC")
-
-		cfg := mustLoad(t)
-		assert.Equal(t, "grpc", cfg.AgentTransport)
-	})
-
-	t.Run("AgentMTLSMode is converted to lowercase", func(t *testing.T) {
-		setEnv(t, "WEBUI_AGENT_MTLS_MODE", "REQUIRED")
-
-		cfg := mustLoad(t)
-		assert.Equal(t, "required", cfg.AgentMTLSMode)
 	})
 }
 
@@ -399,14 +381,13 @@ func TestConfig_JWTRefreshExpiry(t *testing.T) {
 
 func TestConfig_LoadJoinsParseErrors(t *testing.T) {
 	t.Setenv("WEBUI_TLS_ENABLED", "maybe")
-	t.Setenv("WEBUI_AGENT_RECONNECT_INTERVAL", "soon")
 	t.Setenv("WEBUI_FILE_PERM", "rw-r--r--")
 	t.Setenv("WEBUI_JWT_REFRESH_EXPIRY", "forever")
 
 	cfg, err := Load()
 	require.Error(t, err)
 	assert.Nil(t, cfg)
-	for _, envName := range []string{"WEBUI_TLS_ENABLED", "WEBUI_AGENT_RECONNECT_INTERVAL", "WEBUI_FILE_PERM", "WEBUI_JWT_REFRESH_EXPIRY"} {
+	for _, envName := range []string{"WEBUI_TLS_ENABLED", "WEBUI_FILE_PERM", "WEBUI_JWT_REFRESH_EXPIRY"} {
 		assert.ErrorContains(t, err, envName)
 	}
 }

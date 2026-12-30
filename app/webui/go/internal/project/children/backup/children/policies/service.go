@@ -3,15 +3,11 @@ package policies
 import (
 	"cmp"
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
-	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 	"uuid"
 
@@ -34,7 +30,6 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/scheduler/runs"
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/activity"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
@@ -69,12 +64,11 @@ type (
 	}
 
 	Service struct {
-		deps               Dependencies
-		jobs               *entityjobs.Registry
-		flow               *flow.Engine
-		scheduled          *flow.Workflow
-		global             *flow.Workflow
-		remotePollInterval time.Duration
+		deps      Dependencies
+		jobs      *entityjobs.Registry
+		flow      *flow.Engine
+		scheduled *flow.Workflow
+		global    *flow.Workflow
 	}
 
 	scheduledRun struct {
@@ -90,9 +84,8 @@ type (
 )
 
 const (
-	globalAdmissionScope      = "global-project-backup"
-	optionVolumesConcurrency  = 8
-	defaultRemotePollInterval = 2 * time.Second
+	globalAdmissionScope     = "global-project-backup"
+	optionVolumesConcurrency = 8
 )
 
 var (
@@ -604,67 +597,21 @@ func (s *Service) UpdateGlobalPolicies(ctx context.Context, requester types.Back
 	if runErr := s.deps.Policies.Reconcile(ctx, reconcile, updates); runErr != nil {
 		return types.GlobalProjectBackupPolicyCollection{}, runErr
 	}
-	if !s.deps.Config.AgentEnabled {
-		s.syncGlobalPoliciesToRemotes(ctx)
-	}
 	return s.GlobalPolicies(ctx)
 }
 
 func (s *Service) GlobalOptions(ctx context.Context) ([]types.GlobalProjectBackupOption, error) {
 	var options []types.GlobalProjectBackupOption
-	if s.deps.Config.LocalDockerEnabled || s.deps.Config.AgentEnabled {
-		localTag := types.EnvironmentTag{}
-		if !s.deps.Config.AgentEnabled {
-			localTag = types.EnvironmentTag{
-				EnvironmentID:   environmentInternal.LocalEnvironmentID,
-				EnvironmentName: s.deps.Environments.ResolveEnvironmentName(ctx, environmentInternal.LocalEnvironmentID),
-			}
+	if s.deps.Config.LocalDockerEnabled {
+		localTag := types.EnvironmentTag{
+			EnvironmentID:   environmentInternal.LocalEnvironmentID,
+			EnvironmentName: s.deps.Environments.ResolveEnvironmentName(ctx, environmentInternal.LocalEnvironmentID),
 		}
 		localOptions, err := s.localGlobalOptions(ctx, localTag)
 		if err != nil {
 			return nil, err
 		}
 		options = append(options, localOptions...)
-	}
-	if !s.deps.Config.AgentEnabled {
-		remotes, err := s.deps.Environments.ListActiveRemoteEnvironments(ctx)
-		if err != nil {
-			slog.WarnContext(ctx, "Failed to list remote environments for global project backup options", "error", err)
-		} else if len(remotes) > 0 {
-			remoteResults := make([][]types.GlobalProjectBackupOption, len(remotes))
-			var group errgroup.Group
-			group.SetLimit(optionVolumesConcurrency)
-			for i, remote := range remotes {
-				group.Go(func() error {
-					var response types.ApiResponse[[]types.GlobalProjectBackupOption]
-					if proxyErr := s.deps.Environments.ProxyJSONRequestForEnvironment(ctx, remote, http.MethodGet, "/api/backups/projects/options", nil, &response); proxyErr != nil {
-						slog.WarnContext(ctx, "Failed to list project backup options from a remote environment", "environmentId", remote.ID, "error", proxyErr)
-						return nil
-					}
-					envTag := types.EnvironmentTag{
-						EnvironmentID:   remote.ID,
-						EnvironmentName: environmentInternal.DisplayName(remote.ID, remote.Name),
-					}
-					tagged := make([]types.GlobalProjectBackupOption, len(response.Data))
-					for j, option := range response.Data {
-						tagged[j] = types.GlobalProjectBackupOption{ //exhaustruct:enforce
-							EnvironmentTag: envTag,
-							ID:             option.ID,
-							Name:           option.Name,
-							Volumes:        option.Volumes,
-							Available:      option.Available,
-						}
-					}
-					remoteResults[i] = tagged
-					return nil
-				})
-			}
-			// Every goroutine logs its own proxy error and returns nil so one unreachable agent does not abort the rest.
-			_ = group.Wait()
-			for _, batch := range remoteResults {
-				options = append(options, batch...)
-			}
-		}
 	}
 	policies, err := s.deps.Policies.List(ctx, backupInternal.PolicyProject, "")
 	if err != nil {
@@ -765,25 +712,6 @@ func (s *Service) StartGlobal(ctx context.Context, user types.Actor, request typ
 		case !policy.Enabled:
 			return types.BackupRunAccepted{}, common.Classify(common.ErrValidation, errors.New("enable the backup policy before running it"))
 		}
-		if !s.deps.Config.AgentEnabled && policy.StopContainers {
-			remotes, remotesErr := s.deps.Environments.ListActiveRemoteEnvironments(ctx)
-			if remotesErr != nil {
-				return types.BackupRunAccepted{}, remotesErr
-			}
-			for _, remote := range remotes {
-				scoped := globalPolicyDTOForEnvironment(*policy, remote.ID)
-				if scoped.SelectionMode == types.SystemVolumeSelectionAllowlist && len(scoped.ProjectIDs) == 0 {
-					continue
-				}
-				if authErr := s.deps.Authorize(ctx, types.BackupRequester{
-					UserID:        requester.UserID,
-					APIKeyID:      requester.APIKeyID,
-					EnvironmentID: remote.ID,
-				}, StopPermissions...); authErr != nil {
-					return types.BackupRunAccepted{}, authErr
-				}
-			}
-		}
 	}
 	lease, admitted, err := s.deps.Engine.TryAcquireRun(ctx, globalAdmissionScope, policyID)
 	switch {
@@ -875,89 +803,6 @@ func policyFromGlobalDTO(dto types.GlobalProjectBackupPolicy) *backupInternal.Po
 	}
 }
 
-func globalPolicyDTOForEnvironment(policy backupInternal.Policy, envID string) types.GlobalProjectBackupPolicy {
-	selectionMode := cmp.Or(policy.Options.SelectionMode, types.SystemVolumeSelectionAll)
-	volumeSelection := cmp.Or(policy.Options.VolumeSelection, types.SystemVolumeSelectionAll)
-	return types.GlobalProjectBackupPolicy{ //exhaustruct:enforce
-		LastRun:           nil,
-		ID:                policy.ID,
-		Schedule:          policy.Schedule,
-		S3DestinationID:   policy.S3DestinationID,
-		S3DestinationName: "",
-		SelectionMode:     selectionMode,
-		ProjectIDs:        kit.Ternary(selectionMode == types.SystemVolumeSelectionAll, nil, scopeProjectIDsForEnvironment(policy.Options.ProjectIDs, envID)),
-		VolumeSelection:   volumeSelection,
-		Volumes:           kit.Ternary(volumeSelection == types.SystemVolumeSelectionAll, nil, scopeProjectVolumesForEnvironment(policy.Options.ProjectVolumes, envID)),
-		RetentionCount:    policy.RetentionCount,
-		Enabled:           policy.Enabled,
-		StopContainers:    policy.StopContainers,
-		LocalEnabled:      policy.LocalEnabled,
-		S3Enabled:         policy.S3Enabled,
-	}
-}
-
-func updateGlobalPolicyForEnvironment(policy backupInternal.Policy, envID string) types.UpdateGlobalProjectBackupPolicy {
-	dto := globalPolicyDTOForEnvironment(policy, envID)
-	return types.UpdateGlobalProjectBackupPolicy{ //exhaustruct:enforce
-		StopContainers:  new(dto.StopContainers),
-		SelectionMode:   dto.SelectionMode,
-		ProjectIDs:      dto.ProjectIDs,
-		VolumeSelection: dto.VolumeSelection,
-		Volumes:         dto.Volumes,
-		UpdateBackupPolicy: types.UpdateBackupPolicy{ //exhaustruct:enforce
-			ID:              dto.ID,
-			Schedule:        dto.Schedule,
-			S3DestinationID: dto.S3DestinationID,
-			RetentionCount:  dto.RetentionCount,
-			Enabled:         dto.Enabled,
-			StopContainers:  dto.StopContainers,
-			LocalEnabled:    dto.LocalEnabled,
-			S3Enabled:       dto.S3Enabled,
-		},
-	}
-}
-
-func (s *Service) syncGlobalPoliciesToEnvironment(ctx context.Context, remote environmentInternal.Environment, all []backupInternal.Policy) {
-	updates := make([]types.UpdateGlobalProjectBackupPolicy, 0, len(all))
-	for _, policy := range all {
-		updates = append(updates, updateGlobalPolicyForEnvironment(policy, remote.ID))
-	}
-	body, err := json.Marshal(types.UpdateGlobalProjectBackupPolicies{Policies: updates})
-	if err != nil {
-		slog.WarnContext(ctx, "Failed to encode global project backup policies for remote environment", "environmentId", remote.ID, "error", err)
-		return
-	}
-	if err = s.deps.Environments.ProxyJSONRequestForEnvironment(ctx, remote, http.MethodPut, "/api/backups/projects/config", body, nil); err != nil {
-		slog.WarnContext(ctx, "Failed to sync global project backup policies to remote environment", "environmentId", remote.ID, "error", err)
-	}
-}
-
-func (s *Service) syncGlobalPoliciesToRemotes(ctx context.Context) {
-	all, err := s.deps.Policies.List(ctx, backupInternal.PolicyProject, "")
-	if err != nil {
-		slog.WarnContext(ctx, "Failed to load global project backup policies for remote sync", "error", err)
-		return
-	}
-	remotes, err := s.deps.Environments.ListActiveRemoteEnvironments(ctx)
-	if err != nil {
-		slog.WarnContext(ctx, "Failed to list remote environments for global project backup policy sync", "error", err)
-		return
-	}
-	if len(remotes) == 0 {
-		return
-	}
-	var group errgroup.Group
-	group.SetLimit(optionVolumesConcurrency)
-	for _, remote := range remotes {
-		group.Go(func() error {
-			s.syncGlobalPoliciesToEnvironment(ctx, remote, all)
-			return nil
-		})
-	}
-	// Every goroutine logs its own sync error and returns nil so one unreachable agent does not abort the rest.
-	_ = group.Wait()
-}
-
 func (s *Service) retainPolicy(ctx context.Context, policy *backupInternal.Policy, projectID, series string, forwarded bool) {
 	if !forwarded {
 		s.retain(ctx, policy, projectID, series)
@@ -1016,16 +861,6 @@ func (s *Service) backUpGlobal(ctx context.Context, input globalRun, previous ty
 	if policy == nil || !policy.Enabled {
 		return canceled, nil
 	}
-	// Preserve the manager's policy before local S3 checks run so remote agents keep their own S3 decision.
-	remotePolicy := *policy
-	var remotes []environmentInternal.Environment
-	if !s.deps.Config.AgentEnabled {
-		var remotesErr error
-		if remotes, remotesErr = s.deps.Environments.ListActiveRemoteEnvironments(ctx); remotesErr != nil {
-			slog.WarnContext(ctx, "Failed to list remote environments for the global project backup", "policyId", policy.ID, "error", remotesErr)
-		}
-	}
-	sharedPolicy := len(remotes) > 0
 	for _, projectID := range resumed {
 		s.retainPolicy(ctx, policy, projectID, seriesID(input.PolicyID, projectID), forwarded)
 	}
@@ -1046,7 +881,7 @@ func (s *Service) backUpGlobal(ctx context.Context, input globalRun, previous ty
 				ProjectID: project.ID,
 				SeriesID:  series,
 				Read: func(ctx context.Context) (types.CreateProjectBackupRequest, error) {
-					request, disabled, readErr := s.globalSettings(ctx, input, project.ID, sharedPolicy)
+					request, disabled, readErr := s.globalSettings(ctx, input, project.ID, false)
 					remoteDisabled = remoteDisabled || disabled
 					return request, readErr
 				},
@@ -1055,7 +890,7 @@ func (s *Service) backUpGlobal(ctx context.Context, input globalRun, previous ty
 			switch {
 			case errors.Is(backupErr, errPolicyGone):
 				return canceled, nil
-			case errors.Is(backupErr, backupInternal.ErrRemoteOnlyDisabled) && !sharedPolicy:
+			case errors.Is(backupErr, backupInternal.ErrRemoteOnlyDisabled):
 				return types.SchedulerOutcome{Status: types.RunStatusNeedsAttention, Message: backupInternal.RemoteDisabledMessage}, nil
 			case ctx.Err() != nil:
 				return types.SchedulerOutcome{}, ctx.Err()
@@ -1063,12 +898,6 @@ func (s *Service) backUpGlobal(ctx context.Context, input globalRun, previous ty
 			if reportErr := report(project.ID, backupErr); reportErr != nil {
 				return types.SchedulerOutcome{}, reportErr
 			}
-		}
-	}
-	if !s.deps.Config.AgentEnabled && len(remotes) > 0 {
-		s.backUpRemoteEnvironments(ctx, input.Requester, remotePolicy, remotes, previous, finished)
-		if ctx.Err() != nil {
-			return types.SchedulerOutcome{}, ctx.Err()
 		}
 	}
 	return globalOutcome(finished, remoteDisabled), nil
@@ -1105,185 +934,6 @@ func (s *Service) resumeGlobalTargets(
 		}
 	}
 	return resumed, nil
-}
-
-func (s *Service) backUpRemoteEnvironments(
-	ctx context.Context, requester *types.BackupRequester, policy backupInternal.Policy, remotes []environmentInternal.Environment, previous types.SchedulerRun, finished map[string]types.TargetOutcome,
-) {
-	allPolicies, listPoliciesErr := s.deps.Policies.List(ctx, backupInternal.PolicyProject, "")
-	if listPoliciesErr != nil {
-		slog.WarnContext(ctx, "Failed to load global project backup policies before remote fan-out", "policyId", policy.ID, "error", listPoliciesErr)
-	}
-	var mu sync.Mutex
-	var group errgroup.Group
-	group.SetLimit(optionVolumesConcurrency)
-	for _, remote := range remotes {
-		targetID := "environment:" + remote.ID
-		var existing types.TargetOutcome
-		if idx := slices.IndexFunc(previous.Outcome.Targets, func(target types.TargetOutcome) bool {
-			return target.ID == targetID
-		}); idx >= 0 {
-			existing = previous.Outcome.Targets[idx]
-		}
-		if existing.Status == types.RunStatusSucceeded {
-			mu.Lock()
-			finished[targetID] = existing
-			mu.Unlock()
-			continue
-		}
-		scoped := globalPolicyDTOForEnvironment(policy, remote.ID)
-		if scoped.SelectionMode == types.SystemVolumeSelectionAllowlist && len(scoped.ProjectIDs) == 0 {
-			if listPoliciesErr == nil {
-				group.Go(func() error {
-					s.syncGlobalPoliciesToEnvironment(ctx, remote, allPolicies)
-					return nil
-				})
-			}
-			continue
-		}
-		group.Go(func() error {
-			if listPoliciesErr == nil {
-				s.syncGlobalPoliciesToEnvironment(ctx, remote, allPolicies)
-			}
-			s.backUpRemoteEnvironment(ctx, requester, remote, policy.ID, scoped, existing, &mu, finished)
-			return nil
-		})
-	}
-	// Every goroutine records its own remote outcome and returns nil so one unreachable agent does not abort the rest.
-	_ = group.Wait()
-}
-
-func (s *Service) backUpRemoteEnvironment(
-	ctx context.Context,
-	requester *types.BackupRequester,
-	remote environmentInternal.Environment,
-	policyID string,
-	scoped types.GlobalProjectBackupPolicy,
-	existing types.TargetOutcome,
-	mu *sync.Mutex,
-	finished map[string]types.TargetOutcome,
-) {
-	targetID := "environment:" + remote.ID
-	// Reuse any saved ActivityID whose terminal result is not yet known so retries poll instead of starting duplicates.
-	activityID := existing.ActivityID
-	var runErr error
-	terminal := false
-	if activityID == "" {
-		if requester != nil {
-			runErr = s.deps.Engine.Authorize(ctx, *requester)
-			if runErr == nil && scoped.StopContainers {
-				runErr = s.deps.Authorize(ctx, types.BackupRequester{
-					UserID:        requester.UserID,
-					APIKeyID:      requester.APIKeyID,
-					EnvironmentID: remote.ID,
-				}, StopPermissions...)
-			}
-		}
-		if runErr == nil {
-			activityID, runErr = s.startRemoteGlobalBackup(ctx, remote, policyID, scoped)
-		}
-		if runErr == nil && activityID != "" {
-			mu.Lock()
-			if progressErr := jobcontext.Progress(ctx, types.TargetOutcome{
-				ResourceType: "environment",
-				ID:           targetID,
-				Status:       types.RunStatusRunning,
-				ActivityID:   activityID,
-			}); progressErr != nil {
-				slog.WarnContext(ctx, "Failed to record running remote project backup activity", "policyId", policyID, "environmentId", remote.ID, "activityId", activityID, "error", progressErr)
-			}
-			mu.Unlock()
-		}
-	}
-	if runErr == nil && activityID != "" {
-		terminal, runErr = s.waitForRemoteActivity(ctx, remote, activityID)
-		// Shutdown leaves the remote activity running so startup recovery resumes polling it.
-		if ctx.Err() != nil && !errors.Is(context.Cause(ctx), activity.ErrCanceled) {
-			return
-		}
-	}
-	if runErr != nil {
-		slog.WarnContext(ctx, "Remote environment global project backup failed", "policyId", policyID, "environmentId", remote.ID, "activityId", activityID, "error", runErr)
-	}
-	// Clear ActivityID only after a terminal failure so transient poll errors keep the activity attached for retry.
-	savedActivityID := activityID
-	if runErr != nil && terminal {
-		savedActivityID = ""
-	}
-	outcome := types.TargetOutcome{
-		ResourceType: "environment",
-		ID:           targetID,
-		Status:       kit.Ternary(runErr != nil, types.RunStatusFailed, types.RunStatusSucceeded),
-		Message:      kit.Ternary(runErr != nil, fmt.Sprint(runErr), ""),
-		ActivityID:   savedActivityID,
-	}
-	mu.Lock()
-	finished[targetID] = outcome
-	progressErr := jobcontext.Progress(ctx, outcome)
-	mu.Unlock()
-	if progressErr != nil {
-		slog.WarnContext(ctx, "Failed to record a remote environment global project backup", "policyId", policyID, "environmentId", remote.ID, "error", progressErr)
-	}
-}
-
-func (s *Service) startRemoteGlobalBackup(ctx context.Context, remote environmentInternal.Environment, policyID string, scoped types.GlobalProjectBackupPolicy) (string, error) {
-	body, err := json.Marshal(types.RunGlobalProjectBackupsRequest{
-		PolicyID: policyID,
-		Policy:   &scoped,
-	})
-	if err != nil {
-		return "", err
-	}
-	var accepted types.ApiResponse[types.BackupRunAccepted]
-	if proxyErr := s.deps.Environments.ProxyJSONRequestForEnvironment(ctx, remote, http.MethodPost, "/api/backups/projects/run", body, &accepted); proxyErr != nil {
-		return "", proxyErr
-	}
-	return accepted.Data.ActivityID, nil
-}
-
-func (s *Service) cancelRemoteActivity(ctx context.Context, remote environmentInternal.Environment, activityID string) {
-	cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	cancelPath := fmt.Sprintf("/api/agents/0/activities/%s?action=cancel", url.PathEscape(activityID))
-	if err := s.deps.Environments.ProxyJSONRequestForEnvironment(cancelCtx, remote, http.MethodPost, cancelPath, nil, nil); err != nil {
-		slog.WarnContext(cancelCtx, "Failed to cancel remote project backup activity", "environmentId", remote.ID, "activityId", activityID, "error", err)
-	}
-}
-
-func (s *Service) waitForRemoteActivity(ctx context.Context, remote environmentInternal.Environment, activityID string) (bool, error) {
-	pollInterval := cmp.Or(s.remotePollInterval, defaultRemotePollInterval)
-	activityPath := fmt.Sprintf("/api/agents/0/activities/%s?limit=1", url.PathEscape(activityID))
-	for {
-		var detail types.ApiResponse[types.ActivityDetail]
-		if err := s.deps.Environments.ProxyJSONRequestForEnvironment(ctx, remote, http.MethodGet, activityPath, nil, &detail); err != nil {
-			if errors.Is(context.Cause(ctx), activity.ErrCanceled) {
-				s.cancelRemoteActivity(ctx, remote, activityID)
-				return true, ctx.Err()
-			}
-			// A 404 confirms the completed activity was cleared or pruned on the agent; release the saved ID so retry can recover.
-			if statusErr, ok := errors.AsType[*agent.StatusError](err); (ok && statusErr.StatusCode == http.StatusNotFound) || errors.Is(err, common.ErrNotFound) {
-				return true, fmt.Errorf("poll remote project backup activity %s: %w", activityID, err)
-			}
-			return false, fmt.Errorf("poll remote project backup activity %s: %w", activityID, err)
-		}
-		switch detail.Data.Activity.Status {
-		case types.ActivityStatusSuccess:
-			return true, nil
-		case types.ActivityStatusFailed, types.ActivityStatusCancelled:
-			return true, errors.New(cmp.Or(kit.FromPtr(detail.Data.Activity.Error), detail.Data.Activity.LatestMessage, "remote project backup "+string(detail.Data.Activity.Status)))
-		}
-		timer := time.NewTimer(pollInterval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			if errors.Is(context.Cause(ctx), activity.ErrCanceled) {
-				s.cancelRemoteActivity(ctx, remote, activityID)
-				return true, ctx.Err()
-			}
-			return false, ctx.Err()
-		case <-timer.C:
-		}
-	}
 }
 
 func (s *Service) globalSettings(ctx context.Context, input globalRun, projectID string, sharedPolicy bool) (types.CreateProjectBackupRequest, bool, error) {

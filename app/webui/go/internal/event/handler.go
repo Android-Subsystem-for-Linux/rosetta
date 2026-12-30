@@ -2,15 +2,10 @@ package event
 
 import (
 	"context"
-	"encoding/json/v2"
-	"net/http"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/labstack/echo/v5"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
@@ -18,8 +13,7 @@ import (
 
 type (
 	EventHandler struct {
-		eventService       *EventService
-		resolveEnvironment func(context.Context, string) (string, error)
+		eventService *EventService
 	}
 
 	ListEventsInput struct {
@@ -183,40 +177,4 @@ func (h *EventHandler) WaitForEnvironmentChanges(ctx context.Context, input *Wai
 			Data:    h.eventService.WaitForChanges(ctx, input.EnvironmentID, input.Epoch, input.Since, input.Wait),
 		},
 	}, nil
-}
-
-func (h *EventHandler) IngestAgentEvent(c *echo.Context) error {
-	environmentID, err := h.resolveEnvironment(c.Request().Context(), c.Request().Header.Get(middleware.HeaderAgentToken))
-	if err != nil || environmentID == "" || environmentID == "0" {
-		return c.JSON(http.StatusUnauthorized, types.ApiResponse[types.MessageResponse]{
-			Success: false,
-			Data:    types.MessageResponse{Message: "invalid agent token"},
-		})
-	}
-
-	var input CreateEventRequest
-	if unmarshalReadErr := json.UnmarshalRead(http.MaxBytesReader(c.Response(), c.Request().Body, 1<<20), &input); unmarshalReadErr != nil {
-		return c.JSON(http.StatusBadRequest, types.ApiResponse[types.MessageResponse]{
-			Success: false,
-			Data:    types.MessageResponse{Message: "invalid event payload"},
-		})
-	}
-	if strings.TrimSpace(string(input.Type)) == "" || strings.TrimSpace(input.Title) == "" {
-		return c.JSON(http.StatusBadRequest, types.ApiResponse[types.MessageResponse]{
-			Success: false,
-			Data:    types.MessageResponse{Message: "event type and title are required"},
-		})
-	}
-
-	if _, ingestAgentEventErr := h.eventService.IngestAgentEvent(c.Request().Context(), environmentID, input); ingestAgentEventErr != nil {
-		return c.JSON(http.StatusInternalServerError, types.ApiResponse[types.MessageResponse]{
-			Success: false,
-			Data:    types.MessageResponse{Message: "Failed to create event: " + ingestAgentEventErr.Error()},
-		})
-	}
-
-	return c.JSON(http.StatusAccepted, types.ApiResponse[types.MessageResponse]{
-		Success: true,
-		Data:    types.MessageResponse{Message: "event ingested"},
-	})
 }

@@ -84,8 +84,6 @@ const (
 	EndpointAccessSudo              = "sudo"
 	EndpointAccessPublic            = "public"
 	EndpointAccessAuthenticated     = "authenticated"
-	EndpointAccessAgentToken        = "agentToken"
-	EndpointAccessWebhookToken      = "webhookToken"
 	EndpointAccessSubjectToken      = "subjectToken"
 )
 

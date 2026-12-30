@@ -13,7 +13,6 @@ import (
 
 	activityInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/activity"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
-	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
 	gitopsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/gitops"
 	jobInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/job"
 	projectInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/project"
@@ -36,7 +35,6 @@ type (
 		Scheduler types.JobScheduler
 
 		Activity    *activityInternal.ActivityService
-		Environment *environmentInternal.EnvironmentService
 		JobSchedule *jobInternal.JobService
 		Settings    *settingsInternal.SettingsService
 		Volume      *volumeInternal.VolumeService
@@ -63,13 +61,10 @@ type (
 	}
 
 	dynamicJobsParams struct {
-		AppCtx      context.Context
-		Config      *config.Config
-		Environment *environmentInternal.EnvironmentService
-		JobSchedule *jobInternal.JobService
-		Volume      *volumeInternal.VolumeService
-		System      *systemInternal.SystemService
-		Projects    *projectInternal.Module
+		AppCtx   context.Context
+		Volume   *volumeInternal.VolumeService
+		System   *systemInternal.SystemService
+		Projects *projectInternal.Module
 	}
 
 	StartJobSchedulerParams struct {
@@ -249,13 +244,10 @@ func RegisterJobs(params RegisterJobsParams) error {
 	}
 
 	registerDynamicJobs(dynamicJobsParams{
-		AppCtx:      params.AppCtx,
-		Config:      params.Config,
-		Environment: params.Environment,
-		JobSchedule: params.JobSchedule,
-		Volume:      params.Volume,
-		System:      params.System,
-		Projects:    params.Projects,
+		AppCtx:   params.AppCtx,
+		Volume:   params.Volume,
+		System:   params.System,
+		Projects: params.Projects,
 	})
 
 	return setupSettingsSubscriptions(settingsSubscriptionsParams{
@@ -288,14 +280,6 @@ func registerDynamicJobs(params dynamicJobsParams) {
 	params.Volume.RegisterBackupJobsOnStartup(params.AppCtx)
 	params.Projects.RegisterBackupJobsOnStartup(params.AppCtx)
 	params.System.RegisterBackupJobOnStartup(params.AppCtx)
-
-	params.JobSchedule.OnEnvironmentHealthReschedule = func(ctx context.Context) {
-		params.Environment.RescheduleHealthJobs(ctx)
-	}
-	params.JobSchedule.RunEnvironmentHealthNow = func(ctx context.Context) error {
-		return params.Environment.RunHealthChecksNow(ctx)
-	}
-	params.Environment.RescheduleHealthJobs(params.AppCtx)
 }
 
 func setupSettingsSubscriptions(params settingsSubscriptionsParams) error {

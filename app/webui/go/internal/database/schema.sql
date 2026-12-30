@@ -172,34 +172,6 @@ CREATE TABLE custom_images (
     updated_at DATETIME
 );
 
-CREATE TABLE enrollment_tokens (
-    id              TEXT PRIMARY KEY,
-    name            TEXT NOT NULL,
-    token_hash      TEXT NOT NULL UNIQUE,
-    token_encrypted TEXT NOT NULL,
-    environment_id  TEXT,
-    max_uses        INTEGER,
-    use_count       INTEGER NOT NULL DEFAULT 0,
-    last_used_at    DATETIME,
-    created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at      DATETIME
-);
-
-CREATE TABLE environment_update_jobs (
-    id TEXT PRIMARY KEY,
-    created_at DATETIME NOT NULL,
-    updated_at DATETIME,
-    status TEXT NOT NULL,
-    user_id TEXT,
-    username TEXT,
-    manager_version_at_start TEXT,
-    manager_digest_at_start TEXT,
-    manager_target_version TEXT,
-    results TEXT,
-    error TEXT,
-    completed_at DATETIME
-);
-
 CREATE TABLE environments (
     id TEXT PRIMARY KEY,
     api_url TEXT NOT NULL,
@@ -764,22 +736,6 @@ CREATE TABLE vulnerability_threat_intel (
     updated_at DATETIME
 );
 
-CREATE TABLE webhooks (
-    id               TEXT PRIMARY KEY,
-    name             TEXT NOT NULL,
-    token_hash       TEXT NOT NULL UNIQUE,
-    token_prefix     TEXT NOT NULL,
-    target_type      TEXT NOT NULL,
-    action_type      TEXT NOT NULL DEFAULT '',
-    target_id        TEXT NOT NULL,
-    target_ref       TEXT NOT NULL DEFAULT '',
-    environment_id   TEXT NOT NULL DEFAULT '',
-    enabled          INTEGER NOT NULL DEFAULT 1,
-    last_triggered_at DATETIME,
-    created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at       DATETIME
-, targets TEXT NOT NULL DEFAULT '{}', user_id TEXT NOT NULL DEFAULT '', api_key_id TEXT NOT NULL DEFAULT '');
-
 CREATE INDEX idx_activities_environment_batch ON activities(environment_id, batch_id);
 
 CREATE INDEX idx_activities_environment_started ON activities(environment_id, started_at);
@@ -830,10 +786,6 @@ CREATE INDEX idx_container_metric_samples_sampled_at ON container_metric_samples
 CREATE INDEX idx_container_registries_enabled ON container_registries(enabled);
 
 CREATE UNIQUE INDEX idx_custom_images_slot_size ON custom_images (slot, size);
-
-CREATE UNIQUE INDEX idx_enrollment_tokens_environment_id ON enrollment_tokens(environment_id) WHERE environment_id IS NOT NULL;
-
-CREATE INDEX idx_environment_update_jobs_status ON environment_update_jobs(status);
 
 CREATE INDEX idx_environments_access_token_not_null
 ON environments(access_token)
@@ -1068,10 +1020,6 @@ CREATE INDEX idx_vulnerability_scans_status_total_count
 ON vulnerability_scans(status, total_count);
 
 CREATE INDEX idx_vulnerability_threat_intel_known_exploited ON vulnerability_threat_intel(known_exploited);
-
-CREATE INDEX idx_webhooks_environment_id ON webhooks(environment_id);
-
-CREATE INDEX idx_webhooks_token_prefix ON webhooks(token_prefix);
 
 INSERT INTO settings (key, value) VALUES
     ('autoUpdateExcludedContainers', ''),

@@ -1004,7 +1004,7 @@ func TestUpdateProfileMergesTableAndSplitPreferencesAndInvalidatesCache(t *testi
 	}, kit.FromPtr(reloaded.Preferences.SplitPaneSizes))
 }
 
-func TestUpdateProfilePrunesLegacySwarmStackTableKeysAndEnforcesByteCap(t *testing.T) {
+func TestUpdateProfileEnforcesTablePreferencesByteCap(t *testing.T) {
 	ctx := t.Context()
 	db := setupAuthServiceTestDB(t)
 	roleSvc := roleInternal.NewRoleService(db)
@@ -1029,41 +1029,6 @@ func TestUpdateProfilePrunesLegacySwarmStackTableKeysAndEnforcesByteCap(t *testi
 	t.Cleanup(userSvc.Stop)
 
 	u := createTestUser(t, userSvc, "prefs-stuck-user", "bob")
-
-	// Seed a user already at the 200-key cap due to legacy per-stack keys.
-	seeded := make(map[string]types.TablePreferences, 200)
-	seeded["arcane-container-table"] = types.TablePreferences{Limit: new(25)}
-	for i := range 100 {
-		seeded[fmt.Sprintf("arcane-swarm-stack-services-table-stack-%d", i)] = types.TablePreferences{Limit: new(20)}
-	}
-	for i := range 99 {
-		seeded[fmt.Sprintf("arcane-swarm-stack-tasks-table-stack-%d", i)] = types.TablePreferences{Limit: new(20)}
-	}
-	require.NoError(t, db.Model(&userInternal.User{}).Where("id = ?", u.ID).Select("preferences").Updates(&userInternal.User{
-		Preferences: types.UserPreferences{
-			TablePreferences: new(seeded),
-		},
-	}).Error)
-
-	// Saving the fixed swarm-stack keys succeeds and prunes stale dynamic keys from DB and patch.
-	_, err = userSvc.UpdateProfile(ctx, u.ID, userInternal.ProfileUpdate{
-		Preferences: &types.UserPreferences{
-			TablePreferences: new(map[string]types.TablePreferences{
-				"arcane-swarm-stack-services-table":     {Limit: new(50)},
-				"arcane-swarm-stack-tasks-table":        {Limit: new(30)},
-				"arcane-swarm-stack-services-table-old": {Limit: new(10)},
-			}),
-		},
-	})
-	require.NoError(t, err)
-
-	reloaded, err := userSvc.GetUser(ctx, u.ID)
-	require.NoError(t, err)
-	require.Equal(t, map[string]types.TablePreferences{
-		"arcane-container-table":            {Limit: new(25)},
-		"arcane-swarm-stack-services-table": {Limit: new(50)},
-		"arcane-swarm-stack-tasks-table":    {Limit: new(30)},
-	}, kit.FromPtr(reloaded.Preferences.TablePreferences))
 
 	// First large payload fits under the serialized preferences byte cap.
 	chunk := strings.Repeat("a", 150<<10)

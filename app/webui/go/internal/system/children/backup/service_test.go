@@ -2,8 +2,6 @@ package backup
 
 import (
 	"context"
-	"encoding/json/v2"
-	"errors"
 	"testing"
 
 	"github.com/go-openapi/testify/v2/require"
@@ -18,10 +16,8 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
 	dockerInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/docker"
-	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
 	s3Internal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/s3"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/scheduler/flow/flowtest"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/scheduler/jobcontext"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/scheduler/runs"
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	volumeInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/volume"
@@ -29,14 +25,6 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/pagination"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
-
-type recordingTransport struct {
-	environmentInternal.RemoteTransport
-
-	failing string
-	calls   map[string]types.CreateSystemBackupRequest
-	paths   []string
-}
 
 func TestHistoryDestinationDecoration(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -200,122 +188,4 @@ func newSettingsDockerService(t *testing.T, dockerClient *mobyClient.Client) *do
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, settingsService.Stop(context.WithoutCancel(t.Context()))) })
 	return dockerInternal.NewDockerClientService(t.Context(), db, settingsService, dockerInternal.ClientServiceOptions{}).WithClient(dockerClient)
-}
-
-func (t *recordingTransport) ProxyJSONRequestForEnvironment(_ context.Context, env environmentInternal.Environment, method, path string, body []byte, _ any) error {
-	var request types.CreateSystemBackupRequest
-	if err := json.Unmarshal(body, &request); err != nil {
-		return err
-	}
-	t.calls[env.ID] = request
-	t.paths = append(t.paths, method+" "+path)
-	if env.ID == t.failing {
-		return errors.New("agent is not connected")
-	}
-	return nil
-}
-
-func TestBackUpRemoteEnvironments(t *testing.T) {
-	const managerKey = "QWERTY-ABCDEF-234567-GHIJKL-MNOPQR-STUVWX-YZ2345-ZXCVBN"
-	gormDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	require.NoError(t, gormDB.AutoMigrate(&backupInternal.SystemBackupRecoveryConfig{}, &environmentInternal.Environment{}))
-	crypto.InitEncryption(crypto.Config{EncryptionKey: "system-backup-fanout-test-key-32byte", Environment: "test"})
-	db := &database.DB{DB: gormDB}
-	recoveryKeys := backupInternal.NewRecoveryKeyStore(db)
-	require.NoError(t, recoveryKeys.Set(t.Context(), backupInternal.RecoveryKeyConfigID, managerKey))
-	for _, id := range []string{"env-new", "env-offline", "env-done"} {
-		require.NoError(t, gormDB.Create(&environmentInternal.Environment{
-			BaseModel: database.BaseModel{ID: id},
-			Name:      id,
-			ApiUrl:    "http://" + id,
-			Enabled:   true,
-		}).Error)
-	}
-	require.NoError(t, gormDB.Create(&environmentInternal.Environment{
-		BaseModel: database.BaseModel{ID: "env-disabled"},
-		Name:      "env-disabled",
-		ApiUrl:    "http://env-disabled",
-	}).Error)
-	run := &types.SystemBackupRun{
-		ID:              "system-run",
-		Destination:     types.SystemBackupDestinationLocalS3,
-		S3DestinationID: "offsite",
-	}
-	previous := types.SchedulerRun{Outcome: types.SchedulerOutcome{Targets: []types.TargetOutcome{
-		{ResourceType: "environment", ID: "environment:env-done", Status: types.RunStatusSucceeded},
-		{ResourceType: "environment", ID: "environment:env-offline", Status: types.RunStatusFailed},
-	}}}
-
-	transport := &recordingTransport{failing: "env-offline", calls: map[string]types.CreateSystemBackupRequest{}}
-	service := NewService(Dependencies{
-		Config:       &config.Config{},
-		RecoveryKeys: recoveryKeys,
-	})
-	service.environments = environmentInternal.NewEnvironmentService(environmentInternal.EnvironmentServiceParams{
-		DB:              db,
-		RemoteTransport: transport,
-	})
-	recorded := map[string]types.TargetOutcome{}
-	ctx := jobcontext.WithExecution(t.Context(), previous, func(target types.TargetOutcome) error {
-		recorded[target.ID] = target
-		return nil
-	})
-	service.backUpRemoteEnvironments(ctx, run, "", types.SystemVolumeSelectionAll, nil)
-
-	require.Equal(t, []string{"POST /api/backups", "POST /api/backups"}, transport.paths)
-	require.Equal(t, map[string]types.CreateSystemBackupRequest{
-		"env-new": {
-			ID:              "system-run",
-			Destination:     types.SystemBackupDestinationLocalS3,
-			S3DestinationID: "offsite",
-			RecoveryKey:     backupInternal.EnvironmentRecoveryKey(managerKey, "env-new"),
-		},
-		"env-offline": {
-			ID:              "system-run",
-			Destination:     types.SystemBackupDestinationLocalS3,
-			S3DestinationID: "offsite",
-			RecoveryKey:     backupInternal.EnvironmentRecoveryKey(managerKey, "env-offline"),
-		},
-	}, transport.calls)
-	require.Equal(t, map[string]types.TargetOutcome{
-		"environment:env-new":     {ResourceType: "environment", ID: "environment:env-new", Status: types.RunStatusSucceeded},
-		"environment:env-offline": {ResourceType: "environment", ID: "environment:env-offline", Status: types.RunStatusFailed, Message: "agent is not connected"},
-	}, recorded)
-
-	scopedTransport := &recordingTransport{calls: map[string]types.CreateSystemBackupRequest{}}
-	service.environments = environmentInternal.NewEnvironmentService(environmentInternal.EnvironmentServiceParams{
-		DB:              db,
-		RemoteTransport: scopedTransport,
-	})
-	service.backUpRemoteEnvironments(t.Context(), run, "", types.SystemVolumeSelectionAllowlist, []string{"env-new"})
-	require.Equal(t, []string{"env-new"}, func() []string {
-		ids := make([]string, 0, len(scopedTransport.calls))
-		for id := range scopedTransport.calls {
-			ids = append(ids, id)
-		}
-		return ids
-	}())
-
-	blocklistTransport := &recordingTransport{calls: map[string]types.CreateSystemBackupRequest{}}
-	service.environments = environmentInternal.NewEnvironmentService(environmentInternal.EnvironmentServiceParams{
-		DB:              db,
-		RemoteTransport: blocklistTransport,
-	})
-	service.backUpRemoteEnvironments(t.Context(), run, "", types.SystemVolumeSelectionBlocklist, []string{"env-offline", "env-done"})
-	require.Contains(t, blocklistTransport.calls, "env-new")
-	require.NotContains(t, blocklistTransport.calls, "env-offline")
-	require.NotContains(t, blocklistTransport.calls, "env-done")
-
-	agentTransport := &recordingTransport{calls: map[string]types.CreateSystemBackupRequest{}}
-	agentService := NewService(Dependencies{
-		Config:       &config.Config{AgentEnabled: true},
-		RecoveryKeys: recoveryKeys,
-	})
-	agentService.environments = environmentInternal.NewEnvironmentService(environmentInternal.EnvironmentServiceParams{
-		DB:              db,
-		RemoteTransport: agentTransport,
-	})
-	agentService.backUpRemoteEnvironments(t.Context(), run, "", types.SystemVolumeSelectionAll, nil)
-	require.Empty(t, agentTransport.calls)
 }

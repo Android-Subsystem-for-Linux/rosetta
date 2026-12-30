@@ -142,16 +142,6 @@ func (h *StreamHandler) StreamClient(ctx context.Context, input *StreamClientInp
 				},
 			))
 		}
-		if !slices.ContainsFunc(activityPerms, func(perm string) bool {
-			return !ps.AllowsAny(perm)
-		}) {
-			producers = append(producers, forwardStreamChannel(
-				types.StreamChannelActivities, wrapActivity,
-				func(producerCtx context.Context, events chan<- types.ActivityStreamEvent) {
-					h.activity.RunRemoteStreamPollers(producerCtx, ps, input.Limit, events)
-				},
-			))
-		}
 	}
 
 	if requested[types.StreamChannelEvents] {
@@ -164,12 +154,6 @@ func (h *StreamHandler) StreamClient(ctx context.Context, input *StreamClientInp
 				h.events.RunStreamProducer(producerCtx, ps, events)
 			},
 		))
-	}
-
-	if requested[types.StreamChannelEvents] || requested[types.StreamChannelActivities] {
-		producers = append(producers, func(producerCtx context.Context, _ chan<- types.StreamEvent) {
-			h.environment.RunRemoteChangePollers(producerCtx, ps)
-		})
 	}
 
 	if requested[types.StreamChannelVersion] {

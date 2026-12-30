@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"net/http"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -61,8 +60,7 @@ type (
 	}
 
 	JobSchedulesHandler struct {
-		jobService      *JobService
-		proxyRemoteJSON handlerutil.RemoteJSONProxy
+		jobService *JobService
 	}
 )
 
@@ -74,12 +72,10 @@ func (h *JobSchedulesHandler) ListJobs(ctx context.Context, input *ListJobsInput
 		}
 		return &GetJobsOutput{Body: body}, nil
 	}
-	jobs, err := func() (*types.JobListResponse, error) {
-		if input.ID != "0" {
-			return h.jobService.ListRemoteJobs(ctx, input.ID)
-		}
-		return h.jobService.ListJobs(ctx)
-	}()
+	if input.ID != "0" {
+		return nil, huma.Error404NotFound("Environment not found")
+	}
+	jobs, err := h.jobService.ListJobs(ctx)
 	if err != nil {
 		return nil, jobHTTPError(err)
 	}
@@ -129,11 +125,7 @@ func (h *JobSchedulesHandler) Get(ctx context.Context, input *GetJobSchedulesInp
 		return &GetJobSchedulesOutput{Body: body}, nil
 	}
 	if input.ID != "0" {
-		cfg, err := h.proxyRemoteJSON.JSON[types.JobScheduleConfig](ctx, input.ID, http.MethodGet, "/api/agents/0/jobs/schedules", nil)
-		if err != nil {
-			return nil, err
-		}
-		return &GetJobSchedulesOutput{Body: *cfg}, nil
+		return nil, huma.Error404NotFound("Environment not found")
 	}
 
 	cfg := h.jobService.GetJobSchedules(ctx)
@@ -151,12 +143,7 @@ func (h *JobSchedulesHandler) Update(ctx context.Context, input *UpdateJobSchedu
 		return &handlerutil.Out[types.JobScheduleConfig]{Body: body}, nil
 	}
 	if input.ID != "0" {
-		apiResp, err := h.proxyRemoteJSON.JSON[types.ApiResponse[types.JobScheduleConfig]](ctx, input.ID, http.MethodPatch, "/api/agents/0/jobs/schedules", input.RawBody)
-		if err != nil {
-			return nil, err
-		}
-
-		return &handlerutil.Out[types.JobScheduleConfig]{Body: *apiResp}, nil
+		return nil, huma.Error404NotFound("Environment not found")
 	}
 
 	submitted, err := input.SubmittedFields()
@@ -254,11 +241,7 @@ func (h *JobSchedulesHandler) acknowledgeRun(ctx context.Context, environmentID,
 
 func (h *JobSchedulesHandler) restartWorker(ctx context.Context, input *JobActionInput) (*RunJobOutput, error) {
 	if input.ID != "0" {
-		result, err := h.proxyRemoteJSON.JSON[types.JobRunResponse](ctx, input.ID, http.MethodPost, "/api/agents/0/jobs/"+input.JobID+"?action=restart", nil)
-		if err != nil {
-			return nil, err
-		}
-		return &RunJobOutput{Body: *result}, nil
+		return nil, huma.Error404NotFound("Environment not found")
 	}
 	workers, ok := h.jobService.scheduler.(types.WorkerController)
 	if !ok {

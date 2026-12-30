@@ -79,8 +79,6 @@ const resourceActionDisplay = new Map<string, () => string>(
 		update_system_backup_policies: m.update_system_backup_policies,
 		run_system_volume_backups: m.back_up_volumes,
 		scheduled_system_volume_backups: m.scheduled_volume_backups,
-		transfer_project_move: m.move_project,
-		transfer_project_copy: m.copy_project,
 		import_project: m.import_project,
 		export_project: m.export_project,
 		connect_network: m.connect_container,
@@ -95,8 +93,7 @@ export function activityTitle(activity: Activity): string {
 		return jobNameLabel({ id: jobId, name: activity.resourceName || jobId });
 	}
 	const action = activity.type === 'resource_action' ? metadata['action'] : undefined;
-	const key = action === 'transfer_project' ? `${action}_${String(metadata['mode'])}` : action;
-	return (typeof key === 'string' ? resourceActionDisplay.get(key)?.() : undefined) ?? activityTypeLabel(activity.type);
+	return (typeof action === 'string' ? resourceActionDisplay.get(action)?.() : undefined) ?? activityTypeLabel(activity.type);
 }
 
 export function activityTarget(activity: Activity): string {

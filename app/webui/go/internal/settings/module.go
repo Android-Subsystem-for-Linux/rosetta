@@ -7,36 +7,29 @@ import (
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil"
 )
 
 type (
 	Module struct {
-		service         *SettingsService
-		search          *SettingsSearchService
-		proxyRemoteJSON handlerutil.RemoteJSONProxy
-		config          *config.Config
-		mtls            *agent.MTLS
+		service *SettingsService
+		search  *SettingsSearchService
+		config  *config.Config
 	}
 
 	ModuleParams struct {
-		Service         *SettingsService
-		Search          *SettingsSearchService
-		ProxyRemoteJSON handlerutil.RemoteJSONProxy
-		Config          *config.Config
-		MTLS            *agent.MTLS
+		Service *SettingsService
+		Search  *SettingsSearchService
+		Config  *config.Config
 	}
 )
 
 func New(p ModuleParams) *Module {
 	return &Module{
-		service:         p.Service,
-		search:          p.Search,
-		proxyRemoteJSON: p.ProxyRemoteJSON,
-		config:          p.Config,
-		mtls:            p.MTLS,
+		service: p.Service,
+		search:  p.Search,
+		config:  p.Config,
 	}
 }
 
@@ -55,9 +48,7 @@ func (m *Module) RegisterRoutes(api huma.API) {
 	RegisterSettings(api, &SettingsHandler{
 		settingsService:       m.service,
 		settingsSearchService: m.search,
-		proxyRemoteJSON:       m.proxyRemoteJSON,
 		cfg:                   m.config,
-		mtls:                  m.mtls,
 	})
 }
 

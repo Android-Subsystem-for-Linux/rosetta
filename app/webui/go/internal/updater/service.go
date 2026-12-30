@@ -90,17 +90,10 @@ type (
 		RegistryDigestResolver *registryInternal.ContainerRegistryService
 		Events                 *eventInternal.EventService
 		Notifications          *notificationInternal.NotificationService
-		SelfUpgrade            SelfUpgrader
 		Activity               *activityInternal.ActivityService
 		Vulnerabilities        vulnerabilityInternal.ImageScanner
 		Builds                 *buildInternal.BuildService
 		SystemUser             types.Actor
-	}
-
-	SelfUpgrader interface {
-		// TriggerUpgradeViaCLI returns the spawned upgrader container's ID, which this
-		// service does not need — only update-all's manager step uses it.
-		TriggerUpgradeViaCLI(ctx context.Context, user types.Actor, target updater.SelfUpdateTarget) (string, error)
 	}
 
 	approvedImages struct {
@@ -152,7 +145,6 @@ type (
 		EventService         *eventInternal.EventService
 		ImageService         *imageInternal.ImageService
 		NotificationService  *notificationInternal.NotificationService
-		SelfUpgrader         SelfUpgrader `optional:"true"`
 		ActivityService      *activityInternal.ActivityService
 		Config               *config.Config
 		Admission            *runs.Admission
@@ -209,7 +201,6 @@ func NewUpdaterService(p UpdaterServiceParams) (*UpdaterService, error) {
 			RegistryDigestResolver: p.RegistryService,
 			Events:                 p.EventService,
 			Notifications:          p.NotificationService,
-			SelfUpgrade:            p.SelfUpgrader,
 			Activity:               p.ActivityService,
 			Vulnerabilities:        p.VulnerabilityService,
 			Builds:                 p.BuildService,
@@ -242,9 +233,6 @@ func NewUpdaterService(p UpdaterServiceParams) (*UpdaterService, error) {
 		ResumeTarget:     service.recovery.ResumeTarget,
 		WithFrozenTarget: service.recovery.WithSingleTarget,
 	})
-	// The self container ID routes Arcane through the CLI self-updater even without its labels.
-	var selfContainerID string
-	var selfErr = errors.New("not running in container")
 	engine, err := updater.New(updater.Config{
 		DockerClientProvider:   service,
 		ImagePuller:            service,
@@ -260,7 +248,7 @@ func NewUpdaterService(p UpdaterServiceParams) (*UpdaterService, error) {
 		EventRecorder:          service,
 		UsedImageCollector:     updater.UsedImageCollectorFunc(service.CollectUsedImages),
 		LabelPolicy:            updateLabelPolicy,
-		SelfContainerID:        kit.Ternary(selfErr != nil, "", selfContainerID),
+		SelfContainerID:        "",
 		OperationTimeout:       timeouts.DefaultAutoUpdateOperation,
 		Logger:                 slog.Default(),
 	})
@@ -1144,18 +1132,6 @@ func (s *UpdaterService) restartPatches(ctx context.Context, plan patch.Plan) ([
 	return resultFromModule(&updater.Result{Items: results}).Items, err
 }
 
-func (s *UpdaterService) TriggerSelfUpdateViaCLI(ctx context.Context, source, containerID, containerName string, labelMap map[string]string) error {
-	if !labels.IsArcaneContainer(labelMap) {
-		return fmt.Errorf("%s: container is not an Arcane self-update target", source)
-	}
-	return s.TriggerSelfUpdate(ctx, updater.SelfUpdateTarget{
-		ContainerID:   containerID,
-		ContainerName: containerName,
-		InstanceType:  kit.Ternary(labels.IsArcaneAgentContainer(labelMap), "agent", "server"),
-		Labels:        labelMap,
-	})
-}
-
 func (s *UpdaterService) recordAutoUpdateEvent(ctx context.Context, severity eventInternal.EventSeverity, metadata database.JSON) {
 	title, subject := func() (string, string) {
 		phase := kit.As(metadata["phase"], "")
@@ -1638,113 +1614,8 @@ func (s *UpdaterService) UpdateServices(ctx context.Context, projectID string, s
 	})
 }
 
-func (s *UpdaterService) TriggerSelfUpdate(ctx context.Context, target updater.SelfUpdateTarget) error {
-	if refs.IsImageIDLikeReference(approvedImageRefs(ctx)[refs.NormalizeImageUpdateRef(target.NewImageRef)]) {
-		return errors.New("cannot redeploy Arcane from a local patch; use the system upgrade flow")
-	}
-	// The frozen digest is only what gets pulled; the recreated container keeps
-	// the selected tag so later runs do not treat it as an immutable reference.
-	pullImageRef, pullErr := func() (string, error) {
-		if target.NewImageRef == "" {
-			return target.PullImageRef, nil
-		}
-		return s.recovery.PreparePull(ctx, target.NewImageRef)
-	}()
-	if pullErr != nil {
-		return pullErr
-	}
-	containers, _, _, _, listErr := s.deps.Docker.GetAllContainers(ctx)
-	if listErr != nil {
-		return fmt.Errorf("list containers: %w", listErr)
-	}
-	stopsProcess := target.InstanceType != "agent"
-	keys := updateAdmissionKeys(containers)(func() []string {
-		if !stopsProcess {
-			return []string{target.ContainerID}
-		}
-		allIDs := make([]string, 0, len(containers))
-		for _, summary := range containers {
-			allIDs = append(allIDs, summary.ID)
-		}
-		return allIDs
-	}())
-	ctx, release, acquireErr := s.admitUpdate(ctx, keys, false)
-	if errors.Is(acquireErr, errUpdateBusy) {
-		return common.Classify(common.ErrConflict, errors.New("another container update is in progress; the self-update stays pending for the next run"))
-	}
-	if acquireErr != nil {
-		return acquireErr
-	}
-	defer release()
-
-	// A server self-update stops this process before the run completes, so the
-	// activity is flagged first and startup reconciliation finalizes it.
-	if activityID := activityIDFromContext(ctx); stopsProcess && activityID != "" {
-		s.appendAutoUpdateActivityMessage(
-			ctx,
-			activityID,
-			"Self-update initiated — Arcane will restart"+kit.Ternary(target.NewImageRef != "", " with "+target.NewImageRef, ""),
-			"Self-update",
-			90,
-		)
-		if err := s.deps.Activity.PatchActivityMetadata(ctx, activityID, database.JSON{"selfUpdateTriggered": true}); err != nil {
-			slog.DebugContext(ctx, "failed to mark self-update on activity", "activityId", activityID, "error", err)
-		}
-	}
-
-	if s.deps.SelfUpgrade == nil {
-		return errors.New("self-upgrade is unsupported on Android host")
-	}
-	upgraderID, err := s.deps.SelfUpgrade.TriggerUpgradeViaCLI(ctx, s.deps.SystemUser, updater.SelfUpdateTarget{ //exhaustruct:enforce
-		ContainerID:   target.ContainerID,
-		ContainerName: target.ContainerName,
-		InstanceType:  target.InstanceType,
-		Labels:        target.Labels,
-		NewImageRef:   target.NewImageRef,
-		PullImageRef:  pullImageRef,
-	})
-	if err != nil {
-		return fmt.Errorf("CLI upgrade failed: %w", err)
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		waitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeouts.DefaultDeployWait)
-		defer cancel()
-		if stopsProcess || upgraderID == "" {
-			<-waitCtx.Done()
-			return
-		}
-		dockerClient, clientErr := s.deps.Docker.GetClient(waitCtx)
-		if clientErr != nil {
-			slog.WarnContext(waitCtx, "cannot watch agent upgrader; holding its update keys until the deploy wait ends", "upgraderId", upgraderID, "error", clientErr)
-			<-waitCtx.Done()
-			return
-		}
-		wait := dockerClient.ContainerWait(waitCtx, upgraderID, mobyClient.ContainerWaitOptions{Condition: mobyContainer.WaitConditionNotRunning})
-		select {
-		case <-wait.Result:
-		case waitErr := <-wait.Error:
-			if !errdefs.IsNotFound(waitErr) {
-				slog.WarnContext(waitCtx, "agent upgrader wait failed; holding its update keys until the deploy wait ends", "upgraderId", upgraderID, "error", waitErr)
-				<-waitCtx.Done()
-			}
-		}
-	}()
-	if leases, ok := ctx.Value(updateAdmissionKey{}).(*updateLeases); ok {
-		leases.mu.Lock()
-		for _, key := range kit.Ternary(stopsProcess, leases.keys, keys) {
-			leases.retain[key] = done
-		}
-		leases.mu.Unlock()
-	}
-	if progress, ok := ctx.Value(updateProgressKey{}).(*updateProgress); ok {
-		progress.mu.Lock()
-		progress.selfTriggered = true
-		progress.selfID = target.ContainerID
-		progress.mu.Unlock()
-	}
-	return nil
+func (s *UpdaterService) TriggerSelfUpdate(_ context.Context, _ updater.SelfUpdateTarget) error {
+	return errors.New("self-upgrade is unsupported on Android host")
 }
 
 func (s *UpdaterService) Notify(ctx context.Context, localNotification updater.Notification) error {

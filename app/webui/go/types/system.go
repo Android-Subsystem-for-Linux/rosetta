@@ -268,13 +268,6 @@ type (
 		Success                  bool   `json:"success"`
 	}
 
-	GPUStats struct {
-		Name        string  `json:"name"`
-		Index       int     `json:"index"`
-		MemoryUsed  float64 `json:"memoryUsed"`
-		MemoryTotal float64 `json:"memoryTotal"`
-	}
-
 	TemperatureSensor struct {
 		Key         string  `json:"key"`
 		Temperature float64 `json:"temperature"`
@@ -295,8 +288,7 @@ type (
 		DiskTemperature   *float64   `json:"diskTemperature,omitempty"`
 		Architecture      string     `json:"architecture"`
 		Platform          string     `json:"platform"`
-		Hostname          string     `json:"hostname,omitempty"`
-		GPUs              []GPUStats `json:"gpus,omitempty"`
+		Hostname          string   `json:"hostname,omitempty"`
 		// DiskUsage and DiskTotal add up every disk in Disks.
 		Disks       []HostDiskUsage `json:"disks,omitempty"`
 		CPUUsage    float64         `json:"cpuUsage"`
@@ -305,7 +297,6 @@ type (
 		DiskUsage   uint64          `json:"diskUsage,omitempty"`
 		DiskTotal   uint64          `json:"diskTotal,omitempty"`
 		CPUCount    int             `json:"cpuCount"`
-		GPUCount    int             `json:"gpuCount"`
 		// Load averages are host-wide; they read zero on platforms without them.
 		LoadAverage1  float64 `json:"loadAverage1"`
 		LoadAverage5  float64 `json:"loadAverage5"`

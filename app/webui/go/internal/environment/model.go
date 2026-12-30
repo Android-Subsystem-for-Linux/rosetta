@@ -10,12 +10,7 @@ type (
 	Environment struct {
 		database.BaseModel
 
-		LastSeen              *time.Time `json:"lastSeen" gorm:"column:last_seen"`
-		LastAgentTransport    *string    `json:"lastAgentTransport" gorm:"column:last_agent_transport"`
-		AccessToken           *string    `json:"-" gorm:"column:access_token"`
-		ApiKeyID              *string    `json:"-" gorm:"column:api_key_id"`
-		ParentEnvironmentID   *string    `json:"-" gorm:"column:parent_environment_id"`
-		EnrollmentRequestHash *string    `json:"-" gorm:"column:enrollment_request_hash"`
+		LastSeen *time.Time `json:"lastSeen" gorm:"column:last_seen"`
 
 		Name    string `json:"name" sortable:"true" unorm:"nfc" trim:"true"`
 		ApiUrl  string `json:"apiUrl" gorm:"column:api_url" sortable:"true"`

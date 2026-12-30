@@ -162,9 +162,7 @@ func TestAutoHeal_Run_UsesBoundedConcurrency(t *testing.T) {
 			DB:     wrappedDB,
 			Config: cfg,
 			EnvironmentSvc: environmentInternal.NewEnvironmentService(environmentInternal.EnvironmentServiceParams{
-				DB:              wrappedDB,
-				EventService:    eventSvc,
-				SettingsService: settingsSvc,
+				DB: wrappedDB,
 			}),
 			EventSvc:        eventSvc,
 			SettingsService: settingsSvc,

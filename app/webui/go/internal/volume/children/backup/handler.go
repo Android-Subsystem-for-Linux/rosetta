@@ -15,7 +15,6 @@ import (
 	activityInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/activity"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
-	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
 	uploadInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/upload"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/activity"
@@ -27,12 +26,11 @@ import (
 
 type (
 	Handler struct {
-		service            *Service
-		activityService    *activityInternal.ActivityService
-		environmentService *environmentInternal.EnvironmentService
-		uploadService      *uploadInternal.UploadService
-		appCtx             context.Context
-		checkVolumeAccess  func(ctx context.Context, envID, perm, volumeName string) error
+		service           *Service
+		activityService   *activityInternal.ActivityService
+		uploadService     *uploadInternal.UploadService
+		appCtx            context.Context
+		checkVolumeAccess func(ctx context.Context, envID, perm, volumeName string) error
 	}
 
 	ListBackupsInput struct {
@@ -88,23 +86,21 @@ type (
 	}
 
 	HandlerParams struct {
-		Service            *Service
-		ActivityService    *activityInternal.ActivityService
-		EnvironmentService *environmentInternal.EnvironmentService
-		UploadService      *uploadInternal.UploadService
-		AppCtx             context.Context
-		CheckVolumeAccess  func(ctx context.Context, envID, perm, volumeName string) error
+		Service           *Service
+		ActivityService   *activityInternal.ActivityService
+		UploadService     *uploadInternal.UploadService
+		AppCtx            context.Context
+		CheckVolumeAccess func(ctx context.Context, envID, perm, volumeName string) error
 	}
 )
 
 func NewHandler(p HandlerParams) *Handler {
 	return &Handler{
-		service:            p.Service,
-		activityService:    p.ActivityService,
-		environmentService: p.EnvironmentService,
-		uploadService:      p.UploadService,
-		appCtx:             p.AppCtx,
-		checkVolumeAccess:  p.CheckVolumeAccess,
+		service:           p.Service,
+		activityService:   p.ActivityService,
+		uploadService:     p.UploadService,
+		appCtx:            p.AppCtx,
+		checkVolumeAccess: p.CheckVolumeAccess,
 	}
 }
 

@@ -32,11 +32,9 @@ const (
 	maxDashboardWidgetTitle             = 80
 	maxDashboardWidgetText              = 256
 	maxDashboardWidgetLimit             = 50
-	maxDashboardEnvironments            = 50
-	maxDashboardFilters                 = 20
-	maxDashboardFilterKey               = 64
-	legacySwarmStackServicesTablePrefix = "arcane-swarm-stack-services-table-"
-	legacySwarmStackTasksTablePrefix    = "arcane-swarm-stack-tasks-table-"
+	maxDashboardEnvironments = 50
+	maxDashboardFilters      = 20
+	maxDashboardFilterKey    = 64
 )
 
 var (
@@ -118,33 +116,6 @@ func validateTablePreferences(tables map[string]types.TablePreferences) error {
 	return nil
 }
 
-func isLegacySwarmStackTableKey(key string) bool {
-	return strings.HasPrefix(key, legacySwarmStackServicesTablePrefix) ||
-		strings.HasPrefix(key, legacySwarmStackTasksTablePrefix)
-}
-
-//nolint:gocritic // pointer distinguishes omitted patch field from empty map
-func mergeTablePreferences(base, patch *map[string]types.TablePreferences) *map[string]types.TablePreferences {
-	if patch == nil {
-		hasLegacy := false
-		for key := range kit.FromPtr(base) {
-			if isLegacySwarmStackTableKey(key) {
-				hasLegacy = true
-				break
-			}
-		}
-		if !hasLegacy {
-			return base
-		}
-		patch = new(map[string]types.TablePreferences{})
-	}
-	merged := mergeMapPtr(base, patch)
-	maps.DeleteFunc(*merged, func(key string, _ types.TablePreferences) bool {
-		return isLegacySwarmStackTableKey(key)
-	})
-	return merged
-}
-
 //nolint:gocritic // pointer distinguishes omitted patch field from empty map
 func mergeMapPtr[K comparable, V any](base, patch *map[K]V) *map[K]V {
 	if patch == nil {
@@ -184,7 +155,7 @@ func mergeUserPreferences(base, patch types.UserPreferences) types.UserPreferenc
 		Backdrop:                    cmp.Or(patch.Backdrop, base.Backdrop),
 		BackdropDim:                 cmp.Or(patch.BackdropDim, base.BackdropDim),
 		BackdropBlur:                cmp.Or(patch.BackdropBlur, base.BackdropBlur),
-		TablePreferences:            mergeTablePreferences(base.TablePreferences, patch.TablePreferences),
+		TablePreferences:            mergeMapPtr(base.TablePreferences, patch.TablePreferences),
 		TableWrapText:               cmp.Or(patch.TableWrapText, base.TableWrapText),
 		ContainerGroupsCollapsed:    cmp.Or(patch.ContainerGroupsCollapsed, base.ContainerGroupsCollapsed),
 		MobileGroupsExpanded:        cmp.Or(patch.MobileGroupsExpanded, base.MobileGroupsExpanded),

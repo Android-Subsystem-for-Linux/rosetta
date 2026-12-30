@@ -15,7 +15,6 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
 	searchInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/search"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
@@ -26,9 +25,7 @@ type (
 	SettingsHandler struct {
 		settingsService       *SettingsService
 		settingsSearchService *SettingsSearchService
-		proxyRemoteJSON       handlerutil.RemoteJSONProxy
 		cfg                   *config.Config
-		mtls                  *agent.MTLS
 	}
 
 	SettingsSnapshotOutput struct {
@@ -57,21 +54,19 @@ type (
 	}
 )
 
-func (h *SettingsHandler) runtimeSettings(ctx context.Context, authenticated bool) types.SettingsRuntime {
+func (h *SettingsHandler) runtimeSettings(_ context.Context, authenticated bool) types.SettingsRuntime {
 	telemetryRuntime := types.SettingsRuntime{}
 	if !authenticated {
 		return telemetryRuntime
 	}
 
-	_, agentMTLSCAErr := h.mtls.CAPath(ctx)
 	settingsCfg := h.settingsService.GetSettingsConfig()
 	return types.SettingsRuntime{
-		FrontendTracingEnabled:      telemetryRuntime.FrontendTracingEnabled,
-		FrontendMetricsEnabled:      telemetryRuntime.FrontendMetricsEnabled,
-		FrontendLogsEnabled:         telemetryRuntime.FrontendLogsEnabled,
-		BackupVolumeName:            kit.Ternary(strings.TrimSpace(h.cfg.BackupVolumeName) != "", h.cfg.BackupVolumeName, "rosetta-backups"),
-		AgentMTLSManagerCAAvailable: agentMTLSCAErr == nil,
-		DepotConfigured:             strings.TrimSpace(settingsCfg.DepotProjectId.Value) != "" && strings.TrimSpace(settingsCfg.DepotToken.Value) != "",
+		FrontendTracingEnabled: telemetryRuntime.FrontendTracingEnabled,
+		FrontendMetricsEnabled: telemetryRuntime.FrontendMetricsEnabled,
+		FrontendLogsEnabled:    telemetryRuntime.FrontendLogsEnabled,
+		BackupVolumeName:       kit.Ternary(strings.TrimSpace(h.cfg.BackupVolumeName) != "", h.cfg.BackupVolumeName, "rosetta-backups"),
+		DepotConfigured:        strings.TrimSpace(settingsCfg.DepotProjectId.Value) != "" && strings.TrimSpace(settingsCfg.DepotToken.Value) != "",
 	}
 }
 
@@ -93,11 +88,7 @@ func (h *SettingsHandler) GetEnvironmentSettings(ctx context.Context, input *typ
 		return h.aggregateEnvironmentSettings(ctx)
 	}
 	if input.EnvironmentID != "0" {
-		snapshot, err := h.proxyRemoteJSON.JSON[types.SettingsSnapshot](ctx, input.EnvironmentID, http.MethodGet, "/api/agents/0/settings", nil)
-		if err != nil {
-			return nil, err
-		}
-		return &SettingsSnapshotOutput{Body: *snapshot}, nil
+		return nil, huma.Error404NotFound("Environment not found")
 	}
 	return h.scopedSnapshot(ctx, SettingScopeEnvironment), nil
 }
@@ -107,10 +98,7 @@ func (h *SettingsHandler) UpdateEnvironmentSettings(ctx context.Context, input *
 		return nil, handlerutil.APIError(err)
 	}
 	if input.EnvironmentID != "0" {
-		if _, err := h.proxyRemoteJSON.JSON[struct{}](ctx, input.EnvironmentID, http.MethodPatch, "/api/agents/0/settings", input.Body); err != nil {
-			return nil, err
-		}
-		return h.GetEnvironmentSettings(ctx, &types.EnvironmentInput{EnvironmentID: input.EnvironmentID})
+		return nil, huma.Error404NotFound("Environment not found")
 	}
 	if err := h.updateLocal(ctx, input.Body); err != nil {
 		return nil, err

@@ -16,7 +16,6 @@
 	import ComposeFileEditorPanel from '#lib/components/compose-file-editor-panel.svelte';
 	import { openConfirmDialog } from '#lib/components/confirm-dialog/index.js';
 	import ProjectExportDialog from '#lib/components/dialogs/project-export-dialog.svelte';
-	import ProjectTransferDialog, { projectTransferTargets } from '#lib/components/dialogs/project-transfer-dialog.svelte';
 	import EditorTabStrip from '#lib/components/editor-tab-strip.svelte';
 	import EnvironmentDestinationSelect from '#lib/components/form/environment-destination-select.svelte';
 	import ProjectDirectorySelect from '#lib/components/form/project-directory-select.svelte';
@@ -57,7 +56,6 @@
 		GitBranchIcon,
 		BackupIcon,
 		StatsIcon,
-		FolderMoveIcon,
 		DownloadIcon
 	} from '#lib/icons/index.js';
 	import { RefreshIcon } from '#lib/icons/index.js';
@@ -151,7 +149,6 @@
 	const canUpdateProject = $derived(hasPermission('projects:update', envId));
 	const canArchiveProject = $derived(hasPermission('projects:archive', envId));
 	const canViewProjectLogs = $derived(hasPermission('projects:logs', envId));
-	let transferOpen = $state(false);
 	let exportOpen = $state(false);
 
 	let includeFilesState = $state<Record<string, string>>({});
@@ -1794,16 +1791,6 @@
 				onclick: handleArchiveToggle
 			});
 		}
-		if (projectTransferTargets(envId).length > 0) {
-			list.push({
-				id: 'copy-or-move',
-				action: 'base',
-				label: m.copy_or_move(),
-				icon: FolderMoveIcon,
-				group: 'manage',
-				onclick: () => (transferOpen = true)
-			});
-		}
 		if (!project?.isDiscovered && hasPermission('projects:export', envId)) {
 			list.push({
 				id: 'export',
@@ -2787,5 +2774,4 @@
 {#if project && historyOpen}
 	<ProjectHistorySheet bind:open={historyOpen} {project} environmentId={envId} {canRestore} onRestore={restoreToEditor} />
 {/if}
-<ProjectTransferDialog bind:open={transferOpen} {project} environmentId={envId} />
 <ProjectExportDialog bind:open={exportOpen} {project} environmentId={envId} />

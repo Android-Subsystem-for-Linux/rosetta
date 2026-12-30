@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/subtle"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"image"
@@ -25,7 +23,6 @@ import (
 	apikeyInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/apikey"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
-	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
 	sessionInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/session"
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
@@ -110,12 +107,11 @@ type (
 	}
 
 	HumaMiddlewareParams struct {
-		API              huma.API
-		AuthService      *AuthService
-		APIKeyService    *apikeyInternal.ApiKeyService
-		PermResolver     PermissionResolver
-		EnvTokenResolver EnvironmentAccessTokenResolver
-		Config           *config.Config
+		API           huma.API
+		AuthService   *AuthService
+		APIKeyService *apikeyInternal.ApiKeyService
+		PermResolver  PermissionResolver
+		Config        *config.Config
 	}
 
 	AuthOptions struct {
@@ -127,22 +123,17 @@ type (
 		ValidateApiKeyWithID(ctx context.Context, rawKey string) (*userInternal.User, *apikeyInternal.ApiKey, error)
 	}
 
-	EnvironmentAccessTokenResolver interface {
-		ResolveEnvironmentByAccessToken(ctx context.Context, token string) (*environmentInternal.Environment, error)
-	}
-
 	PermissionResolver interface {
 		ResolvePermissions(ctx context.Context, userID string) (*authz.PermissionSet, error)
 		ResolveApiKeyPermissions(ctx context.Context, apiKeyID string) (*authz.PermissionSet, error)
 	}
 
 	AuthMiddleware struct {
-		authService      *AuthService
-		apiKeyValidator  ApiKeyValidator
-		envTokenResolver EnvironmentAccessTokenResolver
-		roleResolver     PermissionResolver
-		cfg              *config.Config
-		options          AuthOptions
+		authService     *AuthService
+		apiKeyValidator ApiKeyValidator
+		roleResolver    PermissionResolver
+		cfg             *config.Config
+		options         AuthOptions
 	}
 )
 
@@ -645,45 +636,6 @@ func tryBearerAuth(ctx huma.Context, authService *AuthService) (*userInternal.Us
 	return kit.Ternary(fromCookie, authService.VerifyBrowserToken, authService.VerifyToken)(ctx.Context(), token)
 }
 
-func tryEnvironmentAccessTokenAuth(ctx huma.Context, resolver EnvironmentAccessTokenResolver, token string) (*userInternal.User, *environmentInternal.Environment, bool) {
-	if resolver == nil || strings.TrimSpace(token) == "" {
-		return nil, nil, false
-	}
-
-	env, err := resolver.ResolveEnvironmentByAccessToken(ctx.Context(), token)
-	if err != nil || env == nil {
-		return nil, nil, false
-	}
-
-	return createEnvironmentUser(env), env, true
-}
-
-func createAgentSudoUser() *userInternal.User {
-	return &userInternal.User{
-		ID:       "agent",
-		Email:    new("agent@getarcane.app"),
-		Username: "agent",
-	}
-}
-
-func applyProxiedIconCatalog(ctx huma.Context, authenticatedUser *userInternal.User) {
-	if authenticatedUser == nil {
-		return
-	}
-	catalog := strings.TrimSpace(ctx.Header(middleware.HeaderIconCatalog))
-	if catalog == "" {
-		return
-	}
-	authenticatedUser.Preferences.IconCatalog = &catalog
-}
-
-func createEnvironmentUser(env *environmentInternal.Environment) *userInternal.User {
-	return &userInternal.User{
-		ID:       "environment:" + env.ID,
-		Username: env.Name,
-	}
-}
-
 func NewHumaMiddleware(p HumaMiddlewareParams) func(
 	ctx huma.Context,
 	next func(
@@ -694,10 +646,6 @@ func NewHumaMiddleware(p HumaMiddlewareParams) func(
 		ctx = huma.WithContext(ctx, context.WithValue(ctx.Context(), middleware.ContextKeyRemoteAddr, ctx.RemoteAddr()))
 		if _, ownAccess := kit.FromPtr(ctx.Operation()).Metadata[authz.MetaAccess]; ownAccess {
 			next(ctx)
-			return
-		}
-		if newCtx, ok := tryAgentAuth(ctx, p.Config); ok {
-			next(newCtx)
 			return
 		}
 
@@ -717,14 +665,7 @@ func NewHumaMiddleware(p HumaMiddlewareParams) func(
 		}
 
 		if reqs.apiKeyAuth && ctx.Header(middleware.HeaderAPIKey) != "" {
-			handleApiKeyAuth(p.API, ctx, p.AuthService, p.APIKeyService, p.PermResolver, p.EnvTokenResolver, reqs.bearerAuth, next)
-			return
-		}
-
-		if authenticatedUser, env, ok := tryEnvironmentAccessTokenAuth(ctx, p.EnvTokenResolver, ctx.Header(middleware.HeaderAgentToken)); ok {
-			applyProxiedIconCatalog(ctx, authenticatedUser)
-			newCtx := setUserInContext(ctx.Context(), authenticatedUser, authz.EnvironmentPermissionSet(env.ID))
-			next(huma.WithContext(ctx, newCtx))
+			handleApiKeyAuth(p.API, ctx, p.APIKeyService, p.PermResolver, next)
 			return
 		}
 
@@ -742,53 +683,33 @@ func NewHumaMiddleware(p HumaMiddlewareParams) func(
 	}
 }
 
-func tryAgentAuth(ctx huma.Context, _ *config.Config) (huma.Context, bool) {
-	return ctx, false
-}
-
 func handleApiKeyAuth(
 	api huma.API,
 	ctx huma.Context,
-	authService *AuthService,
 	apiKeyService *apikeyInternal.ApiKeyService,
 	permResolver PermissionResolver,
-	envTokenResolver EnvironmentAccessTokenResolver,
-	allowBearerFallback bool,
 	next func(
 		huma.Context,
 	),
 ) {
-	if authenticatedUser, key, err := apiKeyService.ValidateApiKeyWithID(ctx.Context(), ctx.Header(middleware.HeaderAPIKey)); err == nil && authenticatedUser != nil {
-		// Personal keys inherit the owner's role permissions (same resolution
-		// as session auth); scoped keys are limited to their own grants.
-		var ps *authz.PermissionSet
-		if key.Kind == apikeyInternal.ApiKeyKindPersonal {
-			ps = resolveUserPermissions(ctx.Context(), permResolver, authenticatedUser)
-		} else if permResolver != nil && key.ID != "" {
-			if ps, err = permResolver.ResolveApiKeyPermissions(ctx.Context(), key.ID); err != nil {
-				slog.WarnContext(ctx.Context(), "failed to resolve api key permissions", "error", err, "apiKeyId", key.ID)
-				ps = nil
-			}
-		}
-		newCtx := setUserInContext(ctx.Context(), authenticatedUser, ps)
-		newCtx = context.WithValue(newCtx, middleware.ContextKeyAPIKeyID, key.ID)
-		next(huma.WithContext(ctx, newCtx))
-		return
-	}
-	if authenticatedUser, env, ok := tryEnvironmentAccessTokenAuth(ctx, envTokenResolver, ctx.Header(middleware.HeaderAPIKey)); ok {
-		if token, _ := extractBearerToken(ctx); allowBearerFallback && token != "" {
-			nextCtx, handled := handleBearerAuth(api, ctx, authService, permResolver)
-			if handled {
-				if nextCtx != nil {
-					next(nextCtx)
+	if apiKeyService != nil {
+		if authenticatedUser, key, err := apiKeyService.ValidateApiKeyWithID(ctx.Context(), ctx.Header(middleware.HeaderAPIKey)); err == nil && authenticatedUser != nil {
+			// Personal keys inherit the owner's role permissions (same resolution
+			// as session auth); scoped keys are limited to their own grants.
+			var ps *authz.PermissionSet
+			if key.Kind == apikeyInternal.ApiKeyKindPersonal {
+				ps = resolveUserPermissions(ctx.Context(), permResolver, authenticatedUser)
+			} else if permResolver != nil && key.ID != "" {
+				if ps, err = permResolver.ResolveApiKeyPermissions(ctx.Context(), key.ID); err != nil {
+					slog.WarnContext(ctx.Context(), "failed to resolve api key permissions", "error", err, "apiKeyId", key.ID)
+					ps = nil
 				}
-				return
 			}
+			newCtx := setUserInContext(ctx.Context(), authenticatedUser, ps)
+			newCtx = context.WithValue(newCtx, middleware.ContextKeyAPIKeyID, key.ID)
+			next(huma.WithContext(ctx, newCtx))
+			return
 		}
-		applyProxiedIconCatalog(ctx, authenticatedUser)
-		newCtx := setUserInContext(ctx.Context(), authenticatedUser, authz.EnvironmentPermissionSet(env.ID))
-		next(huma.WithContext(ctx, newCtx))
-		return
 	}
 	_ = huma.WriteErr(api, ctx, http.StatusUnauthorized, "Unauthorized: invalid API key")
 }
@@ -872,12 +793,6 @@ func (m *AuthMiddleware) WithApiKeyValidator(validator ApiKeyValidator) *AuthMid
 	return &clone
 }
 
-func (m *AuthMiddleware) WithEnvironmentAccessTokenResolver(resolver EnvironmentAccessTokenResolver) *AuthMiddleware {
-	clone := *m
-	clone.envTokenResolver = resolver
-	return &clone
-}
-
 func (m *AuthMiddleware) WithPermissionResolver(resolver PermissionResolver) *AuthMiddleware {
 	clone := *m
 	clone.roleResolver = resolver
@@ -904,22 +819,8 @@ func (m *AuthMiddleware) Add() echo.MiddlewareFunc {
 	}
 }
 
-func AgentTokenMatches(presented, configured string) bool {
-	if presented == "" || configured == "" {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(presented), []byte(configured)) == 1
-}
-
 func (m *AuthMiddleware) managerAuth(ctx context.Context, c *echo.Context, next echo.HandlerFunc) error {
 	req := c.Request()
-	if agentToken := req.Header.Get(middleware.HeaderAgentToken); agentToken != "" {
-		if env, ok := m.resolveEnvironmentAccessToken(ctx, agentToken).Get(); ok {
-			ps := environmentScoped(c, env)
-			return m.authorizeAndContinue(c, next, ps)
-		}
-	}
-
 	if apiKey := req.Header.Get(middleware.HeaderAPIKey); apiKey != "" {
 		return m.apiKeyHeaderAuth(ctx, c, next, apiKey)
 	}
@@ -1006,10 +907,6 @@ func (m *AuthMiddleware) apiKeyHeaderAuth(ctx context.Context, c *echo.Context, 
 		c.Set(string(middleware.ContextKeyAuthMethod), "api_key")
 		return m.authorizeAndContinue(c, next, ps)
 	}
-	if env, ok := m.resolveEnvironmentAccessToken(ctx, apiKey).Get(); ok {
-		ps := environmentScoped(c, env)
-		return m.authorizeAndContinue(c, next, ps)
-	}
 	return c.JSON(http.StatusUnauthorized, common.APIError{
 		Code:    common.APIErrorCodeUnauthorized,
 		Message: "Invalid or expired API key",
@@ -1035,44 +932,5 @@ func (m *AuthMiddleware) resolvePermissionsOrDeny(ctx context.Context, authentic
 		slog.WarnContext(ctx, "failed to resolve user permissions for Echo auth", "error", err)
 		return authz.NewPermissionSet()
 	}
-	return ps
-}
-
-func (m *AuthMiddleware) resolveEnvironmentAccessToken(ctx context.Context, token string) kit.Option[*environmentInternal.Environment] {
-	env, err := m.envTokenResolver.ResolveEnvironmentByAccessToken(ctx, token)
-	if err != nil || env == nil {
-		return kit.None[*environmentInternal.Environment]()
-	}
-
-	return kit.Some(env)
-}
-
-func setAgentUser(c *echo.Context, ps *authz.PermissionSet) {
-	agentUser := createAgentSudoUser()
-	c.Set(string(middleware.ContextKeyUserID), agentUser.ID)
-	c.Set(string(middleware.ContextKeyCurrentUser), agentUser)
-	c.Set(string(middleware.ContextKeyUserPermissions), ps)
-	c.Set(string(middleware.ContextKeyAuthMethod), "agent_token")
-}
-
-func agentPermissions(ctx context.Context, forwarded string) *authz.PermissionSet {
-	if forwarded == "" {
-		return authz.SudoPermissionSet()
-	}
-	var perms authz.ForwardedPermissions
-	if err := json.Unmarshal([]byte(forwarded), &perms); err != nil {
-		slog.WarnContext(ctx, "Rejecting malformed forwarded permissions", "error", err)
-		return authz.NewPermissionSet()
-	}
-	return perms.PermissionSet(types.LocalDockerEnvironmentID)
-}
-
-func environmentScoped(c *echo.Context, env *environmentInternal.Environment) *authz.PermissionSet {
-	envUser := createEnvironmentUser(env)
-	c.Set(string(middleware.ContextKeyUserID), envUser.ID)
-	c.Set(string(middleware.ContextKeyCurrentUser), envUser)
-	ps := authz.EnvironmentPermissionSet(env.ID)
-	c.Set(string(middleware.ContextKeyUserPermissions), ps)
-	c.Set(string(middleware.ContextKeyAuthMethod), "environment_access_token")
 	return ps
 }

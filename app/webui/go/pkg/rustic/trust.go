@@ -5,19 +5,13 @@ import (
 	"context"
 	"encoding/pem"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 
-	mobyContainer "github.com/moby/moby/api/types/container"
 	mobyMount "github.com/moby/moby/api/types/mount"
-	mobyClient "github.com/moby/moby/client"
 
 	"kit.getarcane.app/acfs"
-	"kit.getarcane.app/docker"
 	"kit.getarcane.app/fs"
-
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/volumes"
 )
 
 const (
@@ -93,7 +87,7 @@ func trustBundle(ctx context.Context) []byte {
 	return bundle.Bytes()
 }
 
-func TrustMounts(ctx context.Context, dockerClient *mobyClient.Client, directory string, arcaneMounts []mobyContainer.MountPoint) ([]mobyMount.Mount, error) {
+func TrustMounts(ctx context.Context, directory string) ([]mobyMount.Mount, error) {
 	bundle := trustBundle(ctx)
 	if len(bundle) == 0 {
 		return nil, nil
@@ -110,33 +104,10 @@ func TrustMounts(ctx context.Context, dockerClient *mobyClient.Client, directory
 			return nil, fmt.Errorf("failed to write CA certificates for Rustic container: %w", err)
 		}
 	}
-	if true {
-		return []mobyMount.Mount{{
-			Type:     mobyMount.TypeBind,
-			Source:   bundlePath,
-			Target:   TrustBundlePath,
-			ReadOnly: true,
-		}}, nil
-	}
-	resolved := docker.MountForSubpath(arcaneMounts, bundlePath, TrustBundlePath)
-	if resolved == nil {
-		slog.WarnContext(ctx, "Arcane's data directory is not a bind or named volume mount; Rustic runs without Arcane's CA certificates", "path", bundlePath)
-		return nil, nil
-	}
-	volumeOptions := resolved.VolumeOptions
-	if volumeOptions != nil {
-		volumeOptions = &mobyMount.VolumeOptions{Subpath: volumeOptions.Subpath, NoCopy: true}
-	}
-	mounts, err := volumes.BindSubpaths(ctx, dockerClient, []mobyMount.Mount{{
-		Type:          resolved.Type,
-		Source:        resolved.Source,
-		Target:        resolved.Target,
-		ReadOnly:      true,
-		BindOptions:   resolved.BindOptions,
-		VolumeOptions: volumeOptions,
-	}})
-	if err != nil {
-		return nil, fmt.Errorf("failed to mount CA certificates for Rustic container: %w", err)
-	}
-	return mounts, nil
+	return []mobyMount.Mount{{
+		Type:     mobyMount.TypeBind,
+		Source:   bundlePath,
+		Target:   TrustBundlePath,
+		ReadOnly: true,
+	}}, nil
 }

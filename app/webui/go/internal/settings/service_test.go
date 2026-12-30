@@ -121,14 +121,14 @@ func TestSettingsServiceValidateScope(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "environment key in environment scope", scope: SettingScopeEnvironment, key: "dockerApiTimeout"},
-		{name: "manager key in environment scope", scope: SettingScopeEnvironment, key: "analyticsEnabled", wantErr: true},
+		{name: "manager key in environment scope", scope: SettingScopeEnvironment, key: "experimentalFeaturesEnabled", wantErr: true},
 		{name: "auth key in environment scope", scope: SettingScopeEnvironment, key: "authSessionTimeout", wantErr: true},
-		{name: "manager key in manager scope", scope: SettingScopeManager, key: "analyticsEnabled"},
+		{name: "manager key in manager scope", scope: SettingScopeManager, key: "experimentalFeaturesEnabled"},
 		{name: "auth key in manager scope", scope: SettingScopeManager, key: "authSessionTimeout", wantErr: true},
 		{name: "local auth key in manager scope", scope: SettingScopeManager, key: "authLocalEnabled", wantErr: true},
 		{name: "environment key in manager scope", scope: SettingScopeManager, key: "dockerApiTimeout", wantErr: true},
 		{name: "auth key in authentication scope", scope: SettingScopeAuthentication, key: "authSessionTimeout"},
-		{name: "manager key in authentication scope", scope: SettingScopeAuthentication, key: "analyticsEnabled", wantErr: true},
+		{name: "manager key in authentication scope", scope: SettingScopeAuthentication, key: "experimentalFeaturesEnabled", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -161,16 +161,16 @@ func TestSettingsServiceSettingsSnapshotFiltersByScope(t *testing.T) {
 
 	authentication := keys(SettingScopeAuthentication)
 	require.Subset(t, authentication, []string{"authLocalEnabled", "authSessionTimeout"})
-	require.NotContains(t, authentication, "analyticsEnabled")
+	require.NotContains(t, authentication, "experimentalFeaturesEnabled")
 
 	manager := keys(SettingScopeManager)
-	require.Subset(t, manager, []string{"analyticsEnabled", "updateCheckEnabled", "experimentalFeaturesEnabled"})
+	require.Subset(t, manager, []string{"frontendCacheMinutes", "developmentBrandingEnabled", "experimentalFeaturesEnabled"})
 	require.NotContains(t, manager, "authLocalEnabled")
 	require.NotContains(t, manager, "dockerHost")
 
 	environment := keys(SettingScopeEnvironment)
 	require.Subset(t, environment, []string{"dockerHost", "dockerApiTimeout", "depotToken", "projectsDirectory"})
-	require.NotContains(t, environment, "analyticsEnabled")
+	require.NotContains(t, environment, "experimentalFeaturesEnabled")
 	require.NotContains(t, environment, "authLocalEnabled")
 }
 

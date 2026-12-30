@@ -236,58 +236,6 @@ type (
 		Name     string `json:"name"`
 	}
 
-	ProjectTransferMode string
-
-	ProjectTransferSeverity string
-
-	ProjectTransferResourceKind string
-
-	ProjectTransferRequest struct {
-		TargetEnvironmentID string              `json:"targetEnvironmentId" required:"true" minLength:"1" doc:"Environment that receives the project"`
-		Mode                ProjectTransferMode `json:"mode" required:"true" enum:"copy,move" doc:"copy keeps the source running as before; move stops the source after the target succeeds"`
-		Name                string              `json:"name" required:"true" minLength:"1" doc:"Project name on the target environment"`
-		IncludeVolumes      bool                `json:"includeVolumes,omitempty" doc:"Copy the data of the project's named volumes; the source is stopped while it is copied"`
-		Start               bool                `json:"start,omitempty" doc:"Deploy the project on the target after the copy"`
-	}
-
-	ProjectTransferCheck struct {
-		Code     string                  `json:"code" doc:"Stable check code"`
-		Severity ProjectTransferSeverity `json:"severity" enum:"error,warning" doc:"error blocks the transfer; warning does not"`
-		Message  string                  `json:"message" doc:"Human-readable description"`
-		Resource string                  `json:"resource,omitempty" doc:"Name of the missing external volume or network the check is about"`
-	}
-
-	ProjectTransferResource struct {
-		TargetEnvironmentID string                      `json:"targetEnvironmentId" required:"true" minLength:"1" doc:"Environment to create the resource on"`
-		Kind                ProjectTransferResourceKind `json:"kind" required:"true" enum:"volume,network" doc:"Kind of external resource to create"`
-		Name                string                      `json:"name" required:"true" minLength:"1" doc:"Name of the project's external volume or network"`
-	}
-
-	ProjectTransferVolume struct {
-		Key        string `json:"key" doc:"Volume key in the compose file"`
-		SourceName string `json:"sourceName" doc:"Docker volume name on the source environment"`
-		TargetName string `json:"targetName" doc:"Expected Docker volume name on the target environment"`
-	}
-
-	ProjectTransferPreflight struct {
-		ProjectName   string                  `json:"projectName"`
-		Volumes       []ProjectTransferVolume `json:"volumes" doc:"Named, non-external volumes whose data is copied when includeVolumes is set"`
-		Checks        []ProjectTransferCheck  `json:"checks"`
-		SourceRunning bool                    `json:"sourceRunning"`
-		Allowed       bool                    `json:"allowed" doc:"True when no check has severity error"`
-	}
-
-	ProjectTransferStarted struct {
-		ActivityID string `json:"activityId" doc:"Activity that reports the transfer's progress on the source environment"`
-	}
-
-	ProjectWebhookRetarget struct {
-		SourceEnvironmentID string
-		SourceProjectID     string
-		TargetEnvironmentID string
-		TargetProjectID     string
-	}
-
 	ProjectsDirectoryStatus struct {
 		Path          string `json:"path"`
 		ContainerPath string `json:"containerPath"`
@@ -778,32 +726,6 @@ const (
 	ProjectRenameJournalPhaseProjectStateCommitted  = "project_state_committed"
 	ProjectRenameJournalPhaseSourceCleanupPending   = "source_cleanup_pending"
 	ProjectRenameJournalPhaseProjectStateRolledBack = "project_state_rolled_back"
-
-	ProjectTransferModeCopy           ProjectTransferMode         = "copy"
-	ProjectTransferModeMove           ProjectTransferMode         = "move"
-	ProjectTransferSeverityError      ProjectTransferSeverity     = "error"
-	ProjectTransferSeverityWarning    ProjectTransferSeverity     = "warning"
-	ProjectTransferResourceVolume     ProjectTransferResourceKind = "volume"
-	ProjectTransferResourceNetwork    ProjectTransferResourceKind = "network"
-	ProjectTransferSourceOffline                                  = "source_offline"
-	ProjectTransferTargetOffline                                  = "target_offline"
-	ProjectTransferSourceOutdated                                 = "source_unsupported"
-	ProjectTransferTargetOutdated                                 = "target_unsupported"
-	ProjectTransferSameProject                                    = "same_project"
-	ProjectTransferNameConflict                                   = "name_conflict"
-	ProjectTransferVolumeExists                                   = "volume_exists"
-	ProjectTransferNetworkMissing                                 = "external_network_missing"
-	ProjectTransferExternalMissing                                = "external_volume_missing"
-	ProjectTransferGitOpsMove                                     = "gitops_move"
-	ProjectTransferBuildRequired                                  = "build_required"
-	ProjectTransferGitOpsCopy                                     = "gitops_copy"
-	ProjectTransferVolumesNotCopied                               = "volume_data_not_copied"
-	ProjectTransferVolumeDataExternal                             = "volume_data_external"
-	ProjectTransferComposeInvalid                                 = "compose_invalid"
-	ProjectTransferVolumeMissing                                  = "volume_missing"
-	ProjectTransferVolumeShared                                   = "volume_shared"
-	ProjectTransferTargetSpace                                    = "target_space"
-	ProjectTransferVolumeBackupStore                              = "volume_backup_store"
 
 	ProjectVolumeBind       ProjectVolumeKind = "bind"
 	ProjectVolumeNamed      ProjectVolumeKind = "named"

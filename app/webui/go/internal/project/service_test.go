@@ -11925,7 +11925,7 @@ func TestProjectBundleRoundTripsSharedExternalVolume(t *testing.T) {
 			Repository:  backupInternal.NewVolumeRepository(backupInternal.VolumeRepositoryDependencies{Docker: svc.dockerService, BackupVolumeName: "rosetta-backups"}),
 			LockVolumes: func(context.Context, []string) (func(), error) { return func() {}, nil },
 		},
-		Transfer: TransferDependencies{
+		Volumes: VolumeDependencies{
 			ArchiveVolumes: func(ctx context.Context, parts []mobyMount.Mount, add func(context.Context, mobyMount.Mount, int64, io.Reader) error) error {
 				for _, part := range parts {
 					exports = append(exports, part.Source)

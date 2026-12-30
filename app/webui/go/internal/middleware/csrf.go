@@ -16,10 +16,6 @@ type CSRFMiddleware struct {
 	cfg *config.Config
 }
 
-var publicCrossOriginBypassPaths = []string{
-	"/api/webhooks/trigger/{token}",
-}
-
 func NewCSRFMiddleware(cfg *config.Config) *CSRFMiddleware {
 	return &CSRFMiddleware{cfg: cfg}
 }
@@ -32,16 +28,12 @@ func (m *CSRFMiddleware) Add() echo.MiddlewareFunc {
 				"origin", origin, "error", err)
 		}
 	}
-	for _, pattern := range publicCrossOriginBypassPaths {
-		cop.AddInsecureBypassPattern(pattern)
-	}
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			req := c.Request()
 			if strings.HasPrefix(req.Header.Get("Authorization"), "Bearer ") ||
-				req.Header.Get(HeaderAPIKey) != "" ||
-				req.Header.Get(HeaderAgentToken) != "" {
+				req.Header.Get(HeaderAPIKey) != "" {
 				return next(c)
 			}
 			if err := cop.Check(req); err != nil {

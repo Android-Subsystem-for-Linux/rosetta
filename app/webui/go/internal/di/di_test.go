@@ -56,8 +56,6 @@ import (
 	versionInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/version"
 	volumeInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/volume"
 	vulnerabilityInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/vulnerability"
-	webhookInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/webhook"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
 )
 
 type (
@@ -96,7 +94,6 @@ type (
 		ApiKey            *apikeyInternal.ApiKeyService
 		GitRepository     *gitrepoInternal.GitRepositoryService
 		GitOpsSync        *gitopsInternal.GitOpsSyncService
-		Webhook           *webhookInternal.Module
 		Vulnerability     *vulnerabilityInternal.VulnerabilityService
 		Role              *roleInternal.RoleService
 		Variable          *variableInternal.VariableService
@@ -125,7 +122,6 @@ func TestOptionsValidate(t *testing.T) {
 			settingsInternal.Env{},
 			(*database.DB)(nil),
 			&http.Client{},
-			&agent.MTLS{},
 			fx.Annotated{Name: "encryptionKey", Target: "test-encryption-key"},
 		),
 		fx.Provide(func() context.Context { return t.Context() }),

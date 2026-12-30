@@ -21,19 +21,16 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
 	containerInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/container"
 	healthInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/health"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
 	projectInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/project"
 	systemInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/system"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/cookie"
 )
 
 func TestNewRouter_DecodesPathParams(t *testing.T) {
 	cfg := &config.Config{
-		AgentEnabled: true,
-		AppUrl:       "http://localhost:3552",
-		Environment:  config.AppEnvironmentTest,
+		AppUrl:      "http://localhost:3552",
+		Environment: config.AppEnvironmentTest,
 	}
 	router := newRouter(RouterParams{
 		Context: t.Context(),
@@ -46,8 +43,6 @@ func TestNewRouter_DecodesPathParams(t *testing.T) {
 			Settings:  newTestSettingsModule(t, cfg),
 		},
 		AuthMiddleware: authInternal.NewAuthMiddleware(nil, cfg),
-		TunnelRegistry: agent.NewTunnelRegistry(),
-		TunnelServer:   agent.NewTunnelServer(agent.TunnelServerOptions{Registry: agent.NewTunnelRegistry(), MTLS: agent.NewMTLS(agent.MTLSConfig{})}),
 	})
 	humaAPI := humaecho.NewWithGroup(router, router.Group("/api"), huma.DefaultConfig("test", "1.0.0"))
 
@@ -75,6 +70,31 @@ func TestNewRouter_DecodesPathParams(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, rec.Code, "segment %q", segment)
 		require.Equal(t, "sha256:abc", got, "segment %q", segment)
 	}
+}
+
+func TestNewRouter_RejectsRemoteEnvironmentID(t *testing.T) {
+	cfg := &config.Config{
+		AppUrl:      "http://127.0.0.1:3552",
+		Environment: config.AppEnvironmentTest,
+	}
+	router := newRouter(RouterParams{
+		Context: t.Context(),
+		Config:  cfg,
+		HandlerDeps: api.HandlerDeps{
+			Project:   projectInternal.New(projectInternal.ModuleParams{Service: &projectInternal.ProjectService{}}),
+			Container: containerInternal.New(&containerInternal.ContainerService{}, nil, nil),
+			System:    systemInternal.New(&systemInternal.SystemService{}, nil, nil),
+			Health:    healthInternal.New(&healthInternal.Service{}),
+			Settings:  newTestSettingsModule(t, cfg),
+		},
+		AuthMiddleware: authInternal.NewAuthMiddleware(nil, cfg),
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/agents/remote-1/containers", http.NoBody)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusNotFound, rec.Code)
 }
 
 func TestSecureCookieContextMiddleware_TrustGating(t *testing.T) {
@@ -131,66 +151,6 @@ func TestSecureCookieContextMiddleware_TrustGating(t *testing.T) {
 	})
 }
 
-func TestProxiedEnvironmentRoutesAreAgentRoutable(t *testing.T) {
-	type proxiedRoute struct {
-		method string
-		path   string
-		stream bool
-	}
-	var routes []proxiedRoute
-	for path, item := range api.SetupAPIForSpec().OpenAPI().Paths {
-		operations := map[string]*huma.Operation{
-			http.MethodGet: item.Get, http.MethodPost: item.Post, http.MethodPut: item.Put,
-			http.MethodDelete: item.Delete, http.MethodPatch: item.Patch, http.MethodHead: item.Head,
-		}
-		for method, operation := range operations {
-			if operation != nil {
-				routes = append(routes, proxiedRoute{method: method, path: path})
-			}
-		}
-	}
-
-	cfg := &config.Config{AgentEnabled: true, AppUrl: "http://localhost:3552", Environment: config.AppEnvironmentTest}
-	router := newRouter(RouterParams{
-		Context: t.Context(),
-		Config:  cfg,
-		HandlerDeps: api.HandlerDeps{
-			Project:   projectInternal.New(projectInternal.ModuleParams{Service: &projectInternal.ProjectService{}}),
-			Container: containerInternal.New(&containerInternal.ContainerService{}, nil, nil),
-			System:    systemInternal.New(&systemInternal.SystemService{}, nil, nil),
-			Health:    healthInternal.New(&healthInternal.Service{}),
-			Settings:  newTestSettingsModule(t, cfg),
-		},
-		AuthMiddleware: authInternal.NewAuthMiddleware(nil, cfg),
-		TunnelRegistry: agent.NewTunnelRegistry(),
-		TunnelServer:   agent.NewTunnelServer(agent.TunnelServerOptions{Registry: agent.NewTunnelRegistry(), MTLS: agent.NewMTLS(agent.MTLSConfig{})}),
-	})
-	for _, route := range router.Router().Routes() {
-		if strings.HasPrefix(route.Path, "/api/agents/:id/ws/") && !strings.HasSuffix(route.Path, "*") {
-			routes = append(routes, proxiedRoute{method: route.Method, path: strings.TrimPrefix(route.Path, "/api"), stream: true})
-		}
-	}
-
-	concrete := strings.NewReplacer("{", "", "}", "", ":", "")
-	var missing []string
-	for _, route := range routes {
-		suffix, ok := strings.CutPrefix(route.path, "/agents/{id}")
-		if !ok {
-			suffix, ok = strings.CutPrefix(route.path, "/agents/:id")
-		}
-		if !ok || suffix == "" || middleware.IsManagerLocalPath(route.method, suffix) {
-			continue
-		}
-		if agent.ResolveCommandName(route.method, "/api/agents/0"+concrete.Replace(suffix), route.stream).IsAbsent() {
-			missing = append(missing, route.method+" /api/agents/{id}"+suffix)
-		}
-	}
-
-	slices.Sort(missing)
-	assert.Empty(t, slices.Compact(missing),
-		"proxied environment routes missing from the agent command allowlist; add them to pkg/agent/commands.go or classify them in middleware.IsManagerLocalPath")
-}
-
 func TestEveryAPIRouteIsInPermissionExport(t *testing.T) {
 	cfg := &config.Config{AppUrl: "http://localhost:3552", Environment: config.AppEnvironmentTest}
 	router := newRouter(RouterParams{
@@ -205,8 +165,6 @@ func TestEveryAPIRouteIsInPermissionExport(t *testing.T) {
 			Settings:  newTestSettingsModule(t, cfg),
 		},
 		AuthMiddleware: authInternal.NewAuthMiddleware(nil, cfg),
-		TunnelRegistry: agent.NewTunnelRegistry(),
-		TunnelServer:   agent.NewTunnelServer(agent.TunnelServerOptions{Registry: agent.NewTunnelRegistry(), MTLS: agent.NewMTLS(agent.MTLSConfig{})}),
 	})
 
 	toExportPath := func(path string) string {

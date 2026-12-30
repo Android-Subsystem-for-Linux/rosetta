@@ -19,8 +19,6 @@ import (
 	kit "kit.getarcane.app"
 	"kit.getarcane.app/fs"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/paths"
 )
 
@@ -29,20 +27,17 @@ type (
 
 	// Config holds WebUI runtime configuration.
 	Config struct {
-		AgentEnabled bool   // Always false on Android host (manager-only mode; no env tag).
-		AppUrl       string `env:"WEBUI_APP_URL" default:""`
-		DatabaseURL  string `env:"WEBUI_DATABASE_URL" default:"file:webui.db?_journal_mode=WAL&_busy_timeout=10000&_txlock=immediate" options:"file"`
-		DataDir      string `env:"WEBUI_DATA_DIR" default:""`
-		ProjectsDir  string `env:"WEBUI_PROJECTS_DIR" default:""`
-		TemplatesDir string `env:"WEBUI_TEMPLATES_DIR" default:""`
-		BuildsDir    string `env:"WEBUI_BUILDS_DIR" default:""`
-		DockerHost   string `env:"DOCKER_HOST" default:""`
-		ActorPort    string `env:"WEBUI_ACTOR_PORT" default:"3551"`
-		Port         string `env:"WEBUI_PORT" default:"3552"`
-		Listen       string `env:"WEBUI_LISTEN" default:"127.0.0.1"`
-		// Optional host:port for a second listener serving only remote agent traffic.
-		AgentListen          string         `env:"WEBUI_AGENT_LISTEN" default:""`
-		AgentURL             string         `env:"WEBUI_AGENT_URL" default:""`
+		AgentEnabled         bool           // Always false on Android host (manager-only mode; no env tag).
+		AppUrl               string         `env:"WEBUI_APP_URL" default:""`
+		DatabaseURL          string         `env:"WEBUI_DATABASE_URL" default:"file:webui.db?_journal_mode=WAL&_busy_timeout=10000&_txlock=immediate" options:"file"`
+		DataDir              string         `env:"WEBUI_DATA_DIR" default:""`
+		ProjectsDir          string         `env:"WEBUI_PROJECTS_DIR" default:""`
+		TemplatesDir         string         `env:"WEBUI_TEMPLATES_DIR" default:""`
+		BuildsDir            string         `env:"WEBUI_BUILDS_DIR" default:""`
+		DockerHost           string         `env:"DOCKER_HOST" default:""`
+		ActorPort            string         `env:"WEBUI_ACTOR_PORT" default:"3551"`
+		Port                 string         `env:"WEBUI_PORT" default:"3552"`
+		Listen               string         `env:"WEBUI_LISTEN" default:"127.0.0.1"`
 		TLSCertFile          string         `env:"WEBUI_TLS_CERT_FILE" default:""`
 		TLSKeyFile           string         `env:"WEBUI_TLS_KEY_FILE" default:""`
 		Environment          AppEnvironment `env:"WEBUI_ENVIRONMENT" default:"production"`
@@ -52,13 +47,6 @@ type (
 		DefaultAdminPassword string         `env:"WEBUI_DEFAULT_ADMIN_PASSWORD" default:"" options:"file"`
 		DockerConfig         string         `env:"DOCKER_CONFIG" default:""`
 		LogLevel             string         `env:"WEBUI_LOG_LEVEL" default:"info" options:"toLower"`
-		AgentTransport       string         `env:"WEBUI_AGENT_TRANSPORT" default:"auto" options:"toLower"`
-		AgentMTLSMode        string         `env:"WEBUI_AGENT_MTLS_MODE" default:"disabled" options:"toLower"`
-		AgentMTLSCAFile      string         `env:"WEBUI_AGENT_MTLS_CA_FILE" default:""`
-		AgentMTLSCertFile    string         `env:"WEBUI_AGENT_MTLS_CERT_FILE" default:""`
-		AgentMTLSKeyFile     string         `env:"WEBUI_AGENT_MTLS_KEY_FILE" default:""`
-		AgentMTLSServerName  string         `env:"WEBUI_AGENT_MTLS_SERVER_NAME" default:""`
-		AgentMTLSAssetsDir   string         `env:"WEBUI_AGENT_MTLS_ASSETS_DIR" default:""`
 
 		TrustedProxies          string        `env:"WEBUI_TRUSTED_PROXIES" default:""`
 		GitWorkDir              string        `env:"WEBUI_GIT_WORK_DIR" default:""`
@@ -68,7 +56,6 @@ type (
 		NoProxy                 string        `env:"NO_PROXY" default:""`
 		Timezone                string        `env:"TZ" default:"Local"`
 		JWTRefreshExpiry        time.Duration `env:"WEBUI_JWT_REFRESH_EXPIRY" default:"168h"`
-		AgentReconnectInterval  int           `env:"WEBUI_AGENT_RECONNECT_INTERVAL" default:"5"`
 		FilePerm                os.FileMode   `env:"WEBUI_FILE_PERM" default:"0644"`
 		DirPerm                 os.FileMode   `env:"WEBUI_DIR_PERM" default:"0755"`
 		DefaultAdminDisabled    bool          `env:"WEBUI_DEFAULT_ADMIN_DISABLED" default:"false"`
@@ -87,21 +74,18 @@ const (
 
 func DefaultHostConfig() *Config {
 	return &Config{
-		Port:                   "3552",
-		ActorPort:              "3551",
-		Listen:                 "127.0.0.1",
-		Environment:            AppEnvironmentProduction,
-		DefaultAdminUsername:   "rosetta",
-		LogLevel:               "info",
-		AgentTransport:         agent.TransportAuto,
-		AgentMTLSMode:          "disabled",
-		BackupVolumeName:       "rosetta-backups",
-		Timezone:               "Local",
-		JWTRefreshExpiry:       168 * time.Hour,
-		AgentReconnectInterval: 5,
-		FilePerm:               0o644,
-		DirPerm:                0o755,
-		LocalDockerEnabled:     true,
+		Port:                 "3552",
+		ActorPort:            "3551",
+		Listen:               "127.0.0.1",
+		Environment:          AppEnvironmentProduction,
+		DefaultAdminUsername: "rosetta",
+		LogLevel:             "info",
+		BackupVolumeName:     "rosetta-backups",
+		Timezone:             "Local",
+		JWTRefreshExpiry:     168 * time.Hour,
+		FilePerm:             0o644,
+		DirPerm:              0o755,
+		LocalDockerEnabled:   true,
 	}
 }
 
@@ -112,8 +96,6 @@ func Load() (*Config, error) {
 	}
 	applyOptions(cfg)
 	cfg.Listen = strings.TrimSpace(cfg.Listen)
-	cfg.AgentListen = strings.TrimSpace(cfg.AgentListen)
-	cfg.AgentURL = strings.TrimSpace(cfg.AgentURL)
 	if _, err := strconv.Atoi(cfg.Listen); err == nil {
 		return nil, fmt.Errorf("WEBUI_LISTEN=%q is a port, not an address: set WEBUI_PORT=%s or WEBUI_LISTEN=:%s", cfg.Listen, cfg.Listen, cfg.Listen)
 	}
@@ -297,25 +279,6 @@ func (c *Config) ListenAddr() string {
 }
 
 func (c *Config) Validate() error {
-	if c.AgentListen != "" {
-		_, port, err := net.SplitHostPort(c.AgentListen)
-		n, portErr := strconv.ParseUint(port, 10, 16)
-		if err != nil || portErr != nil || n == 0 {
-			return errors.New("WEBUI_AGENT_LISTEN requires a host:port address with a port between 1 and 65535")
-		}
-	}
-	if c.AgentURL != "" {
-		u, err := httpx.ValidateOutboundHTTPURL(c.AgentURL)
-		if err != nil {
-			return fmt.Errorf("invalid WEBUI_AGENT_URL: %w", err)
-		}
-		if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-			return errors.New("WEBUI_AGENT_URL must not contain a query or fragment")
-		}
-	}
-	if !slices.Contains([]string{agent.TransportAuto, agent.TransportGRPC, agent.TransportWebSocket}, c.AgentTransport) {
-		return fmt.Errorf("unsupported WEBUI_AGENT_TRANSPORT %q: use auto, grpc, or websocket", c.AgentTransport)
-	}
 	return nil
 }
 

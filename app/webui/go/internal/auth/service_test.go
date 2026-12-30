@@ -31,7 +31,6 @@ import (
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	userInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/user"
 	versionInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/version"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
@@ -90,11 +89,8 @@ func newSettingsServiceForAuthTest(t testing.TB, ctx context.Context, db *databa
 	return svc, err
 }
 
-func newBootstrapTestVersionService(t *testing.T, db *database.DB) *versionInternal.VersionService {
+func newBootstrapTestVersionService(t *testing.T, _ *database.DB) *versionInternal.VersionService {
 	t.Helper()
-	versionSettings, err := newSettingsServiceForAuthTest(t, t.Context(), db)
-	require.NoError(t, err)
-	require.NoError(t, versionSettings.SetBoolSetting(t.Context(), "updateCheckEnabled", false))
 	server := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(server.Close)
 	dockerClient, err := mobyClient.New(
@@ -895,9 +891,8 @@ func TestGetSessionBootstrap(t *testing.T) {
 			s := &AuthService{
 				userService: userSvc,
 				environmentLister: environmentInternal.NewLister(environmentInternal.ListerParams{
-					DB:      db,
-					Tunnels: agent.NewTunnelRegistry(),
-					Config:  &config.Config{LocalDockerEnabled: true},
+					DB:     db,
+					Config: &config.Config{LocalDockerEnabled: true},
 				}),
 				versionService: newBootstrapTestVersionService(t, db),
 			}
@@ -922,9 +917,8 @@ func TestGetSessionBootstrap(t *testing.T) {
 			userService: newAuthTestUserService(t, db),
 
 			environmentLister: environmentInternal.NewLister(environmentInternal.ListerParams{
-				DB:      db,
-				Tunnels: agent.NewTunnelRegistry(),
-				Config:  &config.Config{LocalDockerEnabled: true},
+				DB:     db,
+				Config: &config.Config{LocalDockerEnabled: true},
 			}),
 			versionService: newBootstrapTestVersionService(t, db),
 		}

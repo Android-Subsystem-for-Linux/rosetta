@@ -91,15 +91,6 @@ var (
 		},
 	}
 
-	GitOpsRemoveStackConditions = PermissionConditions{
-		{
-			In:         ConditionInQuery,
-			Field:      "removeStack",
-			Value:      "true",
-			Permission: PermSwarmStacksDelete,
-		},
-	}
-
 	VolumeUploadRestoreConditions = PermissionConditions{
 		{
 			In:         ConditionInBody,

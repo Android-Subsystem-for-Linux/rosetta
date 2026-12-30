@@ -2,12 +2,9 @@ package variable
 
 import (
 	"context"
-	"encoding/json/v2"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sync"
 	"testing"
 
 	"github.com/go-openapi/testify/v2/require"
@@ -21,25 +18,10 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
 	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
-	kvInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/kv"
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/variable/children/provider"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/projects"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
-)
-
-type (
-	variableTestRemoteProxy struct {
-		proxyJSON func(ctx context.Context, envID, method, path string, body []byte, out any) error
-	}
-
-	capturedVariableSyncRequest struct {
-		Method  string
-		Path    string
-		Headers map[string]string
-		Body    []byte
-	}
 )
 
 func newSettingsServiceForVariableTest(t testing.TB, ctx context.Context, db *database.DB) (*settingsInternal.SettingsService, error) {
@@ -56,7 +38,7 @@ func newSettingsServiceForVariableTest(t testing.TB, ctx context.Context, db *da
 	return svc, err
 }
 
-func setupVariableServiceTest(t *testing.T, environments environmentInternal.RemoteProxy) (*VariableService, *database.DB, string) {
+func setupVariableServiceTest(t *testing.T) (*VariableService, *database.DB, string) {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -65,7 +47,6 @@ func setupVariableServiceTest(t *testing.T, environments environmentInternal.Rem
 		&GlobalVariable{},
 		&provider.Provider{},
 		&environmentInternal.Environment{},
-		&kvInternal.KVEntry{},
 		&settingsInternal.SettingVariable{},
 	))
 
@@ -87,10 +68,7 @@ func setupVariableServiceTest(t *testing.T, environments environmentInternal.Rem
 
 	service := NewVariableService(VariableServiceParams{
 		DB:              dbWrap,
-		Environments:    environments,
-		Tunnels:         agent.NewTunnelRegistry(),
 		SettingsService: settingsSvc,
-		KVService:       kvInternal.NewKVService(dbWrap),
 	})
 	return service, dbWrap, projectsDir
 }
@@ -107,7 +85,7 @@ func createVariableTestEnvironment(t *testing.T, db *database.DB, id string) {
 }
 
 func TestCreateVariable_SecretEncryptedAtRestAndRedactedOnList(t *testing.T) {
-	service, db, _ := setupVariableServiceTest(t, &variableTestRemoteProxy{})
+	service, db, _ := setupVariableServiceTest(t)
 	ctx := t.Context()
 
 	created, err := service.CreateVariable(ctx, types.GlobalVariable{
@@ -134,7 +112,7 @@ func TestCreateVariable_SecretEncryptedAtRestAndRedactedOnList(t *testing.T) {
 }
 
 func TestUpdateVariable_OmittedSecretValuePreservesCiphertextAndRedactsResponse(t *testing.T) {
-	service, db, _ := setupVariableServiceTest(t, &variableTestRemoteProxy{})
+	service, db, _ := setupVariableServiceTest(t)
 	ctx := t.Context()
 	created := createMaterializedSecretVariable(t, service)
 
@@ -159,7 +137,7 @@ func TestUpdateVariable_OmittedSecretValuePreservesCiphertextAndRedactsResponse(
 }
 
 func TestUpdateVariable_SecretToPlainRequiresReplacementValue(t *testing.T) {
-	service, db, _ := setupVariableServiceTest(t, &variableTestRemoteProxy{})
+	service, db, _ := setupVariableServiceTest(t)
 	ctx := t.Context()
 	created := createMaterializedSecretVariable(t, service)
 
@@ -180,7 +158,7 @@ func TestUpdateVariable_SecretToPlainRequiresReplacementValue(t *testing.T) {
 }
 
 func TestResolveEffectiveVariables_EnvScopedOverridesAllEnv(t *testing.T) {
-	service, db, _ := setupVariableServiceTest(t, &variableTestRemoteProxy{})
+	service, db, _ := setupVariableServiceTest(t)
 	ctx := t.Context()
 	createVariableTestEnvironment(t, db, "env-a")
 	createVariableTestEnvironment(t, db, "env-b")
@@ -216,7 +194,7 @@ func TestResolveEffectiveVariables_EnvScopedOverridesAllEnv(t *testing.T) {
 }
 
 func TestResolveEffectiveVariables_MarksInterpolationOnlyVariables(t *testing.T) {
-	service, db, _ := setupVariableServiceTest(t, &variableTestRemoteProxy{})
+	service, db, _ := setupVariableServiceTest(t)
 	ctx := t.Context()
 	createVariableTestEnvironment(t, db, "env-a")
 	createVariableTestEnvironment(t, db, "env-b")
@@ -254,7 +232,7 @@ func TestResolveEffectiveVariables_MarksInterpolationOnlyVariables(t *testing.T)
 }
 
 func TestUpdateVariable_InjectIntoContainersKeptUnlessSubmitted(t *testing.T) {
-	service, db, _ := setupVariableServiceTest(t, &variableTestRemoteProxy{})
+	service, db, _ := setupVariableServiceTest(t)
 	ctx := t.Context()
 	created, err := service.CreateVariable(ctx, types.GlobalVariable{
 		Key: "PUID", Value: "1000", AllEnvironments: true,
@@ -275,7 +253,7 @@ func TestUpdateVariable_InjectIntoContainersKeptUnlessSubmitted(t *testing.T) {
 }
 
 func TestImportVariables_InjectsOnlyUnmarkedEntries(t *testing.T) {
-	service, db, _ := setupVariableServiceTest(t, &variableTestRemoteProxy{})
+	service, db, _ := setupVariableServiceTest(t)
 	ctx := t.Context()
 	createVariableTestEnvironment(t, db, "env-a")
 
@@ -294,7 +272,7 @@ func TestImportVariables_InjectsOnlyUnmarkedEntries(t *testing.T) {
 }
 
 func TestReadLocalEnvFile_ReportsNoInjectMarks(t *testing.T) {
-	service, _, _ := setupVariableServiceTest(t, &variableTestRemoteProxy{})
+	service, _, _ := setupVariableServiceTest(t)
 	ctx := t.Context()
 	vars := []types.EnvVariable{
 		{Key: "DB_PASSWORD", Value: "hunter2", NoInject: true},
@@ -309,7 +287,7 @@ func TestReadLocalEnvFile_ReportsNoInjectMarks(t *testing.T) {
 }
 
 func TestWriteLocalEnvFile_RejectsNewlineInjectionKey(t *testing.T) {
-	service, _, projectsDir := setupVariableServiceTest(t, &variableTestRemoteProxy{})
+	service, _, projectsDir := setupVariableServiceTest(t)
 
 	err := service.WriteLocalEnvFile(t.Context(), types.EnvSummary{Variables: []types.EnvVariable{
 		{Key: "BENIGN\nINJECTED", Value: "x"},
@@ -324,7 +302,7 @@ func TestWriteLocalEnvFile_PreservesExistingFileMode(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("file mode bits are not represented on Windows FS")
 	}
-	service, _, projectsDir := setupVariableServiceTest(t, &variableTestRemoteProxy{})
+	service, _, projectsDir := setupVariableServiceTest(t)
 	ctx := t.Context()
 	envPath := filepath.Join(projectsDir, ".env.global")
 
@@ -344,7 +322,7 @@ func TestWriteLocalEnvFile_PreservesExistingFileMode(t *testing.T) {
 }
 
 func TestSyncEnvironment_LocalWritesEnvGlobalFile(t *testing.T) {
-	service, _, projectsDir := setupVariableServiceTest(t, &variableTestRemoteProxy{})
+	service, _, projectsDir := setupVariableServiceTest(t)
 	ctx := t.Context()
 
 	_, err := service.CreateVariable(ctx, types.GlobalVariable{
@@ -364,7 +342,7 @@ func TestSyncEnvironment_LocalWritesEnvGlobalFile(t *testing.T) {
 }
 
 func TestSyncEnvironment_LocalSkipsInjectionForInterpolationOnlyVariables(t *testing.T) {
-	service, _, projectsDir := setupVariableServiceTest(t, &variableTestRemoteProxy{})
+	service, _, projectsDir := setupVariableServiceTest(t)
 	ctx := t.Context()
 
 	_, err := service.CreateVariable(ctx, types.GlobalVariable{
@@ -386,91 +364,6 @@ func TestSyncEnvironment_LocalSkipsInjectionForInterpolationOnlyVariables(t *tes
 	require.Equal(t, projects.EnvMap{"TZ": "UTC"}, injectionVars)
 }
 
-func TestSyncEnvironment_AgentPayloadOmitsNoInjectWhenAllInjected(t *testing.T) {
-	var putBodies [][]byte
-	service, db, _ := setupVariableServiceTest(t, &variableTestRemoteProxy{
-		proxyJSON: func(_ context.Context, _, method, _ string, body []byte, response any) error {
-			if method == http.MethodGet {
-				return json.Unmarshal([]byte(`{"success":true,"data":[]}`), response)
-			}
-			putBodies = append(putBodies, append([]byte(nil), body...))
-			return json.Unmarshal([]byte(`{"success":true,"data":{"message":"updated"}}`), response)
-		},
-	})
-	ctx := t.Context()
-	token := "agent-token"
-	require.NoError(t, db.Create(&environmentInternal.Environment{
-		ID:          "env-agent",
-		Name:        "Agent",
-		ApiUrl:      "agent://env-agent",
-		Status:      string(environmentInternal.EnvironmentStatusOnline),
-		Enabled:     true,
-		AccessToken: &token,
-	}).Error)
-
-	_, err := service.CreateVariable(ctx, types.GlobalVariable{
-		Key: "TZ", Value: "UTC", AllEnvironments: true, InjectIntoContainers: true,
-	})
-	require.NoError(t, err)
-	require.NoError(t, service.SyncEnvironment(ctx, "env-agent"))
-
-	_, err = service.CreateVariable(ctx, types.GlobalVariable{
-		Key: "DB_PASSWORD", Value: "hunter2", AllEnvironments: true,
-	})
-	require.NoError(t, err)
-	require.NoError(t, service.SyncEnvironment(ctx, "env-agent"))
-
-	require.Len(t, putBodies, 2)
-	require.NotContains(t, string(putBodies[0]), "noInject")
-	var materialized types.EnvSummary
-	require.NoError(t, json.Unmarshal(putBodies[1], &materialized))
-	require.Equal(t, []types.EnvVariable{
-		{Key: "TZ", Value: "UTC"},
-		{Key: "DB_PASSWORD", Value: "hunter2", NoInject: true},
-	}, materialized.Variables)
-}
-
-func TestSyncEnvironment_AgentMaterializesSecretsThroughAgentRoute(t *testing.T) {
-	token := "agent-token"
-	var requestMu sync.Mutex
-	requests := make([]capturedVariableSyncRequest, 0, 2)
-	service, db, _ := setupVariableServiceTest(t, &variableTestRemoteProxy{
-		proxyJSON: func(_ context.Context, environmentID, method, path string, body []byte, response any) error {
-			require.Equal(t, "env-agent", environmentID)
-			requestMu.Lock()
-			requests = append(requests, capturedVariableSyncRequest{
-				Method: method,
-				Path:   path,
-				Headers: map[string]string{
-					agent.HeaderAPIKey:     token,
-					agent.HeaderAgentToken: token,
-				},
-				Body: append([]byte(nil), body...),
-			})
-			requestMu.Unlock()
-			if method == http.MethodGet {
-				return json.Unmarshal([]byte(`{"success":true,"data":[]}`), response)
-			}
-			return json.Unmarshal([]byte(`{"success":true,"data":{"message":"updated"}}`), response)
-		},
-	})
-	require.NoError(t, db.Create(&environmentInternal.Environment{
-		ID:          "env-agent",
-		Name:        "Agent",
-		ApiUrl:      "agent://env-agent",
-		Status:      string(environmentInternal.EnvironmentStatusOnline),
-		Enabled:     true,
-		AccessToken: &token,
-	}).Error)
-	createMaterializedSecretVariable(t, service)
-
-	require.NoError(t, service.SyncEnvironment(t.Context(), "env-agent"))
-	requestMu.Lock()
-	captured := append([]capturedVariableSyncRequest(nil), requests...)
-	requestMu.Unlock()
-	requireMaterializationRequests(t, captured, token)
-}
-
 func createMaterializedSecretVariable(t *testing.T, service *VariableService) *types.GlobalVariable {
 	t.Helper()
 	created, err := service.CreateVariable(t.Context(), types.GlobalVariable{
@@ -481,31 +374,4 @@ func createMaterializedSecretVariable(t *testing.T, service *VariableService) *t
 	})
 	require.NoError(t, err)
 	return created
-}
-
-func requireMaterializationRequests(t *testing.T, requests []capturedVariableSyncRequest, token string) {
-	t.Helper()
-	require.Len(t, requests, 2)
-
-	require.Equal(t, http.MethodGet, requests[0].Method)
-	require.Equal(t, agentVariablesPath, requests[0].Path)
-	require.Empty(t, requests[0].Body)
-	require.Equal(t, token, requests[0].Headers[agent.HeaderAPIKey])
-	require.Equal(t, token, requests[0].Headers[agent.HeaderAgentToken])
-
-	require.Equal(t, http.MethodPut, requests[1].Method)
-	require.Equal(t, agentVariablesPath, requests[1].Path)
-	require.Equal(t, token, requests[1].Headers[agent.HeaderAPIKey])
-	require.Equal(t, token, requests[1].Headers[agent.HeaderAgentToken])
-	var materialized types.EnvSummary
-	require.NoError(t, json.Unmarshal(requests[1].Body, &materialized))
-	require.Equal(t, []types.EnvVariable{{Key: "API_TOKEN", Value: "super-secret", NoInject: true}}, materialized.Variables)
-}
-
-func (p *variableTestRemoteProxy) ProxyJSONRequest(ctx context.Context, envID, method, path string, body []byte, out any) error {
-	return p.proxyJSON(ctx, envID, method, path, body, out)
-}
-
-func (*variableTestRemoteProxy) ListEnabledRemoteEnvironmentIDs(context.Context) ([]string, error) {
-	return nil, nil
 }

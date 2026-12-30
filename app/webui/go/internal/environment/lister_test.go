@@ -1,148 +1,76 @@
 package environment
 
 import (
-	"cmp"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
-	"github.com/go-openapi/testify/v2/assert"
 	"github.com/go-openapi/testify/v2/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/pagination"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
 
-func TestLister_ListEnvironmentsPaginated_FiltersByAccessibleEnvIDs(t *testing.T) {
-	tunnels := agent.NewTunnelRegistry()
-	ctx := t.Context()
-	db := setupEnvironmentServiceTestDB(t)
-	lister := NewLister(ListerParams{DB: db, Tunnels: tunnels, Config: &config.Config{LocalDockerEnabled: true}})
-
-	createTestEnvironment(t, db, "0", "http://localhost:3552", nil)
-	createNamedTestEnvironment(t, db, "env-a", "Env A", "agent://a", new("token-a"))
-	createNamedTestEnvironment(t, db, "env-b", "Env B", "agent://b", new("token-b"))
-
-	newParams := func(typeFilter string) pagination.QueryParams {
-		filters := map[string]string{}
-		filters["type"] = cmp.Or(typeFilter, filters["type"])
-		return pagination.QueryParams{
-			Start: 0, Limit: 20,
-			Filters: filters,
-		}
-	}
-
-	all, _, err := lister.ListEnvironmentsPaginated(ctx, newParams(""), nil)
+func setupEnvironmentServiceTestDB(t *testing.T) *database.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"0", "env-a", "env-b"}, environmentIDs(all))
-
-	scoped, _, err := lister.ListEnvironmentsPaginated(ctx, newParams(""), []string{"env-a"})
-	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"env-a"}, environmentIDs(scoped))
-
-	scopedTyped, _, err := lister.ListEnvironmentsPaginated(ctx, newParams("agent"), []string{"env-a"})
-	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"env-a"}, environmentIDs(scopedTyped))
-
-	// An empty (non-nil) allow-list yields no environments on either path.
-	none, _, err := lister.ListEnvironmentsPaginated(ctx, newParams(""), []string{})
-	require.NoError(t, err)
-	require.Empty(t, none)
-
-	noneTyped, _, err := lister.ListEnvironmentsPaginated(ctx, newParams("agent"), []string{})
-	require.NoError(t, err)
-	require.Empty(t, noneTyped)
+	require.NoError(t, db.AutoMigrate(&Environment{}))
+	return &database.DB{DB: db}
 }
 
-func TestLister_ListEnvironmentsPaginated_FiltersByRuntimeType(t *testing.T) {
-	tunnels := agent.NewTunnelRegistry()
+func createTestEnvironment(t *testing.T, db *database.DB, id, name, apiURL string) {
+	t.Helper()
+	now := time.Now()
+	require.NoError(t, db.WithContext(t.Context()).Create(&Environment{
+		BaseModel: database.BaseModel{
+			ID:        id,
+			CreatedAt: now,
+			UpdatedAt: &now,
+		},
+		Name:    name,
+		ApiUrl:  apiURL,
+		Status:  string(EnvironmentStatusOnline),
+		Enabled: true,
+	}).Error)
+}
+
+func TestLister_ListEnvironmentsPaginated_FiltersByAccessibleEnvIDs(t *testing.T) {
 	ctx := t.Context()
 	db := setupEnvironmentServiceTestDB(t)
-	lister := NewLister(ListerParams{DB: db, Tunnels: tunnels, Config: &config.Config{LocalDockerEnabled: true}})
+	lister := NewLister(ListerParams{DB: db, Config: &config.Config{LocalDockerEnabled: true}})
 
-	now := time.Now()
-	envs := []Environment{
-		{
-			ID: "0", CreatedAt: now, UpdatedAt: &now,
-			Name:    "Local",
-			ApiUrl:  "http://localhost:3552",
-			Status:  string(EnvironmentStatusOnline),
-			Enabled: true,
-		},
-		{
-			ID: "env-agent", CreatedAt: now, UpdatedAt: &now,
-			Name:    "Agent",
-			ApiUrl:  "agent://agent",
-			Status:  string(EnvironmentStatusOffline),
-			Enabled: true,
-		},
-		{
-			ID: "env-grpc", CreatedAt: now, UpdatedAt: &now,
-			Name:    "gRPC",
-			ApiUrl:  "agent://grpc",
-			Status:  string(EnvironmentStatusOffline),
-			Enabled: true,
-		},
-		{
-			ID: "env-websocket", CreatedAt: now, UpdatedAt: &now,
-			Name:    "WebSocket",
-			ApiUrl:  "agent://websocket",
-			Status:  string(EnvironmentStatusOffline),
-			Enabled: true,
-		},
-		{
-			ID: "env-last-ws", CreatedAt: now, UpdatedAt: &now,
-			Name:               "LastWebsocket",
-			ApiUrl:             "agent://last-ws",
-			Status:             string(EnvironmentStatusOffline),
-			Enabled:            true,
-			LastAgentTransport: new("websocket"),
-		},
-	}
-	require.NoError(t, db.WithContext(ctx).Create(&envs).Error)
+	createTestEnvironment(t, db, "0", "Local", "http://127.0.0.1:0")
+	createTestEnvironment(t, db, "other", "Other", "http://127.0.0.1:9999")
 
-	t.Cleanup(func() {
-		tunnels.Unregister("env-grpc")
-		tunnels.Unregister("env-websocket")
-	})
+	params := pagination.QueryParams{Start: 0, Limit: 20}
 
-	grpcTunnel := agent.NewAgentTunnel(agent.AgentTunnelConfig{EnvironmentID: "env-grpc", Conn: agent.NewGRPCManagerTunnelConn(nil)})
-	registered, registerErr := tunnels.RegisterSession(ctx, grpcTunnel)
-	require.NoError(t, registerErr)
-	require.True(t, registered.Accepted, registered.Reason)
+	all, _, err := lister.ListEnvironmentsPaginated(ctx, params, nil)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"0", "other"}, environmentIDs(all))
 
-	websocketTunnel, closeWebSocketTunnel := newTestWebSocketTunnel(t, "env-websocket")
-	defer closeWebSocketTunnel()
-	registered, registerErr = tunnels.RegisterSession(ctx, websocketTunnel)
-	require.NoError(t, registerErr)
-	require.True(t, registered.Accepted, registered.Reason)
+	scoped, _, err := lister.ListEnvironmentsPaginated(ctx, params, []string{"0"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"0"}, environmentIDs(scoped))
 
-	tests := []struct {
-		name       string
-		typeFilter string
-		wantIDs    []string
-	}{
-		{name: "agent", typeFilter: "agent", wantIDs: []string{"env-agent"}},
-		{name: "grpc", typeFilter: "grpc", wantIDs: []string{"env-grpc"}},
-		{name: "websocket", typeFilter: "websocket", wantIDs: []string{"env-websocket", "env-last-ws"}},
-		{name: "multiple", typeFilter: "agent,grpc", wantIDs: []string{"env-agent", "env-grpc"}},
-	}
+	none, _, err := lister.ListEnvironmentsPaginated(ctx, params, []string{})
+	require.NoError(t, err)
+	require.Empty(t, none)
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			listedEnvironments, _, err := lister.ListEnvironmentsPaginated(ctx, pagination.QueryParams{
-				Start: 0, Limit: 20,
-				Filters: map[string]string{"type": tt.typeFilter},
-			}, nil)
-			require.NoError(t, err)
-			require.ElementsMatch(t, tt.wantIDs, environmentIDs(listedEnvironments))
-		})
-	}
+func TestLister_ApplyRuntimeState_SetsLocalDockerEnabled(t *testing.T) {
+	lister := NewLister(ListerParams{Config: &config.Config{LocalDockerEnabled: true}})
+	applied := lister.ApplyRuntimeState(types.Environment{ID: LocalEnvironmentID, Name: "Local"})
+	require.NotNil(t, applied.LocalDockerEnabled)
+	require.True(t, *applied.LocalDockerEnabled)
+
+	disabled := NewLister(ListerParams{Config: &config.Config{LocalDockerEnabled: false}})
+	applied = disabled.ApplyRuntimeState(types.Environment{ID: LocalEnvironmentID, Name: "Local"})
+	require.NotNil(t, applied.LocalDockerEnabled)
+	require.False(t, *applied.LocalDockerEnabled)
 }
 
 func environmentIDs(environments []types.Environment) []string {
@@ -151,27 +79,4 @@ func environmentIDs(environments []types.Environment) []string {
 		ids = append(ids, env.ID)
 	}
 	return ids
-}
-
-func newTestWebSocketTunnel(t *testing.T, envID string) (*agent.AgentTunnel, func()) {
-	t.Helper()
-
-	connCh := make(chan *websocket.Conn, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, nil)
-		if !assert.NoError(t, err) {
-			return
-		}
-		connCh <- conn
-	}))
-
-	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
-	clientConn, _, err := websocket.Dial(t.Context(), wsURL, nil)
-	require.NoError(t, err)
-
-	serverConn := <-connCh
-	return agent.NewAgentTunnel(agent.AgentTunnelConfig{EnvironmentID: envID, Conn: agent.NewWebSocketTunnelConn(serverConn)}), func() {
-		_ = clientConn.CloseNow()
-		server.Close()
-	}
 }

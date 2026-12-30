@@ -303,8 +303,10 @@ func (s *S3DestinationService) ForgetS3Destination(ctx context.Context, id strin
 	if ensureIdleErr := s.ensureIdle(s.db.WithContext(ctx), id); ensureIdleErr != nil {
 		return ensureIdleErr
 	}
-	if forgetRemoteReferencesErr := s.forgetRemoteReferences(ctx, id); forgetRemoteReferencesErr != nil {
-		return fmt.Errorf("%w: %s", ErrS3DestinationInUse, forgetRemoteReferencesErr.Error())
+	if s.forgetRemoteReferences != nil {
+		if forgetRemoteReferencesErr := s.forgetRemoteReferences(ctx, id); forgetRemoteReferencesErr != nil {
+			return fmt.Errorf("%w: %s", ErrS3DestinationInUse, forgetRemoteReferencesErr.Error())
+		}
 	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Checked again with the cleanup, so a backup started meanwhile is not cleared mid-run.
@@ -362,8 +364,10 @@ func (s *S3DestinationService) ensureUnused(ctx context.Context, id string) erro
 	if inUse {
 		return fmt.Errorf("%w: remove it from backup configurations and retained backups first", ErrS3DestinationInUse)
 	}
-	if checkRemoteReferencesErr := s.checkRemoteReferences(ctx, id); checkRemoteReferencesErr != nil {
-		return fmt.Errorf("%w: %s", ErrS3DestinationInUse, checkRemoteReferencesErr.Error())
+	if s.checkRemoteReferences != nil {
+		if checkRemoteReferencesErr := s.checkRemoteReferences(ctx, id); checkRemoteReferencesErr != nil {
+			return fmt.Errorf("%w: %s", ErrS3DestinationInUse, checkRemoteReferencesErr.Error())
+		}
 	}
 	return nil
 }

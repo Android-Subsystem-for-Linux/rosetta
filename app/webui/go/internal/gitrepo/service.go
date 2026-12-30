@@ -337,8 +337,10 @@ func (s *GitRepositoryService) DeleteRepository(ctx context.Context, id string, 
 		return err
 	}
 
-	if checkRemoteReferencesErr := s.checkRemoteReferences(ctx, id); checkRemoteReferencesErr != nil {
-		return checkRemoteReferencesErr
+	if s.checkRemoteReferences != nil {
+		if checkRemoteReferencesErr := s.checkRemoteReferences(ctx, id); checkRemoteReferencesErr != nil {
+			return checkRemoteReferencesErr
+		}
 	}
 
 	deleted, keptIDs, err := s.deleteUnusedRepositories(ctx, []string{id})

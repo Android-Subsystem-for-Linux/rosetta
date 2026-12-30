@@ -33,7 +33,6 @@ import (
 	imageupdateInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/imageupdate"
 	kvInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/kv"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
-	networkInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/network"
 	projectInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/project"
 	roleInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/role"
 	s3Internal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/s3"
@@ -45,8 +44,6 @@ import (
 	templateInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/template"
 	updaterInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/updater"
 	volumeInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/volume"
-	webhookInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/webhook"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/francis"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
@@ -113,7 +110,6 @@ type (
 
 		AuthService *authInternal.AuthService
 		APIKey      *apikeyInternal.ApiKeyService
-		Env         *environmentInternal.EnvironmentService
 		LocalRole   *roleInternal.RoleService
 		Config      *config.Config
 	}
@@ -128,12 +124,8 @@ type (
 		Activity     *activityInternal.ActivityService
 		Engine       *flow.Engine
 		Environments *environmentInternal.EnvironmentService
-		Transport    environmentInternal.RemoteTransport
-		Tunnels      *agent.TunnelRegistry
 		Backups      *backupInternal.Engine
-		Webhooks     *webhookInternal.WebhookService
 		Volumes      *volumeInternal.VolumeService
-		Networks     *networkInternal.NetworkService
 
 		Repository     *backupInternal.VolumeRepository
 		Policies       *backupInternal.Policies
@@ -154,11 +146,10 @@ type (
 	gitRepositoryServiceParams struct {
 		fx.In
 
-		DB               *database.DB
-		Config           *config.Config
-		EventService     *eventInternal.EventService
-		SettingsService  *settingsInternal.SettingsService
-		LocalEnvironment *environmentInternal.EnvironmentService
+		DB              *database.DB
+		Config          *config.Config
+		EventService    *eventInternal.EventService
+		SettingsService *settingsInternal.SettingsService
 	}
 
 	autoPatchJobParams struct {
@@ -239,14 +230,10 @@ func provideBackupContainers(dockerService *dockerInternal.DockerClientService, 
 
 func provideGitRepositoryService(p gitRepositoryServiceParams) *gitrepoInternal.GitRepositoryService {
 	return gitrepoInternal.NewGitRepositoryService(gitrepoInternal.GitRepositoryServiceParams{
-		DB:                    p.DB,
-		WorkDir:               p.Config.ResolvedGitWorkDir(),
-		EventService:          p.EventService,
-		SettingsService:       p.SettingsService,
-		CheckRemoteReferences: p.LocalEnvironment.CheckGitRepositoryReferences,
-		QueueSync: func(ctx context.Context) {
-			p.LocalEnvironment.QueueRemoteSync(ctx, "git repositories", p.LocalEnvironment.SyncRepositoriesToEnvironment)
-		},
+		DB:              p.DB,
+		WorkDir:         p.Config.ResolvedGitWorkDir(),
+		EventService:    p.EventService,
+		SettingsService: p.SettingsService,
 	})
 }
 
@@ -254,18 +241,10 @@ func provideProjectModule(p projectModuleParams) (*projectInternal.Module, error
 	module := projectInternal.New(projectInternal.ModuleParams{
 		Service:  p.Service,
 		Activity: p.Activity,
-		Transfer: projectInternal.TransferDependencies{
-			Transport:        p.Transport,
-			Tunnels:          p.Tunnels,
-			Backups:          p.Backups,
-			RetargetWebhooks: p.Webhooks.RetargetProjectWebhooks,
-			CountWebhooks:    p.Webhooks.CountProjectWebhooks,
-			VolumeSizes:      p.Volumes.GetVolumeSizes,
-			ArchiveVolumes:   p.Volumes.ArchiveVolumes,
-			RestoreVolume:    p.Volumes.RestoreVolumeUpload,
-			DeleteVolume:     p.Volumes.DeleteVolume,
-			CreateVolume:     p.Volumes.CreateVolume,
-			CreateNetwork:    p.Networks.CreateNetwork,
+		Volumes: projectInternal.VolumeDependencies{
+			ArchiveVolumes: p.Volumes.ArchiveVolumes,
+			RestoreVolume:  p.Volumes.RestoreVolumeUpload,
+			DeleteVolume:   p.Volumes.DeleteVolume,
 		},
 		Backups: projectInternal.BackupDependencies{
 			Ctx:            p.Ctx,
@@ -336,16 +315,6 @@ func provideAdmissionGate(runtime *francis.Runtime) (*runs.Admission, error) {
 		return nil, err
 	}
 	return admission, nil
-}
-
-func provideTunnelRegistry(lc fx.Lifecycle) *agent.TunnelRegistry {
-	registry := agent.NewTunnelRegistry()
-	lc.Append(fx.Hook{OnStop: func(ctx context.Context) error {
-		stopCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		return registry.Stop(stopCtx)
-	}})
-	return registry
 }
 
 func provideDockerClientService(p dockerClientServiceParams) *dockerInternal.DockerClientService {
@@ -428,7 +397,6 @@ func provideUpdaterService(p updaterInternal.UpdaterServiceParams, engine *flow.
 func provideAuthMiddleware(p authMiddlewareParams) *authInternal.AuthMiddleware {
 	return authInternal.NewAuthMiddleware(p.AuthService, p.Config).
 		WithApiKeyValidator(p.APIKey).
-		WithEnvironmentAccessTokenResolver(p.Env).
 		WithPermissionResolver(p.LocalRole)
 }
 

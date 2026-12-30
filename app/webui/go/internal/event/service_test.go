@@ -295,60 +295,6 @@ func TestEventService_ListEventsPaginated_TypeCategoryFilter(t *testing.T) {
 	require.ElementsMatch(t, []string{"container.start", "container.stop", "image.pull"}, listWithTypeFilter("container,image.pull"))
 }
 
-func TestIngestAgentEventAuthenticatedEnvironment(t *testing.T) {
-	for _, supplied := range []string{"0", "unrelated-environment", ""} {
-		t.Run("payload environment "+supplied, func(t *testing.T) {
-			db := setupEventServiceTestDB(t)
-			svc := NewEventService(db, &config.Config{}, nil)
-			req, ok := mapDaemonEvent(mobyEvents.Message{
-				Type:   mobyEvents.ContainerEventType,
-				Action: mobyEvents.ActionStart,
-				Actor: mobyEvents.Actor{
-					ID: "container-id",
-					Attributes: map[string]string{
-						"name":                       "web",
-						"com.docker.compose.project": "demo",
-					},
-				},
-			})
-			require.True(t, ok)
-			req.EnvironmentID = &supplied
-			recorded, err := svc.IngestAgentEvent(t.Context(), " remote-environment ", req)
-			require.NoError(t, err)
-			require.Equal(t, "remote-environment", *recorded.EnvironmentID)
-			require.Equal(t, "System", *recorded.Username)
-			require.Equal(t, req.Metadata, recorded.Metadata)
-			require.False(t, svc.ShouldSuppressDaemonEvent("container", "container-id", "web", "demo"))
-			var persisted Event
-			require.NoError(t, db.First(&persisted).Error)
-			require.Equal(t, "remote-environment", *persisted.EnvironmentID)
-			require.Equal(t, database.JSON{"source": "docker", "action": "start", "scope": "", "name": "web", "composeProject": "demo"}, persisted.Metadata)
-
-			// Attributed Arcane records must not seed expectations for the manager's daemon either.
-			req.Metadata = nil
-			req.UserID = new("operator-id")
-			req.Username = new("operator")
-			recorded, err = svc.IngestAgentEvent(t.Context(), "remote-environment", req)
-			require.NoError(t, err)
-			require.Equal(t, "operator", *recorded.Username)
-			require.False(t, svc.ShouldSuppressDaemonEvent("container", "container-id", "web", "demo"))
-		})
-	}
-}
-
-func TestIngestAgentEventRejectsLocalEnvironment(t *testing.T) {
-	for _, environmentID := range []string{"", " ", "0", " 0 "} {
-		t.Run("environment "+environmentID, func(t *testing.T) {
-			db := setupEventServiceTestDB(t)
-			svc := NewEventService(db, &config.Config{}, nil)
-			recorded, err := svc.IngestAgentEvent(t.Context(), environmentID, CreateEventRequest{Type: EventTypeContainerStart, Title: "start", EnvironmentID: new("remote-environment")})
-			require.Error(t, err)
-			require.Nil(t, recorded)
-			requireDaemonCount(t, db, 0)
-		})
-	}
-}
-
 func TestEventStreamPublishesCommittedMutations(t *testing.T) {
 	db := setupEventServiceTestDB(t)
 	service := NewEventService(db, &config.Config{}, nil)
@@ -364,7 +310,7 @@ func TestEventStreamPublishesCommittedMutations(t *testing.T) {
 	created, err := service.CreateEvent(t.Context(), CreateEventRequest{Type: EventTypeImagePull, Title: "Pulled"})
 	require.NoError(t, err)
 	require.Equal(t, 1, changes)
-	_, err = service.IngestAgentEvent(t.Context(), "remote", CreateEventRequest{Type: EventTypeImagePull, Title: "Remote pull"})
+	_, err = service.CreateEvent(t.Context(), CreateEventRequest{Type: EventTypeImagePull, Title: "Second pull"})
 	require.NoError(t, err)
 	require.Equal(t, 2, changes)
 	require.NoError(t, service.DeleteOldEvents(t.Context(), time.Hour))

@@ -5,9 +5,7 @@
 	import { toast } from 'svelte-sonner';
 
 	import { ActionButtonGroup, type ActionButton } from '#lib/components/action-button-group/index.js';
-	import AgentCommandBlock from '#lib/components/agent-command-block.svelte';
 	import { WebuiButton } from '#lib/components/webui-button/index.js';
-	import { openConfirmDialog } from '#lib/components/confirm-dialog/index.js';
 	import MetricsHistoryPanel from '#lib/components/metrics/metrics-history-panel.svelte';
 	import SettingsRow from '#lib/components/settings/settings-row.svelte';
 	import SettingsSection from '#lib/components/settings/settings-section.svelte';
@@ -24,14 +22,12 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { environmentDetailQuery } from '#lib/query/environments.js';
 	import { queryKeys } from '#lib/query/query-keys.js';
-	import { environmentVersionInfoQuery } from '#lib/query/system.js';
 	import { environmentManagementService } from '#lib/services/env-mgmt-service.js';
 	import { settingsService } from '#lib/services/settings-service.js';
-	import { environmentStore } from '#lib/stores/environment.store.svelte.js';
 	import { featureStore } from '#lib/stores/features.store.svelte.js';
-	import type { DeploymentSnippet, Environment } from '#lib/types/environment.js';
+	import type { Environment } from '#lib/types/environment.js';
 	import type { FeatureID } from '#lib/types/features.js';
-	import { extractApiErrorMessage, handleApiResultWithCallbacks } from '#lib/utils/api.js';
+	import { extractApiErrorMessage } from '#lib/utils/api.js';
 	import { hasPermission } from '#lib/utils/auth.js';
 	import { createDashboardWidget, pinDashboardAction } from '#lib/utils/dashboard-layout.js';
 	import { isEnvironmentOnline, resolveEnvironmentStatus } from '#lib/utils/docker.js';
@@ -40,7 +36,6 @@
 	import { tryCatch } from '#lib/utils/try-catch.js';
 
 	import EditableName from '../../projects/components/editable-name.svelte';
-	import ConnectionAgentTab from './components/connection-agent-tab.svelte';
 	import EngineInfoTab from './components/engine-info-tab.svelte';
 	import {
 		environmentFormSchema,
@@ -56,50 +51,19 @@
 	let loadedEnvironment = $derived((lastEnvironment = data.environment ?? lastEnvironment));
 	const environmentQuery = createQuery(() => environmentDetailQuery(loadedEnvironment.id));
 	const environment = $derived(environmentQuery.data ?? loadedEnvironment);
-	const liveEnvironment = $derived(
-		environment.id === '0' ? undefined : environmentStore.available.find((env) => env.id === environment.id)
-	);
-	let runtimeEnvironment: Environment = $derived.by(() => {
-		if (!liveEnvironment) {
-			return environment;
-		}
-		return {
-			...liveEnvironment,
-			agentMTLSCertificate: environment.agentMTLSCertificate
-		};
-	});
 	const queryClient = useQueryClient();
 
 	let isRefreshing = $state(false);
 	let isTestingConnection = $state(false);
-	let isSyncing = $state(false);
-	let isRestartingTunnel = $state(false);
-	let isGeneratingToken = $state(false);
-	let generatedEnrollment = $state<DeploymentSnippet | null>(null);
 	let nameInputRef = $state<HTMLInputElement | null>(null);
 
-	let currentStatus = $derived(resolveEnvironmentStatus(runtimeEnvironment));
-	let isCurrentlyOnline = $derived(isEnvironmentOnline(runtimeEnvironment));
+	let currentStatus = $derived(resolveEnvironmentStatus(environment));
+	let isCurrentlyOnline = $derived(isEnvironmentOnline(environment));
 
-	const versionQuery = createQuery(() => {
-		const environmentId = environment.id;
-		return {
-			...environmentVersionInfoQuery(environmentId),
-			enabled: environmentId !== '0' && isCurrentlyOnline,
-			retry: false
-		};
-	});
-	const remoteVersion = $derived(versionQuery.data ?? null);
-	const isLoadingVersion = $derived(versionQuery.isFetching);
+	let showSettingsAction = $derived(environment.enabled && hasPermission('environment-settings:read', environment.id));
+	let showEngineTab = $derived(environment.enabled && hasPermission('system:read', environment.id));
+	let showHistoryTab = $derived(environment.enabled && hasPermission('jobs:list', environment.id));
 
-	let showSettingsAction = $derived(runtimeEnvironment.enabled && hasPermission('environment-settings:read', environment.id));
-	let showEngineTab = $derived(runtimeEnvironment.enabled && hasPermission('system:read', environment.id));
-	let showHistoryTab = $derived(runtimeEnvironment.enabled && hasPermission('jobs:list', environment.id));
-	let hasMTLSAssets = $derived(Boolean(runtimeEnvironment.agentMTLSCertificate));
-	let canPairEnvironments = $derived(hasPermission('environments:pair', environment.id));
-	let showMTLSDownloads = $derived(
-		canPairEnvironments && runtimeEnvironment.id !== '0' && (runtimeEnvironment.agentSecurityMode === 'mtls' || hasMTLSAssets)
-	);
 	let headerActions = $derived.by((): ActionButton[] => {
 		const actions: ActionButton[] = [];
 		if (settingsForm.hasChanges) {
@@ -140,16 +104,6 @@
 			disabled: isTestingConnection,
 			loading: isTestingConnection
 		});
-		if (environment.id !== '0' && runtimeEnvironment.connected && hasPermission('environments:restart', environment.id)) {
-			actions.push({
-				id: 'restart-tunnel',
-				action: 'restart',
-				label: m.restart_tunnel(),
-				onclick: restartTunnel,
-				disabled: isRestartingTunnel,
-				loading: isRestartingTunnel
-			});
-		}
 		actions.push({
 			id: 'refresh',
 			action: 'refresh',
@@ -160,16 +114,6 @@
 			disabled: isRefreshing,
 			loading: isRefreshing
 		});
-		if (environment.id !== '0' && hasPermission('environments:sync', environment.id)) {
-			actions.push({
-				id: 'sync',
-				action: 'sync',
-				label: m.resource_sync_cap(),
-				onclick: syncEnvironment,
-				disabled: isSyncing,
-				loading: isSyncing
-			});
-		}
 		actions.push(
 			pinDashboardAction('pin-dashboard', m.pin_to_dashboard(), () =>
 				createDashboardWidget('environment', { environmentIds: [environment.id] })
@@ -180,21 +124,13 @@
 	});
 
 	const tabItems = $derived.by((): TabItem[] => {
-		const items: TabItem[] = [];
-
-		// The local environment is the manager itself, so it has no connection to show.
-		if (runtimeEnvironment.id !== '0') {
-			items.push({
-				value: 'connection',
-				label: m.connection_agent(),
-				icon: ConnectionIcon
-			});
-		}
-		items.push({
-			value: 'features',
-			label: m.features_title(),
-			icon: SettingsIcon
-		});
+		const items: TabItem[] = [
+			{
+				value: 'features',
+				label: m.features_title(),
+				icon: SettingsIcon
+			}
+		];
 
 		if (showEngineTab) {
 			items.push({ value: 'metrics', label: m.containers_nav_metrics(), icon: StatsIcon });
@@ -305,7 +241,6 @@
 
 	async function reloadEnvironmentData() {
 		await featureStore.refresh([environment.id]);
-		if (environment.id !== '0' && isCurrentlyOnline) await versionQuery.refetch();
 		await refreshAll();
 	}
 
@@ -324,22 +259,6 @@
 			}
 		} finally {
 			isRefreshing = false;
-		}
-	}
-
-	async function syncEnvironment() {
-		if (isSyncing) return;
-		try {
-			isSyncing = true;
-			const synced = await tryCatch(environmentManagementService.sync(environment.id));
-			if (synced.error !== null) {
-				console.error('Failed to sync environment:', synced.error);
-				toast.error(m.sync_environment_failed(), { description: extractApiErrorMessage(synced.error) });
-				return;
-			}
-			toast.success(m.sync_environment_success());
-		} finally {
-			isSyncing = false;
 		}
 	}
 
@@ -369,57 +288,6 @@
 			isTestingConnection = false;
 		}
 	}
-
-	function restartTunnel() {
-		if (isRestartingTunnel) return;
-		openConfirmDialog({
-			title: m.restart_tunnel(),
-			message: m.restart_tunnel_confirm_description(),
-			confirm: {
-				label: m.restart_tunnel(),
-				destructive: true,
-				action: async () => {
-					isRestartingTunnel = true;
-					const result = await tryCatch(environmentManagementService.restartTunnel(environment.id));
-					isRestartingTunnel = false;
-					if (result.error !== null) {
-						toast.error(m.restart_tunnel_failed(), {
-							description: extractApiErrorMessage(result.error)
-						});
-						return;
-					}
-					if (result.data.reconnected) {
-						toast.success(m.restart_tunnel_success());
-					} else {
-						toast.info(m.restart_tunnel_pending());
-					}
-					await refreshAll();
-				}
-			}
-		});
-	}
-
-	function generateEnrollmentToken() {
-		openConfirmDialog({
-			title: m.generate_enrollment_token(),
-			message: m.generate_enrollment_token_dialog_message(),
-			confirm: {
-				label: m.generate_enrollment_token(),
-				destructive: true,
-				action: async () => {
-					isGeneratingToken = true;
-					await handleApiResultWithCallbacks({
-						result: await tryCatch(environmentManagementService.generateDeploymentSnippets(environment.id)),
-						message: m.common_action_failed(),
-						setLoadingState: (value) => (isGeneratingToken = value),
-						onSuccess: (snippets) => {
-							generatedEnrollment = snippets;
-						}
-					});
-				}
-			}
-		});
-	}
 </script>
 
 {#snippet settingsOffline()}
@@ -430,13 +298,6 @@
 		actionLabel={isTestingConnection ? undefined : m.test_connection()}
 		onAction={testConnection}
 	/>
-{/snippet}
-
-{#snippet enabledIndicator()}
-	<label for="env-enabled-header" class="flex shrink-0 cursor-pointer items-center gap-2 text-sm">
-		<span class="hidden sm:inline">{formInputs.enabled.value ? m.common_enabled() : m.common_disabled()}</span>
-		<Switch id="env-enabled-header" bind:checked={formInputs.enabled.value} />
-	</label>
 {/snippet}
 
 {#snippet environmentHeader()}
@@ -452,10 +313,10 @@
 				class="max-w-56 min-w-0 sm:max-w-80 md:max-w-104"
 			/>
 			<EnvironmentStatusSummary
-				environment={runtimeEnvironment}
+				{environment}
 				{currentStatus}
-				{isLoadingVersion}
-				{remoteVersion}
+				isLoadingVersion={false}
+				remoteVersion={null}
 				{versionInformation}
 			/>
 		</div>
@@ -474,9 +335,6 @@
 {#snippet environmentHeaderActions()}
 	{#if settingsForm.hasChanges}
 		<span class="hidden text-xs text-warning md:inline">{m.common_unsaved_changes()}</span>
-	{/if}
-	{#if environment.id !== '0'}
-		{@render enabledIndicator()}
 	{/if}
 	<ActionButtonGroup buttons={headerActions} />
 {/snippet}
@@ -505,41 +363,11 @@
 			</div>
 		</div>
 	{/if}
-	{#if generatedEnrollment}
-		<div class="rounded-lg border border-success/30 bg-success/10 p-4 text-success">
-			<div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-				<div class="min-w-0 flex-1 space-y-2">
-					<p class="text-sm font-medium">{m.enrollment_token()}</p>
-					<div class="flex items-center gap-2">
-						<code class="flex-1 rounded-md bg-background/70 px-3 py-2 font-mono text-sm break-all">
-							{generatedEnrollment.enrollmentToken}
-						</code>
-						<CopyButton text={generatedEnrollment.enrollmentToken} size="icon" class="size-8 shrink-0" />
-					</div>
-					<p class="text-sm">{m.enrollment_token_single_use_description()}</p>
-					<AgentCommandBlock
-						dockerRunLabel={m.docker_run_command()}
-						dockerRun={generatedEnrollment.dockerRun}
-						dockerComposeLabel={m.common_docker_compose()}
-						dockerCompose={generatedEnrollment.dockerCompose}
-					/>
-				</div>
-
-				<WebuiButton
-					action="base"
-					tone="outline"
-					onclick={() => (generatedEnrollment = null)}
-					customLabel={m.common_dismiss()}
-					class="shrink-0"
-				/>
-			</div>
-		</div>
-	{/if}
 {/snippet}
 
 <!-- The compact header stays sticky; the floating pill would leave an empty band in its place. -->
 <TabbedPageLayout
-	backUrl="/agents"
+	backUrl="/dashboard"
 	backLabel={m.common_back()}
 	{tabItems}
 	selectedTab={activeTab}
@@ -638,18 +466,6 @@
 		{#if showHistoryTab}
 			<Tabs.Content value="history">
 				<EnvironmentJobHistoryTab environmentId={environment.id} />
-			</Tabs.Content>
-		{/if}
-
-		{#if runtimeEnvironment.id !== '0'}
-			<Tabs.Content value="connection">
-				<ConnectionAgentTab
-					environment={runtimeEnvironment}
-					{currentStatus}
-					{showMTLSDownloads}
-					{isGeneratingToken}
-					onGenerateEnrollmentToken={generateEnrollmentToken}
-				/>
 			</Tabs.Content>
 		{/if}
 	{/snippet}

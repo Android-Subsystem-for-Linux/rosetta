@@ -93,13 +93,6 @@ type (
 		calls        []string
 	}
 
-	mockSystemUpgradeService struct {
-		triggerError   error
-		capturedUser   *types.Actor
-		capturedTarget *updater.SelfUpdateTarget
-		triggerCalled  bool
-	}
-
 	projectCheckRegistry struct{}
 
 	fakeVulnerabilityScanner struct {
@@ -265,13 +258,6 @@ func newUpdaterApplyPendingDockerServer(
 	return server
 }
 
-func (m *mockSystemUpgradeService) TriggerUpgradeViaCLI(_ context.Context, user types.Actor, target updater.SelfUpdateTarget) (string, error) {
-	m.triggerCalled = true
-	m.capturedUser = &user
-	m.capturedTarget = &target
-	return "upgrader-container-id", m.triggerError
-}
-
 func TestUpdaterService_ApplyPendingNoRecords(t *testing.T) {
 	ctx := t.Context()
 	db := setupProjectTestDB(t)
@@ -340,125 +326,17 @@ func TestUpdaterService_ApplyPendingNoRecords(t *testing.T) {
 	assert.Equal(t, types.RunStatusNeedsAttention, checkpoints[len(checkpoints)-1].Status)
 }
 
-func TestUpdaterService_TriggerSelfUpdateViaCLI(t *testing.T) {
-	ctx := t.Context()
-	newAdmission := func(t *testing.T) *runs.Admission {
-		t.Helper()
-		harness := flowtest.New(t, activityInternal.NewActivityService(setupProjectTestDB(t), nil))
-		admission := runs.NewAdmission(harness.Runtime.Service(), t.Name())
-		require.NoError(t, admission.Register(harness.Runtime))
-		harness.Start(t)
-		return admission
-	}
-
-	t.Run("server label triggers upgrade with system user", func(t *testing.T) {
-		mockUpgrade := &mockSystemUpgradeService{}
-		svc, svcErr := NewUpdaterService(UpdaterServiceParams{
-			EventService:  eventInternal.NewEventService(setupProjectTestDB(t), &config.Config{}, nil),
-			DockerService: newEmptyContainerListDockerService(t),
-			SelfUpgrader:  mockUpgrade,
-			Admission:     newAdmission(t),
-		})
-		require.NoError(t, svcErr)
-
-		err := svc.TriggerSelfUpdateViaCLI(ctx, "test", "container-1", "arcane", map[string]string{
-			labels.LabelArcane: "true",
-		})
-
-		require.NoError(t, err)
-		assert.True(t, mockUpgrade.triggerCalled)
-		require.NotNil(t, mockUpgrade.capturedUser)
-		assert.Equal(t, types.SystemUser.ID, mockUpgrade.capturedUser.ID)
-		assert.Equal(t, types.SystemUser.Username, mockUpgrade.capturedUser.Username)
-		require.NotNil(t, mockUpgrade.capturedTarget)
-		assert.Equal(t, "container-1", mockUpgrade.capturedTarget.ContainerID)
-		assert.Equal(t, "arcane", mockUpgrade.capturedTarget.ContainerName)
-		assert.Empty(t, mockUpgrade.capturedTarget.NewImageRef)
-		assert.Empty(t, mockUpgrade.capturedTarget.PullImageRef)
+func TestUpdaterService_TriggerSelfUpdateUnsupported(t *testing.T) {
+	svc, err := NewUpdaterService(UpdaterServiceParams{
+		EventService: eventInternal.NewEventService(setupProjectTestDB(t), &config.Config{}, nil),
 	})
+	require.NoError(t, err)
 
-	t.Run("engine target keeps the selected tag and pulls the frozen digest", func(t *testing.T) {
-		mockUpgrade := &mockSystemUpgradeService{}
-		svc, svcErr := NewUpdaterService(UpdaterServiceParams{
-			EventService:  eventInternal.NewEventService(setupProjectTestDB(t), &config.Config{}, nil),
-			DockerService: newEmptyContainerListDockerService(t),
-			SelfUpgrader:  mockUpgrade,
-			Admission:     newAdmission(t),
-		})
-		require.NoError(t, svcErr)
-
-		frozen := svc.recovery.WithSingleTarget(ctx, &types.FrozenUpdateTarget{
-			ContainerID:     "container-1",
-			DesiredImageRef: "ghcr.io/getarcaneapp/arcane:next",
-			DesiredDigest:   "sha256:frozen",
-		}, func() error { return nil })
-		err := svc.TriggerSelfUpdate(frozen, updater.SelfUpdateTarget{
-			ContainerID:   "container-1",
-			ContainerName: "arcane",
-			InstanceType:  "agent",
-			NewImageRef:   "ghcr.io/getarcaneapp/arcane:next",
-		})
-
-		require.NoError(t, err)
-		require.NotNil(t, mockUpgrade.capturedTarget)
-		assert.Equal(t, "ghcr.io/getarcaneapp/arcane:next", mockUpgrade.capturedTarget.NewImageRef)
-		assert.Equal(t, "ghcr.io/getarcaneapp/arcane@sha256:frozen", mockUpgrade.capturedTarget.PullImageRef)
+	err = svc.TriggerSelfUpdate(t.Context(), updater.SelfUpdateTarget{
+		ContainerID:   "container-1",
+		ContainerName: "rosetta",
 	})
-
-	t.Run("agent label triggers upgrade", func(t *testing.T) {
-		mockUpgrade := &mockSystemUpgradeService{}
-		svc, svcErr := NewUpdaterService(UpdaterServiceParams{
-			EventService:  eventInternal.NewEventService(setupProjectTestDB(t), &config.Config{}, nil),
-			DockerService: newEmptyContainerListDockerService(t),
-			SelfUpgrader:  mockUpgrade,
-			Admission:     newAdmission(t),
-		})
-		require.NoError(t, svcErr)
-
-		err := svc.TriggerSelfUpdateViaCLI(ctx, "test", "container-1", "arcane-agent", map[string]string{
-			labels.LabelArcaneAgent: "true",
-		})
-
-		require.NoError(t, err)
-		assert.True(t, mockUpgrade.triggerCalled)
-	})
-
-	t.Run("non Arcane labels fail without triggering upgrade", func(t *testing.T) {
-		mockUpgrade := &mockSystemUpgradeService{}
-		svc, svcErr := NewUpdaterService(UpdaterServiceParams{
-			EventService:  eventInternal.NewEventService(setupProjectTestDB(t), &config.Config{}, nil),
-			DockerService: newEmptyContainerListDockerService(t),
-			SelfUpgrader:  mockUpgrade,
-			Admission:     newAdmission(t),
-		})
-		require.NoError(t, svcErr)
-
-		err := svc.TriggerSelfUpdateViaCLI(ctx, "test", "container-1", "demo", map[string]string{
-			"com.example.app": "demo",
-		})
-
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "not an Arcane self-update target")
-		assert.False(t, mockUpgrade.triggerCalled)
-	})
-
-	t.Run("upgrade errors are wrapped", func(t *testing.T) {
-		mockUpgrade := &mockSystemUpgradeService{triggerError: errors.New("upgrade failed")}
-		svc, svcErr := NewUpdaterService(UpdaterServiceParams{
-			EventService:  eventInternal.NewEventService(setupProjectTestDB(t), &config.Config{}, nil),
-			DockerService: newEmptyContainerListDockerService(t),
-			SelfUpgrader:  mockUpgrade,
-			Admission:     newAdmission(t),
-		})
-		require.NoError(t, svcErr)
-
-		err := svc.TriggerSelfUpdateViaCLI(ctx, "test", "container-1", "arcane", map[string]string{
-			labels.LabelArcane: "true",
-		})
-
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "CLI upgrade failed")
-	})
+	require.ErrorContains(t, err, "unsupported on Android host")
 }
 
 func TestUpdaterService_StatusTracking(t *testing.T) {
@@ -1364,135 +1242,6 @@ func TestUpdaterService_ApplyPending_ProjectFailureDoesNotBlockOtherProjects(t *
 	assert.Contains(t, recordedStatuses, updater.StatusUpdated)
 }
 
-func TestUpdaterService_ApplyPending_RoutesLegacyArcaneServerThroughSelfUpgrade(t *testing.T) {
-	ctx := t.Context()
-
-	oldRef := "ghcr.io/getarcaneapp/arcane:1.0.0"
-	newRef := "ghcr.io/getarcaneapp/arcane:1.0.1"
-	oldImageID := "sha256:old-arcane"
-	newImageID := "sha256:new-arcane"
-	arcaneLabels := map[string]string{
-		"com.docker.compose.project":   "arcane",
-		"com.docker.compose.service":   "server",
-		labels.LabelArcaneLegacyServer: "true",
-		labels.LabelUpdateStrategy:     "auto",
-	}
-
-	containers := []mobyContainer.Summary{
-		{
-			ID:      "arcane-container",
-			Names:   []string{"/arcane"},
-			Image:   oldRef,
-			ImageID: oldImageID,
-			Labels:  arcaneLabels,
-			State:   "running",
-		},
-	}
-	verificationByService := map[string][]mobyContainer.Summary{
-		"arcane/server": {
-			{
-				ID:      "arcane-container-new",
-				Names:   []string{"/arcane"},
-				Image:   newRef,
-				ImageID: newImageID,
-				Labels:  arcaneLabels,
-				State:   "running",
-			},
-		},
-	}
-	inspectByID := map[string]mobyContainer.InspectResponse{
-		"arcane-container": {
-			ID:    "arcane-container",
-			Name:  "/arcane",
-			Image: oldImageID,
-			Config: &mobyContainer.Config{
-				Image:  oldRef,
-				Labels: arcaneLabels,
-			},
-		},
-	}
-	imageInspectByRef := map[string]mobyImage.InspectResponse{
-		newRef: {
-			ID:       newImageID,
-			RepoTags: []string{newRef},
-		},
-	}
-
-	server := newUpdaterApplyPendingDockerServer(t, containers, verificationByService, inspectByID, imageInspectByRef)
-	dockerProvider := fakeDockerClientProvider{client: newTestDockerClient(t, server)}
-	puller := &fakeImagePuller{}
-	projectUpdater := &fakeProjectUpdater{
-		projects: map[string]updater.ComposeProject{
-			"arcane": {ID: "project-arcane", Name: "arcane"},
-		},
-	}
-	mockUpgrade := &mockSystemUpgradeService{}
-
-	db := setupProjectTestDB(t)
-	harness := flowtest.New(t, activityInternal.NewActivityService(db, nil))
-	admission := runs.NewAdmission(harness.Runtime.Service(), t.Name())
-	require.NoError(t, admission.Register(harness.Runtime))
-	svc, svcErr := NewUpdaterService(UpdaterServiceParams{
-		DB:              db,
-		ActivityService: newTestActivityService(t, db),
-		SettingsService: newTestSettingsService(t, db),
-		DockerService:   newSettingsDockerService(t, newTestDockerClient(t, server)),
-		ImageUpdateService: imageupdateInternal.NewImageUpdateService(imageupdateInternal.ImageUpdateServiceParams{
-			DB:              db,
-			ActivityService: newTestActivityService(t, db),
-			DockerService:   newEmptyContainerListDockerService(t),
-		}),
-		EventService: eventInternal.NewEventService(db, &config.Config{}, nil),
-		SelfUpgrader: mockUpgrade,
-		Admission:    admission,
-	})
-	require.NoError(t, svcErr)
-	harness.Start(t)
-	engine, engineErr := updater.New(updater.Config{
-		DockerClientProvider: dockerProvider,
-		ImagePuller:          puller,
-		PendingStore: updater.NewMemoryPendingStore(updater.ImageUpdateRecord{
-			ID:             oldImageID,
-			Repository:     "ghcr.io/getarcaneapp/arcane",
-			Tag:            "1.0.0",
-			HasUpdate:      true,
-			UpdateType:     updater.UpdateTypeTag,
-			CurrentVersion: "1.0.0",
-			LatestVersion:  new("1.0.1"),
-		}),
-		Settings:       fakeSettingsProvider{},
-		ProjectUpdater: projectUpdater,
-		SelfUpdater:    svc,
-		UsedImageCollector: fakeUsedImageCollector{images: map[string]struct{}{
-			oldRef: {},
-		}},
-		LabelPolicy: updater.DefaultLabelPolicy(),
-	})
-	require.NoError(t, engineErr)
-	t.Cleanup(func() {
-		require.NoError(t, engine.Close())
-	})
-	svc.engine = engine
-
-	frozenPlan, planErr := json.Marshal(struct {
-		Targets []types.FrozenUpdateTarget
-	}{Targets: []types.FrozenUpdateTarget{{
-		ContainerID:     "arcane-container",
-		DesiredImageRef: newRef,
-		DesiredDigest:   "sha256:desired",
-	}}})
-	require.NoError(t, planErr)
-	ctx = jobcontext.WithExecution(ctx, types.SchedulerRun{
-		AttemptCount: 1,
-		Outcome:      types.SchedulerOutcome{Targets: []types.TargetOutcome{{ID: "auto-update", RecoveryData: frozenPlan}}},
-	}, nil)
-	result, err := svc.ApplyPending(ctx, types.UpdaterOptions{})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	assert.True(t, mockUpgrade.triggerCalled, "scheduled auto-update should use CLI self-upgrade for legacy Arcane server labels")
-	assert.Empty(t, projectUpdater.calls, "legacy Arcane server should not be updated through project services")
-}
-
 func TestUpdateLabelPolicyMarksQuadletContainersUnmanaged(t *testing.T) {
 	tests := []struct {
 		labels    map[string]string
@@ -2187,9 +1936,7 @@ func newTestNotificationService(t *testing.T, db *database.DB) *notificationInte
 		DB:     db,
 		Config: cfg,
 		EnvironmentSvc: environmentInternal.NewEnvironmentService(environmentInternal.EnvironmentServiceParams{
-			DB:              db,
-			EventService:    eventService,
-			SettingsService: settingsService,
+			DB: db,
 		}),
 		EventSvc:        eventService,
 		SettingsService: settingsService,

@@ -1,11 +1,8 @@
 package settings
 
 import (
-	"context"
-	"encoding/json/v2"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -13,7 +10,6 @@ import (
 	"github.com/go-openapi/testify/v2/require"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
 
@@ -26,7 +22,6 @@ func TestSettingsHandlerRuntimeSettings(t *testing.T) {
 			UIConfigurationDisabled: true,
 			BackupVolumeName:        "custom-backups",
 		},
-		mtls: agent.NewMTLS(agent.MTLSConfig{}),
 	}
 
 	publicRuntime := handler.runtimeSettings(t.Context(), false)
@@ -35,28 +30,6 @@ func TestSettingsHandlerRuntimeSettings(t *testing.T) {
 
 	authenticatedRuntime := handler.runtimeSettings(t.Context(), true)
 	require.Equal(t, "custom-backups", authenticatedRuntime.BackupVolumeName)
-	require.False(t, authenticatedRuntime.AgentMTLSManagerCAAvailable)
-}
-
-func TestSettingsHandlerRuntimeSettingsDoesNotGenerateAgentMTLSCA(t *testing.T) {
-	settingsService, err := newSettingsServiceForTest(t, t.Context(), setupSettingsTestDB(t))
-	require.NoError(t, err)
-	assetsDir := t.TempDir()
-	handler := &SettingsHandler{
-		settingsService: settingsService,
-		cfg: &config.Config{
-			AgentMTLSMode:      agent.MTLSModeRequired,
-			AgentMTLSAssetsDir: assetsDir,
-		},
-		mtls: agent.NewMTLS(agent.MTLSConfig{
-			Mode:      agent.MTLSModeRequired,
-			AssetsDir: assetsDir,
-		}),
-	}
-
-	require.False(t, handler.runtimeSettings(t.Context(), true).AgentMTLSManagerCAAvailable)
-	require.FileNotExists(t, filepath.Join(assetsDir, "ca.crt"))
-	require.FileNotExists(t, filepath.Join(assetsDir, "ca.key"))
 }
 
 func TestSettingsHandlerUpdateLocalEnvironmentRejectsUnreadableProjectsDirectory(t *testing.T) {
@@ -87,29 +60,13 @@ func TestSettingsHandlerUpdateLocalEnvironmentRejectsUnreadableProjectsDirectory
 	require.Equal(t, originalDir, settingsService.GetSettingsConfig().ProjectsDirectory.Value)
 }
 
-func TestSettingsHandlerRemoteEnvironmentSettingsPassThrough(t *testing.T) {
-	remoteSnapshot := types.SettingsSnapshot{
-		Settings: []types.SettingState{
-			{Key: "dockerHost", Type: "text", Value: "unix:///var/run/docker.sock", Scope: "environment"},
-			{Key: "defaultShell", Type: "text", Value: "/bin/bash", Scope: "environment"},
-		},
-		Runtime: types.SettingsRuntime{
-			BackupVolumeName: "remote-backups",
-		},
-	}
-	proxy := func(_ context.Context, _, method, path string, _ []byte, output any) error {
-		require.Equal(t, http.MethodGet, method)
-		require.Equal(t, "/api/agents/0/settings", path)
-		payload, err := json.Marshal(remoteSnapshot)
-		require.NoError(t, err)
-		return json.Unmarshal(payload, output)
-	}
-
+func TestSettingsHandlerRejectsRemoteEnvironmentID(t *testing.T) {
 	settingsService, err := newSettingsServiceForTest(t, t.Context(), setupSettingsTestDB(t))
 	require.NoError(t, err)
-	handler := &SettingsHandler{settingsService: settingsService, proxyRemoteJSON: proxy}
+	handler := &SettingsHandler{settingsService: settingsService, cfg: &config.Config{}}
 
-	output, err := handler.GetEnvironmentSettings(t.Context(), &types.EnvironmentInput{EnvironmentID: "env-remote"})
-	require.NoError(t, err)
-	require.Equal(t, remoteSnapshot, output.Body)
+	_, err = handler.GetEnvironmentSettings(t.Context(), &types.EnvironmentInput{EnvironmentID: "env-remote"})
+	var statusErr huma.StatusError
+	require.ErrorAs(t, err, &statusErr)
+	require.Equal(t, http.StatusNotFound, statusErr.GetStatus())
 }

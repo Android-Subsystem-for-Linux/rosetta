@@ -51,25 +51,6 @@ func TestPerIPRateLimit_TracksDistinctClients(t *testing.T) {
 	require.Equal(t, http.StatusOK, doReqFrom("192.0.2.11:1000"))
 }
 
-func TestStackedAgentEnrollmentRateLimits_KeepIPBackPressure(t *testing.T) {
-	router := echo.New()
-	router.POST("/t", func(c *echo.Context) error {
-		return c.NoContent(http.StatusOK)
-	}, PerIPRateLimit(60, 1), PerAgentTokenRateLimit(60, 10))
-
-	doReq := func(token string) int {
-		req := httptest.NewRequest(http.MethodPost, "/t", http.NoBody)
-		req.RemoteAddr = "192.0.2.10:4000"
-		req.Header.Set("X-Asl-Agent-Token", token)
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
-		return rec.Code
-	}
-
-	require.Equal(t, http.StatusOK, doReq("token-a"))
-	require.Equal(t, http.StatusTooManyRequests, doReq("token-b"))
-}
-
 func TestPerIPRateLimitForPaths_AppliesOnlyToConfiguredPaths(t *testing.T) {
 	router := echo.New()
 	router.IPExtractor = echo.ExtractIPDirect()
@@ -325,19 +306,20 @@ func TestIPRateLimiter_ProtectsCurrentKeyDuringSweep(t *testing.T) {
 	require.NotContains(t, limiter.limiters, "other")
 }
 
-func TestPerTokenRateLimitForPaths_KeysByAgentTokenHeader(t *testing.T) {
+func TestPerTokenRateLimitForPaths_KeysByHeaderToken(t *testing.T) {
+	const headerName = "X-Custom-Token"
 	router := echo.New()
 	router.IPExtractor = echo.ExtractIPDirect()
 	router.Use(PerTokenRateLimitForPaths(
 		[]string{"/events"}, 60, 1,
-		func(c *echo.Context) string { return c.Request().Header.Get(HeaderAgentToken) },
+		func(c *echo.Context) string { return c.Request().Header.Get(headerName) },
 		func(token string) bool { return strings.HasPrefix(token, "known-") },
 	))
 	router.POST("/events", okHandler)
 	doReq := func(token string) int {
 		req := httptest.NewRequest(http.MethodPost, "/events", http.NoBody)
 		req.RemoteAddr = "192.0.2.10:4000"
-		req.Header.Set(HeaderAgentToken, token)
+		req.Header.Set(headerName, token)
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		return rec.Code

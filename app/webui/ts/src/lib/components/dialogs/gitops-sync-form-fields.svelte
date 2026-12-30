@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import type { Snippet } from 'svelte';
 	import { toast } from 'svelte-sonner';
 
@@ -350,9 +349,3 @@
 		</span>
 	</p>
 {/if}
-
-<p class="text-xs text-muted-foreground">
-	{m.webhook_hint_description()}
-	<a href={resolve('/(app)/system/webhooks')} class="text-foreground underline">{m.webhook_page_title()}</a>
-	{m.git_sync_webhook_hint_suffix()}
-</p>

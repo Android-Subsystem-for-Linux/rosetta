@@ -16,10 +16,6 @@ import type {
 	ProjectTag,
 	ProjectTagColor,
 	ProjectTagOption,
-	ProjectTransferPreflight,
-	ProjectTransferRequest,
-	ProjectTransferResource,
-	ProjectTransferStarted,
 	ProjectUpdateInfo,
 	ProjectUrl,
 	RestoreProjectBackupAsNewRequest,
@@ -280,26 +276,6 @@ class ProjectService extends BaseAPIService {
 			startFailed: (status) => `Failed to start project build (${status})`,
 			streamFailed: () => m.build_failed()
 		});
-	}
-
-	async preflightTransfer(
-		projectId: string,
-		request: ProjectTransferRequest,
-		environmentId: string
-	): Promise<ProjectTransferPreflight> {
-		return this.handleResponse(this.api.post(`/agents/${environmentId}/projects/${projectId}/transfer/preflight`, request));
-	}
-
-	async startTransfer(
-		projectId: string,
-		request: ProjectTransferRequest,
-		environmentId: string
-	): Promise<ProjectTransferStarted> {
-		return this.handleResponse(this.api.post(`/agents/${environmentId}/projects/${projectId}/transfer`, request));
-	}
-
-	async createTransferResource(projectId: string, resource: ProjectTransferResource, environmentId: string): Promise<void> {
-		await this.handleResponse(this.api.post(`/agents/${environmentId}/projects/${projectId}/transfer/resources`, resource));
 	}
 
 	async getExportOptions(projectId: string, environmentId: string): Promise<ProjectExportOptions> {

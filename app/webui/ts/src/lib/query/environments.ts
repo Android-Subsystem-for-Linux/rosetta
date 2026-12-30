@@ -31,13 +31,6 @@ export function environmentSettingsQuery(environmentId: string, canReadSettings:
 	});
 }
 
-export function enrollmentTokensQuery() {
-	return queryOptions({
-		queryKey: queryKeys.environments.enrollmentTokens,
-		queryFn: () => environmentManagementService.listEnrollmentTokens()
-	});
-}
-
 export function environmentSettingsAcrossQuery(queryClient: QueryClient, environments: EnvironmentRef[]) {
 	return queryOptions({
 		queryKey: queryKeys.environments.settingsAcross(environments.map((env) => env.id).join(',')),

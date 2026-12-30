@@ -3,7 +3,6 @@ package notification
 import (
 	"cmp"
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -27,7 +26,6 @@ import (
 	eventInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/event"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/notification/children/templates"
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/notifications"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/validation"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
@@ -132,19 +130,7 @@ var (
 		notificationTestTypeDeploymentSuccessful: notifications.NotificationEventDeploymentSuccessful,
 		notificationTestTypeDeploymentFailed:     notifications.NotificationEventDeploymentFailed,
 	}
-
-	ErrUnauthorizedNotificationDispatch = errors.New("unauthorized notification dispatch")
-	ErrUnsupportedDispatchKind          = errors.New("unsupported notification dispatch kind")
 )
-
-func logManagerDispatchNotification(ctx context.Context, target NotificationTarget, kind types.NotificationDispatchKind) {
-	slog.InfoContext(ctx,
-		"Manager dispatching notification on behalf of agent",
-		"environmentId", target.EnvironmentID,
-		"environmentName", target.EnvironmentName,
-		"kind", string(kind),
-	)
-}
 
 func NewNotificationService(p NotificationServiceParams) *NotificationService {
 	return &NotificationService{
@@ -181,155 +167,6 @@ func (s *NotificationService) ResolveNotificationTarget(ctx context.Context, env
 		EnvironmentID:   "0",
 		EnvironmentName: "Local Docker",
 	}, nil
-}
-
-func (s *NotificationService) dispatchNotificationToManager(ctx context.Context, payload types.NotificationDispatchRequest) (types.NotificationDispatchResponse, error) {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return types.NotificationDispatchResponse{}, fmt.Errorf("failed to marshal notification dispatch payload: %w", err)
-	}
-
-	if publishErr := agent.PublishEventToManager(ctx, &agent.TunnelEvent{
-		Type:         agent.TunnelEventTypeNotificationDispatch,
-		Title:        string(payload.Kind),
-		MetadataJSON: body,
-	}); publishErr != nil {
-		return types.NotificationDispatchResponse{}, fmt.Errorf("failed to dispatch notification over agent tunnel: %w", publishErr)
-	}
-	return types.NotificationDispatchResponse{Message: "notification dispatched via agent tunnel", Delivered: 1}, nil
-}
-
-func (s *NotificationService) DispatchNotification(ctx context.Context, accessToken string, payload types.NotificationDispatchRequest) (types.NotificationDispatchResponse, error) {
-	if s.config.AgentEnabled {
-		return types.NotificationDispatchResponse{}, errors.New("notification dispatch is manager-only")
-	}
-
-	env, err := s.environmentSvc.ResolveEnvironmentByAccessToken(ctx, accessToken)
-	if err != nil {
-		if errors.Is(err, environmentInternal.ErrEnvironmentAccessTokenRequired) || errors.Is(err, environmentInternal.ErrInvalidEnvironmentAccessToken) {
-			return types.NotificationDispatchResponse{}, ErrUnauthorizedNotificationDispatch
-		}
-		return types.NotificationDispatchResponse{}, err
-	}
-
-	target := NotificationTarget{
-		EnvironmentID:   env.ID,
-		EnvironmentName: cmp.Or(strings.TrimSpace(env.Name), kit.Ternary(env.ID == "0", "Local Docker", "")),
-	}
-	return s.dispatchForTarget(ctx, target, payload)
-}
-
-// DispatchNotificationForEnvironment dispatches for an agent already identified by its agent tunnel session (#3002).
-func (s *NotificationService) DispatchNotificationForEnvironment(ctx context.Context, environmentID string, payload types.NotificationDispatchRequest) (types.NotificationDispatchResponse, error) {
-	if s.config.AgentEnabled {
-		return types.NotificationDispatchResponse{}, errors.New("notification dispatch is manager-only")
-	}
-
-	target, err := s.ResolveNotificationTarget(ctx, environmentID)
-	if err != nil {
-		return types.NotificationDispatchResponse{}, err
-	}
-
-	return s.dispatchForTarget(ctx, target, payload)
-}
-
-func (s *NotificationService) dispatchForTarget(ctx context.Context, target NotificationTarget, payload types.NotificationDispatchRequest) (types.NotificationDispatchResponse, error) {
-	delivered, err := s.deliverForTarget(ctx, target, payload)
-	if err != nil && delivered == 0 {
-		return types.NotificationDispatchResponse{}, err
-	}
-	if err != nil {
-		slog.WarnContext(ctx, "Notification dispatch partially failed", "kind", payload.Kind, "delivered", delivered, "error", err)
-		return types.NotificationDispatchResponse{
-			Message:   "Notification dispatched with errors: " + err.Error(),
-			Delivered: delivered,
-		}, nil
-	}
-	return types.NotificationDispatchResponse{
-		Message:   "Notification dispatched successfully",
-		Delivered: delivered,
-	}, nil
-}
-
-func (s *NotificationService) deliverForTarget(ctx context.Context, target NotificationTarget, payload types.NotificationDispatchRequest) (int, error) {
-	switch payload.Kind {
-	case types.NotificationDispatchKindImageUpdate:
-		if payload.ImageUpdate == nil {
-			return 0, common.Classify(common.ErrValidation, errors.New("image update payload is required"))
-		}
-		logManagerDispatchNotification(ctx, target, payload.Kind)
-		imageUpdate := payload.ImageUpdate
-		return s.sendImageUpdateNotificationForTarget(ctx, target, imageUpdate.ImageRef, &imageUpdate.UpdateInfo, notifications.NotificationEventImageUpdate)
-	case types.NotificationDispatchKindBatchImageUpdate:
-		if payload.BatchImageUpdate == nil {
-			return 0, common.Classify(common.ErrValidation, errors.New("batch image update payload is required"))
-		}
-		logManagerDispatchNotification(ctx, target, payload.Kind)
-		return s.sendBatchImageUpdateNotificationForTarget(ctx, target, payload.BatchImageUpdate.Updates)
-	case types.NotificationDispatchKindContainerUpdate:
-		if payload.ContainerUpdate == nil {
-			return 0, common.Classify(common.ErrValidation, errors.New("container update payload is required"))
-		}
-		logManagerDispatchNotification(ctx, target, payload.Kind)
-		update := payload.ContainerUpdate
-		return s.sendContainerUpdateNotificationForTarget(ctx, target, update.ContainerName, update.ImageRef, update.OldDigest, update.NewDigest)
-	case types.NotificationDispatchKindBatchContainerUpdate:
-		if payload.BatchContainerUpdate == nil {
-			return 0, common.Classify(common.ErrValidation, errors.New("batch container update payload is required"))
-		}
-		logManagerDispatchNotification(ctx, target, payload.Kind)
-		entries := make([]notifications.ContainerUpdateBatchEntry, 0, len(payload.BatchContainerUpdate.Updates))
-		for _, update := range payload.BatchContainerUpdate.Updates {
-			entries = append(entries, notifications.ContainerUpdateBatchEntry{
-				ContainerName: update.ContainerName,
-				ImageRef:      update.ImageRef,
-				OldDigest:     update.OldDigest,
-				NewDigest:     update.NewDigest,
-			})
-		}
-		return s.sendBatchContainerUpdateNotificationForTarget(ctx, target, entries)
-	case types.NotificationDispatchKindVulnerabilityFound:
-		if payload.VulnerabilityFound == nil {
-			return 0, common.Classify(common.ErrValidation, errors.New("vulnerability payload is required"))
-		}
-		logManagerDispatchNotification(ctx, target, payload.Kind)
-		return s.sendVulnerabilityNotificationForTarget(ctx, target, VulnerabilityNotificationPayload(*payload.VulnerabilityFound))
-	case types.NotificationDispatchKindPruneReport:
-		if payload.PruneReport == nil {
-			return 0, common.Classify(common.ErrValidation, errors.New("prune report payload is required"))
-		}
-		logManagerDispatchNotification(ctx, target, payload.Kind)
-		return s.sendPruneReportNotificationForTarget(ctx, target, &payload.PruneReport.Result)
-	case types.NotificationDispatchKindAutoHeal:
-		if payload.AutoHeal == nil {
-			return 0, common.Classify(common.ErrValidation, errors.New("auto-heal payload is required"))
-		}
-		logManagerDispatchNotification(ctx, target, payload.Kind)
-		return s.sendAutoHealNotificationForTarget(ctx, target, payload.AutoHeal.ContainerName, payload.AutoHeal.ContainerID)
-	case types.NotificationDispatchKindMetricsAlert:
-		if payload.MetricsAlert == nil {
-			return 0, common.Classify(common.ErrValidation, errors.New("metrics alert payload is required"))
-		}
-		return s.sendMetricsAlertNotificationForTarget(ctx, target, *payload.MetricsAlert, nil)
-	case types.NotificationDispatchKindDeployment:
-		deployment := payload.Deployment
-		if deployment == nil || strings.TrimSpace(deployment.Project) == "" || strings.TrimSpace(deployment.Source) == "" {
-			return 0, common.Classify(common.ErrValidation, errors.New("deployment project and source are required"))
-		}
-		eventType := kit.Ternary(deployment.Failure == "", notifications.NotificationEventDeploymentSuccessful, notifications.NotificationEventDeploymentFailed)
-		content := s.templates.Deployment(target.EnvironmentName, *deployment)
-		content.Vars = notifications.EventVars(target.EnvironmentName, target.EnvironmentID, eventType)
-		metadata := database.JSON{"eventType": string(eventType), "source": deployment.Source, "elapsed": deployment.Elapsed}
-		return s.notifyEnabledProviders(ctx, target, eventType, deployment.Project, metadata, content, nil)
-	case types.NotificationDispatchKindContainerEvent:
-		if payload.ContainerEvent == nil {
-			return 0, common.Classify(common.ErrValidation, errors.New("container event payload is required"))
-		}
-		logManagerDispatchNotification(ctx, target, payload.Kind)
-		return s.sendContainerEventNotificationForTarget(ctx, target, *payload.ContainerEvent)
-	default:
-		return 0, fmt.Errorf("%s: %w", payload.Kind, ErrUnsupportedDispatchKind)
-	}
 }
 
 func (s *NotificationService) GetAllSettings(ctx context.Context) ([]NotificationSettings, error) {
@@ -651,23 +488,6 @@ func (s *NotificationService) SendBatchContainerUpdateNotification(ctx context.C
 		return nil
 	}
 
-	if s.config.AgentEnabled {
-		updates := make([]types.NotificationDispatchContainerUpdate, 0, len(entries))
-		for _, entry := range entries {
-			updates = append(updates, types.NotificationDispatchContainerUpdate{
-				ContainerName: entry.ContainerName,
-				ImageRef:      entry.ImageRef,
-				OldDigest:     entry.OldDigest,
-				NewDigest:     entry.NewDigest,
-			})
-		}
-		_, err := s.dispatchNotificationToManager(ctx, types.NotificationDispatchRequest{
-			Kind:                 types.NotificationDispatchKindBatchContainerUpdate,
-			BatchContainerUpdate: &types.NotificationDispatchBatchContainerUpdate{Updates: updates},
-		})
-		return err
-	}
-
 	target, err := s.ResolveNotificationTarget(ctx, "")
 	if err != nil {
 		return err
@@ -701,20 +521,6 @@ func (s *NotificationService) SendImageUpdateNotification(ctx context.Context, i
 		return 0, errors.New("updateInfo is required")
 	}
 
-	if s.config.AgentEnabled {
-		dispatchResponse, err := s.dispatchNotificationToManager(ctx, types.NotificationDispatchRequest{
-			Kind: types.NotificationDispatchKindImageUpdate,
-			ImageUpdate: &types.NotificationDispatchImageUpdate{
-				ImageRef:   imageRef,
-				UpdateInfo: *updateInfo,
-			},
-		})
-		if err != nil {
-			return 0, err
-		}
-		return dispatchResponse.Delivered, nil
-	}
-
 	target, err := s.ResolveNotificationTarget(ctx, "")
 	if err != nil {
 		return 0, err
@@ -743,19 +549,6 @@ func (s *NotificationService) sendImageUpdateNotificationForTarget(
 }
 
 func (s *NotificationService) SendContainerUpdateNotification(ctx context.Context, update ContainerUpdateEvent) error {
-	if s.config.AgentEnabled {
-		_, err := s.dispatchNotificationToManager(ctx, types.NotificationDispatchRequest{
-			Kind: types.NotificationDispatchKindContainerUpdate,
-			ContainerUpdate: &types.NotificationDispatchContainerUpdate{
-				ContainerName: update.ContainerName,
-				ImageRef:      update.ImageRef,
-				OldDigest:     update.OldDigest,
-				NewDigest:     update.NewDigest,
-			},
-		})
-		return err
-	}
-
 	target, err := s.ResolveNotificationTarget(ctx, "")
 	if err != nil {
 		return err
@@ -782,22 +575,6 @@ func (s *NotificationService) SendVulnerabilityNotification(ctx context.Context,
 	if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(payload.CVEID)), "DAILY SUMMARY") {
 		slog.InfoContext(ctx, "skipping legacy individual vulnerability notification payload", "cve", payload.CVEID)
 		return nil
-	}
-
-	if s.config.AgentEnabled {
-		_, err := s.dispatchNotificationToManager(ctx, types.NotificationDispatchRequest{
-			Kind: types.NotificationDispatchKindVulnerabilityFound,
-			VulnerabilityFound: &types.NotificationDispatchVulnerabilityFound{
-				CVEID:            payload.CVEID,
-				CVELink:          payload.CVELink,
-				Severity:         payload.Severity,
-				ImageName:        payload.ImageName,
-				FixedVersion:     payload.FixedVersion,
-				PkgName:          payload.PkgName,
-				InstalledVersion: payload.InstalledVersion,
-			},
-		})
-		return err
 	}
 
 	target, err := s.ResolveNotificationTarget(ctx, "")
@@ -827,19 +604,6 @@ func (s *NotificationService) SendBatchImageUpdateNotification(ctx context.Conte
 	maps.DeleteFunc(updatesWithChanges, func(_ string, update *types.ImageUpdateResponse) bool { return update == nil || !update.HasUpdate })
 	if len(updatesWithChanges) == 0 {
 		return 0, nil
-	}
-
-	if s.config.AgentEnabled {
-		dispatchResponse, err := s.dispatchNotificationToManager(ctx, types.NotificationDispatchRequest{
-			Kind: types.NotificationDispatchKindBatchImageUpdate,
-			BatchImageUpdate: &types.NotificationDispatchBatchImageUpdate{
-				Updates: updatesWithChanges,
-			},
-		})
-		if err != nil {
-			return 0, err
-		}
-		return dispatchResponse.Delivered, nil
 	}
 
 	target, err := s.ResolveNotificationTarget(ctx, "")
@@ -891,16 +655,6 @@ func (s *NotificationService) SendPruneReportNotification(ctx context.Context, r
 		slog.WarnContext(ctx, "sending prune report notification with errors but no resources were pruned", "errorCount", len(result.Errors))
 	}
 
-	if s.config.AgentEnabled {
-		_, err := s.dispatchNotificationToManager(ctx, types.NotificationDispatchRequest{
-			Kind: types.NotificationDispatchKindPruneReport,
-			PruneReport: &types.NotificationDispatchPruneReport{
-				Result: *result,
-			},
-		})
-		return err
-	}
-
 	target, err := s.ResolveNotificationTarget(ctx, "")
 	if err != nil {
 		return err
@@ -921,17 +675,6 @@ func (s *NotificationService) sendPruneReportNotificationForTarget(ctx context.C
 }
 
 func (s *NotificationService) SendAutoHealNotification(ctx context.Context, containerName, containerID string) error {
-	if s.config.AgentEnabled {
-		_, err := s.dispatchNotificationToManager(ctx, types.NotificationDispatchRequest{
-			Kind: types.NotificationDispatchKindAutoHeal,
-			AutoHeal: &types.NotificationDispatchAutoHeal{
-				ContainerName: containerName,
-				ContainerID:   containerID,
-			},
-		})
-		return err
-	}
-
 	target, err := s.ResolveNotificationTarget(ctx, "")
 	if err != nil {
 		return err
@@ -944,27 +687,24 @@ func (s *NotificationService) SendAutoHealNotification(ctx context.Context, cont
 func (s *NotificationService) SendDeploymentNotification(ctx context.Context, deployment types.NotificationDispatchDeployment) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	payload := types.NotificationDispatchRequest{Kind: types.NotificationDispatchKindDeployment, Deployment: &deployment}
-	var err error
-	if s.config.AgentEnabled {
-		_, err = s.dispatchNotificationToManager(ctx, payload)
-	} else {
-		_, err = s.DispatchNotificationForEnvironment(ctx, "0", payload)
+	if strings.TrimSpace(deployment.Project) == "" || strings.TrimSpace(deployment.Source) == "" {
+		return
 	}
+	target, err := s.ResolveNotificationTarget(ctx, "0")
 	if err != nil {
 		slog.WarnContext(ctx, "Deployment notification failed", "project", deployment.Project, "error", err)
+		return
+	}
+	eventType := kit.Ternary(deployment.Failure == "", notifications.NotificationEventDeploymentSuccessful, notifications.NotificationEventDeploymentFailed)
+	content := s.templates.Deployment(target.EnvironmentName, deployment)
+	content.Vars = notifications.EventVars(target.EnvironmentName, target.EnvironmentID, eventType)
+	metadata := database.JSON{"eventType": string(eventType), "source": deployment.Source, "elapsed": deployment.Elapsed}
+	if _, notifyErr := s.notifyEnabledProviders(ctx, target, eventType, deployment.Project, metadata, content, nil); notifyErr != nil {
+		slog.WarnContext(ctx, "Deployment notification failed", "project", deployment.Project, "error", notifyErr)
 	}
 }
 
 func (s *NotificationService) SendContainerEventNotification(ctx context.Context, containerEvent types.NotificationDispatchContainerEvent) error {
-	if s.config.AgentEnabled {
-		_, err := s.dispatchNotificationToManager(ctx, types.NotificationDispatchRequest{
-			Kind:           types.NotificationDispatchKindContainerEvent,
-			ContainerEvent: &containerEvent,
-		})
-		return err
-	}
-
 	target, err := s.ResolveNotificationTarget(ctx, "")
 	if err != nil {
 		return err
@@ -1003,16 +743,8 @@ func (s *NotificationService) sendAutoHealNotificationForTarget(ctx context.Cont
 	return s.notifyEnabledProviders(ctx, target, notifications.NotificationEventAutoHeal, containerName, metadata, content, nil)
 }
 
-// SendMetricsAlertNotification reports a host metric crossing or recovering from its threshold; agents forward it to the manager.
+// SendMetricsAlertNotification reports a host metric crossing or recovering from its threshold.
 func (s *NotificationService) SendMetricsAlertNotification(ctx context.Context, alert types.NotificationDispatchMetricsAlert, progress *DeliveryProgress) error {
-	if s.config.AgentEnabled {
-		_, err := s.dispatchNotificationToManager(ctx, types.NotificationDispatchRequest{
-			Kind:         types.NotificationDispatchKindMetricsAlert,
-			MetricsAlert: &alert,
-		})
-		return err
-	}
-
 	target, err := s.ResolveNotificationTarget(ctx, "")
 	if err != nil {
 		return err

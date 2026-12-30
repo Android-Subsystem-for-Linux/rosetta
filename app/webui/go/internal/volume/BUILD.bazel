@@ -18,7 +18,6 @@ go_library(
         "//app/webui/go/internal/config",
         "//app/webui/go/internal/database",
         "//app/webui/go/internal/docker",
-        "//app/webui/go/internal/environment",
         "//app/webui/go/internal/event",
         "//app/webui/go/internal/image",
         "//app/webui/go/internal/middleware",

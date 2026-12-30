@@ -23,7 +23,6 @@ import {
 	ShieldAlertIcon,
 	HammerIcon,
 	TemplateIcon,
-	GlobeIcon,
 	UpdateIcon,
 	VariableIcon,
 	ActivityIcon,
@@ -34,7 +33,6 @@ import {
 	ClockIcon,
 	CodeIcon,
 	MonitorIcon,
-	AgentIcon,
 	PaletteIcon,
 	ConnectionIcon,
 	RefreshIcon
@@ -222,12 +220,6 @@ export const navigationItems: NavigationSections = {
 					accessSurfaceId: 'settings.category.timeouts'
 				},
 				{
-					title: m.agent_tunnel_settings(),
-					url: resolve('/(app)/settings/tunnel'),
-					icon: AgentIcon,
-					accessSurfaceId: 'settings.category.tunnel'
-				},
-				{
 					title: m.activity(),
 					url: resolve('/(app)/settings/activity'),
 					icon: ActivityIcon,
@@ -270,12 +262,6 @@ export const navigationItems: NavigationSections = {
 					icon: ApiKeyIcon,
 					shortcut: ['mod', 'shift', '1'],
 					accessSurfaceId: 'settings.category.apikeys'
-				},
-				{
-					title: m.webhook_page_title(),
-					url: resolve('/(app)/system/webhooks'),
-					icon: GlobeIcon,
-					accessSurfaceId: 'settings.category.webhooks'
 				},
 				{
 					title: m.authentication(),

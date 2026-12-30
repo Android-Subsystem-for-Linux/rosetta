@@ -8,7 +8,6 @@ import (
 
 	activityInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/activity"
 	dockerInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/docker"
-	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
 	uploadInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/upload"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/volume/children/backup"
@@ -19,26 +18,24 @@ import (
 
 type (
 	Module struct {
-		service            *VolumeService
-		dockerService      *dockerInternal.DockerClientService
-		activityService    *activityInternal.ActivityService
-		environmentService *environmentInternal.EnvironmentService
-		uploadService      *uploadInternal.UploadService
+		service         *VolumeService
+		dockerService   *dockerInternal.DockerClientService
+		activityService *activityInternal.ActivityService
+		uploadService   *uploadInternal.UploadService
 	}
 
 	Params struct {
 		fx.In
 
-		Service            *VolumeService
-		DockerService      *dockerInternal.DockerClientService
-		ActivityService    *activityInternal.ActivityService
-		EnvironmentService *environmentInternal.EnvironmentService
-		UploadService      *uploadInternal.UploadService
+		Service         *VolumeService
+		DockerService   *dockerInternal.DockerClientService
+		ActivityService *activityInternal.ActivityService
+		UploadService   *uploadInternal.UploadService
 	}
 )
 
 func New(p Params) *Module {
-	return &Module{service: p.Service, dockerService: p.DockerService, activityService: p.ActivityService, environmentService: p.EnvironmentService, uploadService: p.UploadService}
+	return &Module{service: p.Service, dockerService: p.DockerService, activityService: p.ActivityService, uploadService: p.UploadService}
 }
 
 func (m *Module) Service() *VolumeService {
@@ -57,15 +54,14 @@ func (m *Module) RegisterRoutes(api huma.API, appCtx handlerutil.ActivityAppCont
 		service = &VolumeService{}
 	}
 
-	RegisterVolumes(api, m.dockerService, m.service, m.activityService, m.environmentService, appCtx)
+	RegisterVolumes(api, m.dockerService, m.service, m.activityService, appCtx)
 	workspace.RegisterRoutes(api, workspace.NewHandler(service.workspace, m.activityService, appCtx.Context(), service.CheckVolumeAccess))
 	backup.RegisterRoutes(api, backup.NewHandler(backup.HandlerParams{
-		Service:            service.backup,
-		ActivityService:    m.activityService,
-		EnvironmentService: m.environmentService,
-		UploadService:      m.uploadService,
-		CheckVolumeAccess:  service.CheckVolumeAccess,
-		AppCtx:             appCtx.Context(),
+		Service:           service.backup,
+		ActivityService:   m.activityService,
+		UploadService:     m.uploadService,
+		CheckVolumeAccess: service.CheckVolumeAccess,
+		AppCtx:            appCtx.Context(),
 	}))
 }
 
@@ -74,15 +70,13 @@ func RegisterVolumes(
 	dockerService *dockerInternal.DockerClientService,
 	volumeService *VolumeService,
 	activityService *activityInternal.ActivityService,
-	environmentService *environmentInternal.EnvironmentService,
 	appCtx handlerutil.ActivityAppContext,
 ) {
 	h := &VolumeHandler{
-		volumeService:      volumeService,
-		dockerService:      dockerService,
-		activityService:    activityService,
-		environmentService: environmentService,
-		appCtx:             appCtx.Context(),
+		volumeService:   volumeService,
+		dockerService:   dockerService,
+		activityService: activityService,
+		appCtx:          appCtx.Context(),
 	}
 
 	middleware.RegisterWithPermission(api, huma.Operation{

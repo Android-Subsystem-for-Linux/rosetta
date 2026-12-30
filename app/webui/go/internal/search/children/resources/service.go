@@ -171,7 +171,6 @@ var kinds = []kind{
 		}
 	})},
 	{name: "gitops-sync", path: "/gitops/syncs", permission: authz.PermGitOpsList, sort: "name", parse: rows(namedOnly)},
-	{name: "webhook", path: "/webhooks", permission: authz.PermWebhooksList, parse: rows(namedOnly)},
 	{name: "template", path: "/templates", permission: authz.PermTemplatesList, global: true, parse: rows(namedOnly)},
 	{name: "registry", path: "/registries", permission: authz.PermRegistriesList, global: true, parse: rows(func(row struct {
 		ID  string `json:"id"`

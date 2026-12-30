@@ -38,9 +38,6 @@
 			'cannot connect to the docker daemon',
 			'failed to connect to docker',
 			'error during connect:',
-			'agent is not connected',
-			'no active tunnel for environment',
-			'tunnel connection closed',
 			'proxy request failed'
 		];
 		return connectionTerms.some((term) => lowerMessage.includes(term));

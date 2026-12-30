@@ -23,7 +23,6 @@
 		'volumeOperationTimeout',
 		'networkOperationTimeout',
 		'projectOperationTimeout',
-		'projectTransferTimeout',
 		'gitSyncTimeout'
 	]}
 >

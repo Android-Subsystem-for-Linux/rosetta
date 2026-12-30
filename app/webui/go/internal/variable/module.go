@@ -7,7 +7,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
-	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/variable/children/provider"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
@@ -16,13 +15,12 @@ import (
 
 type (
 	Module struct {
-		service      *VariableService
-		environments environmentInternal.RemoteProxy
+		service *VariableService
 	}
 )
 
-func New(service *VariableService, environments environmentInternal.RemoteProxy) *Module {
-	return &Module{service: service, environments: environments}
+func New(service *VariableService) *Module {
+	return &Module{service: service}
 }
 
 func (m *Module) Service() *VariableService {
@@ -35,21 +33,21 @@ func (m *Module) Service() *VariableService {
 func (m *Module) RegisterRoutes(api huma.API, cfg *config.Config) {
 	if cfg != nil && cfg.AgentEnabled {
 		if m == nil {
-			RegisterMaterializedVariables(api, nil, nil)
+			RegisterMaterializedVariables(api, nil)
 			return
 		}
-		RegisterMaterializedVariables(api, m.service, m.environments.ProxyJSONRequest)
+		RegisterMaterializedVariables(api, m.service)
 		return
 	}
 	if m == nil {
-		RegisterVariables(api, nil, nil)
+		RegisterVariables(api, nil)
 		return
 	}
-	RegisterVariables(api, m.service, m.environments.ProxyJSONRequest)
+	RegisterVariables(api, m.service)
 }
 
-func RegisterVariables(api huma.API, variableService *VariableService, proxyRemoteJSON handlerutil.RemoteJSONProxy) {
-	h := &VariableHandler{variableService: variableService, proxyRemoteJSON: proxyRemoteJSON}
+func RegisterVariables(api huma.API, variableService *VariableService) {
+	h := &VariableHandler{variableService: variableService}
 
 	handlerutil.RegisterSecured(api, handlerutil.Operation(
 		"listVariables", http.MethodGet, "/variables",
@@ -84,8 +82,8 @@ func RegisterVariables(api huma.API, variableService *VariableService, proxyRemo
 	provider.RegisterRoutes(api, provider.NewHandler(cmp.Or(variableService, &VariableService{}).providers, variableService.SyncAllBackground))
 }
 
-func RegisterMaterializedVariables(api huma.API, variableService *VariableService, proxyRemoteJSON handlerutil.RemoteJSONProxy) {
-	h := &VariableHandler{variableService: variableService, proxyRemoteJSON: proxyRemoteJSON}
+func RegisterMaterializedVariables(api huma.API, variableService *VariableService) {
+	h := &VariableHandler{variableService: variableService}
 
 	huma.Register(api, middleware.RequireSudo(api, huma.Operation{
 		OperationID: "getGlobalVariables",

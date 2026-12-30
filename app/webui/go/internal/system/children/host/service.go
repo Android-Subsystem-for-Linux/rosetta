@@ -22,7 +22,6 @@ import (
 
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/paths"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/system"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
 
@@ -45,13 +44,11 @@ type (
 		appCtx             context.Context
 		settingsService    *settingsInternal.SettingsService
 		diskUsagePathCache *cache.Cache[struct{}, string]
-		gpuMonitor         atomic.Pointer[system.GPUMonitor]
 		static             struct {
 			hostname string
 			cpuCount int
 			once     sync.Once
 		}
-		gpuMonitorOnce sync.Once
 	}
 
 	ServiceParams struct {
@@ -66,19 +63,6 @@ func NewService(p ServiceParams) *Service {
 		settingsService:    p.SettingsService,
 		diskUsagePathCache: &cache.Cache[struct{}, string]{Capacity: 1, TTL: 5 * time.Minute},
 	}
-}
-
-func (s *Service) gpu() *system.GPUMonitor {
-	s.gpuMonitorOnce.Do(func() {
-		newGPUMonitor := func() *system.GPUMonitor {
-			return system.NewGPUMonitor(s.settingsService.GetBoolSetting(s.appCtx, "gpuMonitoringEnabled"), s.settingsService.GetStringSetting(s.appCtx, "gpuType"))
-		}
-		s.gpuMonitor.Store(newGPUMonitor())
-		context.AfterFunc(s.appCtx, s.settingsService.SubscribeSettingsChanges([]string{"gpuMonitoringEnabled", "gpuType"}, func([]types.SettingUpdate) {
-			s.gpuMonitor.Store(newGPUMonitor())
-		}))
-	})
-	return s.gpuMonitor.Load()
 }
 
 // Collect samples host resources using Android-SELinux-safe sources.
@@ -104,13 +88,6 @@ func (s *Service) Collect(ctx context.Context, cpuUsage float64) types.SystemSta
 		diskTotal += d.TotalBytes
 	}
 
-	var gpuStats []types.GPUStats
-	if monitor := s.gpu(); monitor != nil && monitor.Enabled() {
-		if stats, statsErr := monitor.Stats(ctx); statsErr == nil {
-			gpuStats = stats
-		}
-	}
-
 	loadAvg, _ := load.AvgWithContext(ctx)
 	rxBytes, txBytes := readNetworkCounters(ctx)
 	temps := s.Temperatures(ctx)
@@ -129,8 +106,6 @@ func (s *Service) Collect(ctx context.Context, cpuUsage float64) types.SystemSta
 		Architecture:      runtime.GOARCH,
 		Platform:          runtime.GOOS,
 		Hostname:          s.static.hostname,
-		GPUCount:          len(gpuStats),
-		GPUs:              gpuStats,
 		LoadAverage1:      kit.FromPtr(loadAvg).Load1,
 		LoadAverage5:      kit.FromPtr(loadAvg).Load5,
 		LoadAverage15:     kit.FromPtr(loadAvg).Load15,

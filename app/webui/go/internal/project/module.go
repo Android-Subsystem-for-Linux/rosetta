@@ -2,13 +2,18 @@ package project
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
-	"time"
 
+	"github.com/containerd/errdefs"
 	"github.com/danielgtaylor/huma/v2"
 
 	mobyContainer "github.com/moby/moby/api/types/container"
+	mobyMount "github.com/moby/moby/api/types/mount"
+	mobyClient "github.com/moby/moby/client"
+
+	"kit.getarcane.app/docker"
 
 	activityInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/activity"
 	backupInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/backup"
@@ -17,13 +22,11 @@ import (
 	projectbackup "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/project/children/backup"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/project/children/bundle"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/project/children/listing"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/project/children/transfer"
 	s3Internal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/s3"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/scheduler/flow"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/scheduler/runs"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/timeouts"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
 
@@ -31,7 +34,6 @@ type (
 	Module struct {
 		service              *ProjectService
 		activity             *activityInternal.ActivityService
-		transfer             *transfer.Service
 		backups              *projectbackup.Service
 		bundles              *bundle.Service
 		prepareVolumeRemoval func(ctx context.Context, names []string) (func(), error)
@@ -40,9 +42,15 @@ type (
 	ModuleParams struct {
 		Service          *ProjectService
 		Activity         *activityInternal.ActivityService
-		Transfer         TransferDependencies
+		Volumes          VolumeDependencies
 		Backups          BackupDependencies
 		StopVolumeHelper func(ctx context.Context, volumeName string) error
+	}
+
+	VolumeDependencies struct {
+		ArchiveVolumes func(ctx context.Context, parts []mobyMount.Mount, add func(ctx context.Context, part mobyMount.Mount, size int64, body io.Reader) error) error
+		RestoreVolume  func(ctx context.Context, volumeName string, request types.RestoreVolumeUploadRequest, user types.Actor) error
+		DeleteVolume   func(ctx context.Context, name string, force bool, user types.Actor) error
 	}
 
 	BackupDependencies struct {
@@ -60,10 +68,32 @@ type (
 )
 
 func New(p ModuleParams) *Module {
-	base := localTransferEnvironment{
-		projects: p.Service,
-		deps:     p.Transfer,
+	inspectVolume := func(ctx context.Context, name string) (types.Volume, bool, error) {
+		dockerClient, err := p.Service.dockerService.GetClient(ctx)
+		if err != nil {
+			return types.Volume{}, false, err
+		}
+		return backupInternal.InspectVolume(ctx, dockerClient, name)
 	}
+	deleteVolume := func(ctx context.Context, name string, user types.Actor) error {
+		err := p.Volumes.DeleteVolume(ctx, name, false, user)
+		if errdefs.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	composeProjectInUse := func(ctx context.Context, name string) (bool, error) {
+		dockerClient, err := p.Service.dockerService.GetClient(ctx)
+		if err != nil {
+			return false, err
+		}
+		found, err := dockerClient.ContainerList(ctx, mobyClient.ContainerListOptions{
+			All:     true,
+			Filters: make(mobyClient.Filters).Add("label", docker.ComposeProjectLabelKey+"="+name),
+		})
+		return len(found.Items) > 0, err
+	}
+
 	backups := projectbackup.NewService(projectbackup.Dependencies{
 		DB:             p.Service.db,
 		Docker:         p.Service.dockerService,
@@ -76,7 +106,7 @@ func New(p ModuleParams) *Module {
 		Project:        p.Service.GetProjectDetails,
 		StopProject:    p.Service.stopProject,
 		Containers:     p.Backups.Containers,
-		Volume:         base.Volume,
+		Volume:         inspectVolume,
 		BackupStore:    p.Backups.Repository.StorageVolume,
 		LockProject:    p.Service.LockProject,
 		SoleDirectory:  p.Service.soleDirectory,
@@ -123,7 +153,7 @@ func New(p ModuleParams) *Module {
 			}
 			return projectRecords(all), nil
 		},
-		DeleteVolume: base.DeleteVolume,
+		DeleteVolume: deleteVolume,
 		Activities:   p.Activity,
 		Config:       p.Service.config,
 		Environments: p.Backups.Environments,
@@ -133,13 +163,15 @@ func New(p ModuleParams) *Module {
 	})
 	p.Service.Deleted.Subscribe(func(projectID string) { backups.RemovePolicies(p.Backups.Ctx, projectID) })
 	bundles := bundle.New(bundle.Dependencies{
-		Backups:             backups,
-		Docker:              p.Service.dockerService,
-		Uploads:             p.Service.uploads,
-		BackupStore:         p.Backups.Repository.StorageVolume,
-		Project:             base.Project,
-		Volume:              base.Volume,
-		ComposeProjectInUse: base.ComposeProjectInUse,
+		Backups:     backups,
+		Docker:      p.Service.dockerService,
+		Uploads:     p.Service.uploads,
+		BackupStore: p.Backups.Repository.StorageVolume,
+		Project: func(ctx context.Context, projectID string) (types.Project, error) {
+			return p.Service.GetProjectDetails(ctx, projectID, types.ProjectDetailsOptions{IncludeServiceConfigs: true})
+		},
+		Volume:              inspectVolume,
+		ComposeProjectInUse: composeProjectInUse,
 		ExportProject:       p.Service.ExportProjectArchive,
 		ImportProject: func(ctx context.Context, request types.ImportProjectArchive, user types.Actor) (string, error) {
 			imported, err := p.Service.ImportProjectArchive(ctx, request, user)
@@ -154,9 +186,9 @@ func New(p ModuleParams) *Module {
 		DeployProject:  p.Service.deployProject,
 		RemoveProject:  p.Service.destroyProject,
 		LockVolumes:    p.Backups.LockVolumes,
-		ArchiveVolumes: p.Transfer.ArchiveVolumes,
-		RestoreVolume:  p.Transfer.RestoreVolume,
-		DeleteVolume:   base.DeleteVolume,
+		ArchiveVolumes: p.Volumes.ArchiveVolumes,
+		RestoreVolume:  p.Volumes.RestoreVolume,
+		DeleteVolume:   deleteVolume,
 		CreateProject: func(ctx context.Context, project bundle.NewProject) (string, error) {
 			proj, err := p.Service.importArchive(ctx, CreateProjectOptions{
 				Restore:   project.Fill,
@@ -176,27 +208,7 @@ func New(p ModuleParams) *Module {
 		service:  p.Service,
 		activity: p.Activity,
 		bundles:  bundles,
-		transfer: transfer.NewService(transfer.Dependencies{
-			Environment: transfer.Environments{
-				Local: localTransferEnvironment{
-					projects: p.Service,
-					deps:     p.Transfer,
-					bundles:  bundles,
-				},
-				Transport: p.Transfer.Transport,
-				Tunnels:   p.Transfer.Tunnels,
-			}.Get,
-			RetargetWebhooks: p.Transfer.RetargetWebhooks,
-			CountWebhooks:    p.Transfer.CountWebhooks,
-			VolumeSizes:      p.Transfer.VolumeSizes,
-			BackupStore:      p.Backups.Repository.StorageVolume,
-			Timeout: func() time.Duration {
-				return timeouts.GetDuration(p.Service.settingsService.GetSettingsConfig().ProjectTransferTimeout.AsInt(), timeouts.DefaultProjectTransfer)
-			},
-			Activities: p.Activity,
-			Backups:    p.Transfer.Backups,
-		}),
-		backups: backups,
+		backups:  backups,
 		prepareVolumeRemoval: func(ctx context.Context, names []string) (func(), error) {
 			unlock, err := p.Backups.LockVolumes(ctx, names)
 			if err != nil {
@@ -220,9 +232,6 @@ func (m *Module) Service() *ProjectService {
 }
 
 func (m *Module) RegisterWorkflows(engine *flow.Engine) error {
-	if err := m.transfer.RegisterWorkflows(engine); err != nil {
-		return err
-	}
 	return m.backups.RegisterWorkflows(engine)
 }
 
@@ -245,7 +254,6 @@ func (m *Module) PruneUnmanagedBackups(ctx context.Context) error {
 func (m *Module) RegisterRoutes(api huma.API, appCtx handlerutil.ActivityAppContext) {
 	if m == nil {
 		RegisterProjects(api, &ProjectHandler{appCtx: appCtx.Context()})
-		transfer.RegisterRoutes(api, transfer.NewHandler(nil))
 		projectbackup.RegisterRoutes(api, projectbackup.NewHandler(nil, appCtx.Context()))
 		return
 	}
@@ -256,7 +264,6 @@ func (m *Module) RegisterRoutes(api huma.API, appCtx handlerutil.ActivityAppCont
 		bundles:              m.bundles,
 		prepareVolumeRemoval: m.prepareVolumeRemoval,
 	})
-	transfer.RegisterRoutes(api, transfer.NewHandler(m.transfer))
 	projectbackup.RegisterRoutes(api, projectbackup.NewHandler(m.backups, appCtx.Context()))
 }
 

@@ -953,24 +953,9 @@ func (e *Engine) runContainer(ctx context.Context, dockerClient *mobyClient.Clie
 			return "", fmt.Errorf("failed to pull official Rustic image: %w", pullErr)
 		}
 	}
-	var arcane *mobyContainer.InspectResponse
-	var inspectErr error = errors.New("not in container")
-	if inspectErr != nil || kit.FromPtr(arcane).ID == "" {
-		slog.DebugContext(ctx, "backup engine: running Rustic on the default network", "error", inspectErr)
-	}
-	trust, err := rustic.TrustMounts(ctx, dockerClient, dataDirectory, kit.FromPtr(arcane).Mounts)
+	trust, err := rustic.TrustMounts(ctx, dataDirectory)
 	if err != nil {
 		return "", err
-	}
-	networkMode := mobyContainer.NetworkMode(kit.Ternary(kit.FromPtr(arcane).ID == "", "", "container:"+kit.FromPtr(arcane).ID))
-	var extraNetworks []string
-	// Podman rejects joining a pod member's namespace from outside the pod, so Rustic joins the pod's networks instead.
-	// Sharing with a non-pod container (a VPN sidecar) keeps the shared namespace and its routes.
-	if false {
-		networkMode = mobyContainer.NetworkMode(docker.SelectAutoNetworkMode(arcane))
-		extraNetworks = slices.DeleteFunc(slices.Sorted(maps.Keys(kit.FromPtr(arcane.NetworkSettings).Networks)), func(name string) bool {
-			return docker.IsDefaultNetwork(name) || name == string(networkMode)
-		})
 	}
 	return rustic.Run(
 		ctx,
@@ -979,8 +964,7 @@ func (e *Engine) runContainer(ctx context.Context, dockerClient *mobyClient.Clie
 		command,
 		repository.Environment,
 		slices.Concat(repository.Mounts, extraMounts, trust),
-		networkMode,
-		extraNetworks...,
+		"",
 	)
 }
 

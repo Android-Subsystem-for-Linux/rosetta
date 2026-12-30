@@ -97,7 +97,7 @@ func (h *GitRepositoryHandler) UpdateCredential(ctx context.Context, input *Upda
 	if err != nil {
 		return nil, handlerutil.APIError(err)
 	}
-	h.repoService.queueSync(ctx)
+	h.queueSync(ctx)
 	return handlerutil.OK(*data), nil
 }
 
@@ -152,7 +152,7 @@ func (h *GitRepositoryHandler) CreateRepository(ctx context.Context, input *Crea
 		return nil, mapErr
 	}
 
-	h.repoService.queueSync(ctx)
+	h.queueSync(ctx)
 	return &handlerutil.Out[types.GitRepository]{Body: body}, nil
 }
 
@@ -206,7 +206,7 @@ func (h *GitRepositoryHandler) UpdateRepository(ctx context.Context, input *Upda
 		return nil, mapErr
 	}
 
-	h.repoService.queueSync(ctx)
+	h.queueSync(ctx)
 	return &handlerutil.Out[types.GitRepository]{Body: body}, nil
 }
 
@@ -221,8 +221,14 @@ func (h *GitRepositoryHandler) DeleteRepository(ctx context.Context, input *Dele
 		return nil, huma.NewError(apiErr.HTTPStatus(), "Failed to delete git repository")
 	}
 
-	h.repoService.queueSync(ctx)
+	h.queueSync(ctx)
 	return handlerutil.MessageOutput("Repository deleted successfully", ""), nil
+}
+
+func (h *GitRepositoryHandler) queueSync(ctx context.Context) {
+	if h.repoService != nil && h.repoService.queueSync != nil {
+		h.repoService.queueSync(ctx)
+	}
 }
 
 func (h *GitRepositoryHandler) TestRepository(ctx context.Context, input *GitRepositoryActionInput) (*handlerutil.Out[types.MessageResponse], error) {

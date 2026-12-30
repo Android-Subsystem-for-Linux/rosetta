@@ -6,8 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
-	"net/http"
 	"runtime"
 	"runtime/debug"
 	"runtime/pprof"
@@ -315,24 +313,5 @@ func (s *DiagnosticsService) CollectAllActors(ctx context.Context) []types.Actor
 	if env, envErr := s.environments.GetEnvironmentByIDCached(ctx, environmentInternal.LocalEnvironmentID); envErr == nil {
 		local.EnvironmentName = env.Name
 	}
-
-	remotes, err := s.environments.ListActiveRemoteEnvironments(ctx)
-	if err != nil {
-		slog.WarnContext(ctx, "Failed to list environments for actor diagnostics", "error", err)
-	}
-	out := make([]types.ActorDiagnostics, len(remotes)+1)
-	out[0] = local
-	var wg sync.WaitGroup
-	for i, env := range remotes {
-		wg.Go(func() {
-			var d types.ActorDiagnostics
-			if proxyErr := s.environments.ProxyJSONRequestForEnvironment(ctx, env, http.MethodGet, "/api/agents/0/diagnostics/actors", nil, &d); proxyErr != nil {
-				d = types.ActorDiagnostics{Error: proxyErr.Error(), CheckedAt: time.Now().UTC()}
-			}
-			d.EnvironmentID, d.EnvironmentName = env.ID, env.Name
-			out[i+1] = d
-		})
-	}
-	wg.Wait()
-	return out
+	return []types.ActorDiagnostics{local}
 }

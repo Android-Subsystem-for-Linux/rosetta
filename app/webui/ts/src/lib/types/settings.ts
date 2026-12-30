@@ -26,8 +26,6 @@ export type Settings = {
 	dockerClientRefreshInterval?: string;
 	environmentHealthInterval: number;
 	activityHistoryRetentionDays: number;
-	upgradeLogRetentionDays: number;
-	upgradeMaxParallelAgents: number;
 	activityHistoryMaxEntries: number;
 	maxConcurrentActivities: number;
 	metricsEnabled: boolean;
@@ -148,10 +146,7 @@ export type Settings = {
 	volumeOperationTimeout: number;
 	networkOperationTimeout: number;
 	projectOperationTimeout: number;
-	projectTransferTimeout: number;
 	gitSyncTimeout: number;
-	http2ReceiveWindowMb?: number;
-	agentTunnelStreamWindowMb?: number;
 	buildProvider: 'local' | 'depot';
 	buildsDirectory: string;
 	buildDefaultPlatforms?: string;
@@ -183,7 +178,6 @@ export interface SettingState {
 
 export interface SettingsRuntime {
 	backupVolumeName?: string;
-	agentMTLSManagerCAAvailable?: boolean;
 	depotConfigured?: boolean;
 }
 

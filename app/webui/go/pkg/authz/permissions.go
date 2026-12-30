@@ -152,10 +152,6 @@ const (
 	PermNetworksPrune             = "networks:prune"
 	PermNetworksConnect           = "networks:connect"
 	PermNetworksDisconnect        = "networks:disconnect"
-	PermSwarmRead                 = "swarm:read"
-	PermSwarmStacksList           = "swarm-stacks:list"
-	PermSwarmStacksRead           = "swarm-stacks:read"
-	PermSwarmStacksDelete         = "swarm-stacks:delete"
 	PermGitOpsList                = "gitops:list"
 	PermGitOpsRead                = "gitops:read"
 	PermGitOpsCreate              = "gitops:create"
@@ -165,10 +161,6 @@ const (
 	PermGitOpsLifecycle           = "gitops:lifecycle"
 	PermGitOpsBackup              = "gitops:backup"
 	PermGitOpsBidirectional       = "gitops:bidirectional"
-	PermWebhooksList              = "webhooks:list"
-	PermWebhooksCreate            = "webhooks:create"
-	PermWebhooksUpdate            = "webhooks:update"
-	PermWebhooksDelete            = "webhooks:delete"
 	PermJobsList                  = "jobs:list"
 	PermJobsRead                  = "jobs:read"
 	PermJobsUpdate                = "jobs:update"
@@ -332,10 +324,7 @@ func BuiltInEditorPermissions() []string {
 		PermImagesList, PermImagesRead, PermImagesPull, PermImagesPush, PermImagesBuild, PermImagesTag, PermImagesCommit, PermImagesPrune, PermImagesDelete, PermImagesUpload, PermImagesPatch,
 		PermVolumesList, PermVolumesRead, PermVolumesCreate, PermVolumesRename, PermVolumesDelete, PermVolumesPrune, PermVolumesUpload, PermVolumesBackup,
 		PermNetworksList, PermNetworksRead, PermNetworksCreate, PermNetworksDelete, PermNetworksPrune, PermNetworksConnect, PermNetworksDisconnect,
-		PermSwarmRead,
-		PermSwarmStacksList, PermSwarmStacksRead, PermSwarmStacksDelete,
 		PermGitOpsList, PermGitOpsRead, PermGitOpsCreate, PermGitOpsUpdate, PermGitOpsDelete, PermGitOpsSync, PermGitOpsBackup, PermGitOpsBidirectional,
-		PermWebhooksList, PermWebhooksCreate, PermWebhooksUpdate, PermWebhooksDelete,
 		PermJobsList, PermJobsRead, PermJobsUpdate, PermJobsRun, PermJobsRestart, PermJobsRetry, PermJobsCancel, PermJobsAck,
 		PermNotificationsList, PermNotificationsRead, PermNotificationsUpdate, PermNotificationsDelete, PermNotificationsTest,
 		PermSystemRead, PermSystemPrune,
@@ -398,7 +387,6 @@ func BuiltInViewerPermissions() []string {
 		PermVolumesList, PermVolumesRead,
 		PermNetworksList, PermNetworksRead,
 		PermGitOpsList, PermGitOpsRead,
-		PermWebhooksList,
 		PermSystemRead,
 		PermImageUpdatesList, PermImageUpdatesRead,
 		PermVulnsList, PermVulnsRead,

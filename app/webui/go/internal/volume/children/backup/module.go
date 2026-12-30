@@ -20,7 +20,7 @@ func RegisterRoutes(api huma.API, h *Handler) {
 	if h.service != nil {
 		policiesService, browserService, restoreService = h.service.policies, h.service.browser, h.service.restore
 	}
-	policies.RegisterRoutes(api, policies.NewHandler(policiesService, h.activityService, h.environmentService, h.appCtx, h.checkVolumeAccess))
+	policies.RegisterRoutes(api, policies.NewHandler(policiesService, h.activityService, h.appCtx, h.checkVolumeAccess))
 
 	middleware.RegisterWithPermission(api, huma.Operation{
 		OperationID: "list-volume-backups",

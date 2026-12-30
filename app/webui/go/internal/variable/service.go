@@ -4,12 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,7 +21,6 @@ import (
 
 	kit "kit.getarcane.app"
 	"kit.getarcane.app/acfs"
-	"kit.getarcane.app/concurrency"
 	kitfs "kit.getarcane.app/fs"
 	"kit.getarcane.app/sys/crypto"
 
@@ -31,10 +28,8 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
 	dockerInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/docker"
 	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
-	kvInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/kv"
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/variable/children/provider"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/paths"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/projects"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
@@ -43,17 +38,9 @@ import (
 type (
 	VariableService struct {
 		db              *database.DB
-		environments    environmentInternal.RemoteProxy
-		tunnels         *agent.TunnelRegistry
 		settingsService *settingsInternal.SettingsService
-		kvService       *kvInternal.KVService
 		providers       *provider.Service
 		syncStatus      map[string]types.EnvironmentSyncStatus
-
-		importLocks concurrency.KeyedMutex
-
-		// syncGate skips the agent PUT when the effective variable set is unchanged.
-		syncGate concurrency.SyncGate
 
 		statusMu  sync.RWMutex
 		envFileMu sync.Mutex
@@ -63,18 +50,13 @@ type (
 		fx.In
 
 		DB              *database.DB
-		Environments    environmentInternal.RemoteProxy
-		Tunnels         *agent.TunnelRegistry
 		SettingsService *settingsInternal.SettingsService
-		KVService       *kvInternal.KVService
 		DockerService   *dockerInternal.DockerClientService
 	}
 )
 
 const (
-	globalVariablesImportedKVPrefix = "globalvars:imported:"
-	agentVariablesPath              = "/api/agents/0/templates/variables"
-	variableSyncTimeout             = 15 * time.Second
+	variableSyncTimeout = 15 * time.Second
 )
 
 var (
@@ -94,12 +76,8 @@ func validateVariableKey(key string) error {
 
 func NewVariableService(p VariableServiceParams) *VariableService {
 	return &VariableService{
-		syncGate:        concurrency.SyncGate{Expiry: environmentInternal.SyncDeliveryExpiry},
 		db:              p.DB,
-		environments:    p.Environments,
-		tunnels:         p.Tunnels,
 		settingsService: p.SettingsService,
-		kvService:       p.KVService,
 		providers: provider.NewService(provider.ServiceParams{
 			DB:           p.DB,
 			DockerClient: p.DockerService.GetClient,
@@ -346,7 +324,6 @@ func (s *VariableService) SyncEnvironment(ctx context.Context, envID string) err
 }
 
 func (s *VariableService) ForgetSyncState(envID string) {
-	s.syncGate.Forget(envID)
 	s.statusMu.Lock()
 	delete(s.syncStatus, envID)
 	s.statusMu.Unlock()
@@ -354,12 +331,7 @@ func (s *VariableService) ForgetSyncState(envID string) {
 
 func (s *VariableService) syncEnvironment(ctx context.Context, envID string) error {
 	if envID != environmentInternal.LocalEnvironmentID {
-		importCtx, cancel := context.WithTimeout(ctx, variableSyncTimeout)
-		importErr := s.importRemoteLegacyVarsOnce(importCtx, envID)
-		cancel()
-		if importErr != nil {
-			return fmt.Errorf("failed to import existing variables from environment %s: %w", envID, importErr)
-		}
+		return environmentInternal.ErrEnvironmentNotFound
 	}
 
 	summary, err := s.resolveEffectiveVariables(ctx, envID)
@@ -370,46 +342,14 @@ func (s *VariableService) syncEnvironment(ctx context.Context, envID string) err
 	// Cold provider fetches have their own timeout; give delivery its full budget.
 	ctx, cancel := context.WithTimeout(ctx, variableSyncTimeout)
 	defer cancel()
-	if envID == environmentInternal.LocalEnvironmentID {
-		return s.WriteLocalEnvFile(ctx, summary)
-	}
-
-	body, err := json.Marshal(summary)
-	if err != nil {
-		return fmt.Errorf("failed to marshal variables for sync: %w", err)
-	}
-	unchanged, finishDelivery, err := s.syncGate.Begin(ctx, envID, agentVariablesPath, body)
-	if err != nil {
-		return fmt.Errorf("variable sync cancelled while waiting for an in-flight delivery: %w", err)
-	}
-	if unchanged {
-		return nil
-	}
-
-	var out struct {
-		Success bool `json:"success"`
-	}
-	err = s.environments.ProxyJSONRequest(ctx, envID, http.MethodPut, agentVariablesPath, body, &out)
-	finishDelivery(err == nil)
-	return err
-}
-
-func (s *VariableService) syncTargets(ctx context.Context) []string {
-	remoteIDs, err := s.environments.ListEnabledRemoteEnvironmentIDs(ctx)
-	if err != nil {
-		slog.ErrorContext(ctx, "Failed to list environments for global variable sync", "error", err)
-	}
-	return append([]string{environmentInternal.LocalEnvironmentID}, remoteIDs...)
+	return s.WriteLocalEnvFile(ctx, summary)
 }
 
 func (s *VariableService) SyncAll(ctx context.Context) []types.EnvironmentSyncStatus {
-	targets := s.syncTargets(ctx)
-	// An explicit sync exists to repair agents, so every target is resent even
-	// when the manager's payload has not changed.
-	for _, target := range targets {
-		s.ForgetSyncState(target)
+	s.ForgetSyncState(environmentInternal.LocalEnvironmentID)
+	if err := s.SyncEnvironment(ctx, environmentInternal.LocalEnvironmentID); err != nil {
+		slog.WarnContext(ctx, "Failed to sync global variables locally", "error", err)
 	}
-	s.syncEnvironments(ctx, targets)
 	return s.SyncStatuses()
 }
 
@@ -417,39 +357,7 @@ func (s *VariableService) SyncAllBackground(ctx context.Context) []types.Environ
 	if err := s.SyncEnvironment(ctx, environmentInternal.LocalEnvironmentID); err != nil {
 		slog.WarnContext(ctx, "Failed to sync global variables locally", "error", err)
 	}
-
-	remotes := slices.DeleteFunc(s.syncTargets(ctx), func(target string) bool {
-		return target == environmentInternal.LocalEnvironmentID
-	})
-	for _, target := range remotes {
-		s.recordSyncPending(target)
-	}
-
-	bgCtx := context.WithoutCancel(ctx)
-	go s.syncEnvironments(bgCtx, remotes)
-
 	return s.SyncStatuses()
-}
-
-func (s *VariableService) syncEnvironments(ctx context.Context, targets []string) {
-	var wg sync.WaitGroup
-	for _, target := range targets {
-		wg.Go(func() {
-			if target != environmentInternal.LocalEnvironmentID {
-				acquireCtx, cancel := context.WithTimeout(ctx, variableSyncTimeout)
-				_, err := s.tunnels.Acquire(acquireCtx, target, agent.AcquireOptions{})
-				cancel()
-				if err != nil {
-					s.recordSyncPending(target)
-					return
-				}
-			}
-			if err := s.SyncEnvironment(ctx, target); err != nil {
-				slog.WarnContext(ctx, "Failed to sync global variables to environment", "environmentId", target, "error", err)
-			}
-		})
-	}
-	wg.Wait()
 }
 
 func (s *VariableService) SyncStatuses() []types.EnvironmentSyncStatus {
@@ -464,16 +372,6 @@ func (s *VariableService) SyncStatuses() []types.EnvironmentSyncStatus {
 		return strings.Compare(a.EnvironmentID, b.EnvironmentID)
 	})
 	return statuses
-}
-
-func (s *VariableService) recordSyncPending(envID string) {
-	s.statusMu.Lock()
-	s.syncStatus[envID] = types.EnvironmentSyncStatus{
-		EnvironmentID: envID,
-		Status:        "pending",
-		LastSyncedAt:  s.syncStatus[envID].LastSyncedAt,
-	}
-	s.statusMu.Unlock()
 }
 
 func (s *VariableService) recordSyncStatus(envID string, err error) {
@@ -651,37 +549,6 @@ func (s *VariableService) WriteLocalEnvFile(ctx context.Context, summary types.E
 		"inMemoryCount", len(memoryVars))
 
 	return nil
-}
-
-func (s *VariableService) importRemoteLegacyVarsOnce(ctx context.Context, envID string) error {
-	unlock, err := s.importLocks.LockContext(ctx, envID)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-
-	flag := globalVariablesImportedKVPrefix + envID
-	imported, err := s.kvService.GetBool(ctx, flag, false)
-	if err != nil {
-		return err
-	}
-	if imported {
-		return nil
-	}
-
-	var out struct {
-		Data    []types.EnvVariable `json:"data"`
-		Success bool                `json:"success"`
-	}
-	if proxyEnvironmentJSONErr := s.environments.ProxyJSONRequest(ctx, envID, http.MethodGet, agentVariablesPath, nil, &out); proxyEnvironmentJSONErr != nil {
-		return proxyEnvironmentJSONErr
-	}
-
-	if importVariablesErr := s.importVariables(ctx, out.Data, envID); importVariablesErr != nil {
-		return importVariablesErr
-	}
-
-	return s.kvService.SetBool(ctx, flag, true)
 }
 
 func (s *VariableService) importVariables(ctx context.Context, vars []types.EnvVariable, scopeEnvID string) error {

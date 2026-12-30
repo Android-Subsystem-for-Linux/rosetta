@@ -16,7 +16,6 @@ import (
 	"time"
 	"uuid"
 
-	"golang.org/x/sync/semaphore"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 	"gorm.io/gorm"
@@ -35,7 +34,6 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/event/children/correlation"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/activity"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/pagination"
@@ -51,7 +49,6 @@ type (
 		db             *database.DB
 		cfg            *config.Config
 		httpClient     *http.Client
-		agentSyncs     *semaphore.Weighted
 		daemonQueue    chan CreateEventRequest
 		daemonDone     chan struct{}
 		changeEpoch    string
@@ -97,10 +94,6 @@ type (
 )
 
 const (
-	maxConcurrentAgentSyncs = 16
-	agentSyncQueueTimeout   = time.Minute
-	agentSyncPublishTimeout = 10 * time.Second
-
 	daemonEventQueueSize     = 1024
 	DaemonEventBatchSize     = 64
 	daemonEventFlushInterval = 250 * time.Millisecond
@@ -127,7 +120,6 @@ var (
 		"projects":        "project",
 		"volumes":         "volume",
 		"vulnerabilities": "vulnerability",
-		"webhooks":        "webhook",
 	}
 
 	eventDefinitions = map[EventType]eventDefinition{
@@ -185,13 +177,6 @@ var (
 		EventTypeFederatedExchange: {"Federated credential exchange: %s", "Federated credential exchange for '%s'", EventSeverityInfo},
 	}
 
-	swarmDaemonEventTypes = []mobyEvents.Type{
-		mobyEvents.ServiceEventType,
-		mobyEvents.NodeEventType,
-		mobyEvents.SecretEventType,
-		mobyEvents.ConfigEventType,
-	}
-
 	daemonEventTypes = map[mobyEvents.Type]map[mobyEvents.Action]EventType{
 		mobyEvents.ContainerEventType: {
 			mobyEvents.ActionCreate:                EventTypeContainerCreate,
@@ -244,7 +229,6 @@ func NewEventService(db *database.DB, cfg *config.Config, httpClient *http.Clien
 		db:          db,
 		cfg:         cfg,
 		httpClient:  httpClient,
-		agentSyncs:  semaphore.NewWeighted(maxConcurrentAgentSyncs),
 		daemonQueue: make(chan CreateEventRequest, daemonEventQueueSize),
 		daemonDone:  make(chan struct{}),
 	}
@@ -304,68 +288,8 @@ func (s *EventService) persistEvents(ctx context.Context, reqs []CreateEventRequ
 		}
 		s.correlateCreatedEvent(req)
 		s.PublishChange(kit.FromPtr(req.EnvironmentID), string(req.Type))
-		s.forwardEventToManager(ctx, records[index])
 	}
 	return records, nil
-}
-
-func (s *EventService) IngestAgentEvent(ctx context.Context, environmentID string, req CreateEventRequest) (*Event, error) {
-	environmentID = strings.TrimSpace(environmentID)
-	if environmentID == "" || environmentID == "0" {
-		return nil, errors.New("remote environment is required for agent event ingestion")
-	}
-	req.EnvironmentID = &environmentID
-	return s.CreateEvent(ctx, req)
-}
-
-func (s *EventService) forwardEventToManager(ctx context.Context, eventModel *Event) {
-	if !s.cfg.AgentEnabled {
-		return
-	}
-
-	evt := &agent.TunnelEvent{
-		Type:         string(eventModel.Type),
-		Severity:     string(eventModel.Severity),
-		Title:        eventModel.Title,
-		Description:  eventModel.Description,
-		ResourceType: kit.FromPtr(eventModel.ResourceType),
-		ResourceID:   kit.FromPtr(eventModel.ResourceID),
-		ResourceName: kit.FromPtr(eventModel.ResourceName),
-		UserID:       kit.FromPtr(eventModel.UserID),
-		Username:     kit.FromPtr(eventModel.Username),
-		MetadataJSON: func() []byte {
-			if eventModel.Metadata == nil {
-				return nil
-			}
-			metadataBytes, err := json.Marshal(map[string]any(eventModel.Metadata))
-			if err != nil {
-				slog.WarnContext(ctx, "Failed to marshal event metadata for agent sync", "type", eventModel.Type, "error", err)
-			}
-			return metadataBytes
-		}(),
-	}
-
-	go func(parentCtx context.Context, outgoing *agent.TunnelEvent) {
-		baseCtx := context.WithoutCancel(parentCtx)
-		acquireCtx, cancelAcquire := context.WithTimeout(baseCtx, agentSyncQueueTimeout)
-		acquireErr := s.agentSyncs.Acquire(acquireCtx, 1)
-		cancelAcquire()
-		if acquireErr != nil {
-			slog.WarnContext(baseCtx, "Dropped event sync to manager; too many in flight", "type", outgoing.Type, "error", acquireErr)
-			return
-		}
-		defer s.agentSyncs.Release(1)
-
-		syncCtx, cancel := context.WithTimeout(baseCtx, agentSyncPublishTimeout)
-		defer cancel()
-
-		if err := agent.PublishEventToManager(syncCtx, outgoing); err != nil {
-			if !errors.Is(err, agent.ErrNoActiveAgentTunnel) {
-				slog.WarnContext(syncCtx, "Failed to sync event to manager over agent tunnel", "type", outgoing.Type, "error", err)
-			}
-			return
-		}
-	}(ctx, evt)
 }
 
 func (s *EventService) ListEventsPaginated(ctx context.Context, params pagination.QueryParams) ([]types.Event, pagination.Response, error) {
@@ -805,48 +729,21 @@ func (s *EventService) SubscribeDockerEvents(eventBus *bus.DockerEventBus) (run 
 	images, unsubscribeImages := eventBus.Subscribe(mobyEvents.ImageEventType, bus.SubscribeOptions{Buffer: new(daemonEventChanBuffer)})
 	volumes, unsubscribeVolumes := eventBus.Subscribe(mobyEvents.VolumeEventType, bus.SubscribeOptions{Buffer: new(daemonEventChanBuffer)})
 	networks, unsubscribeNetworks := eventBus.Subscribe(mobyEvents.NetworkEventType, bus.SubscribeOptions{Buffer: new(daemonEventChanBuffer)})
-	swarmChannels := make([]<-chan mobyEvents.Message, 0, len(swarmDaemonEventTypes))
-	swarmUnsubscribes := make([]func(), 0, len(swarmDaemonEventTypes))
-	for _, eventType := range swarmDaemonEventTypes {
-		channel, unsubscribe := eventBus.Subscribe(eventType, bus.SubscribeOptions{Buffer: new(daemonEventChanBuffer)})
-		swarmChannels = append(swarmChannels, channel)
-		swarmUnsubscribes = append(swarmUnsubscribes, unsubscribe)
-	}
 	cleanup = sync.OnceFunc(func() {
 		unsubscribeContainers()
 		unsubscribeImages()
 		unsubscribeVolumes()
 		unsubscribeNetworks()
-		for _, unsubscribe := range swarmUnsubscribes {
-			unsubscribe()
-		}
 	})
 	return func(ctx context.Context) error {
-		swarmEvents := make(chan mobyEvents.Message, daemonEventChanBuffer)
-		var forwarders sync.WaitGroup
-		for _, channel := range swarmChannels {
-			forwarders.Go(func() {
-				for msg := range channel {
-					select {
-					case swarmEvents <- msg:
-					case <-ctx.Done():
-						return
-					}
-				}
-			})
-		}
-		go func() {
-			forwarders.Wait()
-			close(swarmEvents)
-		}()
-		return s.runDockerEvents(ctx, containers, images, volumes, networks, swarmEvents)
+		return s.runDockerEvents(ctx, containers, images, volumes, networks)
 	}, cleanup
 }
 
-func (s *EventService) runDockerEvents(ctx context.Context, containers, images, volumes, networks, swarmEvents <-chan mobyEvents.Message) error {
+func (s *EventService) runDockerEvents(ctx context.Context, containers, images, volumes, networks <-chan mobyEvents.Message) error {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
-	for containers != nil || images != nil || volumes != nil || networks != nil || swarmEvents != nil {
+	for containers != nil || images != nil || volumes != nil || networks != nil {
 		var msg mobyEvents.Message
 		var ok bool
 		select {
@@ -872,11 +769,6 @@ func (s *EventService) runDockerEvents(ctx context.Context, containers, images, 
 				networks = nil
 				continue
 			}
-		case msg, ok = <-swarmEvents:
-			if !ok {
-				swarmEvents = nil
-				continue
-			}
 		case <-ticker.C:
 			s.correlation.Prune()
 			continue
@@ -892,10 +784,7 @@ func (s *EventService) RecordDockerEvent(ctx context.Context, msg mobyEvents.Mes
 	}
 	req, ok := mapDaemonEvent(msg)
 	if !ok {
-		switch {
-		case slices.Contains(swarmDaemonEventTypes, msg.Type):
-			s.PublishChange("0", "swarm")
-		case msg.Type == mobyEvents.NetworkEventType:
+		if msg.Type == mobyEvents.NetworkEventType {
 			s.PublishChange("0", string(mobyEvents.NetworkEventType))
 		}
 		return

@@ -151,19 +151,6 @@ export function getCapacityLabel(used: number | undefined, total: number | undef
 	return `${bytes.format(used) ?? '-'} / ${bytes.format(total) ?? '-'}`;
 }
 
-export function getGpuMetric(stats: SystemStats | null): number | null {
-	const gpus = stats?.gpus?.filter((gpu) => gpu.memoryTotal > 0) ?? [];
-	if (gpus.length === 0) return null;
-	return gpus.reduce((sum, gpu) => sum + (gpu.memoryUsed / gpu.memoryTotal) * 100, 0) / gpus.length;
-}
-
-export function getGpuMetricLabel(stats: SystemStats | null): string {
-	const count = stats?.gpuCount ?? 0;
-	if (count <= 0) return '--';
-	const unit = count === 1 ? m.dashboard_meter_gpu_device() : m.dashboard_meter_gpu_devices();
-	return `${count} ${unit}`;
-}
-
 export type AttentionSeverity = 'critical' | 'warning' | 'info';
 export type AttentionTarget = { kind: 'link'; href: string } | { kind: 'upgrade' };
 export type AttentionSort = 'impact' | 'newest';

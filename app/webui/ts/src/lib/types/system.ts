@@ -228,13 +228,6 @@ export interface SystemDiskUsage {
 	stoppedContainersBytes: number;
 }
 
-export interface GPUStats {
-	name: string;
-	index: number;
-	memoryUsed: number;
-	memoryTotal: number;
-}
-
 export interface TemperatureSensor {
 	key: string;
 	temperature: number;
@@ -251,7 +244,6 @@ export interface SystemStats {
 	architecture: string;
 	platform: string;
 	hostname?: string;
-	gpus?: GPUStats[];
 	cpuTemperature?: number;
 	memoryTemperature?: number;
 	diskTemperature?: number;
@@ -262,7 +254,6 @@ export interface SystemStats {
 	diskTotal?: number;
 	disks?: HostDiskUsage[];
 	cpuCount: number;
-	gpuCount: number;
 	/** Load average and network counters are absent from v3.3.1 and older agents. */
 	loadAverage1?: number;
 	loadAverage5?: number;

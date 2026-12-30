@@ -5,7 +5,7 @@
 	import { Badge, badgeVariants } from '#lib/components/ui/badge/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
-	import { CpuIcon, GpuIcon, MemoryStickIcon, ThermometerIcon, VolumesIcon } from '#lib/icons/index.js';
+	import { CpuIcon, MemoryStickIcon, ThermometerIcon, VolumesIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import { isRosettaBridgeAvailable } from '#lib/rosetta/bridge.js';
 	import type { SystemStats } from '#lib/types/system.js';
@@ -23,8 +23,6 @@
 		getDiskMetric,
 		getAgentConnectionStateLabel,
 		getAgentTransportLabel,
-		getGpuMetric,
-		getGpuMetricLabel,
 		getMemoryMetric,
 		getRoleBadge,
 		getTemperatureLabel,
@@ -72,9 +70,8 @@
 	const cpuMetric = $derived(getCpuMetric(systemStats));
 	const memoryMetric = $derived(getMemoryMetric(systemStats));
 	const diskMetric = $derived(getDiskMetric(systemStats));
-	const gpuMetric = $derived(getGpuMetric(systemStats));
 	const temperatureMetric = $derived(getTemperatureMetric(systemStats));
-	const tileCount = $derived(3 + Number(gpuMetric !== null) + Number(temperatureMetric !== null));
+	const tileCount = $derived(3 + Number(temperatureMetric !== null));
 </script>
 
 <Card.Root variant="embedded" class="@container overflow-hidden">
@@ -223,16 +220,6 @@
 										label={getTemperatureLabel(systemStats)}
 										meterValue={temperaturePercent(temperatureMetric)}
 										tone={getTemperatureTone(temperatureMetric)}
-									/>
-								{/if}
-								{#if gpuMetric !== null}
-									<MetricTile
-										title={m.dashboard_meter_gpu()}
-										variant="cpu"
-										icon={GpuIcon}
-										value={formatPercent(gpuMetric)}
-										label={getGpuMetricLabel(systemStats)}
-										meterValue={gpuMetric}
 									/>
 								{/if}
 							{/if}

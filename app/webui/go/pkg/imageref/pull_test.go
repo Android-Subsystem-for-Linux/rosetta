@@ -19,7 +19,7 @@ func TestPullAsTag(t *testing.T) {
 	noPull := func(context.Context) error { return nil }
 
 	t.Run("rejects a pull from another repository", func(t *testing.T) {
-		err := PullAsTag(t.Context(), nil, "ghcr.io/getarcaneapp/arcane-agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", selected, noPull)
+		err := PullAsTag(t.Context(), nil, "ghcr.io/example/other@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", selected, noPull)
 		require.ErrorContains(t, err, "does not belong to repository")
 	})
 

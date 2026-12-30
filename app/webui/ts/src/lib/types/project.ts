@@ -224,47 +224,6 @@ export interface ProjectsDirectoryStatus {
 	notMounted?: boolean;
 }
 
-export type ProjectTransferMode = 'copy' | 'move';
-
-export interface ProjectTransferRequest {
-	targetEnvironmentId: string;
-	mode: ProjectTransferMode;
-	name: string;
-	includeVolumes: boolean;
-	start: boolean;
-}
-
-export interface ProjectTransferVolume {
-	key: string;
-	sourceName: string;
-	targetName: string;
-}
-
-export interface ProjectTransferCheck {
-	code: string;
-	severity: 'error' | 'warning';
-	message: string;
-	resource?: string;
-}
-
-export interface ProjectTransferResource {
-	targetEnvironmentId: string;
-	kind: 'volume' | 'network';
-	name: string;
-}
-
-export interface ProjectTransferPreflight {
-	projectName: string;
-	volumes: ProjectTransferVolume[];
-	checks: ProjectTransferCheck[];
-	sourceRunning: boolean;
-	allowed: boolean;
-}
-
-export interface ProjectTransferStarted {
-	activityId: string;
-}
-
 export type ProjectVolumeKind = 'named' | 'external' | 'driverOpts' | 'bind';
 
 export interface ProjectVolume {

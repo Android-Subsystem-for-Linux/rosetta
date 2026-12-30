@@ -1257,11 +1257,6 @@
           "version": "v2.0.7"
         },
         {
-          "importpath": "github.com/hashicorp/yamux",
-          "sha256": "31a9f29ca536613f168950c06ce5044e36c7d965c3bb57a37a91c63268ec4eaa",
-          "version": "v0.1.2"
-        },
-        {
           "importpath": "github.com/italypaleale/francis",
           "sha256": "537be4c88bdee09f8d8677f607b8a0b57986a396b8708eab390d8f513184f07e",
           "version": "v0.4.1"
@@ -1345,11 +1340,6 @@
           "importpath": "github.com/orandin/slog-gorm",
           "sha256": "15abbe697999d7e6c2691ef007456745117035d36406be8df87a38a95685386a",
           "version": "v1.4.0"
-        },
-        {
-          "importpath": "github.com/pires/go-proxyproto",
-          "sha256": "0c346cdec539ae46422b99503589548c26a571f4ba0f9627abc9af1c0ac62873",
-          "version": "v0.16.0"
         },
         {
           "importpath": "github.com/prometheus/common",

@@ -17,6 +17,15 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 )
 
+const apiEnvironmentsPrefix = "/api/agents/"
+
+func writeScopeError(c *echo.Context, msg string) error {
+	return c.JSON(http.StatusBadRequest, map[string]any{
+		"success": false,
+		"data":    map[string]any{"error": msg},
+	})
+}
+
 func NewEnvironmentScopeMiddleware(resolve httpx.EnvironmentResolver, matcher *authz.PermissionMatcher, limit func(context.Context) int) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
@@ -32,16 +41,16 @@ func NewEnvironmentScopeMiddleware(resolve httpx.EnvironmentResolver, matcher *a
 			maxEnvironments := limit(req.Context())
 			switch {
 			case slices.Contains(ids, ""):
-				return writeProxyError(c, http.StatusBadRequest, "Environment scope contains an empty environment ID")
+				return writeScopeError(c, "Environment scope contains an empty environment ID")
 			case req.Method == http.MethodGet && len(unique) > maxEnvironments:
-				return writeProxyError(c, http.StatusBadRequest, "Environment scope is limited to "+strconv.Itoa(maxEnvironments)+" environments")
+				return writeScopeError(c, "Environment scope is limited to "+strconv.Itoa(maxEnvironments)+" environments")
 			case matcher == nil || !matcher.SupportsEnvironmentAggregation(req.Method, kit.Ternary(hasSuffix, "/"+suffix, "")):
-				return writeProxyError(c, http.StatusBadRequest, "This operation does not support multiple environments")
+				return writeScopeError(c, "This operation does not support multiple environments")
 			}
 
 			body, err := io.ReadAll(http.MaxBytesReader(c.Response(), req.Body, 1<<20))
 			if err != nil {
-				return writeProxyError(c, http.StatusBadRequest, "Could not read the request body")
+				return writeScopeError(c, "Could not read the request body")
 			}
 			scope := &httpx.EnvironmentScope{
 				Handler: c.Echo(),

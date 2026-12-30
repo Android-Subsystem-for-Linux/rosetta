@@ -45,7 +45,6 @@ import (
 	versionInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/version"
 	volumeInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/volume"
 	vulnerabilityInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/vulnerability"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/jsonx"
@@ -94,7 +93,6 @@ type (
 		Config      *config.Config
 		Deps        HandlerDeps
 		ManagerDeps ManagerHandlerDeps
-		Tunnel      *agent.TunnelServer
 	}
 )
 
@@ -143,12 +141,11 @@ func SetupAPI(p SetupParams) *authz.OperationRecorder {
 	api := &authz.OperationRecorder{API: humaecho.NewWithGroup(p.Echo, p.Group, humaConfig)}
 
 	api.UseMiddleware(authInternal.NewHumaMiddleware(authInternal.HumaMiddlewareParams{
-		API:              api,
-		AuthService:      p.Deps.AuthService,
-		APIKeyService:    p.Deps.ApiKeyService,
-		PermResolver:     p.Deps.RoleService,
-		EnvTokenResolver: p.Deps.EnvironmentService,
-		Config:           p.Config,
+		API:           api,
+		AuthService:   p.Deps.AuthService,
+		APIKeyService: p.Deps.ApiKeyService,
+		PermResolver:  p.Deps.RoleService,
+		Config:        p.Config,
 	}))
 	api.UseMiddleware(middleware.NewActivityBatchID())
 	registerNormalization(api)
@@ -156,7 +153,7 @@ func SetupAPI(p SetupParams) *authz.OperationRecorder {
 	p.Deps.Health.RegisterRoutes(api)
 	p.Deps.Project.RegisterRoutes(api, p.AppContext)
 	versionInternal.RegisterVersion(api, p.Deps.Version)
-	p.Deps.Event.RegisterRoutes(api, p.Deps.EnvironmentService.ResolveEventEnvironmentByAccessToken)
+	p.Deps.Event.RegisterRoutes(api)
 	p.Deps.Activity.RegisterRoutes(api)
 	p.Deps.ContainerRegistry.RegisterRoutes(api)
 	p.Deps.Variable.RegisterRoutes(api, p.Config)

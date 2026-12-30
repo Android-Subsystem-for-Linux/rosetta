@@ -24,7 +24,6 @@ import (
 	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
 	eventInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/event"
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/agent"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/notifications"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
@@ -72,9 +71,7 @@ func newNotificationTestService(t *testing.T, db *database.DB, cfg *config.Confi
 		DB:     db,
 		Config: cfg,
 		EnvironmentSvc: environmentInternal.NewEnvironmentService(environmentInternal.EnvironmentServiceParams{
-			DB:              db,
-			EventService:    eventService,
-			SettingsService: settingsService,
+			DB: db,
 		}),
 		EventSvc:        eventService,
 		SettingsService: settingsService,
@@ -115,55 +112,12 @@ func TestNotificationService_ResolveNotificationTarget_UsesEnvironmentRecordAndF
 	require.Equal(t, "Remote Alpha", target.EnvironmentName)
 }
 
-func TestNotificationService_DispatchNotification_InvalidAccessTokenReturnsUnauthorizedSentinel(t *testing.T) {
-	ctx := t.Context()
-	_, svc := setupNotificationTestService(t)
-
-	_, err := svc.DispatchNotification(ctx, "missing-token", types.NotificationDispatchRequest{
-		Kind: types.NotificationDispatchKindImageUpdate,
-		ImageUpdate: &types.NotificationDispatchImageUpdate{
-			ImageRef:   "nginx:latest",
-			UpdateInfo: *newNotificationTestUpdateInfo(),
-		},
-	})
-
-	require.Error(t, err)
-	require.ErrorIs(t, err, ErrUnauthorizedNotificationDispatch)
-}
-
-func TestNotificationService_DispatchNotification_UnsupportedKindReturnsSentinel(t *testing.T) {
-	ctx := t.Context()
-	db, svc := setupNotificationTestService(t)
-
-	token := "remote-token"
-	now := time.Now()
-	require.NoError(t, db.WithContext(ctx).Create(&environmentInternal.Environment{
-		ID: "env-remote", CreatedAt: now, UpdatedAt: &now,
-		Name:        "Remote Agent",
-		ApiUrl:      "http://remote.example",
-		Enabled:     true,
-		Status:      string(environmentInternal.EnvironmentStatusOnline),
-		AccessToken: &token,
-	}).Error)
-
-	_, err := svc.DispatchNotification(ctx, token, types.NotificationDispatchRequest{
-		Kind: "bogus_kind",
-	})
-
-	require.Error(t, err)
-	require.ErrorIs(t, err, ErrUnsupportedDispatchKind)
-	unsupportedErr := ErrUnsupportedDispatchKind
-	require.ErrorIs(t, err, unsupportedErr)
-	require.Contains(t, err.Error(), "bogus_kind")
-}
-
-func TestNotificationService_SendImageUpdateNotification_AgentModeRequiresUpdateInfo(t *testing.T) {
+func TestNotificationService_SendImageUpdateNotification_RequiresUpdateInfo(t *testing.T) {
 	ctx := t.Context()
 	db := setupNotificationTestDB(t)
 
 	svc := newNotificationTestService(t, db, &config.Config{
-		AppUrl:       "http://localhost:3552",
-		AgentEnabled: true,
+		AppUrl: "http://127.0.0.1:0",
 	})
 
 	_, err := svc.SendImageUpdateNotification(ctx, "nginx:latest", nil, notifications.NotificationEventImageUpdate)
@@ -578,46 +532,4 @@ func TestNotificationService_NotifyEnabledProviders_SkipsFiltersAndAggregates(t 
 		var count int64
 		return db.WithContext(ctx).Model(&eventInternal.Event{}).Where("description LIKE ?", "canceled-loop-test%").Count(&count).Error == nil && count == 2
 	}, time.Second, 10*time.Millisecond)
-}
-
-func TestNotificationService_DispatchNotificationForEnvironment_ResolvesTunnelSessionEnvironment(t *testing.T) {
-	ctx := t.Context()
-	db, svc := setupNotificationTestService(t)
-
-	now := time.Now()
-	require.NoError(t, db.WithContext(ctx).Create(&environmentInternal.Environment{
-		ID: "env-agent", CreatedAt: now, UpdatedAt: &now,
-		Name:    "agent-env",
-		ApiUrl:  "http://agent:3553",
-		Enabled: true,
-	}).Error)
-
-	// No access token involved: the environment comes from the tunnel session (#3002).
-	resp, err := svc.DispatchNotificationForEnvironment(ctx, "env-agent", types.NotificationDispatchRequest{
-		Kind: types.NotificationDispatchKindImageUpdate,
-		ImageUpdate: &types.NotificationDispatchImageUpdate{
-			ImageRef:   "nginx:latest",
-			UpdateInfo: *newNotificationTestUpdateInfo(),
-		},
-	})
-	require.NoError(t, err)
-	require.Equal(t, "Notification dispatched successfully", resp.Message)
-
-	_, err = svc.DispatchNotificationForEnvironment(ctx, "env-agent", types.NotificationDispatchRequest{Kind: "bogus"})
-	require.ErrorIs(t, err, ErrUnsupportedDispatchKind)
-}
-
-func TestNotificationService_AgentDispatchRequiresTunnel(t *testing.T) {
-	ctx := t.Context()
-	db := setupNotificationTestDB(t)
-	svc := newNotificationTestService(t, db, &config.Config{AgentEnabled: true})
-
-	_, err := svc.dispatchNotificationToManager(ctx, types.NotificationDispatchRequest{
-		Kind: types.NotificationDispatchKindImageUpdate,
-		ImageUpdate: &types.NotificationDispatchImageUpdate{
-			ImageRef:   "nginx:latest",
-			UpdateInfo: *newNotificationTestUpdateInfo(),
-		},
-	})
-	require.ErrorIs(t, err, agent.ErrNoActiveAgentTunnel)
 }

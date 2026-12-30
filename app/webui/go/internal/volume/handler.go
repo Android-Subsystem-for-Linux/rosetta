@@ -4,9 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -19,7 +17,6 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
 	dockerInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/docker"
-	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/activity"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
@@ -31,11 +28,10 @@ import (
 
 type (
 	VolumeHandler struct {
-		volumeService      *VolumeService
-		dockerService      *dockerInternal.DockerClientService
-		activityService    *activityInternal.ActivityService
-		environmentService *environmentInternal.EnvironmentService
-		appCtx             context.Context
+		volumeService   *VolumeService
+		dockerService   *dockerInternal.DockerClientService
+		activityService *activityInternal.ActivityService
+		appCtx          context.Context
 	}
 
 	VolumeUsageCountsData struct {
@@ -221,18 +217,11 @@ func (h *VolumeHandler) CreateVolume(ctx context.Context, input *CreateVolumeInp
 }
 
 func (h *VolumeHandler) RenameVolume(ctx context.Context, input *RenameVolumeInput) (*handlerutil.Out[*types.Volume], error) {
-	if input.EnvironmentID == "0" {
-		if err := h.volumeService.CheckVolumeAccess(ctx, input.EnvironmentID, authz.PermVolumesRename, input.VolumeName); err != nil {
-			return nil, err
-		}
-	}
 	if input.EnvironmentID != "0" {
-		remotePath := fmt.Sprintf("/api/agents/0/volumes/%s/rename", url.PathEscape(input.VolumeName))
-		response, err := handlerutil.RemoteJSONProxy(h.environmentService.ProxyJSONRequest).JSON[types.ApiResponse[*types.Volume]](ctx, input.EnvironmentID, http.MethodPost, remotePath, input.Body)
-		if err != nil {
-			return nil, err
-		}
-		return &handlerutil.Out[*types.Volume]{Body: *response}, nil
+		return nil, huma.Error404NotFound("Environment not found")
+	}
+	if err := h.volumeService.CheckVolumeAccess(ctx, input.EnvironmentID, authz.PermVolumesRename, input.VolumeName); err != nil {
+		return nil, err
 	}
 
 	user, err := handlerutil.RequireUser(ctx)

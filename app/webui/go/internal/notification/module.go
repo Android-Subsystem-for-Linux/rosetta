@@ -5,7 +5,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil"
@@ -14,12 +13,11 @@ import (
 type (
 	Module struct {
 		service *NotificationService
-		config  *config.Config
 	}
 )
 
-func New(service *NotificationService, cfg *config.Config) *Module {
-	return &Module{service: service, config: cfg}
+func New(service *NotificationService) *Module {
+	return &Module{service: service}
 }
 
 func (m *Module) Service() *NotificationService {
@@ -31,16 +29,15 @@ func (m *Module) Service() *NotificationService {
 
 func (m *Module) RegisterRoutes(api huma.API) {
 	if m == nil {
-		RegisterNotifications(api, nil, nil)
+		RegisterNotifications(api, nil)
 		return
 	}
-	RegisterNotifications(api, m.service, m.config)
+	RegisterNotifications(api, m.service)
 }
 
-func RegisterNotifications(api huma.API, notificationSvc *NotificationService, cfg *config.Config) {
+func RegisterNotifications(api huma.API, notificationSvc *NotificationService) {
 	h := &NotificationHandler{
 		notificationService: notificationSvc,
-		config:              cfg,
 	}
 
 	middleware.RegisterWithPermission(api, huma.Operation{
@@ -107,15 +104,4 @@ func RegisterNotifications(api huma.API, notificationSvc *NotificationService, c
 	}, "action", map[string]string{
 		"test": authz.PermNotificationsTest,
 	}, h.TestNotification)
-
-	// Environment tokens are authenticated by ApiKeyAuth and revalidated by the
-	// handler. RBAC middleware cannot scope this route because it has no environment ID.
-	huma.Register(api, huma.Operation{
-		OperationID: "dispatch-notification",
-		Method:      http.MethodPost,
-		Path:        "/notifications/dispatch",
-		Summary:     "Dispatch notification from remote agent to manager",
-		Tags:        []string{"Notifications"},
-		Security:    []map[string][]string{{"ApiKeyAuth": {}}},
-	}, h.DispatchNotification)
 }

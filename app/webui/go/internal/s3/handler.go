@@ -185,6 +185,9 @@ func (h *s3DestinationHandler) test(ctx context.Context, input *s3DestinationAct
 }
 
 func (h *s3DestinationHandler) triggerRemoteSync(ctx context.Context, reason string) {
+	if h.syncRemoteDestinations == nil {
+		return
+	}
 	slog.DebugContext(ctx, "Queueing S3 destination sync to remote environments", "reason", reason)
 	h.syncRemoteDestinations(ctx)
 }

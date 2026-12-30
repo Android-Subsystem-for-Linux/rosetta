@@ -3,7 +3,6 @@ package auth
 import (
 	"bytes"
 	"context"
-	"crypto/mldsa"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -21,7 +20,6 @@ import (
 	apikeyInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/apikey"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
-	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
 	sessionInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/session"
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
@@ -40,20 +38,8 @@ type (
 		} `json:"body"`
 	}
 
-	testEnvironmentAccessResolver struct {
-		env *environmentInternal.Environment
-	}
-
-	staticPermissionResolver struct {
-		ps *authz.PermissionSet
-	}
-
 	testOperationProvider struct {
 		operation *huma.Operation
-	}
-
-	testEnvironmentTokenResolver struct {
-		env *environmentInternal.Environment
 	}
 
 	testApiKeyValidator struct {
@@ -63,149 +49,6 @@ type (
 
 	testPermissionResolver struct{}
 )
-
-var ErrInvalidEnvironmentAccessTokenForTest = context.Canceled
-
-func TestNewHumaMiddleware_AcceptsEnvironmentAccessTokenViaAPIKey(t *testing.T) {
-	token := "env-access-token"
-	router := echo.New()
-	apiGroup := router.Group("/api")
-
-	humaConfig := huma.DefaultConfig("test", "1.0.0")
-	humaConfig.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
-		"ApiKeyAuth": {
-			Type: "apiKey",
-			In:   "header",
-			Name: "X-API-Key",
-		},
-	}
-
-	api := humaecho.NewWithGroup(router, apiGroup, humaConfig)
-	api.UseMiddleware(NewHumaMiddleware(HumaMiddlewareParams{
-		API:         api,
-		AuthService: &AuthService{},
-		EnvTokenResolver: testEnvironmentAccessResolver{
-			env: &environmentInternal.Environment{
-				ID:          "env-self",
-				Name:        "Self Target",
-				AccessToken: &token,
-			},
-		},
-		Config: &config.Config{},
-	}))
-
-	huma.Register(api, huma.Operation{
-		OperationID: "secure",
-		Method:      http.MethodGet,
-		Path:        "/secure",
-		Security:    []map[string][]string{{"ApiKeyAuth": {}}},
-	}, func(ctx context.Context, _ *secureInput) (*secureOutput, error) {
-		localUser, ok := userInternal.CurrentUserFromContext(ctx)
-		require.True(t, ok)
-		require.Equal(t, "environment:env-self", localUser.ID)
-		require.Equal(t, "Self Target", localUser.Username)
-
-		ps, ok := middleware.PermissionsFromContext(ctx)
-		require.True(t, ok)
-		require.True(t, ps.Allows(authz.PermContainersStart, "env-self"))
-		require.False(t, ps.Allows(authz.PermContainersStart, "env-other"))
-		require.False(t, ps.Allows(authz.PermUsersList, ""))
-		require.False(t, ps.IsGlobalAdmin())
-
-		resp := &secureOutput{}
-		resp.Body.UserID = localUser.ID
-		return resp, nil
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/api/secure", http.NoBody)
-	req.Header.Set("X-API-Key", token)
-	rec := httptest.NewRecorder()
-
-	router.ServeHTTP(rec, req)
-
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), "environment:env-self")
-}
-
-func TestNewHumaMiddleware_UsesBearerWhenLoopbackProxySendsEnvironmentAccessToken(t *testing.T) {
-	db := setupAuthMiddlewareTestDB(t)
-	userSvc := userInternal.NewUserService(userInternal.UserServiceParams{
-		DB:                   db,
-		RevokeSessionsExcept: sessionInternal.RevokeAllUserSessionsExceptInDB,
-	})
-	sessionSvc := sessionInternal.NewSessionService(db)
-
-	signingKey := newTestSigningKey()
-	authSvc := NewAuthService(AuthServiceParams{
-		TokenCache:     NewTokenCache(),
-		UserService:    userSvc,
-		SessionService: sessionSvc,
-		Config:         &config.Config{JWTRefreshExpiry: 24 * time.Hour},
-	}).WithSigningKey(signingKey)
-	bearerToken := mintHumaMiddlewareTestToken(t, userSvc, sessionSvc, signingKey, "u-loopback")
-
-	ps := authz.NewPermissionSet()
-	ps.AddEnv("0", authz.PermContainersStart)
-
-	envToken := "remote-env-access-token"
-	router := echo.New()
-	apiGroup := router.Group("/api")
-
-	humaConfig := huma.DefaultConfig("test", "1.0.0")
-	humaConfig.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
-		"BearerAuth": {Type: "http", Scheme: "bearer"},
-		"ApiKeyAuth": {Type: "apiKey", In: "header", Name: "X-API-Key"},
-	}
-
-	api := humaecho.NewWithGroup(router, apiGroup, humaConfig)
-	api.UseMiddleware(NewHumaMiddleware(HumaMiddlewareParams{
-		API:          api,
-		AuthService:  authSvc,
-		PermResolver: staticPermissionResolver{ps: ps},
-		EnvTokenResolver: testEnvironmentAccessResolver{
-			env: &environmentInternal.Environment{
-				ID:          "remote-env",
-				Name:        "Remote Env",
-				AccessToken: &envToken,
-			},
-		},
-		Config: &config.Config{},
-	}))
-
-	huma.Register(api, huma.Operation{
-		OperationID: "loopback-start",
-		Method:      http.MethodPost,
-		Path:        "/agents/{id}/containers/{cid}/start",
-		Security: []map[string][]string{
-			{"BearerAuth": {}},
-			{"ApiKeyAuth": {}},
-		},
-		Middlewares: middleware.RequirePermission(api, authz.PermContainersStart),
-	}, func(ctx context.Context, _ *struct {
-		ID  string `path:"id"`
-		CID string `path:"cid"`
-	},
-	) (*secureOutput, error) {
-		localUser, ok := userInternal.CurrentUserFromContext(ctx)
-		require.True(t, ok)
-		require.Equal(t, "u-loopback", localUser.ID)
-
-		resp := &secureOutput{}
-		resp.Body.UserID = localUser.ID
-		return resp, nil
-	})
-
-	req := httptest.NewRequest(http.MethodPost, "/api/agents/0/containers/c/start", http.NoBody)
-	req.Header.Set("Authorization", "Bearer "+bearerToken)
-	req.Header.Set("X-API-Key", envToken)
-	req.Header.Set("X-Asl-Agent-Token", envToken)
-	rec := httptest.NewRecorder()
-
-	router.ServeHTTP(rec, req)
-
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), "u-loopback")
-}
 
 func TestNewHumaMiddleware_RejectsApiKeyOnBearerOnlyOperation(t *testing.T) {
 	router := echo.New()
@@ -499,13 +342,6 @@ func TestNewHumaMiddleware_VersionMismatchIsRecoverable(t *testing.T) {
 	})
 }
 
-func (r testEnvironmentAccessResolver) ResolveEnvironmentByAccessToken(_ context.Context, token string) (*environmentInternal.Environment, error) {
-	if r.env != nil && r.env.AccessToken != nil && *r.env.AccessToken == token {
-		return r.env, nil
-	}
-	return nil, context.Canceled
-}
-
 func setupAuthMiddlewareTestDB(t *testing.T) *database.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -516,48 +352,8 @@ func setupAuthMiddlewareTestDB(t *testing.T) *database.DB {
 	return testDB
 }
 
-func mintHumaMiddlewareTestToken(t *testing.T, userSvc *userInternal.UserService, sessionSvc *sessionInternal.SessionService, signingKey *mldsa.PrivateKey, userID string) string {
-	t.Helper()
-
-	_, err := userSvc.CreateUser(t.Context(), &userInternal.User{
-		ID:       userID,
-		Username: userID,
-	})
-	require.NoError(t, err)
-
-	exp := time.Now().Add(5 * time.Minute)
-	localSession, _, err := sessionSvc.CreateSession(t.Context(), userID, exp, types.SessionMeta{})
-	require.NoError(t, err)
-
-	claims := map[string]any{
-		"jti":      userID,
-		"sub":      "access",
-		"iat":      time.Now().Unix(),
-		"exp":      exp.Unix(),
-		"sid":      localSession.ID,
-		"user_id":  userID,
-		"username": userID,
-	}
-	return signJWXToken(t, signingKey, claims)
-}
-
-func (r staticPermissionResolver) ResolvePermissions(_ context.Context, _ string) (*authz.PermissionSet, error) {
-	return r.ps, nil
-}
-
-func (r staticPermissionResolver) ResolveApiKeyPermissions(_ context.Context, _ string) (*authz.PermissionSet, error) {
-	return r.ps, nil
-}
-
 func (p testOperationProvider) Operation() *huma.Operation {
 	return p.operation
-}
-
-func (r testEnvironmentTokenResolver) ResolveEnvironmentByAccessToken(_ context.Context, token string) (*environmentInternal.Environment, error) {
-	if r.env != nil && r.env.AccessToken != nil && *r.env.AccessToken == token {
-		return r.env, nil
-	}
-	return nil, ErrInvalidEnvironmentAccessTokenForTest
 }
 
 func (v testApiKeyValidator) ValidateApiKeyWithID(_ context.Context, rawKey string) (*userInternal.User, *apikeyInternal.ApiKey, error) {
@@ -671,71 +467,4 @@ func TestAuthMiddleware_ManagerAuthResolvesPermissionsByKeyKind(t *testing.T) {
 		router.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusOK, rec.Code)
 	})
-}
-
-func TestAuthMiddleware_ManagerAuthEnvironmentAccessToken(t *testing.T) {
-	token := "env-access-token"
-	cases := []struct {
-		name          string
-		header        string
-		adminRequired bool
-		wantStatus    int
-	}{
-		{name: "agent token ordinary route", header: "X-Asl-Agent-Token", wantStatus: http.StatusOK},
-		{name: "API key ordinary route", header: "X-API-Key", wantStatus: http.StatusOK},
-		{name: "agent token admin route", header: "X-Asl-Agent-Token", adminRequired: true, wantStatus: http.StatusForbidden},
-		{name: "API key admin route", header: "X-API-Key", adminRequired: true, wantStatus: http.StatusForbidden},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			router := echo.New()
-			authMiddleware := NewAuthMiddleware(nil, &config.Config{}).
-				WithApiKeyValidator(testApiKeyValidator{}).
-				WithEnvironmentAccessTokenResolver(testEnvironmentTokenResolver{
-					env: &environmentInternal.Environment{
-						ID:          "env-self",
-						Name:        "Self Target",
-						AccessToken: &token,
-					},
-				})
-			if tc.adminRequired {
-				authMiddleware = authMiddleware.WithAdminRequired()
-			}
-			router.Use(authMiddleware.Add())
-			called := false
-			router.GET("/secure", func(c *echo.Context) error {
-				called = true
-				currentUser := c.Get("currentUser")
-				require.NotNil(t, currentUser)
-
-				authenticatedUser, ok := currentUser.(*userInternal.User)
-				require.True(t, ok)
-				require.Equal(t, "environment:env-self", authenticatedUser.ID)
-				require.Equal(t, "Self Target", authenticatedUser.Username)
-				require.Equal(t, "environment_access_token", c.Get("authMethod"))
-
-				ps, ok := c.Get("userPermissions").(*authz.PermissionSet)
-				require.True(t, ok)
-				require.True(t, ps.Allows(authz.PermContainersStart, "env-self"))
-				require.False(t, ps.Allows(authz.PermContainersStart, "env-other"))
-				require.False(t, ps.Allows(authz.PermUsersList, ""))
-				require.False(t, ps.IsGlobalAdmin())
-
-				return c.JSON(http.StatusOK, map[string]any{"userId": authenticatedUser.ID})
-			})
-
-			req := httptest.NewRequest(http.MethodGet, "/secure", http.NoBody)
-			req.Header.Set(tc.header, token)
-			rec := httptest.NewRecorder()
-			router.ServeHTTP(rec, req)
-
-			require.Equal(t, tc.wantStatus, rec.Code)
-			require.Equal(t, !tc.adminRequired, called)
-			if tc.adminRequired {
-				require.JSONEq(t, `{"statusCode":0,"code":"FORBIDDEN","message":"You don't have permission to access this resource"}`, rec.Body.String())
-			} else {
-				require.Contains(t, rec.Body.String(), "environment:env-self")
-			}
-		})
-	}
 }

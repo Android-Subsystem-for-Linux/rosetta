@@ -30,12 +30,11 @@ type (
 	}
 
 	SettingsRuntime struct {
-		BackupVolumeName            string `json:"backupVolumeName,omitzero"`
-		FrontendTracingEnabled      bool   `json:"frontendTracingEnabled"`
-		FrontendMetricsEnabled      bool   `json:"frontendMetricsEnabled"`
-		FrontendLogsEnabled         bool   `json:"frontendLogsEnabled"`
-		AgentMTLSManagerCAAvailable bool   `json:"agentMTLSManagerCAAvailable,omitzero"`
-		DepotConfigured             bool   `json:"depotConfigured,omitzero"`
+		BackupVolumeName       string `json:"backupVolumeName,omitzero"`
+		FrontendTracingEnabled bool   `json:"frontendTracingEnabled"`
+		FrontendMetricsEnabled bool   `json:"frontendMetricsEnabled"`
+		FrontendLogsEnabled    bool   `json:"frontendLogsEnabled"`
+		DepotConfigured        bool   `json:"depotConfigured,omitzero"`
 	}
 
 	ProjectsDirectoryEntry struct {

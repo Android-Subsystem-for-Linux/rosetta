@@ -14,14 +14,6 @@ import (
 )
 
 func TestAccessSurfaceRegistryDefinesSettingsCustomizeAndLandingSemantics(t *testing.T) {
-	webhooks := requireAccessSurface(t, "settings.category.webhooks")
-	require.Equal(t, authz.AccessSurfaceKindSettingsCategory, webhooks.Kind)
-	require.Equal(t, "/system/webhooks", webhooks.URL)
-	require.Equal(t, authz.AccessModePermissions, webhooks.AccessMode)
-	require.Equal(t, authz.AccessMatchModeAnyOf, webhooks.MatchMode)
-	require.Equal(t, authz.AccessScopeModeEnvPlusGlobal, webhooks.ScopeMode)
-	require.ElementsMatch(t, []string{authz.PermWebhooksList}, webhooks.Permissions)
-
 	apiKeys := requireAccessSurface(t, "settings.category.apikeys")
 	require.Equal(t, authz.AccessScopeModeGlobalOnly, apiKeys.ScopeMode)
 	require.ElementsMatch(t, []string{authz.PermApiKeysList, authz.PermApiKeysRead}, apiKeys.Permissions)
@@ -54,29 +46,20 @@ func TestAccessSurfaceRegistryDefinesSettingsCustomizeAndLandingSemantics(t *tes
 	require.Equal(t, "/settings", settingsLanding.URL)
 	require.Equal(t, authz.AccessModeAnyChild, settingsLanding.AccessMode)
 	require.Contains(t, settingsLanding.Children, "settings.category.docker")
-	require.NotContains(t, settingsLanding.Children, "settings.category.webhooks")
 
 	systemLanding := requireAccessSurface(t, "landing.system")
 	require.Equal(t, authz.AccessSurfaceKindLanding, systemLanding.Kind)
 	require.Equal(t, "/system", systemLanding.URL)
 	require.Equal(t, authz.AccessModeAnyChild, systemLanding.AccessMode)
-	require.Contains(t, systemLanding.Children, "settings.category.webhooks")
 	require.Contains(t, systemLanding.Children, "settings.category.apikeys")
 }
 
 func TestCanAccessSurfaceEvaluatesScopeModesAndLandingChildren(t *testing.T) {
 	ps := authz.NewPermissionSet()
-	ps.AddEnv("env-a", authz.PermWebhooksList)
-
-	require.True(t, authz.CanAccessSurface(ps, "settings.category.webhooks", "env-a"))
-	require.True(t, authz.CanAccessSurface(ps, "landing.system", "env-a"))
-	require.False(t, authz.CanAccessSurface(ps, "settings.category.webhooks", "env-b"))
-	require.False(t, authz.CanAccessSurface(ps, "landing.system", "env-b"))
-	require.False(t, authz.CanAccessSurface(ps, "landing.settings", "env-a"))
-
 	ps.AddGlobal(authz.PermApiKeysRead)
 	require.True(t, authz.CanAccessSurface(ps, "settings.category.apikeys", "env-b"))
 	require.True(t, authz.CanAccessSurface(ps, "landing.system", "env-b"))
+	require.False(t, authz.CanAccessSurface(ps, "landing.settings", "env-a"))
 
 	notificationPS := authz.NewPermissionSet()
 	notificationPS.AddEnv("env-a", authz.PermNotificationsList)
@@ -125,7 +108,7 @@ func TestCanAccessSurfaceEvaluatesScopeModesAndLandingChildren(t *testing.T) {
 func TestCanAccessSurfaceGatesSettingsCategoriesByScope(t *testing.T) {
 	envSettingsPS := authz.NewPermissionSet()
 	envSettingsPS.AddEnv("env-a", authz.PermEnvironmentSettingsRead)
-	for _, category := range []string{"storage", "docker", "security", "timeouts", "tunnel", "activity", "metrics", "build"} {
+	for _, category := range []string{"storage", "docker", "security", "timeouts", "activity", "metrics", "build"} {
 		require.True(t, authz.CanAccessSurface(envSettingsPS, "settings.category."+category, "env-a"), category)
 		require.False(t, authz.CanAccessSurface(envSettingsPS, "settings.category."+category, "env-b"), category)
 	}

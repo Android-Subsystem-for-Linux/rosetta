@@ -77,12 +77,12 @@ func TestBuildPermissionExport(t *testing.T) {
 	}, handler)
 
 	huma.Register(api, huma.Operation{
-		OperationID: "ingest-agent-event",
+		OperationID: "hidden-subject",
 		Method:      http.MethodPost,
-		Path:        "/events",
+		Path:        "/subject-events",
 		Hidden:      true,
 		Security:    []map[string][]string{},
-		Metadata:    map[string]any{MetaAccess: EndpointAccessAgentToken},
+		Metadata:    map[string]any{MetaAccess: EndpointAccessSubjectToken},
 	}, handler)
 
 	diagnosticsConditions := PermissionConditions{
@@ -104,11 +104,6 @@ func TestBuildPermissionExport(t *testing.T) {
 			Path:       "/diagnostics/stream",
 			Permission: PermDiagnosticsRead,
 			Conditions: diagnosticsConditions,
-		},
-		{
-			Method: http.MethodPost,
-			Path:   "/webhooks/trigger/:token",
-			Access: EndpointAccessWebhookToken,
 		},
 	})
 
@@ -139,12 +134,6 @@ func TestBuildPermissionExport(t *testing.T) {
 			Conditions: diagnosticsConditions,
 		},
 		{
-			Method:      http.MethodPost,
-			Path:        "/events",
-			OperationID: "ingest-agent-event",
-			Access:      EndpointAccessAgentToken,
-		},
-		{
 			Method:      http.MethodGet,
 			Path:        "/health",
 			OperationID: "health",
@@ -171,6 +160,12 @@ func TestBuildPermissionExport(t *testing.T) {
 			Access:      EndpointAccessGlobalAdmin,
 		},
 		{
+			Method:      http.MethodPost,
+			Path:        "/subject-events",
+			OperationID: "hidden-subject",
+			Access:      EndpointAccessSubjectToken,
+		},
+		{
 			Method:      http.MethodGet,
 			Path:        "/users",
 			OperationID: "list-users",
@@ -185,13 +180,8 @@ func TestBuildPermissionExport(t *testing.T) {
 			OperationID: "materialized-variables",
 			Access:      EndpointAccessSudo,
 		},
-		{
-			Method: http.MethodPost,
-			Path:   "/webhooks/trigger/{token}",
-			Access: EndpointAccessWebhookToken,
-		},
 	}, export.Endpoints)
-	require.Nil(t, api.OpenAPI().Paths["/events"])
+	require.Nil(t, api.OpenAPI().Paths["/subject-events"])
 
 	actions := map[string]PermissionExportAction{}
 	for _, resource := range export.Resources {

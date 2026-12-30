@@ -105,8 +105,7 @@ type (
 	}
 
 	SyncDelete struct {
-		Actor       types.Actor
-		RemoveStack bool
+		Actor types.Actor
 	}
 
 	SyncRequest struct {
@@ -960,20 +959,6 @@ func (s *GitOpsSyncService) DeleteSync(ctx context.Context, environmentID, id st
 			s.registerSyncJob(ctx, syncRecord.ID, syncRecord.EnvironmentID, syncRecord.SyncInterval)
 		}
 	}()
-
-	if opts.RemoveStack && loadErr == nil && syncRecord.TargetType == "swarm_stack" {
-		admitCtx, cancelAdmit := context.WithTimeout(ctx, timeouts.GetDuration(s.settingsService.GetSettingsConfig().GitSyncTimeout.AsInt(), timeouts.DefaultGitSync))
-		lease, leaseErr := s.jobs.Acquire(admitCtx, id)
-		cancelAdmit()
-		if leaseErr != nil {
-			return fmt.Errorf("failed to wait for active GitOps sync: %w", leaseErr)
-		}
-		defer lease.Release(ctx)
-		if false {
-			var stackErr error
-			return fmt.Errorf("failed to remove swarm stack %s: %w", syncRecord.ProjectName, stackErr)
-		}
-	}
 
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Keyed on the sync ID, so orphaned managed flags clear even when the row could not be loaded.

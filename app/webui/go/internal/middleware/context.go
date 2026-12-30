@@ -1,4 +1,4 @@
-// Package middleware provides HTTP and Huma middleware for auth, CORS, CSRF, rate limiting, and environment proxying.
+// Package middleware provides HTTP and Huma middleware for auth, CORS, CSRF, rate limiting, and local environment guards.
 package middleware
 
 import (
@@ -16,14 +16,11 @@ type (
 )
 
 const (
-	HeaderAgentToken                            = "X-Asl-Agent-Token" // #nosec G101: header name, not a credential
-	HeaderAPIKey                                = "X-Api-Key"         // #nosec G101: header name, not a credential
+	HeaderAPIKey                                = "X-Api-Key" // #nosec G101: header name, not a credential
 	HeaderActivityBatchID                       = "X-Asl-Batch-Id"
 	HeaderUpdateInitiatorID                     = "X-Asl-Update-Initiator-Id"
 	HeaderUpdateInitiatorName                   = "X-Asl-Update-Initiator-Name"
 	HeaderUpdateInitiatorDisplayName            = "X-Asl-Update-Initiator-Display-Name"
-	HeaderForwardedPermissions                  = "X-Asl-Forwarded-Permissions"
-	HeaderIconCatalog                           = "X-Asl-Icon-Catalog"
 	ContextKeyAPIKeyID               ContextKey = "apiKeyID"
 	ContextKeyUserID                 ContextKey = "userID"
 	ContextKeyCurrentSessionID       ContextKey = "currentSessionID"
@@ -33,7 +30,6 @@ const (
 	ContextKeyRemoteAddr             ContextKey = "remoteAddr"
 	ContextKeyCurrentUser            ContextKey = "currentUser"
 	ContextKeyAuthMethod             ContextKey = "authMethod"
-	ContextKeyForwardPermissions     ContextKey = "forwardPermissions"
 )
 
 func GetUserIDFromContext(ctx context.Context) (string, bool) {

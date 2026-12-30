@@ -16,7 +16,6 @@ func newCSRFTestRouter() *echo.Echo {
 	router := echo.New()
 	router.Use(NewCSRFMiddleware(cfg).Add())
 	router.POST("/api/test", func(c *echo.Context) error { return c.NoContent(http.StatusOK) })
-	router.POST("/api/webhooks/trigger/:token", func(c *echo.Context) error { return c.NoContent(http.StatusOK) })
 	return router
 }
 
@@ -57,18 +56,6 @@ func TestCSRF_SkipsHeaderCredentialedRequests(t *testing.T) {
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	req.Header.Set("Origin", "https://evil.example.com")
 	req.Header.Set("X-Api-Key", "some-key")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-}
-
-// Public webhook trigger authenticates via its path token, not the session cookie,
-// and may receive an Origin header from an external caller; it must be bypassed.
-func TestCSRF_AllowsPublicBypassPaths(t *testing.T) {
-	router := newCSRFTestRouter()
-	req := httptest.NewRequest(http.MethodPost, "/api/webhooks/trigger/abc", http.NoBody)
-	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	req.Header.Set("Origin", "https://ci.example.com")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)

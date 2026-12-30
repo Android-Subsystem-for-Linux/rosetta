@@ -96,8 +96,7 @@ func newJobServiceForTest(t *testing.T, ctx context.Context, db *database.DB, se
 		Coordinator:   newJobCoordinatorForTest(t, db),
 		Roles:         roleInternal.NewRoleService(db),
 		LocalEnvironment: environmentInternal.NewEnvironmentService(environmentInternal.EnvironmentServiceParams{
-			DB:              db,
-			SettingsService: settingsService,
+			DB: db,
 		}),
 		LocalActivity: activityInternal.NewActivityService(db, settingsService),
 		Ctx:           ctx,
@@ -608,8 +607,7 @@ func newJobActivityTestService(t *testing.T) (*JobService, *activityInternal.Act
 		Coordinator:   newJobCoordinatorForTest(t, db),
 		Roles:         roleInternal.NewRoleService(db),
 		LocalEnvironment: environmentInternal.NewEnvironmentService(environmentInternal.EnvironmentServiceParams{
-			DB:              db,
-			SettingsService: settingsService,
+			DB: db,
 		}),
 		LocalActivity: activities,
 		Ctx:           t.Context(),
@@ -879,8 +877,7 @@ func TestJobActivityRestartRepairsFailedProjection(t *testing.T) {
 		Coordinator:   svc.runs,
 		Roles:         roleInternal.NewRoleService(db),
 		LocalEnvironment: environmentInternal.NewEnvironmentService(environmentInternal.EnvironmentServiceParams{
-			DB:              db,
-			SettingsService: svc.settings,
+			DB: db,
 		}),
 		LocalActivity: activities,
 		Ctx:           ctx,

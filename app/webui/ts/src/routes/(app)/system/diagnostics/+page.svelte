@@ -226,8 +226,6 @@
 		if (!ws?.refresh()) error = m.disconnected();
 	}
 
-	const DIAGNOSTICS_PROFILING_CAPABILITY = 'diagnostics-profiling-v1';
-
 	let selectedProfileEnvId = $state(LOCAL_DOCKER_ENVIRONMENT_ID);
 	const profileAgents = $derived(
 		environmentStore.available.filter((env) => env.id !== LOCAL_DOCKER_ENVIRONMENT_ID && isEnvironmentOnline(env))
@@ -236,11 +234,7 @@
 	const profileEnvId = $derived(
 		profileAgents.some((env) => env.id === selectedProfileEnvId) ? selectedProfileEnvId : LOCAL_DOCKER_ENVIRONMENT_ID
 	);
-	const selectedProfileEnv = $derived(profileAgents.find((env) => env.id === profileEnvId));
-	const selectedProfileEnvSupportsProfiling = $derived(
-		profileEnvId === LOCAL_DOCKER_ENVIRONMENT_ID ||
-			(selectedProfileEnv?.agentCapabilities?.includes(DIAGNOSTICS_PROFILING_CAPABILITY) ?? false)
-	);
+	const selectedProfileEnvSupportsProfiling = $derived(profileEnvId === LOCAL_DOCKER_ENVIRONMENT_ID);
 
 	let dumpEnvId = $state(LOCAL_DOCKER_ENVIRONMENT_ID);
 	const dumpOpen = $state<{ goroutine: boolean; heap: boolean }>({ goroutine: false, heap: false });

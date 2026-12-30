@@ -4,7 +4,6 @@ go_library(
     name = "handlerutil",
     srcs = [
         "handlerutil.go",
-        "remote_proxy.go",
         "user.go",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil",
@@ -12,7 +11,6 @@ go_library(
     deps = [
         "//app/webui/go/internal/common",
         "//app/webui/go/internal/middleware",
-        "//app/webui/go/pkg/agent",
         "//app/webui/go/pkg/httpx",
         "//app/webui/go/pkg/pagination",
         "//app/webui/go/pkg/validation",

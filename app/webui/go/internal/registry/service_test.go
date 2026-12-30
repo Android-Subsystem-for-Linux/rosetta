@@ -1042,7 +1042,7 @@ func TestContainerRegistryService_InspectImageDigest_UsesStoredCredentialsForNon
 		return &fakeRegistryDaemonClient{
 			distributionInspectFn: func(ctx context.Context, imageRef string, options mobyClient.DistributionInspectOptions) (mobyClient.DistributionInspectResult, error) {
 				calls++
-				assert.Equal(t, "ghcr.io/getarcaneapp/agent:latest", imageRef)
+				assert.Equal(t, "ghcr.io/example/app:latest", imageRef)
 
 				authCfg := decodeRegistryAuth(t, options.EncodedRegistryAuth)
 				assert.Equal(t, "ghcr-user", authCfg.Username)
@@ -1057,7 +1057,7 @@ func TestContainerRegistryService_InspectImageDigest_UsesStoredCredentialsForNon
 		}, nil
 	})
 
-	result, err := svc.InspectImageDigest(t.Context(), "ghcr.io/getarcaneapp/agent:latest", nil)
+	result, err := svc.InspectImageDigest(t.Context(), "ghcr.io/example/app:latest", nil)
 	require.NoError(t, err)
 	assert.Equal(t, 1, calls)
 	assert.Equal(t, wantDigest, result.Digest)
@@ -1091,7 +1091,7 @@ func TestContainerRegistryService_InspectImageDigest_UsesStoredCredentialsInstea
 		}, nil
 	})
 
-	result, err := svc.InspectImageDigest(t.Context(), "ghcr.io/getarcaneapp/agent:latest", nil)
+	result, err := svc.InspectImageDigest(t.Context(), "ghcr.io/example/app:latest", nil)
 	require.NoError(t, err)
 	assert.Zero(t, anonymousCalls)
 	assert.Equal(t, wantDigest, result.Digest)
@@ -1149,7 +1149,7 @@ func TestContainerRegistryService_InspectImageDigest_DoesNotFallBackToAnonymousO
 		}, nil
 	})
 
-	result, err := svc.InspectImageDigest(t.Context(), "ghcr.io/getarcaneapp/agent:latest", nil)
+	result, err := svc.InspectImageDigest(t.Context(), "ghcr.io/example/app:latest", nil)
 	require.Error(t, err)
 	assert.Zero(t, anonymousCalls, "must not burn anonymous quota when the credential itself is rate limited")
 	require.NotNil(t, result)
@@ -1173,7 +1173,7 @@ func TestContainerRegistryService_InspectImageDigest_ShortRetryAfterUsesExponent
 		}, nil
 	})
 
-	_, err := svc.InspectImageDigest(t.Context(), "ghcr.io/getarcaneapp/agent:latest", nil)
+	_, err := svc.InspectImageDigest(t.Context(), "ghcr.io/example/app:latest", nil)
 	require.Error(t, err)
 	require.Len(t, callTimes, 5)
 	firstGap := callTimes[1].Sub(callTimes[0])
@@ -1218,7 +1218,7 @@ func TestContainerRegistryService_InspectImageDigest_FallbackUsesStoredCredentia
 		}),
 	})
 
-	result, err := svc.InspectImageDigest(t.Context(), "ghcr.io/getarcaneapp/agent:latest", nil)
+	result, err := svc.InspectImageDigest(t.Context(), "ghcr.io/example/app:latest", nil)
 	require.NoError(t, err)
 	assert.Zero(t, anonymousCalls)
 	assert.Equal(t, wantDigest, result.Digest)

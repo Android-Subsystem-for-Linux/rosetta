@@ -25,9 +25,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
 	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/job/children/remote"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/job/children/runtime"
-	kvInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/kv"
 	roleInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/role"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/scheduler/runs"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/scheduler/schedule"
@@ -44,7 +42,6 @@ type (
 
 		activity    *activityInternal.ActivityService
 		runs        *runs.Coordinator
-		remote      *remote.Service
 		environment *environmentInternal.EnvironmentService
 		roles       *roleInternal.RoleService
 		db          *database.DB
@@ -78,7 +75,6 @@ func NewJobService(p JobServiceParams) *JobService {
 		lifecycleCtx: p.Ctx,
 		activity:     p.LocalActivity,
 		runs:         p.Coordinator,
-		remote:       remote.New(p.Coordinator, kvInternal.NewKVService(p.DB), p.LocalEnvironment),
 		environment:  p.LocalEnvironment,
 		roles:        p.Roles,
 		db:           p.DB,
@@ -449,21 +445,9 @@ func (s *JobService) Submit(ctx context.Context, request types.SchedulerRequest)
 		RequestedBy:      request.RequestedBy,
 	}
 	if request.EnvironmentID != "0" {
-		if s.cfg.AgentEnabled {
-			return types.SchedulerRun{}, errors.New("agents cannot queue work for another environment")
-		}
-		env, err := s.environment.GetEnvironmentByID(ctx, request.EnvironmentID)
-		if err != nil {
-			return types.SchedulerRun{}, err
-		}
-		if !env.Enabled {
-			return types.SchedulerRun{}, errors.New("environment is disabled")
-		}
-		metadata, ok := types.GetJobMetadata(request.JobID)
-		if !strings.HasPrefix(request.JobID, "gitops-sync:") && !strings.HasPrefix(request.JobID, "volume-backup:") && (!ok || metadata.ManagerOnly || !metadata.CanRunManually) {
-			return types.SchedulerRun{}, errors.New("job is not remotely runnable")
-		}
-	} else if err := s.validateLocalJob(ctx, request.JobID); err != nil {
+		return types.SchedulerRun{}, environmentInternal.ErrEnvironmentNotFound
+	}
+	if err := s.validateLocalJob(ctx, request.JobID); err != nil {
 		return types.SchedulerRun{}, err
 	}
 	if err := s.authorizeRun(
@@ -533,7 +517,7 @@ func (s *JobService) executeRun(ctx context.Context, run types.SchedulerRun) (re
 		return types.SchedulerOutcome{Status: types.RunStatusFailed}, err
 	}
 	if run.EnvironmentID != "0" {
-		return s.remote.Deliver(ctx, run)
+		return types.SchedulerOutcome{Status: types.RunStatusFailed, Message: "Environment not found"}, environmentInternal.ErrEnvironmentNotFound
 	}
 	if requiresLocalDocker(run.JobID) ||
 		strings.HasPrefix(run.JobID, "gitops-sync:") || strings.HasPrefix(run.JobID, "volume-backup:") || strings.HasPrefix(run.JobID, "system-backup:") {
@@ -685,20 +669,9 @@ func (s *JobService) reconcileRun(ctx context.Context, run types.SchedulerRun) (
 	}, nil
 }
 
-// Remote retries follow the delivery protocol and retain confirmed target progress.
 func (s *JobService) RetryRun(ctx context.Context, environmentID, jobID, runID string) (types.SchedulerRun, error) {
 	if environmentID != "0" {
-		run, err := s.runs.Get(ctx, environmentID, jobID, runID)
-		if errors.Is(err, runs.ErrRunNotFound) {
-			return s.remote.MutateAgentRun(ctx, environmentID, jobID, runID, "retry")
-		}
-		if err != nil {
-			return run, err
-		}
-		if authorizeRunErr := s.authorizeRun(ctx, run); authorizeRunErr != nil {
-			return run, authorizeRunErr
-		}
-		return s.remote.RetryRun(ctx, run)
+		return types.SchedulerRun{}, environmentInternal.ErrEnvironmentNotFound
 	}
 	if err := s.validateLocalJob(ctx, jobID); err != nil {
 		return types.SchedulerRun{}, err
@@ -715,29 +688,6 @@ func (s *JobService) RetryRun(ctx context.Context, environmentID, jobID, runID s
 		}
 	}
 	return s.runs.Retry(ctx, environmentID, jobID, runID)
-}
-
-func (s *JobService) ListRemoteJobs(ctx context.Context, environmentID string) (*types.JobListResponse, error) {
-	catalog, err := s.remote.Catalog(ctx, environmentID)
-	if err != nil {
-		return nil, err
-	}
-	jobs, err := runtime.ApplyStatuses(ctx, s.runs, s.scheduler, environmentID, catalog.Jobs, map[string]types.SchedulerQueueRecord{})
-	if err != nil {
-		return nil, err
-	}
-	slices.SortFunc(jobs, func(left, right types.JobStatus) int { return strings.Compare(left.ID, right.ID) })
-	return &types.JobListResponse{ //exhaustruct:enforce
-		DurableRuns: catalog.DurableRuns,
-		ObservedAt:  catalog.ObservedAt,
-		Timezone:    catalog.Timezone,
-		Offline:     catalog.Offline,
-		Jobs:        jobs,
-		IsAgent:     catalog.IsAgent,
-
-		Environments:       nil,
-		FailedEnvironments: nil,
-	}, nil
 }
 
 func (s *JobService) AggregateJobs(ctx context.Context) (types.JobListResponse, error) {
@@ -785,52 +735,25 @@ func (s *JobService) AggregateJobSchedules(ctx context.Context) (types.JobSchedu
 }
 
 func (s *JobService) ListRuns(ctx context.Context, environmentID, jobID string, page, limit int) (types.SchedulerRunList, error) {
-	if environmentID == "0" {
-		return s.runs.List(ctx, environmentID, jobID, page, limit)
+	if environmentID != "0" {
+		return types.SchedulerRunList{}, environmentInternal.ErrEnvironmentNotFound
 	}
-	merged, err := s.remote.Runs(ctx, environmentID, jobID)
-	if err != nil {
-		return types.SchedulerRunList{}, err
-	}
-	localRuns := make([]types.SchedulerRun, 0, len(merged))
-	for _, run := range merged {
-		localRuns = append(localRuns, runtime.ProjectRunOutcome(run))
-	}
-	slices.SortFunc(localRuns, func(left, right types.SchedulerRun) int {
-		if left.CreatedAt.Equal(right.CreatedAt) {
-			return strings.Compare(left.ID, right.ID)
-		}
-		return right.CreatedAt.Compare(left.CreatedAt)
-	})
-	page = max(page, 1)
-	limit = min(max(limit, 1), 100)
-	start := kit.Ternary(page-1 <= len(localRuns)/limit, min((page-1)*limit, len(localRuns)), len(localRuns))
-	return types.SchedulerRunList{
-		Runs:  localRuns[start:min(start+limit, len(localRuns))],
-		Total: len(localRuns),
-		Page:  page,
-		Limit: limit,
-	}, nil
+	return s.runs.List(ctx, environmentID, jobID, page, limit)
 }
 
 func (s *JobService) GetRun(ctx context.Context, environmentID, jobID, runID string) (types.SchedulerRun, error) {
+	if environmentID != "0" {
+		return types.SchedulerRun{}, environmentInternal.ErrEnvironmentNotFound
+	}
 	run, err := s.runs.Get(ctx, environmentID, jobID, runID)
-	if environmentID == "0" || !errors.Is(err, runs.ErrRunNotFound) {
-		return runtime.ProjectRunOutcome(run), err
-	}
-	run, err = s.remote.AgentRun(ctx, environmentID, jobID, runID)
-	if err != nil {
-		return types.SchedulerRun{}, err
-	}
-	return runtime.ProjectRunOutcome(run), nil
+	return runtime.ProjectRunOutcome(run), err
 }
 
 func (s *JobService) CancelRun(ctx context.Context, environmentID, jobID, runID string) (types.SchedulerRun, error) {
-	_, err := s.runs.Get(ctx, environmentID, jobID, runID)
-	if environmentID != "0" && errors.Is(err, runs.ErrRunNotFound) {
-		return s.remote.MutateAgentRun(ctx, environmentID, jobID, runID, "cancel")
+	if environmentID != "0" {
+		return types.SchedulerRun{}, environmentInternal.ErrEnvironmentNotFound
 	}
-	if err != nil {
+	if _, err := s.runs.Get(ctx, environmentID, jobID, runID); err != nil {
 		return types.SchedulerRun{}, err
 	}
 	return s.runs.Cancel(ctx, environmentID, jobID, runID)

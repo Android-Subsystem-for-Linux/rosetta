@@ -1,7 +1,6 @@
 package event
 
 import (
-	"context"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -28,26 +27,14 @@ func (m *Module) Service() *EventService {
 	return m.service
 }
 
-func (m *Module) RegisterRoutes(api huma.API, resolveEnvironment func(context.Context, string) (string, error)) {
-	RegisterEvents(api, m.Service(), resolveEnvironment)
+func (m *Module) RegisterRoutes(api huma.API) {
+	RegisterEvents(api, m.Service())
 }
 
-func RegisterEvents(api huma.API, eventService *EventService, resolveEnvironment func(context.Context, string) (string, error)) {
+func RegisterEvents(api huma.API, eventService *EventService) {
 	h := &EventHandler{
-		eventService:       eventService,
-		resolveEnvironment: resolveEnvironment,
+		eventService: eventService,
 	}
-
-	huma.Register(api, huma.Operation{
-		OperationID: "ingest-agent-event",
-		Method:      http.MethodPost,
-		Path:        "/events",
-		Summary:     "Ingest an agent event",
-		Tags:        []string{"Events"},
-		Hidden:      true,
-		Security:    []map[string][]string{},
-		Metadata:    map[string]any{authz.MetaAccess: authz.EndpointAccessAgentToken},
-	}, middleware.EchoHandler(h.IngestAgentEvent))
 
 	middleware.RegisterWithPermission(api, huma.Operation{
 		OperationID: "listEvents",

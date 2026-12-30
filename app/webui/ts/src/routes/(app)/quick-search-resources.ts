@@ -6,7 +6,6 @@ import {
 	ContainersIcon,
 	EnvironmentsIcon,
 	GitBranchIcon,
-	GlobeIcon,
 	HammerIcon,
 	ImagesIcon,
 	NetworksIcon,
@@ -176,13 +175,6 @@ export const resourceTypes: Record<string, ResourceType> = {
 		href: (result) => environmentHref(resolve('/(app)/gitops'), result.environmentId ?? ''),
 		accessSurfaces: ['route.gitops'],
 		permission: 'gitops:list'
-	},
-	webhook: {
-		heading: () => m.webhook_page_title(),
-		icon: GlobeIcon,
-		href: () => resolve('/(app)/system/webhooks'),
-		accessSurfaces: ['settings.category.webhooks'],
-		permission: 'webhooks:list'
 	},
 	template: {
 		heading: () => m.templates_title(),

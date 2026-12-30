@@ -62,7 +62,6 @@ go_test(
         "//app/webui/go/internal/settings",
         "//app/webui/go/internal/user",
         "//app/webui/go/internal/version",
-        "//app/webui/go/pkg/agent",
         "//app/webui/go/pkg/authz",
         "//app/webui/go/pkg/cookie",
         "//app/webui/go/types",

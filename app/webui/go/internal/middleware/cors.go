@@ -42,7 +42,6 @@ func (m *CORSMiddleware) Add() echo.MiddlewareFunc {
 			"Cache-Control",
 			"Origin",
 			"Referer",
-			HeaderAgentToken,
 			"X-API-Key",
 		},
 		ExposeHeaders: []string{

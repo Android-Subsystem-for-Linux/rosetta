@@ -248,8 +248,6 @@ func TestSetupAPIForSpec_PublicRoutesOverrideSecurity(t *testing.T) {
 		{path: "/health", method: "GET"},
 		{path: "/health", method: "HEAD"},
 		{path: "/agents/{id}/settings/public", method: "GET"},
-		{path: "/agents/pair", method: "POST"},
-		{path: "/agents/enroll", method: "POST"},
 		{path: "/version", method: "GET"},
 		{path: "/app/version", method: "GET"},
 	}
@@ -323,9 +321,6 @@ func TestSetupAPIForSpec_HiddenOperationsKeepAccess(t *testing.T) {
 	}
 
 	for key, want := range map[string]string{
-		"POST /events":                         authz.EndpointAccessAgentToken,
-		"POST /tunnel/mtls/enroll":             authz.EndpointAccessAgentToken,
-		"POST /webhooks/trigger/{token}":       authz.EndpointAccessWebhookToken,
 		"GET /agents/{id}/debug/pprof/{name}":  authz.EndpointAccessPermission,
 		"POST /agents/{id}/debug/pprof/symbol": authz.EndpointAccessPermission,
 	} {
@@ -335,6 +330,8 @@ func TestSetupAPIForSpec_HiddenOperationsKeepAccess(t *testing.T) {
 	require.Equal(t, authz.PermDiagnosticsProfile, access["POST /agents/{id}/debug/pprof/symbol"].Permission)
 	require.Nil(t, api.OpenAPI().Paths["/docs"])
 	require.Nil(t, api.OpenAPI().Paths["/webhooks/trigger/{token}"])
+	require.Nil(t, api.OpenAPI().Paths["/agents/enroll"])
+	require.Nil(t, api.OpenAPI().Paths["/agents/pair"])
 }
 
 func TestVariableMaterializationRoutesAreAgentOnly(t *testing.T) {
