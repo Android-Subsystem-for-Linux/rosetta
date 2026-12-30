@@ -214,16 +214,23 @@ impl Compiler {
             }
             self.x64_soft_mmu_load_ea(instruction, width, 23, 0, Pc::Guest(instruction.pc), 0);
         } else {
-            self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+            let order = self.x64_load_order(instruction.pc);
             if let Register::Gpr(target @ (0..=3 | 5..=15)) = destination
                 && (!x86 || target < 8)
                 && base == 4
                 && width == full_width
             {
-                // LDR Xt/Wt, [X27, X4]：直接写目的；RSP/ESP 随后一条 ADD 提交。
-                let load_op = if x86 { 0xb860_6800 } else { 0xf860_6800 };
-                self.code
-                    .push_u32(load_op | (4 << 16) | (27 << 5) | u32::from(target));
+                if matches!(order, X64LoadOrder::Lrcpc2 | X64LoadOrder::Lrcpc1) {
+                    self.x64_stack_top();
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                    self.emit_x64_load(instruction.pc, width, target, 16);
+                } else {
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                    // LDR Xt/Wt, [X27, X4]：直接写目的；RSP/ESP 随后一条 ADD 提交。
+                    let load_op = if x86 { 0xb860_6800 } else { 0xf860_6800 };
+                    self.code
+                        .push_u32(load_op | (4 << 16) | (27 << 5) | u32::from(target));
+                }
                 self.x64_stack_checkpoint(
                     instruction,
                     vec![Binding {
@@ -234,19 +241,38 @@ impl Compiler {
                         },
                     }],
                 );
+                if order == X64LoadOrder::HalfBarrier {
+                    self.code.push_u32(DMB_ISHLD);
+                }
                 self.x64_add_sp(u32::from(bytes));
                 self.checkpoint(Pc::Guest(next_pc), 0, false);
                 return Ok(());
             }
-            // LDRH/LDR W/LDR X x23, [x27, Xbase]；x23 只是捕获值。
-            let load_op = match bytes {
-                2 => 0x7860_6800,
-                4 => 0xb860_6800,
-                _ => 0xf860_6800,
-            };
-            self.code
-                .push_u32(load_op | (u32::from(base) << 16) | (27 << 5) | 23);
-            self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+            if matches!(order, X64LoadOrder::Lrcpc2 | X64LoadOrder::Lrcpc1) {
+                if x86 {
+                    // ADD X16, X27, W(base), UXTW
+                    self.code.push_u32(0x8b20_4370 | (u32::from(base) << 16));
+                } else {
+                    dynasm!(self.code; .arch aarch64; add x16, x27, X(base));
+                }
+                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                self.emit_x64_load(instruction.pc, width, 23, 16);
+                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+            } else {
+                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                // LDRH/LDR W/LDR X x23, [x27, Xbase]；x23 只是捕获值。
+                let load_op = match bytes {
+                    2 => 0x7860_6800,
+                    4 => 0xb860_6800,
+                    _ => 0xf860_6800,
+                };
+                self.code
+                    .push_u32(load_op | (u32::from(base) << 16) | (27 << 5) | 23);
+                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+                if order == X64LoadOrder::HalfBarrier {
+                    self.code.push_u32(DMB_ISHLD);
+                }
+            }
         }
         if destination == Register::Gpr(4) {
             if width == Width::Half {

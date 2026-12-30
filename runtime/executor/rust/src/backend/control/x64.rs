@@ -39,6 +39,7 @@ use crate::{
     backend::{
         CompileError, Compiler,
         control::{ExitTarget, PendingTransfer},
+        memory::{DMB_ISH, DMB_ISHLD, X64LoadOrder, X64StoreOrder},
     },
     ir::*,
     recovery::{Binding, Layout, Location, Pc},
@@ -186,36 +187,18 @@ impl Compiler {
                 }],
                 ..Layout::default()
             });
+            let width = if x86 { Width::Word } else { Width::Double };
             self.checkpoint(Pc::Guest(instruction.pc), layout, true);
-            if x86 {
-                dynasm!(self.code; .arch aarch64; str w24, [x16]);
-            } else {
-                dynasm!(self.code; .arch aarch64; str x24, [x16]);
-            }
+            self.emit_x64_store(instruction.pc, width, 24, 16);
             self.code.dynamic_label(done);
             self.restore_point(done_point);
             self.exit_saved(ExitKind::Call, instruction.length, target, None);
             return Ok(());
         }
+        let width = if x86 { Width::Word } else { Width::Double };
         self.guest_constant(17, instruction.next_pc_for(self.isa));
-        self.x64_sub_sp(bytes);
-        let layout = self.layout(Layout {
-            bindings: vec![Binding {
-                register: Register::Gpr(4),
-                location: Location::Displaced {
-                    hardware: 4,
-                    delta: i64::from(bytes),
-                },
-            }],
-            ..Layout::default()
-        });
-        self.checkpoint(Pc::Guest(instruction.pc), layout, true);
         // 压栈 store 是 CALL 的提交点；之后按转移目标恢复。
-        if x86 {
-            dynasm!(self.code; .arch aarch64; str w17, [x27, x4]);
-        } else {
-            dynasm!(self.code; .arch aarch64; str x17, [x27, x4]);
-        }
+        self.x64_stack_push_direct(instruction, width, 17);
         self.checkpoint(target.point(), 0, false);
         self.exit_saved(ExitKind::Call, instruction.length, target, None);
         Ok(())
@@ -281,24 +264,29 @@ impl Compiler {
             return Err(CompileError::Unsupported("x64 RET in non-x86 source"));
         }
         let x86 = self.isa == Isa::X86;
+        let width = if x86 { Width::Word } else { Width::Double };
         if self.is_soft_mmu(instruction.pc) {
             self.x64_guest_stack_top();
-            self.x64_soft_mmu_load_ea(
-                instruction,
-                if x86 { Width::Word } else { Width::Double },
-                23,
-                0,
-                Pc::Guest(instruction.pc),
-                0,
-            );
+            self.x64_soft_mmu_load_ea(instruction, width, 23, 0, Pc::Guest(instruction.pc), 0);
         } else {
-            self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-            if x86 {
-                dynasm!(self.code; .arch aarch64; ldr w23, [x27, x4]);
+            let order = self.x64_load_order(instruction.pc);
+            if matches!(order, X64LoadOrder::Lrcpc2 | X64LoadOrder::Lrcpc1) {
+                self.x64_stack_top();
+                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                self.emit_x64_load(instruction.pc, width, 23, 16);
+                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
             } else {
-                dynasm!(self.code; .arch aarch64; ldr x23, [x27, x4]);
+                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                if x86 {
+                    dynasm!(self.code; .arch aarch64; ldr w23, [x27, x4]);
+                } else {
+                    dynasm!(self.code; .arch aarch64; ldr x23, [x27, x4]);
+                }
+                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+                if order == X64LoadOrder::HalfBarrier {
+                    self.code.push_u32(DMB_ISHLD);
+                }
             }
-            self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         }
         let fault = self.x64_fault_label(instruction, ExitKind::X64GeneralProtection);
         self.exit_saved(
@@ -322,21 +310,11 @@ impl Compiler {
     }
 
     pub(in crate::backend) fn emit_load(&mut self, width: Width, dst: u8, base: u8) {
-        match width {
-            Width::Byte => dynasm!(self.code; .arch aarch64; ldrb W(dst), [X(base)]),
-            Width::Half => dynasm!(self.code; .arch aarch64; ldrh W(dst), [X(base)]),
-            Width::Word => dynasm!(self.code; .arch aarch64; ldr W(dst), [X(base)]),
-            Width::Double => dynasm!(self.code; .arch aarch64; ldr X(dst), [X(base)]),
-        }
+        self.emit_x64_load(self.current_pc, width, dst, base);
     }
 
     pub(in crate::backend) fn emit_store(&mut self, width: Width, src: u8, base: u8) {
-        match width {
-            Width::Byte => dynasm!(self.code; .arch aarch64; strb W(src), [X(base)]),
-            Width::Half => dynasm!(self.code; .arch aarch64; strh W(src), [X(base)]),
-            Width::Word => dynasm!(self.code; .arch aarch64; str W(src), [X(base)]),
-            Width::Double => dynasm!(self.code; .arch aarch64; str X(src), [X(base)]),
-        }
+        self.emit_x64_store(self.current_pc, width, src, base);
     }
 
     pub(in crate::backend) fn x64_fault_label(

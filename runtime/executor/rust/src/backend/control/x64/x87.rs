@@ -189,10 +189,13 @@ impl Compiler {
                     }
                     self.checkpoint(Pc::Guest(instruction.pc), 0, true);
                     match width {
-                        X87Width::Single => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
-                        X87Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
+                        X87Width::Single => self.emit_x64_load(instruction.pc, Width::Word, 23, 16),
+                        X87Width::Double => {
+                            self.emit_x64_load(instruction.pc, Width::Double, 23, 16);
+                        }
                         X87Width::Extended => {
-                            dynasm!(self.code; .arch aarch64; ldr x23, [x16]; ldrh w24, [x16, 8])
+                            self.emit_x64_load(instruction.pc, Width::Double, 23, 16);
+                            self.emit_x64_load_offset(instruction.pc, Width::Half, 24, 16, 8, 17);
                         }
                     }
                     self.checkpoint(Pc::Guest(instruction.pc), 0, false);
@@ -319,10 +322,11 @@ impl Compiler {
         } else {
             self.checkpoint(Pc::Guest(instruction.pc), 0, true);
             match width {
-                X87Width::Single => dynasm!(self.code; .arch aarch64; str w23, [x16]),
-                X87Width::Double => dynasm!(self.code; .arch aarch64; str x23, [x16]),
+                X87Width::Single => self.emit_x64_store(instruction.pc, Width::Word, 23, 16),
+                X87Width::Double => self.emit_x64_store(instruction.pc, Width::Double, 23, 16),
                 X87Width::Extended => {
-                    dynasm!(self.code; .arch aarch64; str x23, [x16]; strh w24, [x16, 8])
+                    self.emit_x64_store(instruction.pc, Width::Double, 23, 16);
+                    self.emit_x64_store_offset(instruction.pc, Width::Half, 24, 16, 8, 17);
                 }
             }
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
@@ -380,9 +384,11 @@ impl Compiler {
         );
         self.restore_point(fault_point);
         if load {
-            dynasm!(self.code; .arch aarch64; ldr x23, [x16]; ldrh w24, [x16, 8]);
+            self.emit_x64_load(instruction.pc, Width::Double, 23, 16);
+            self.emit_x64_load_offset(instruction.pc, Width::Half, 24, 16, 8, 17);
         } else {
-            dynasm!(self.code; .arch aarch64; str x23, [x16]; strh w24, [x16, 8]);
+            self.emit_x64_store(instruction.pc, Width::Double, 23, 16);
+            self.emit_x64_store_offset(instruction.pc, Width::Half, 24, 16, 8, 17);
         }
         self.restore_point(resume_point);
         self.code.dynamic_label(done);

@@ -26,54 +26,84 @@ impl X64AddressWidth {
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct A64Features {
-    dit: bool,
-    lse: bool,
-    aes: bool,
-    pmull: bool,
-    crc: bool,
+    /// 紧凑位图，确保 `Target` 内嵌进 `Executable` 不突破缓存行体积预算。
+    bits: u16,
 }
 
 impl A64Features {
-    /// 调用方提供的特性条件；构造不读取当前机器的 HWCAP。
-    pub const fn new(dit: bool, lse: bool) -> Self {
-        Self {
-            dit,
-            lse,
-            aes: false,
-            pmull: false,
-            crc: false,
+    const BIT_DIT: u16 = 1 << 0;
+    const BIT_LSE: u16 = 1 << 1;
+    const BIT_AES: u16 = 1 << 2;
+    const BIT_PMULL: u16 = 1 << 3;
+    const BIT_CRC: u16 = 1 << 4;
+    const BIT_LRCPC: u16 = 1 << 5;
+    const BIT_LRCPC2: u16 = 1 << 6;
+    const BIT_LRCPC3: u16 = 1 << 7;
+
+    const fn set(mut self, mask: u16, enabled: bool) -> Self {
+        if enabled {
+            self.bits |= mask;
+        } else {
+            self.bits &= !mask;
         }
+        self
     }
 
-    pub const fn with_crypto(mut self, aes: bool, pmull: bool) -> Self {
-        self.aes = aes;
-        self.pmull = pmull;
-        self
+    const fn has(self, mask: u16) -> bool {
+        (self.bits & mask) != 0
+    }
+
+    /// 调用方提供的特性条件；构造不读取当前机器的 HWCAP。
+    pub const fn new(dit: bool, lse: bool) -> Self {
+        Self { bits: 0 }
+            .set(Self::BIT_DIT, dit)
+            .set(Self::BIT_LSE, lse)
+    }
+
+    pub const fn with_crypto(self, aes: bool, pmull: bool) -> Self {
+        self.set(Self::BIT_AES, aes).set(Self::BIT_PMULL, pmull)
     }
 
     pub const fn aes(self) -> bool {
-        self.aes
+        self.has(Self::BIT_AES)
     }
 
     pub const fn pmull(self) -> bool {
-        self.pmull
+        self.has(Self::BIT_PMULL)
     }
 
-    pub const fn with_crc(mut self, crc: bool) -> Self {
-        self.crc = crc;
-        self
+    pub const fn with_crc(self, crc: bool) -> Self {
+        self.set(Self::BIT_CRC, crc)
     }
 
     pub const fn crc(self) -> bool {
-        self.crc
+        self.has(Self::BIT_CRC)
     }
 
     pub const fn dit(self) -> bool {
-        self.dit
+        self.has(Self::BIT_DIT)
     }
 
     pub const fn lse(self) -> bool {
-        self.lse
+        self.has(Self::BIT_LSE)
+    }
+
+    pub const fn with_lrcpc(self, lrcpc: bool, lrcpc2: bool, lrcpc3: bool) -> Self {
+        self.set(Self::BIT_LRCPC, lrcpc)
+            .set(Self::BIT_LRCPC2, lrcpc2)
+            .set(Self::BIT_LRCPC3, lrcpc3)
+    }
+
+    pub const fn lrcpc(self) -> bool {
+        self.has(Self::BIT_LRCPC)
+    }
+
+    pub const fn lrcpc2(self) -> bool {
+        self.has(Self::BIT_LRCPC2)
+    }
+
+    pub const fn lrcpc3(self) -> bool {
+        self.has(Self::BIT_LRCPC3)
     }
 }
 
@@ -102,6 +132,20 @@ pub enum X64TsoMode {
     StoreRelease,
     ScalarTso,
     Full,
+}
+
+impl X64TsoMode {
+    pub const fn orders_scalar_stores(self) -> bool {
+        !matches!(self, Self::Relaxed)
+    }
+
+    pub const fn orders_scalar_loads(self) -> bool {
+        matches!(self, Self::ScalarTso | Self::Full)
+    }
+
+    pub const fn orders_simd(self) -> bool {
+        matches!(self, Self::Full)
+    }
 }
 
 /// x64 浮点与整数转换、ROUND 系列是否直接用原生指令。
@@ -141,6 +185,12 @@ pub enum TargetError {
     GuestPmullRequiresNative,
     #[error("guest CRC32 要求目标提供原生 CRC32")]
     GuestCrcRequiresNative,
+    #[error("guest LRCPC 要求目标提供原生 LRCPC")]
+    GuestLrcpcRequiresNative,
+    #[error("guest LRCPC2 要求目标提供原生 LRCPC2")]
+    GuestLrcpc2RequiresNative,
+    #[error("guest LRCPC3 要求目标提供原生 LRCPC3")]
+    GuestLrcpc3RequiresNative,
     #[error("实际宿主不满足目标要求的原生 LSE")]
     HostLseUnavailable,
     #[error("实际宿主不满足目标要求的原生 AES")]
@@ -149,25 +199,40 @@ pub enum TargetError {
     HostPmullUnavailable,
     #[error("实际宿主不满足目标要求的原生 CRC32")]
     HostCrcUnavailable,
+    #[error("实际宿主不满足目标要求的原生 LRCPC")]
+    HostLrcpcUnavailable,
+    #[error("实际宿主不满足目标要求的原生 LRCPC2")]
+    HostLrcpc2Unavailable,
+    #[error("实际宿主不满足目标要求的原生 LRCPC3")]
+    HostLrcpc3Unavailable,
 }
 
 impl Target {
     /// 可以在离线主机上构造目标；不把请求的特性冒充为宿主探测结果。
     pub const fn new(native: A64Features, guest_a64: A64Features) -> Result<Self, TargetError> {
-        if guest_a64.dit && !native.dit {
+        if guest_a64.dit() && !native.dit() {
             return Err(TargetError::GuestDitRequiresNative);
         }
-        if guest_a64.lse && !native.lse {
+        if guest_a64.lse() && !native.lse() {
             return Err(TargetError::GuestLseRequiresNative);
         }
-        if guest_a64.aes && !native.aes {
+        if guest_a64.aes() && !native.aes() {
             return Err(TargetError::GuestAesRequiresNative);
         }
-        if guest_a64.pmull && !native.pmull {
+        if guest_a64.pmull() && !native.pmull() {
             return Err(TargetError::GuestPmullRequiresNative);
         }
-        if guest_a64.crc && !native.crc {
+        if guest_a64.crc() && !native.crc() {
             return Err(TargetError::GuestCrcRequiresNative);
+        }
+        if guest_a64.lrcpc() && !native.lrcpc() {
+            return Err(TargetError::GuestLrcpcRequiresNative);
+        }
+        if guest_a64.lrcpc2() && !native.lrcpc2() {
+            return Err(TargetError::GuestLrcpc2RequiresNative);
+        }
+        if guest_a64.lrcpc3() && !native.lrcpc3() {
+            return Err(TargetError::GuestLrcpc3RequiresNative);
         }
         Ok(Self {
             native,
@@ -241,7 +306,7 @@ impl Target {
     /// 只同步 guest 已获承诺并由执行端托管的位，不导入其余宿主 PSTATE。
     pub const fn a64_pstate_mask(self) -> u64 {
         Frame::NZCV_MASK
-            | if self.guest_a64.dit {
+            | if self.guest_a64.dit() {
                 Frame::DIT_MASK
             } else {
                 0
@@ -250,20 +315,29 @@ impl Target {
 
     /// 执行前核对实际宿主；失败不撤销 guest 承诺或改写目标条件。
     pub const fn validate_host(self, actual: A64Features) -> Result<(), TargetError> {
-        if self.native.dit && !actual.dit {
+        if self.native.dit() && !actual.dit() {
             return Err(TargetError::HostDitUnavailable);
         }
-        if self.native.lse && !actual.lse {
+        if self.native.lse() && !actual.lse() {
             return Err(TargetError::HostLseUnavailable);
         }
-        if self.native.aes && !actual.aes {
+        if self.native.aes() && !actual.aes() {
             return Err(TargetError::HostAesUnavailable);
         }
-        if self.native.pmull && !actual.pmull {
+        if self.native.pmull() && !actual.pmull() {
             return Err(TargetError::HostPmullUnavailable);
         }
-        if self.native.crc && !actual.crc {
+        if self.native.crc() && !actual.crc() {
             return Err(TargetError::HostCrcUnavailable);
+        }
+        if self.native.lrcpc() && !actual.lrcpc() {
+            return Err(TargetError::HostLrcpcUnavailable);
+        }
+        if self.native.lrcpc2() && !actual.lrcpc2() {
+            return Err(TargetError::HostLrcpc2Unavailable);
+        }
+        if self.native.lrcpc3() && !actual.lrcpc3() {
+            return Err(TargetError::HostLrcpc3Unavailable);
         }
         Ok(())
     }

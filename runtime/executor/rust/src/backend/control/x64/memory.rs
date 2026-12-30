@@ -85,33 +85,29 @@ impl Compiler {
     }
 
     pub(super) fn x64_stack_read(&mut self, instruction: &Instruction, bytes: u8) {
+        let width = match bytes {
+            2 => Width::Half,
+            4 => Width::Word,
+            _ => Width::Double,
+        };
         if self.is_soft_mmu(instruction.pc) {
-            let width = match bytes {
-                2 => Width::Half,
-                4 => Width::Word,
-                _ => Width::Double,
-            };
             self.x64_soft_mmu_load_ea(instruction, width, 23, 0, Pc::Guest(instruction.pc), 0);
             return;
         }
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         // x23 是栈操作的捕获值，不对应 guest GPR，也不占延迟标志记录。
-        self.code.push_u32(match bytes {
-            2 => 0x7940_0217,
-            4 => 0xb940_0217,
-            _ => 0xf940_0217,
-        });
+        self.emit_x64_load(instruction.pc, width, 23, 16);
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
     }
 
     pub(super) fn x64_stack_store(&mut self, instruction: &Instruction, bytes: u8, source: u8) {
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        let op = match bytes {
-            2 => 0x7900_0200,
-            4 => 0xb900_0200,
-            _ => 0xf900_0200,
+        let width = match bytes {
+            2 => Width::Half,
+            4 => Width::Word,
+            _ => Width::Double,
         };
-        self.code.push_u32(op | u32::from(source));
+        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        self.emit_x64_store(instruction.pc, width, source, 16);
     }
 
     pub(super) fn x64_add_sp(&mut self, bytes: u32) {
@@ -199,12 +195,31 @@ impl Compiler {
                 4 => Width::Word,
                 _ => Width::Double,
             };
-            self.emit_store(width, data, 16);
+            self.emit_x64_store(instruction.pc, width, data, 16);
             self.code.dynamic_label(done);
             self.restore_point(done_point);
             return;
         }
-        self.x64_sub_sp(u32::from(bytes));
+        let width = match bytes {
+            2 => Width::Half,
+            4 => Width::Word,
+            _ => Width::Double,
+        };
+        self.x64_stack_push_direct(instruction, width, data);
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
+    }
+
+    /// Direct 模式共用压栈发射：递减 RSP/ESP、配置回滚布局并按当前 TSO 档位写入栈顶。
+    pub(super) fn x64_stack_push_direct(
+        &mut self,
+        instruction: &Instruction,
+        width: Width,
+        data: u8,
+    ) {
+        debug_assert_ne!(data, 16);
+        let bytes = u32::from(width.bits() / 8);
+        let order = self.x64_store_order(instruction.pc);
+        self.x64_sub_sp(bytes);
         let layout = self.layout(Layout {
             bindings: vec![Binding {
                 register: Register::Gpr(4),
@@ -215,16 +230,26 @@ impl Compiler {
             }],
             ..Layout::default()
         });
-        self.checkpoint(Pc::Guest(instruction.pc), layout, true);
-        // STRH/STR W/STR X (register) data, [X27, X4]
-        let op = match bytes {
-            2 => 0x7820_6800,
-            4 => 0xb820_6800,
-            _ => 0xf820_6800,
-        };
-        self.code
-            .push_u32(op | (4 << 16) | (27 << 5) | u32::from(data));
-        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
+        if matches!(order, X64StoreOrder::Lrcpc2 | X64StoreOrder::Stlr) {
+            self.checkpoint(Pc::Guest(instruction.pc), layout, false);
+            self.x64_stack_top();
+            self.checkpoint(Pc::Guest(instruction.pc), layout, true);
+            self.emit_x64_store(instruction.pc, width, data, 16);
+        } else {
+            if order == X64StoreOrder::HalfBarrier {
+                self.checkpoint(Pc::Guest(instruction.pc), layout, false);
+                self.code.push_u32(DMB_ISH);
+            }
+            self.checkpoint(Pc::Guest(instruction.pc), layout, true);
+            // STRH/STR W/STR X (register) data, [X27, X4]
+            let op = match width {
+                Width::Half => 0x7820_6800,
+                Width::Word => 0xb820_6800,
+                _ => 0xf820_6800,
+            };
+            self.code
+                .push_u32(op | (4 << 16) | (27 << 5) | u32::from(data));
+        }
     }
 
     pub(in crate::backend) fn x64_write_probe(

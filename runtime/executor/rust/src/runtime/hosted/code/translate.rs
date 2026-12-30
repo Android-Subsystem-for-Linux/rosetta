@@ -91,7 +91,7 @@ impl Translator {
         target: Target,
         persistent: bool,
     ) -> Result<Prepared, TranslateError> {
-        self.translate_with_mode(block, target, persistent, SoftMmuMode::Direct)
+        self.translate_with_mode(block, target, persistent, SoftMmuMode::Direct, None)
     }
 
     pub(in crate::runtime::hosted) fn translate_with_mode(
@@ -100,6 +100,7 @@ impl Translator {
         target: Target,
         persistent: bool,
         mode: SoftMmuMode<'_>,
+        tso_unaligned: Option<&BTreeSet<u64>>,
     ) -> Result<Prepared, TranslateError> {
         let source = block.source();
         if source.end() - source.start() > MAX_SOURCE_BYTES as u64 {
@@ -110,6 +111,7 @@ impl Translator {
         }
         let persistent = persistent
             && mode.is_direct()
+            && tso_unaligned.is_none()
             && Cache::holds(block.instructions().len())
             && source.execution_entry().is_none()
             && source.reads().is_empty();
@@ -131,8 +133,8 @@ impl Translator {
                 body: PreparedBody::Cached(package),
             });
         }
-        let artifact =
-            Compiler::compile_block_with(block, target, mode).map_err(|error| match error {
+        let artifact = Compiler::compile_block_with_tso(block, target, mode, tso_unaligned)
+            .map_err(|error| match error {
                 CompileError::Unsupported(reason) => TranslateError::Unsupported(reason),
                 other => TranslateError::Io(io::Error::other(other)),
             })?;

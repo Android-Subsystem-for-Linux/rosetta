@@ -69,12 +69,12 @@ impl Compiler {
                     } else {
                         self.x64_write_probe(instruction, width.bits() / 8, false);
                         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                        let word = if width == Width::Word {
-                            0xbd00_0200
+                        let simd_width = if width == Width::Word {
+                            SimdWidth::Word
                         } else {
-                            0xfd00_0200
+                            SimdWidth::Double
                         };
-                        self.code.push_u32(word | 16);
+                        self.emit_x64_simd_store(instruction.pc, simd_width, 16, 16);
                         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                     }
                 }

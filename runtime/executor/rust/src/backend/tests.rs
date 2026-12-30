@@ -5,6 +5,7 @@ mod helper_trampoline;
 mod interwork_features;
 mod soft_mmu;
 mod soft_mmu_fast_path;
+mod tso;
 
 use super::*;
 use crate::{

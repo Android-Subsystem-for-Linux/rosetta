@@ -196,6 +196,13 @@ impl Compiler {
         offset: u32,
         bytes: u8,
     ) {
+        let width = match bytes {
+            1 => Width::Byte,
+            2 => Width::Half,
+            4 => Width::Word,
+            8 => Width::Double,
+            _ => unreachable!("FX scalar width"),
+        };
         if self.is_soft_mmu(instruction.pc) {
             dynasm!(self.code; .arch aarch64; add x16, x23, offset);
             let fault_point = self.make_point(Pc::Guest(instruction.pc), 0, true);
@@ -238,13 +245,7 @@ impl Compiler {
                 false,
             );
             self.restore_point(fault_point);
-            match bytes {
-                1 => dynasm!(self.code; .arch aarch64; ldrb w16, [x16]),
-                2 => dynasm!(self.code; .arch aarch64; ldrh w16, [x16]),
-                4 => dynasm!(self.code; .arch aarch64; ldr w16, [x16]),
-                8 => dynasm!(self.code; .arch aarch64; ldr x16, [x16]),
-                _ => unreachable!("FX scalar width"),
-            }
+            self.emit_x64_load(instruction.pc, width, 16, 16);
             self.restore_point(resume_point);
             if let Some(done) = done_label {
                 self.code.dynamic_label(done);
@@ -253,13 +254,7 @@ impl Compiler {
         }
         dynasm!(self.code; .arch aarch64; add x17, x23, offset);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        match bytes {
-            1 => dynasm!(self.code; .arch aarch64; ldrb w16, [x17]),
-            2 => dynasm!(self.code; .arch aarch64; ldrh w16, [x17]),
-            4 => dynasm!(self.code; .arch aarch64; ldr w16, [x17]),
-            8 => dynasm!(self.code; .arch aarch64; ldr x16, [x17]),
-            _ => unreachable!("FX scalar width"),
-        }
+        self.emit_x64_load(instruction.pc, width, 16, 17);
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
     }
 
@@ -283,8 +278,7 @@ impl Compiler {
         }
         dynasm!(self.code; .arch aarch64; add x17, x23, offset);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        self.code
-            .push_u32(0x3dc0_0000 | (17 << 5) | u32::from(destination));
+        self.emit_x64_simd_load(instruction.pc, SimdWidth::Quad, destination, 17);
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
     }
 
@@ -294,14 +288,14 @@ impl Compiler {
         offset: u32,
         bytes: u8,
     ) {
+        let width = match bytes {
+            1 => Width::Byte,
+            2 => Width::Half,
+            4 => Width::Word,
+            8 => Width::Double,
+            _ => unreachable!("FX scalar width"),
+        };
         if self.is_soft_mmu(instruction.pc) {
-            let width = match bytes {
-                1 => Width::Byte,
-                2 => Width::Half,
-                4 => Width::Word,
-                8 => Width::Double,
-                _ => unreachable!("FX scalar width"),
-            };
             // x25 在全部 FX/XSAVE/FP 保存路径空闲；结束后还原 x16 以保留调用方（如 fx_save_x87）的值。
             dynasm!(self.code; .arch aarch64; mov x25, x16; add x16, x23, offset);
             self.x64_soft_mmu_store_ea(instruction, width, 25, 0, Pc::Guest(instruction.pc), 0);
@@ -310,13 +304,7 @@ impl Compiler {
         }
         dynasm!(self.code; .arch aarch64; add x17, x23, offset);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        match bytes {
-            1 => dynasm!(self.code; .arch aarch64; strb w16, [x17]),
-            2 => dynasm!(self.code; .arch aarch64; strh w16, [x17]),
-            4 => dynasm!(self.code; .arch aarch64; str w16, [x17]),
-            8 => dynasm!(self.code; .arch aarch64; str x16, [x17]),
-            _ => unreachable!("FX scalar width"),
-        }
+        self.emit_x64_store(instruction.pc, width, 16, 17);
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
     }
 
@@ -335,7 +323,7 @@ impl Compiler {
         }
         dynasm!(self.code; .arch aarch64; add x17, x23, offset);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        dynasm!(self.code; .arch aarch64; str q16, [x17]);
+        self.emit_x64_simd_store(instruction.pc, SimdWidth::Quad, 16, 17);
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
     }
 

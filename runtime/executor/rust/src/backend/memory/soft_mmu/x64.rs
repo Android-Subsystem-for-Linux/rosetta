@@ -1,10 +1,15 @@
 //! x64/x86 Soft-MMU 有效地址合成与标量/SIMD 访存辅助。
 
 use super::{
-    super::address::mem_uimm12_fields, CompileError, Compiler, CrossPrepare, SoftMmuAccess,
-    SoftMmuCrossStub,
+    super::{
+        DMB_ISH, DMB_ISHLD, X64LoadOrder, X64SimdOrder, X64StoreOrder, address::mem_uimm12_fields,
+        encode_ldapr, encode_ldapur, encode_simd_ldapur, encode_simd_stlur, encode_stlr,
+        encode_stlur,
+    },
+    CompileError, Compiler, CrossPrepare, SoftMmuAccess, SoftMmuCrossStub,
 };
 use crate::{
+    backend::ActivePoint,
     ir::*,
     recovery::Pc,
     soft_mmu::{
@@ -93,9 +98,19 @@ impl Compiler {
             (None, None)
         };
         self.emit_soft_mmu_translate(bytes, SoftMmuAccess::Read, cross_label, fault_point, false);
+        let order = self.x64_load_order(instruction.pc);
         self.restore_point(fault_point);
-        self.emit_load(width, dst_hw, 16);
+        match order {
+            X64LoadOrder::Plain | X64LoadOrder::HalfBarrier => {
+                self.emit_plain_load(width, dst_hw, 16);
+            }
+            X64LoadOrder::Lrcpc2 => self.code.push_u32(encode_ldapur(width, 1, 0, dst_hw, 16)),
+            X64LoadOrder::Lrcpc1 => self.code.push_u32(encode_ldapr(width, dst_hw, 16)),
+        }
         self.restore_point(resume_point);
+        if order == X64LoadOrder::HalfBarrier {
+            self.code.push_u32(DMB_ISHLD);
+        }
         if let Some(done) = done_label {
             self.code.dynamic_label(done);
         }
@@ -149,8 +164,22 @@ impl Compiler {
             (None, None)
         };
         self.emit_soft_mmu_translate(bytes, SoftMmuAccess::Write, cross_label, fault_point, false);
+        let order = self.x64_store_order(instruction.pc);
+        if order == X64StoreOrder::HalfBarrier {
+            self.restore_point(ActivePoint {
+                memory: false,
+                ..fault_point
+            });
+            self.code.push_u32(DMB_ISH);
+        }
         self.restore_point(fault_point);
-        self.emit_store(width, src_hw, 16);
+        match order {
+            X64StoreOrder::Plain | X64StoreOrder::HalfBarrier => {
+                self.emit_plain_store(width, src_hw, 16);
+            }
+            X64StoreOrder::Lrcpc2 => self.code.push_u32(encode_stlur(width, 0, src_hw, 16)),
+            X64StoreOrder::Stlr => self.code.push_u32(encode_stlr(width, src_hw, 16)),
+        }
         self.restore_point(resume_point);
         if let Some(done) = done_label {
             self.code.dynamic_label(done);
@@ -199,14 +228,25 @@ impl Compiler {
             (None, None)
         };
         self.emit_soft_mmu_translate(bytes, SoftMmuAccess::Read, cross_label, fault_point, false);
+        let order = self.x64_simd_order(instruction.pc);
         self.restore_point(fault_point);
-        self.code.push_u32(Self::simd_transfer(
-            mem_uimm12_fields(0, 16),
-            width,
-            true,
-            dst_q,
-        ));
+        match order {
+            X64SimdOrder::Plain | X64SimdOrder::HalfBarrier => {
+                self.code.push_u32(Self::simd_transfer(
+                    mem_uimm12_fields(0, 16),
+                    width,
+                    true,
+                    dst_q,
+                ));
+            }
+            X64SimdOrder::Lrcpc3 => {
+                self.code.push_u32(encode_simd_ldapur(width, 0, dst_q, 16));
+            }
+        }
         self.restore_point(resume_point);
+        if order == X64SimdOrder::HalfBarrier {
+            self.code.push_u32(DMB_ISHLD);
+        }
         if let Some(done) = done_label {
             self.code.dynamic_label(done);
         }
@@ -254,13 +294,28 @@ impl Compiler {
             (None, None)
         };
         self.emit_soft_mmu_translate(bytes, SoftMmuAccess::Write, cross_label, fault_point, false);
+        let order = self.x64_simd_order(instruction.pc);
+        if order == X64SimdOrder::HalfBarrier {
+            self.restore_point(ActivePoint {
+                memory: false,
+                ..fault_point
+            });
+            self.code.push_u32(DMB_ISH);
+        }
         self.restore_point(fault_point);
-        self.code.push_u32(Self::simd_transfer(
-            mem_uimm12_fields(0, 16),
-            width,
-            false,
-            src_q,
-        ));
+        match order {
+            X64SimdOrder::Plain | X64SimdOrder::HalfBarrier => {
+                self.code.push_u32(Self::simd_transfer(
+                    mem_uimm12_fields(0, 16),
+                    width,
+                    false,
+                    src_q,
+                ));
+            }
+            X64SimdOrder::Lrcpc3 => {
+                self.code.push_u32(encode_simd_stlur(width, 0, src_q, 16));
+            }
+        }
         self.restore_point(resume_point);
         if let Some(done) = done_label {
             self.code.dynamic_label(done);

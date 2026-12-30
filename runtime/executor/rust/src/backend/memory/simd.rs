@@ -1,7 +1,7 @@
 //! SIMD/FP 访存直接使用原生 Q 寄存器；恢复只补充尚未提交的基址写回。
 
 use super::{
-    Access, CompileError, Compiler, CrossPrepare, SoftMmuAccess, SoftMmuCrossStub,
+    Access, AddressMode, CompileError, Compiler, CrossPrepare, SoftMmuAccess, SoftMmuCrossStub,
     address::{PAIR_SIGNED_OFFSET, mem_uimm12_fields, pair_fields},
 };
 use crate::{
@@ -47,9 +47,26 @@ impl Compiler {
             bytes,
             instruction,
             Access::Read,
-            true,
+            AddressMode::General,
         )?;
         Ok(operand.fields)
+    }
+
+    /// x64 单次 SIMD 访存的 `FEAT_LRCPC3` 寻址（`[Rn, #simm9]`），返回 `(rn, simm9)`。
+    pub(in crate::backend) fn x64_simd_unscaled_address(
+        &mut self,
+        instruction: &Instruction,
+        address: Address,
+        bytes: u8,
+    ) -> Result<(u8, i32), CompileError> {
+        let operand = self.mapped_address(
+            MemoryAddress::Offset(address),
+            bytes,
+            instruction,
+            Access::Read,
+            AddressMode::UnscaledImm9,
+        )?;
+        Ok((operand.rn(), operand.simm9))
     }
 
     pub(in crate::backend) fn simd_memory(
@@ -71,8 +88,13 @@ impl Compiler {
                     return Err(CompileError::Register);
                 }
                 // store 的源在 Q 中，不占用地址计算需要的 x17。
-                let operand =
-                    self.mapped_address(address, bytes, instruction, Access::Read, true)?;
+                let operand = self.mapped_address(
+                    address,
+                    bytes,
+                    instruction,
+                    Access::Read,
+                    AddressMode::General,
+                )?;
                 let fields = Self::simd_transfer(0, width, load != 0, register);
                 (operand, fields)
             }

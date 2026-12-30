@@ -81,6 +81,8 @@ pub(crate) unsafe extern "C" fn shim_helper_soft_mmu_cross(
             }
         }
         commit_load(frame, ctx, guest_ea, decoded, &buf[..total_bytes]);
+        // 跨 4 KiB 慢路径统一补 Acquire 屏障，覆盖全部 x64 TSO 读路径且不影响 A64 语义。
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
         return 4;
     }
     // Store：先在任何基址写回之前收集源字节，再对 P0 与 P1 无竞态预探针，确保故障零副作用。
@@ -97,6 +99,8 @@ pub(crate) unsafe extern "C" fn shim_helper_soft_mmu_cross(
             return 0;
         }
     }
+    // 跨 4 KiB 慢路径写前统一补 Release 屏障，确保先前访存先于两页写入对其他核可见。
+    core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
     // SAFETY: P0/P1 均已预探针可写且信号处置已安装。
     if let Err(fault_host) = unsafe { asm::guest_write(host0, &buf[..p0_len]) } {
         frame.soft_mmu_ea = fault_guest_ea(guest_ea, host0, p0_len, fault_host);

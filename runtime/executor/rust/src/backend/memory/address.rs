@@ -85,7 +85,31 @@ pub(super) const fn pair_fields(scaled_offset: i64, mode: u32, rn: u32) -> u32 {
     PAIR_BASE | (mode << 23) | (((scaled_offset as u32) & 127) << 15) | (rn << 5)
 }
 
+/// 访问宽度上的位移编码：按宽度缩放的无符号立即数，或 9 位带符号立即数。
+pub(super) fn displacement_fields(displacement: i64, scale: u32) -> Option<u32> {
+    if let Ok(offset) = u32::try_from(displacement)
+        && offset.is_multiple_of(scale)
+        && offset / scale < 4096
+    {
+        return Some(mem_uimm12_fields(offset / scale, 0));
+    }
+    (-256..=255)
+        .contains(&displacement)
+        .then_some(mem_imm9_fields(displacement as i32, MEM_UNSCALED, 0))
+}
+
 impl Compiler {
+    /// `ADD/SUB Xn, Xn, #|delta|`，|delta| < 4096。
+    pub(super) fn add_immediate(index: u8, delta: i16) -> u32 {
+        add_sub_imm(
+            delta < 0,
+            u32::from(index),
+            u32::from(index),
+            u32::from(delta.unsigned_abs()),
+            false,
+        )
+    }
+
     /// x16 = guest 有效地址。
     pub(in crate::backend) fn address(
         &mut self,

@@ -145,9 +145,13 @@ fn memory(word: u32, regs: &[Option<u8>], effect: &mut Effect) {
     let vector = word & (1 << 26) != 0;
     effect.reads = shadow(rn, regs);
     match (word >> 27) & 7 {
-        // 排他、有序与 CAS：数据、状态与成对寄存器都可能被写。
+        // 排他、有序与 CAS：STLR* 仅读基址与数据源不写 GPR，其余按全写集保守处理。
         0b001 if !vector => {
-            effect.writes = gpr(rt) | gpr(rt + 1) | gpr(rm) | gpr(rm + 1) | gpr(rt2);
+            if (word & 0x3fff_fc00) == 0x089f_fc00 {
+                effect.reads |= shadow(rt, regs);
+            } else {
+                effect.writes = gpr(rt) | gpr(rt + 1) | gpr(rm) | gpr(rm + 1) | gpr(rt2);
+            }
         }
         // SIMD 结构访存：后索引写回 Rn。
         0b001 => {
@@ -155,13 +159,19 @@ fn memory(word: u32, regs: &[Option<u8>], effect: &mut Effect) {
                 effect.writes = gpr(rn);
             }
         }
-        // 字面量载入没有 Rn；其余 011 形式（MOPS、RCpc 非缩放）按未知处理。
+        // 字面量载入没有 Rn；LRCPC2 标量与 LRCPC3 SIMD LDAPUR/STLUR 精确建模，其余 011 按未知处理。
         0b011 => {
-            effect.reads = 0;
             if (word >> 24) & 3 == 0 {
+                effect.reads = 0;
                 if !vector && (word >> 30) != 3 {
                     effect.writes = gpr(rt);
                 }
+            } else if (word & 0x3f20_0c00) == 0x1900_0000 {
+                let opc = (word >> 22) & 3;
+                effect.reads = shadow(rn, regs) | if opc == 0 { shadow(rt, regs) } else { 0 };
+                effect.writes = if opc != 0 { gpr(rt) } else { 0 };
+            } else if (word & 0x3f20_0c00) == 0x1d00_0800 {
+                effect.reads = shadow(rn, regs);
             } else {
                 effect.reads = shadow(rn, regs);
                 effect.writes = ALL;

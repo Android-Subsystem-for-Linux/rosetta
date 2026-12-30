@@ -24,6 +24,13 @@ impl State {
             NativeOutcome::SoftMmuTrap { kind, guest_ea } => {
                 self.handle_soft_mmu_trap(context, kind, guest_ea, written)
             }
+            NativeOutcome::TsoUnaligned { block } => {
+                self.code
+                    .lock()
+                    .expect("hosted code poisoned")
+                    .record_tso_unaligned(block, context.frame().pc)?;
+                Ok(StepOutcome::Continue)
+            }
             NativeOutcome::NativeFault {
                 fault,
                 block_id,
@@ -265,6 +272,20 @@ impl State {
         fault
     }
 
+    fn compile_single_step_or_outcome(
+        &self,
+        pc: u64,
+        isa: Isa,
+    ) -> io::Result<Result<Box<crate::backend::Artifact>, StepOutcome>> {
+        match self.compile_single_step_soft_mmu(pc, isa)? {
+            super::source::SingleStepArtifact::Compiled(artifact) => Ok(Ok(artifact)),
+            super::source::SingleStepArtifact::Unsupported => Ok(Err(StepOutcome::Stopped(
+                Stop::Boundary(ExitKind::UnsupportedInstruction),
+            ))),
+            super::source::SingleStepArtifact::Fallback => Ok(Err(StepOutcome::Continue)),
+        }
+    }
+
     fn execute_single_step_soft_mmu<'q>(
         &'q self,
         context: &mut Context<'_, 'q>,
@@ -273,14 +294,9 @@ impl State {
     ) -> io::Result<StepOutcome> {
         let pc = context.frame().pc;
         let isa = context.frame().isa();
-        let artifact = match self.compile_single_step_soft_mmu(pc, isa)? {
-            super::source::SingleStepArtifact::Compiled(artifact) => artifact,
-            super::source::SingleStepArtifact::Unsupported => {
-                return Ok(StepOutcome::Stopped(Stop::Boundary(
-                    ExitKind::UnsupportedInstruction,
-                )));
-            }
-            super::source::SingleStepArtifact::Fallback => return Ok(StepOutcome::Continue),
+        let mut artifact = match self.compile_single_step_or_outcome(pc, isa)? {
+            Ok(artifact) => artifact,
+            Err(outcome) => return Ok(outcome),
         };
         if artifact.needs_atomic_sync() && !crate::runtime::atomic_sync::is_enabled() {
             context.drop_permit();
@@ -307,6 +323,19 @@ impl State {
             }?;
             match outcome {
                 NativeOutcome::AliasRetry | NativeOutcome::AliasBusRetry => continue,
+                NativeOutcome::TsoUnaligned { block } => {
+                    self.code
+                        .lock()
+                        .expect("hosted code poisoned")
+                        .record_tso_unaligned(block, context.frame().pc)?;
+                    match self.compile_single_step_or_outcome(pc, isa)? {
+                        Ok(recompiled) => {
+                            artifact = recompiled;
+                            continue;
+                        }
+                        Err(outcome) => return Ok(outcome),
+                    }
+                }
                 NativeOutcome::SoftMmuTrap { kind, guest_ea } => {
                     match self.handle_soft_mmu_trap(context, kind, guest_ea, written)? {
                         StepOutcome::Continue => {

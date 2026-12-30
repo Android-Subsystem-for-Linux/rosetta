@@ -60,10 +60,8 @@ impl Compiler {
             );
             return Ok(());
         }
-        let size = width.bits().trailing_zeros() - 3;
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        self.code
-            .push_u32(0x3900_0000 | (size << 30) | (23 << 5) | 21);
+        self.emit_x64_store(instruction.pc, width, 21, 23);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
     }
@@ -183,10 +181,8 @@ impl Compiler {
         if width != Width::Byte {
             self.x64_write_probe(instruction, width.bits() / 8, false);
         }
-        let size = width.bits().trailing_zeros() - 3;
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        self.code
-            .push_u32(0x3940_0000 | (size << 30) | (23 << 5) | 24);
+        self.emit_x64_load(instruction.pc, width, 24, 23);
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         self.code.push_u32(
             Self::x64_binary_opcode(kind, width == Width::Double)
@@ -195,8 +191,7 @@ impl Compiler {
                 | 24,
         );
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        self.code
-            .push_u32(0x3900_0000 | (size << 30) | (23 << 5) | 24);
+        self.emit_x64_store(instruction.pc, width, 24, 23);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
     }
@@ -242,9 +237,7 @@ impl Compiler {
             self.x64_write_probe(instruction, width.bits() / 8, true);
         }
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        let size = width.bits().trailing_zeros() - 3;
-        self.code
-            .push_u32(0x3940_0000 | (size << 30) | (23 << 5) | 19);
+        self.emit_x64_load(instruction.pc, width, 19, 23);
         Ok(Some(preserve))
     }
 }

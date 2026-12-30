@@ -108,10 +108,18 @@ pub struct Compiler {
     x64_address_width: Option<crate::target::X64AddressWidth>,
     x64_fast_nan: bool,
     x64_fast_round: crate::target::X64FastRound,
+    x64_tso: crate::target::X64TsoMode,
     native_lse: bool,
     native_aes: bool,
     native_pmull: bool,
     native_crc: bool,
+    native_lrcpc: bool,
+    native_lrcpc2: bool,
+    native_lrcpc3: bool,
+    /// 已命中非对齐 `BUS_ADRALN` 而降级为 Half-Barrier 的 x64 guest PC 集合。
+    tso_unaligned: BTreeSet<u64>,
+    /// 当前正在发射的 guest 指令 PC，供不显式传 PC 的 `emit_load`/`emit_store` 共享 TSO 判定。
+    current_pc: u64,
     mmx_pc: Option<u64>,
     stop: DynamicLabel,
     native: Option<control::NativeLabels>,

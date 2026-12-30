@@ -200,7 +200,7 @@ impl Compiler {
         } else {
             dynasm!(self.code; .arch aarch64; add x16, x27, x16);
             self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-            dynasm!(self.code; .arch aarch64; ldrb w17, [x16]);
+            self.emit_x64_load(instruction.pc, Width::Byte, 17, 16);
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
             dynasm!(self.code; .arch aarch64; bfi x0, x17, 0, 8);
         }
@@ -287,7 +287,7 @@ impl Compiler {
                     }
                     dynasm!(self.code; .arch aarch64; mov x23, x16);
                     self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                    dynasm!(self.code; .arch aarch64; ldrh w24, [x23]);
+                    self.emit_x64_load(instruction.pc, Width::Half, 24, 23);
                     self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                 }
                 let no_adjust = self.code.new_dynamic_label();
@@ -308,7 +308,7 @@ impl Compiler {
                     );
                 } else {
                     self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-                    dynasm!(self.code; .arch aarch64; strh w24, [x23]);
+                    self.emit_x64_store(instruction.pc, Width::Half, 24, 23);
                     self.checkpoint(Pc::Guest(next_pc), 0, false);
                 }
                 dynasm!(self.code; .arch aarch64; b =>done; =>no_adjust);
@@ -375,7 +375,7 @@ impl Compiler {
                         return Ok(());
                     }
                     self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                    dynasm!(self.code; .arch aarch64; strh w23, [x16]);
+                    self.emit_x64_store(instruction.pc, Width::Half, 23, 16);
                 }
             }
             _ => return Err(CompileError::Register),
@@ -428,7 +428,7 @@ impl Compiler {
                         return Ok(());
                     }
                     self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                    dynasm!(self.code; .arch aarch64; ldrh w23, [x16]);
+                    self.emit_x64_load(instruction.pc, Width::Half, 23, 16);
                     self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                 }
             }

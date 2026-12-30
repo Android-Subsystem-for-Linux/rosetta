@@ -46,7 +46,7 @@ impl Compiler {
                         return Ok(());
                     }
                     self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                    dynasm!(self.code; .arch aarch64; strb w23, [x16]);
+                    self.emit_x64_store(instruction.pc, Width::Byte, 23, 16);
                     self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 }
             }
@@ -92,7 +92,7 @@ impl Compiler {
                         return Ok(());
                     }
                     self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                    dynasm!(self.code; .arch aarch64; strb w23, [x16]);
+                    self.emit_x64_store(instruction.pc, Width::Byte, 23, 16);
                 }
             }
             _ => return Err(CompileError::Register),

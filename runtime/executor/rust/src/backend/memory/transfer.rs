@@ -1,7 +1,10 @@
 //! 真正访存与成功后的结果/写回提交；每个中间点都能无重读地恢复。
 mod soft_mmu;
 
-use super::{Access, CompileError, Compiler, MemoryOperand};
+use super::{
+    Access, AddressMode, CompileError, Compiler, DMB_ISH, DMB_ISHLD, MemoryOperand, X64LoadOrder,
+    X64StoreOrder, encode_ldapr, encode_ldapur, encode_stlr, encode_stlur,
+};
 use crate::{
     ir::*,
     recovery::{Binding, Location, Pc},
@@ -50,31 +53,48 @@ impl Compiler {
                 destination_width,
             );
         }
-        let operand = self.mapped_address(
-            address,
-            width.bits() / 8,
-            instruction,
-            Access::Read,
-            ordering != Ordering::Acquire,
-        )?;
+        let x64_order = if ordering == Ordering::Acquire {
+            X64LoadOrder::Plain
+        } else {
+            self.x64_load_order(instruction.pc)
+        };
+        let mode = if ordering == Ordering::Acquire {
+            AddressMode::BaseOnly
+        } else {
+            match x64_order {
+                X64LoadOrder::Plain | X64LoadOrder::HalfBarrier => AddressMode::General,
+                X64LoadOrder::Lrcpc2 => AddressMode::UnscaledImm9,
+                X64LoadOrder::Lrcpc1 => AddressMode::BaseOnly,
+            }
+        };
+        let operand =
+            self.mapped_address(address, width.bits() / 8, instruction, Access::Read, mode)?;
         let partial =
             self.isa.is_x86_family() && matches!(destination_width, Width::Byte | Width::Half);
-        let rebuilt = (!partial)
+        let lrcpc1_signed = x64_order == X64LoadOrder::Lrcpc1 && opc >= 2;
+        let rebuilt = (!partial && !lrcpc1_signed)
             .then(|| self.x64_rebuilt_base(destination, address, &operand))
             .flatten();
         let mut fault_bindings = self.load_fault_bindings(&[destination], address, &operand)?;
         fault_bindings.extend(rebuilt);
         let fault_layout = self.access_layout(fault_bindings, &operand);
-        let target = self.load_target(destination, address, &operand, partial, rebuilt.is_some());
-        self.checkpoint(Pc::Guest(instruction.pc), fault_layout, true);
-        self.code.push_u32(if ordering == Ordering::Acquire {
-            0x08df_fc00
-                | ((width.bits().trailing_zeros() - 3) << 30)
-                | operand.base_field()
-                | u32::from(target)
+        let target = if lrcpc1_signed && !matches!(destination, Register::Zero) {
+            17
         } else {
-            operand.encode(target, width, opc)
-        });
+            self.load_target(destination, address, &operand, partial, rebuilt.is_some())
+        };
+        self.checkpoint(Pc::Guest(instruction.pc), fault_layout, true);
+        self.emit_load_word(
+            instruction,
+            width,
+            destination_width,
+            opc,
+            ordering,
+            x64_order,
+            &operand,
+            target,
+            fault_layout,
+        );
         let mut bindings: Vec<_> = operand.committed_bindings().collect();
         if target == 17 {
             bindings.push(Self::load_result_binding(
@@ -84,6 +104,9 @@ impl Compiler {
             )?);
         }
         self.memory_checkpoint(instruction, &bindings);
+        if x64_order == X64LoadOrder::HalfBarrier {
+            self.code.push_u32(DMB_ISHLD);
+        }
         self.commit_base(instruction, &operand, &mut bindings)?;
         if target == 17 {
             self.write(destination, target, destination_width)?;
@@ -98,6 +121,55 @@ impl Compiler {
             self.a64_mapped_base = Some(base);
         }
         Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "load emission combines decoded operand, width/extension, ordering, and fault layout"
+    )]
+    fn emit_load_word(
+        &mut self,
+        instruction: &Instruction,
+        width: Width,
+        destination_width: Width,
+        opc: u32,
+        ordering: Ordering,
+        x64_order: X64LoadOrder,
+        operand: &MemoryOperand,
+        target: u8,
+        fault_layout: u32,
+    ) {
+        if ordering == Ordering::Acquire {
+            self.code.push_u32(
+                0x08df_fc00
+                    | ((width.bits().trailing_zeros() - 3) << 30)
+                    | operand.base_field()
+                    | u32::from(target),
+            );
+            return;
+        }
+        match x64_order {
+            X64LoadOrder::Plain | X64LoadOrder::HalfBarrier => {
+                self.code.push_u32(operand.encode(target, width, opc));
+            }
+            X64LoadOrder::Lrcpc2 => {
+                self.code.push_u32(encode_ldapur(
+                    width,
+                    opc,
+                    operand.simm9,
+                    target,
+                    operand.rn(),
+                ));
+            }
+            X64LoadOrder::Lrcpc1 => {
+                self.code
+                    .push_u32(encode_ldapr(width, target, operand.rn()));
+                if opc >= 2 && target != 31 {
+                    self.checkpoint(Pc::Guest(instruction.pc), fault_layout, false);
+                    self.emit_x64_sign_extend(width, destination_width, target);
+                }
+            }
+        }
     }
 
     fn load_target(
@@ -213,16 +285,34 @@ impl Compiler {
         if self.is_soft_mmu(instruction.pc) {
             return self.store_soft_mmu(instruction, source, address, width, ordering);
         }
+        let x64_order = if ordering == Ordering::Release {
+            X64StoreOrder::Plain
+        } else {
+            self.x64_store_order(instruction.pc)
+        };
+        let mode = if ordering == Ordering::Release {
+            AddressMode::BaseOnly
+        } else {
+            match x64_order {
+                X64StoreOrder::Plain | X64StoreOrder::HalfBarrier => AddressMode::General,
+                X64StoreOrder::Lrcpc2 => AddressMode::UnscaledImm9,
+                X64StoreOrder::Stlr => AddressMode::BaseOnly,
+            }
+        };
         let operand = self.mapped_address(
             address,
             width.bits() / 8,
             instruction,
             Access::Write(source),
-            ordering != Ordering::Release,
+            mode,
         )?;
         let source_value = source;
         let source = self.read(source, 17)?;
         let layout = self.access_layout(Vec::new(), &operand);
+        if x64_order == X64StoreOrder::HalfBarrier {
+            self.checkpoint(Pc::Guest(instruction.pc), layout, false);
+            self.code.push_u32(DMB_ISH);
+        }
         self.checkpoint(Pc::Guest(instruction.pc), layout, true);
         self.code.push_u32(if ordering == Ordering::Release {
             0x089f_fc00
@@ -230,7 +320,13 @@ impl Compiler {
                 | operand.base_field()
                 | u32::from(source)
         } else {
-            operand.encode(source, width, 0)
+            match x64_order {
+                X64StoreOrder::Plain | X64StoreOrder::HalfBarrier => {
+                    operand.encode(source, width, 0)
+                }
+                X64StoreOrder::Lrcpc2 => encode_stlur(width, operand.simm9, source, operand.rn()),
+                X64StoreOrder::Stlr => encode_stlr(width, source, operand.rn()),
+            }
         });
         let mut bindings: Vec<_> = operand.committed_bindings().collect();
         self.memory_checkpoint(instruction, &bindings);
@@ -266,7 +362,7 @@ impl Compiler {
             8,
             instruction,
             Access::Prefetch,
-            true,
+            AddressMode::General,
         )?;
         // PRFM/PRFUM 保留 hint；不是会读取数据或更新状态的 Load。
         self.code.push_u32(operand.encode(hint, Width::Double, 2));

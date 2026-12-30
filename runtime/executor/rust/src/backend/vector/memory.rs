@@ -1,10 +1,15 @@
 //! x64向量访存的旧目标保留、对齐异常和真实提交点。
 use super::*;
+use crate::backend::memory::{
+    DMB_ISH, DMB_ISHLD, X64SimdOrder, encode_simd_ldapur, encode_simd_stlur,
+};
 
 /// 一次 SIMD 访存的寻址字段（见 [`Compiler::simd_transfer`]）。
 #[derive(Clone, Copy)]
 pub(in crate::backend) struct VectorAccess {
     fields: u32,
+    /// `FEAT_LRCPC3` 模式下编码给 SIMD `LDAPUR`/`STLUR` 的 `(rn, simm9)`。
+    lrcpc3: Option<(u8, i32)>,
     /// 直接编码的位移与索引按这个字节宽度缩放；x16 形式不缩放。
     scale: Option<u8>,
 }
@@ -13,6 +18,7 @@ impl VectorAccess {
     /// `[X16]`：[`Compiler::vector_address`] 装入 x16 的映射地址。
     pub(in crate::backend) const MAPPED: Self = Self {
         fields: 0x3900_0000 | (16 << 5),
+        lrcpc3: None,
         scale: None,
     };
 
@@ -70,7 +76,11 @@ impl Compiler {
                     );
                 } else {
                     self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                    self.code.push_u32(access.word(width, true, register));
+                    self.emit_vector_load_word(instruction.pc, width, register, access);
+                    self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                    if self.x64_simd_order(instruction.pc) == X64SimdOrder::HalfBarrier {
+                        self.code.push_u32(DMB_ISHLD);
+                    }
                 }
             }
             MemoryDirection::Load => {
@@ -88,8 +98,12 @@ impl Compiler {
                         0,
                     );
                 } else {
+                    if self.x64_simd_order(instruction.pc) == X64SimdOrder::HalfBarrier {
+                        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+                        self.code.push_u32(DMB_ISH);
+                    }
                     self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                    self.code.push_u32(access.word(width, false, register));
+                    self.emit_vector_store_word(instruction.pc, width, register, access);
                     self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 }
             }
@@ -138,9 +152,12 @@ impl Compiler {
                         0,
                     );
                 } else {
+                    if self.x64_simd_order(instruction.pc) == X64SimdOrder::HalfBarrier {
+                        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+                        self.code.push_u32(DMB_ISH);
+                    }
                     self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                    self.code
-                        .push_u32(access.word(SimdWidth::Double, false, 16));
+                    self.emit_vector_store_word(instruction.pc, SimdWidth::Double, 16, access);
                     self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 }
             }
@@ -213,9 +230,18 @@ impl Compiler {
         if self.x64_constant_fault(instruction, address, u16::from(bytes))? {
             return Ok(None);
         }
+        if self.x64_simd_order(instruction.pc) == X64SimdOrder::Lrcpc3 {
+            let (rn, simm9) = self.x64_simd_unscaled_address(instruction, address, bytes)?;
+            return Ok(Some(VectorAccess {
+                fields: 0x3900_0000 | (u32::from(rn) << 5),
+                lrcpc3: Some((rn, simm9)),
+                scale: None,
+            }));
+        }
         let fields = self.x64_simd_address(instruction, address, bytes)?;
         Ok(Some(VectorAccess {
             fields,
+            lrcpc3: None,
             scale: Some(bytes),
         }))
     }
@@ -237,7 +263,48 @@ impl Compiler {
             return;
         }
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        self.code.push_u32(access.word(width, true, 16));
+        self.emit_vector_load_word(instruction.pc, width, 16, access);
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+        if self.x64_simd_order(instruction.pc) == X64SimdOrder::HalfBarrier {
+            self.code.push_u32(DMB_ISHLD);
+        }
+    }
+
+    fn emit_vector_load_word(
+        &mut self,
+        pc: u64,
+        width: SimdWidth,
+        register: u8,
+        access: VectorAccess,
+    ) {
+        match self.x64_simd_order(pc) {
+            X64SimdOrder::Plain | X64SimdOrder::HalfBarrier => {
+                self.code.push_u32(access.word(width, true, register));
+            }
+            X64SimdOrder::Lrcpc3 => {
+                let (rn, simm9) = access.lrcpc3.unwrap_or((16, 0));
+                self.code
+                    .push_u32(encode_simd_ldapur(width, simm9, register, rn));
+            }
+        }
+    }
+
+    fn emit_vector_store_word(
+        &mut self,
+        pc: u64,
+        width: SimdWidth,
+        register: u8,
+        access: VectorAccess,
+    ) {
+        match self.x64_simd_order(pc) {
+            X64SimdOrder::Plain | X64SimdOrder::HalfBarrier => {
+                self.code.push_u32(access.word(width, false, register));
+            }
+            X64SimdOrder::Lrcpc3 => {
+                let (rn, simm9) = access.lrcpc3.unwrap_or((16, 0));
+                self.code
+                    .push_u32(encode_simd_stlur(width, simm9, register, rn));
+            }
+        }
     }
 }

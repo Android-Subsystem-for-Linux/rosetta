@@ -1,6 +1,7 @@
 //! x86 批量栈操作（PUSHA/PUSHAD、POPA/POPAD 与 ENTER）。
 
 use super::super::*;
+use crate::backend::memory::encode_ldapr;
 
 impl Compiler {
     pub(super) fn x86_push_all(
@@ -60,12 +61,9 @@ impl Compiler {
         for slot in 0..8u32 {
             let reg = (7 - slot) as u8;
             let offset = slot * u32::from(step);
-            if width == Width::Word {
-                dynasm!(self.code; .arch aarch64; str W(reg), [x16, offset]);
-            } else {
-                dynasm!(self.code; .arch aarch64; strh W(reg), [x16, offset]);
-            }
+            self.emit_x64_store_offset(instruction.pc, width, reg, 16, offset, 17);
         }
+        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         dynasm!(self.code; .arch aarch64; sub w4, w4, u32::from(total));
         self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
         Ok(())
@@ -140,23 +138,30 @@ impl Compiler {
                 false,
             );
             self.restore_point(fault_point);
-            if width == Width::Word {
-                dynasm!(self.code; .arch aarch64; ldr w16, [x16]);
-            } else {
-                dynasm!(self.code; .arch aarch64; ldrh w16, [x16]);
-            }
+            self.emit_x64_load(instruction.pc, width, 16, 16);
             self.restore_point(resume_point);
             self.code.dynamic_label(done);
             dynasm!(self.code; .arch aarch64; mov w17, w16);
         } else {
             self.x64_stack_top();
             self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-            for (slot, _, scratch) in SLOTS {
-                let offset = slot * u32::from(step);
-                if width == Width::Word {
-                    dynasm!(self.code; .arch aarch64; ldr W(scratch), [x16, offset]);
-                } else {
-                    dynasm!(self.code; .arch aarch64; ldrh W(scratch), [x16, offset]);
+            if self.x64_load_order(instruction.pc) == X64LoadOrder::Lrcpc1 {
+                // 槽 0 写入 x17，后续槽原地推进 x16（不占用 x17）以保留升序故障顺序。
+                let mut prev_offset = 0u32;
+                for (slot, _, scratch) in SLOTS {
+                    let offset = slot * u32::from(step);
+                    let delta = offset - prev_offset;
+                    if delta != 0 {
+                        // ADD X16, X16, #delta
+                        self.emit_non_memory_word(0x9100_0210 | (delta << 10));
+                        prev_offset = offset;
+                    }
+                    self.code.push_u32(encode_ldapr(width, scratch, 16));
+                }
+            } else {
+                for (slot, _, scratch) in SLOTS {
+                    let offset = slot * u32::from(step);
+                    self.emit_x64_load_offset(instruction.pc, width, scratch, 16, offset, 17);
                 }
             }
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);

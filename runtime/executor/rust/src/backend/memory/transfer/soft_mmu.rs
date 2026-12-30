@@ -1,10 +1,12 @@
 //! 单寄存器 Load/Store 的 Soft-MMU 路径与索引写回规划。
 
 use super::super::{
-    Access, CompileError, Compiler, CrossPrepare, SoftMmuAccess, SoftMmuCrossStub,
-    address::mem_uimm12_fields, commit::SoftMmuWriteback,
+    Access, CompileError, Compiler, CrossPrepare, DMB_ISHLD, SoftMmuAccess, SoftMmuCrossStub,
+    X64LoadOrder, address::mem_uimm12_fields, commit::SoftMmuWriteback, encode_ldapr,
+    encode_ldapur,
 };
 use crate::{
+    backend::ActivePoint,
     ir::*,
     recovery::{Binding, Layout, Location, Pc},
     soft_mmu::{
@@ -33,6 +35,12 @@ impl Compiler {
         {
             return Err(CompileError::Unsupported("indexed memory address"));
         }
+        let x64_order = if ordering == Ordering::Acquire {
+            X64LoadOrder::Plain
+        } else {
+            self.x64_load_order(instruction.pc)
+        };
+        let lrcpc1_signed = x64_order == X64LoadOrder::Lrcpc1 && opc >= 2;
         let bytes = width.bits() / 8;
         let partial =
             self.isa.is_x86_family() && matches!(destination_width, Width::Byte | Width::Half);
@@ -41,6 +49,7 @@ impl Compiler {
             addr.base_reg == Some(destination) || addr.index_reg == Some(destination);
         let target = match destination {
             Register::Zero => 31,
+            _ if lrcpc1_signed => 17,
             Register::Gpr(_) => match self.hardware_register(destination) {
                 Some(hw) if !partial && !address_input => hw,
                 _ => 17,
@@ -122,11 +131,31 @@ impl Compiler {
         self.prepare_soft_mmu_writeback(wb)?;
         self.restore_point(fault_point);
         let size = width.bits().trailing_zeros() - 3;
-        self.code.push_u32(if ordering == Ordering::Acquire {
-            0x08df_fc00 | (size << 30) | (16 << 5) | u32::from(target)
+        if ordering == Ordering::Acquire {
+            self.code
+                .push_u32(0x08df_fc00 | (size << 30) | (16 << 5) | u32::from(target));
         } else {
-            mem_uimm12_fields(0, 16) | (size << 30) | (opc << 22) | u32::from(target)
-        });
+            match x64_order {
+                X64LoadOrder::Plain | X64LoadOrder::HalfBarrier => {
+                    self.code.push_u32(
+                        mem_uimm12_fields(0, 16) | (size << 30) | (opc << 22) | u32::from(target),
+                    );
+                }
+                X64LoadOrder::Lrcpc2 => {
+                    self.code.push_u32(encode_ldapur(width, opc, 0, target, 16));
+                }
+                X64LoadOrder::Lrcpc1 => {
+                    self.code.push_u32(encode_ldapr(width, target, 16));
+                    if lrcpc1_signed && target != 31 {
+                        self.restore_point(ActivePoint {
+                            memory: false,
+                            ..fault_point
+                        });
+                        self.emit_x64_sign_extend(width, destination_width, target);
+                    }
+                }
+            }
+        }
         let mut bindings = before;
         if let Some(binding) = wb.committed_binding()
             && !(target == 17 && binding.register == destination)
@@ -141,6 +170,9 @@ impl Compiler {
             )?);
         }
         self.memory_checkpoint(instruction, &bindings);
+        if x64_order == X64LoadOrder::HalfBarrier {
+            self.code.push_u32(DMB_ISHLD);
+        }
         self.commit_soft_mmu_writeback(instruction, wb, &mut bindings)?;
         if target == 17 {
             self.write(destination, target, destination_width)?;
@@ -266,12 +298,13 @@ impl Compiler {
         self.prepare_soft_mmu_writeback(wb)?;
         let src_hw = self.read(source, 17)?;
         self.restore_point(fault_point);
-        let size = width.bits().trailing_zeros() - 3;
-        self.code.push_u32(if ordering == Ordering::Release {
-            0x089f_fc00 | (size << 30) | (16 << 5) | u32::from(src_hw)
+        if ordering == Ordering::Release {
+            let size = width.bits().trailing_zeros() - 3;
+            self.code
+                .push_u32(0x089f_fc00 | (size << 30) | (16 << 5) | u32::from(src_hw));
         } else {
-            mem_uimm12_fields(0, 16) | (size << 30) | u32::from(src_hw)
-        });
+            self.emit_x64_store(instruction.pc, width, src_hw, 16);
+        }
         let mut bindings = before;
         if let Some(binding) = wb.committed_binding() {
             bindings.push(binding);

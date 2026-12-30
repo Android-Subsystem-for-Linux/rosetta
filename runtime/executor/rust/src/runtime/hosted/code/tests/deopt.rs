@@ -120,7 +120,7 @@ fn compile_code_entry(code: &mut Code, source: &Source, target: Target) -> Arc<E
         .map_or(SoftMmuMode::Direct, SoftMmuMode::Deopt);
     let prepared = code
         .translator
-        .translate_with_mode(block, target, false, mode)
+        .translate_with_mode(block, target, false, mode, None)
         .unwrap();
     let exec = code.publish_prepared(prepared).unwrap();
     code.admit_native(&exec).unwrap();

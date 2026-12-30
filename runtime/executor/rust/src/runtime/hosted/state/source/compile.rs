@@ -55,20 +55,26 @@ impl State {
         block: Block,
         target: Target,
         persistent: bool,
-        mut soft_mmu_plan: impl FnMut(&Source) -> Option<crate::soft_mmu::SoftMmuPlan>,
+        mut plans: impl FnMut(&Source) -> (Option<crate::soft_mmu::SoftMmuPlan>, Option<BTreeSet<u64>>),
     ) -> io::Result<Option<Prepared>> {
         let isa = block.source().isa();
         let entry_pc = block.entry();
         let fallback_entry = Self::single_entry_bytes(&block);
-        let plan = soft_mmu_plan(block.source());
+        let (plan, tso_unaligned) = plans(block.source());
         let mode = plan
             .as_ref()
             .map_or(SoftMmuMode::Direct, SoftMmuMode::Deopt);
-        let persistent = persistent && mode.is_direct() && block.source().reads().is_empty();
-        match self
-            .translator
-            .translate_with_mode(block, target, persistent, mode)
-        {
+        let persistent = persistent
+            && mode.is_direct()
+            && tso_unaligned.is_none()
+            && block.source().reads().is_empty();
+        match self.translator.translate_with_mode(
+            block,
+            target,
+            persistent,
+            mode,
+            tso_unaligned.as_ref(),
+        ) {
             Ok(prepared) => Ok(Some(prepared)),
             Err(TranslateError::Unsupported(_)) if isa.is_x86_family() => {
                 let Some((bytes, len)) = fallback_entry else {
@@ -81,14 +87,17 @@ impl State {
                     Err(DecodeError::Unsupported { .. }) => return Ok(None),
                     Err(error) => return Err(io::Error::other(error)),
                 };
-                let single_plan = soft_mmu_plan(single_block.source());
+                let (single_plan, single_tso) = plans(single_block.source());
                 let single_mode = single_plan
                     .as_ref()
                     .map_or(SoftMmuMode::Direct, SoftMmuMode::Deopt);
-                match self
-                    .translator
-                    .translate_with_mode(single_block, target, false, single_mode)
-                {
+                match self.translator.translate_with_mode(
+                    single_block,
+                    target,
+                    false,
+                    single_mode,
+                    single_tso.as_ref(),
+                ) {
                     Ok(prepared) => Ok(Some(prepared)),
                     Err(TranslateError::Unsupported(_)) => Ok(None),
                     Err(error) => Err(error.into_io()),
@@ -163,11 +172,13 @@ impl State {
         pc: u64,
         isa: Isa,
     ) -> io::Result<SingleStepArtifact> {
-        let target = self
-            .code
-            .lock()
-            .expect("hosted code poisoned")
-            .target_for(isa);
+        let (target, tso_unaligned) = {
+            let code = self.code.lock().expect("hosted code poisoned");
+            let target = code.target_for(isa);
+            let unaligned =
+                (isa.is_x86_family() && code.is_tso_unaligned(pc)).then(|| BTreeSet::from([pc]));
+            (target, unaligned)
+        };
         let Some(bytes) = ({
             let space = self.space.lock().expect("hosted address space poisoned");
             Self::read_single_step_bytes(&space, pc, isa)?
@@ -214,7 +225,12 @@ impl State {
                 Err(error) => return Err(io::Error::other(error)),
             }
         };
-        let artifact = match Compiler::compile_block_with(block, target, SoftMmuMode::SingleStep) {
+        let artifact = match Compiler::compile_block_with_tso(
+            block,
+            target,
+            SoftMmuMode::SingleStep,
+            tso_unaligned.as_ref(),
+        ) {
             Ok(artifact) => artifact,
             Err(CompileError::Unsupported(_)) if isa.is_x86_family() => {
                 return Ok(SingleStepArtifact::Unsupported);

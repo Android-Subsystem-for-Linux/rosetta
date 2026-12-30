@@ -8,6 +8,7 @@ use dynasmrt::DynasmApi;
 impl Compiler {
     // IR 到发射职责的穷举分派表；保持同一 Compiler，不复制发射或恢复状态。
     pub(super) fn emit(&mut self, instruction: &Instruction) -> Result<(), CompileError> {
+        self.current_pc = instruction.pc;
         match instruction.operation {
             Operation::X64Shift {
                 kind,

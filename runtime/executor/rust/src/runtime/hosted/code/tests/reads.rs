@@ -127,6 +127,7 @@ fn deopt_lifecycle_bypasses_persistent_cache_and_survives_flush_until_release() 
             target,
             false,
             SoftMmuMode::Deopt(&plan),
+            None,
         )
         .unwrap();
     let deopted = code.publish_prepared(prepared).unwrap();

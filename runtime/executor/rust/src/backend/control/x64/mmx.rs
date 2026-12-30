@@ -82,11 +82,8 @@ impl Compiler {
                         return Ok(());
                     }
                     self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                    match width {
-                        Width::Word => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
-                        Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
-                        _ => unreachable!(),
-                    }
+                    self.emit_x64_load(instruction.pc, width, 23, 16);
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                 }
                 23
             }
@@ -187,11 +184,7 @@ impl Compiler {
                 }
                 self.load64(23, Frame::X87 + u32::from(source) * 16);
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                match width {
-                    Width::Word => dynasm!(self.code; .arch aarch64; str w23, [x16]),
-                    Width::Double => dynasm!(self.code; .arch aarch64; str x23, [x16]),
-                    _ => unreachable!(),
-                }
+                self.emit_x64_store(instruction.pc, width, 23, 16);
                 self.mmx_publish(instruction, None, false, Vec::new())
             }
             Operand::Value(Value::Immediate(_) | Value::GuestPc(_)) => {

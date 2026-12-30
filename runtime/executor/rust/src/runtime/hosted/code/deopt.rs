@@ -53,10 +53,6 @@ impl Code {
     }
 
     #[inline]
-    #[allow(
-        dead_code,
-        reason = "TSO unaligned PC query seam reserved for module D"
-    )]
     pub(in super::super) fn is_tso_unaligned(&self, pc: u64) -> bool {
         self.tso_unaligned_pcs.contains(&pc)
     }
@@ -148,6 +144,43 @@ impl Code {
         Ok((newly, already))
     }
 
+    /// 记录非对齐 TSO 强序访存（`SIGBUS/BUS_ADRALN`）触发的 guest PC 并精准撤下旧产物：
+    /// 不污染 `rewritten`，按产物 ID 撤下故障块；若 `fault_pc` 为首次登记，则同步撤下所有覆盖
+    /// `fault_pc` 的 x86 家族产物，触发带 Half-Barrier 的重编。
+    pub(in super::super) fn record_tso_unaligned(
+        &mut self,
+        block: Option<crate::runtime::signal::TsoUnalignedBlock>,
+        fault_pc: u64,
+    ) -> io::Result<bool> {
+        let newly = self.tso_unaligned_pcs.insert(fault_pc);
+        let mut keys = Vec::new();
+        if let Some(block) = block
+            && self
+                .entries
+                .get(&(block.block_entry, block.block_isa))
+                .is_some_and(|code| code.id() == block.block_id)
+        {
+            keys.push((block.block_entry, block.block_isa));
+        }
+        if newly {
+            for (&key @ (_, isa), _) in
+                Self::overlapping(&self.entries, fault_pc..fault_pc.saturating_add(1))
+            {
+                if isa.is_x86_family() && !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        if !keys.is_empty() {
+            self.withdraw_deopt_keys(keys)?;
+        } else if newly {
+            // 即使 entries 为空（如 SingleStep/publish_transient/flush 后），首次登记也必须
+            // 推进 revision，阻止并发锁外 compile_source 发布基于旧条件的 LDAPR/STLR 或 L2 缓存产物。
+            self.synchronized()?;
+        }
+        Ok(newly)
+    }
+
     /// 16 KiB 去优化撤销：不污染 `rewritten`，按产物 ID 精确撤下陈旧 Direct 产物，
     /// 并撤下覆盖 `deopted_pcs`（本次新增的全部去优化 PC）的全部产物以触发带 Soft-MMU 重编。
     pub(in super::super) fn revoke_for_deopt(
@@ -172,6 +205,10 @@ impl Code {
                 }
             }
         }
+        self.withdraw_deopt_keys(keys)
+    }
+
+    fn withdraw_deopt_keys(&mut self, keys: Vec<(u64, Isa)>) -> io::Result<()> {
         if keys.is_empty() {
             return Ok(());
         }

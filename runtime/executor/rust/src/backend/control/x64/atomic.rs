@@ -125,7 +125,8 @@ impl Compiler {
         self.x64_atomic_read(op.instruction, op.width, op.preserve, 25);
         compute(self);
         self.checkpoint(Pc::Guest(op.instruction.pc), op.preserve, true);
-        self.emit_store(op.width, store_reg, 23);
+        // 已知非对齐且已有独占序列与屏障保护，直接发普通 STR 避免必发 BUS_ADRALN。
+        self.emit_plain_store(op.width, store_reg, 23);
         self.x64_atomic_completion(op.instruction, kind, X64AtomicOutcome::Always, op.width);
         self.x64_atomic_fence(op.locked);
 
@@ -258,7 +259,8 @@ impl Compiler {
     ) {
         dynasm!(self.code; .arch aarch64; dmb ish);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        self.emit_load(width, destination, 23);
+        // 两侧已有 DMB ISH 且可供非对齐原子回退复用，直接发普通 LDR。
+        self.emit_plain_load(width, destination, 23);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         dynasm!(self.code; .arch aarch64; dmb ish);
     }

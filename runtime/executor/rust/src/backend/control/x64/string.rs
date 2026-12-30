@@ -94,6 +94,10 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; cmp x1, 16; b.lo =>byte_body);
         // DUP V16.16B, W23：把 AL 广播到 16 字节。
         self.code.push_u32(0x4e01_0ef0);
+        // Fast-string 入口屏障：StoreRelease/ScalarTso 档不逐 16B 排序，入口一次 DMB ISH 保前序存储不重排越界。
+        if self.x64_tso.orders_scalar_stores() && !self.x64_tso.orders_simd() {
+            self.code.push_u32(DMB_ISH);
+        }
         self.code.dynamic_label(wide_body);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         let soft_mmu = self.is_soft_mmu(instruction.pc);
@@ -124,7 +128,7 @@ impl Compiler {
         self.checkpoint(Pc::Guest(instruction.pc), layout, false);
         dynasm!(self.code; .arch aarch64; add x7, x7, 16; sub x1, x1, 16);
         self.checkpoint(Pc::Guest(instruction.pc), layout, true);
-        self.code.push_u32(0x3d80_0210); // str q16, [x16]
+        self.emit_x64_simd_store(instruction.pc, SimdWidth::Quad, 16, 16);
         self.x64_string_iterated(instruction, true);
         self.zero_condition(1, true, false, done);
         dynasm!(self.code; .arch aarch64; cmp x1, 16; b.hs =>wide_body; b =>byte_body; =>wide_edge);
@@ -144,7 +148,7 @@ impl Compiler {
         self.checkpoint(Pc::Guest(instruction.pc), layout, false);
         dynasm!(self.code; .arch aarch64; add x7, x7, 1; sub x1, x1, 1);
         self.checkpoint(Pc::Guest(instruction.pc), layout, true);
-        dynasm!(self.code; .arch aarch64; strb w23, [x16]);
+        self.emit_x64_store(instruction.pc, Width::Byte, 23, 16);
         self.x64_string_iterated(instruction, true);
         self.zero_condition(1, true, false, done);
         dynasm!(self.code; .arch aarch64; cmp x1, 16; b.hs =>wide_body);
@@ -256,6 +260,7 @@ impl Compiler {
                 self.x64_string_advance(kind, repeat, address_width);
                 self.checkpoint(Pc::Guest(instruction.pc), layout, true);
                 self.emit_load(width, 23, 16);
+                self.checkpoint(Pc::Guest(instruction.pc), layout, false);
                 self.write(Register::Gpr(0), 23, width)?;
                 self.x64_string_iterated(instruction, repeat);
             }

@@ -458,19 +458,21 @@ impl State {
         let prepared = if Self::may_fold(&block) {
             PreparedOrBlock::Fold(block)
         } else {
-            let plan_for = |source: &Source| {
-                (self.page_table_base != 0).then(|| {
-                    self.code
-                        .lock()
-                        .expect("hosted code poisoned")
-                        .soft_mmu_plan(source)
-                })?
+            let plans_for = |source: &Source| {
+                if self.page_table_base == 0 && !source.isa().is_x86_family() {
+                    return (None, None);
+                }
+                let code = self.code.lock().expect("hosted code poisoned");
+                let soft_mmu = (self.page_table_base != 0)
+                    .then(|| code.soft_mmu_plan(source))
+                    .flatten();
+                (soft_mmu, code.tso_unaligned_plan(source))
             };
             match self.translate_with_x86_fallback(
                 block,
                 conditions.compile,
                 conditions.persistent,
-                plan_for,
+                plans_for,
             )? {
                 Some(prepared) => PreparedOrBlock::Prepared(prepared),
                 None => PreparedOrBlock::Unsupported,
@@ -502,7 +504,7 @@ impl State {
                 let target = code.target_for(isa);
                 let persistent = code.persistent(block.source(), target);
                 match self.translate_with_x86_fallback(block, target, persistent, |source| {
-                    code.soft_mmu_plan(source)
+                    (code.soft_mmu_plan(source), code.tso_unaligned_plan(source))
                 })? {
                     Some(prepared) => prepared,
                     None => {

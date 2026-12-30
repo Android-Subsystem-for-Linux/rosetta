@@ -449,8 +449,9 @@ impl Code {
         } else {
             SoftMmuMode::Direct
         };
-        let artifact =
-            Compiler::compile_with(source, target, mode).map_err(|error| match error {
+        let tso_unaligned = self.tso_unaligned_plan(&source);
+        let artifact = Compiler::compile_with_tso(source, target, mode, tso_unaligned.as_ref())
+            .map_err(|error| match error {
                 CompileError::Unsupported(reason) => TranslateError::Unsupported(reason),
                 other => TranslateError::Io(io::Error::other(other)),
             })?;

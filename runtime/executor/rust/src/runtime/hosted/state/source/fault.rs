@@ -133,7 +133,7 @@ impl State {
                     }
                     return Ok(FetchFaultOutcome::Stop(Stop::Fault(fault)));
                 }
-                NativeOutcome::Stop(Stop::Boundary(_)) => {
+                NativeOutcome::Stop(Stop::Boundary(_)) | NativeOutcome::TsoUnaligned { .. } => {
                     return Err(io::Error::other("source load returned an invalid boundary"));
                 }
             }

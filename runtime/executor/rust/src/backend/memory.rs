@@ -12,11 +12,16 @@ mod simd;
 mod soft_mmu;
 mod structure;
 mod transfer;
+mod tso;
 
 pub(crate) use soft_mmu::collect_block_sp_access_pcs;
 pub(in crate::backend) use soft_mmu::{
     A64ExclusiveSoftMmu, CrossPrepare, OwnedSoftMmuMode, SoftMmuAccess, SoftMmuCrossStub,
     SoftMmuFastPath, SoftMmuState,
+};
+pub(in crate::backend) use tso::{
+    DMB_ISH, DMB_ISHLD, X64LoadOrder, X64SimdOrder, X64StoreOrder, encode_ldapr, encode_ldapur,
+    encode_simd_ldapur, encode_simd_stlur, encode_stlr, encode_stlur,
 };
 
 use super::{CompileError, Compiler};
@@ -25,16 +30,24 @@ use crate::{
     recovery::{Binding, Layout, Location, Pc},
 };
 use address::{
-    MEM_POST_INDEX, MEM_PRE_INDEX, MEM_UNSCALED, PAIR_POST_INDEX, PAIR_PRE_INDEX,
-    PAIR_SIGNED_OFFSET, add_sub_imm, mem_imm9_fields, mem_reg_fields, mem_uimm12_fields,
-    pair_fields,
+    MEM_POST_INDEX, MEM_PRE_INDEX, PAIR_POST_INDEX, PAIR_PRE_INDEX, PAIR_SIGNED_OFFSET,
+    displacement_fields, mem_imm9_fields, mem_reg_fields, mem_uimm12_fields, pair_fields,
 };
 use dynasm::dynasm;
 use dynasmrt::DynasmApi;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AddressMode {
+    General,
+    UnscaledImm9,
+    BaseOnly,
+}
+
 struct MemoryOperand {
     /// 已编码的寻址模式；Rt、size 与 opc 由实际访存补入。
     fields: u32,
+    /// `AddressMode::UnscaledImm9` 时编码给 `LDAPUR`/`STLUR` 的 9 位有符号偏移（`-256..=255`）。
+    simm9: i32,
     writeback: Option<Register>,
     /// 真实 Rn 是否仍为 B + 原逻辑基址；合成完整有效地址后不成立。
     original_base: bool,
@@ -70,6 +83,7 @@ impl MemoryOperand {
     fn direct(fields: u32) -> Self {
         Self {
             fields,
+            simm9: 0,
             writeback: None,
             original_base: true,
             native_index: None,
@@ -83,6 +97,11 @@ impl MemoryOperand {
     /// 访存编码中的 Rn 字段：x16 中的映射地址，或 A64 硬件 SP。
     fn base_field(&self) -> u32 {
         self.fields & (31 << 5)
+    }
+
+    /// 访存编码中的基址寄存器号 `Rn`（0..=31）。
+    fn rn(&self) -> u8 {
+        ((self.fields >> 5) & 31) as u8
     }
 
     /// 访存完成以前（含同步故障）基址的恢复绑定。
@@ -199,59 +218,38 @@ impl Compiler {
         Ok((self.register_base(value, instruction, access)?, None))
     }
 
-    /// x64 内存源操作数：以最短的寻址形式把 width 字节零扩展读入 target（不是 guest
-    /// 状态）。读取未成功时按原指令恢复，x19–x22 的延迟记录仍在寄存器中。
-    pub(in crate::backend) fn x64_load_source(
-        &mut self,
-        instruction: &Instruction,
-        address: Address,
-        width: Width,
-        target: u8,
-    ) -> Result<(), CompileError> {
-        if self.is_soft_mmu(instruction.pc) {
-            if !self.x64_guest_address(instruction, address, u16::from(width.bits() / 8))? {
-                return Ok(());
-            }
-            self.x64_soft_mmu_load_ea(instruction, width, target, 0, Pc::Guest(instruction.pc), 0);
-            return Ok(());
-        }
-        let operand = self.mapped_address(
-            MemoryAddress::Offset(address),
-            width.bits() / 8,
-            instruction,
-            Access::Read,
-            true,
-        )?;
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        self.code.push_u32(operand.encode(target, width, 1));
-        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-        Ok(())
-    }
-
-    /// `register_form` 为假时（LDAR/STLR 只有 `[Xn]` 形式）不使用寄存器偏移编码。
+    /// 按 `mode` 合成访存寻址模式：`General` 允许寄存器偏移/缩放立即数，`UnscaledImm9`
+    /// 限制为 `[Rn, #simm9]`（供 `LRCPC2`/`LRCPC3`），`BaseOnly` 限制为 `[Rn]`（供 `LDAR`/`LDAPR`/`STLR`）。
     fn mapped_address(
         &mut self,
         address: MemoryAddress,
         bytes: u8,
         instruction: &Instruction,
         access: Access,
-        register_form: bool,
+        mode: AddressMode,
     ) -> Result<MemoryOperand, CompileError> {
+        let general = mode == AddressMode::General;
         let address = match address {
             MemoryAddress::Offset(address) => address,
-            MemoryAddress::Indexed { base, offset, mode } => {
+            MemoryAddress::Indexed {
+                base,
+                offset,
+                mode: index_mode,
+            } => {
                 if self.isa != crate::source::Isa::A64 || !(-256..=255).contains(&offset) {
                     return Err(CompileError::Unsupported("indexed memory address"));
                 }
                 let stored =
                     matches!(access, Access::Write(Value::Register(source)) if source == base);
-                if let Some(operand) = register_form
-                    .then(|| self.register_offset_index(instruction, base, offset, mode, stored))
+                if let Some(operand) = general
+                    .then(|| {
+                        self.register_offset_index(instruction, base, offset, index_mode, stored)
+                    })
                     .flatten()
                 {
                     return Ok(operand);
                 }
-                let indexed = if mode == IndexMode::Pre {
+                let indexed = if index_mode == IndexMode::Pre {
                     MEM_PRE_INDEX
                 } else {
                     MEM_POST_INDEX
@@ -273,7 +271,7 @@ impl Compiler {
                 self.rebase_safe = false;
                 self.constant(16, value);
             }
-            let fields = if register_form {
+            let fields = if general {
                 mem_reg_fields(27, 16, Extend::Lsl, false)
             } else {
                 dynasm!(self.code; .arch aarch64; add x16, x27, x16);
@@ -284,7 +282,7 @@ impl Compiler {
                 ..MemoryOperand::direct(fields)
             });
         }
-        if register_form
+        if general
             && address.address_width == AddressWidth::Bits32
             && address.segment.is_none()
             && address.index.is_none()
@@ -300,45 +298,56 @@ impl Compiler {
         }
         let plain = address.address_width == AddressWidth::Bits64 && address.segment.is_none();
         let scale = u32::from(bytes);
-        let fields = if plain && address.index.is_none() {
-            Self::displacement_fields(address.displacement, scale)
-        } else {
-            None
-        };
-        if let Some(fields) = fields {
-            // [Xn] 用 [X27, Xhw] 一条指令访存；SP 与未驻留保留寄存器仍按基址映射。
-            if register_form
-                && address.displacement == 0
-                && let Value::Register(base) = address.base
-                && let Some(index) = self.hardware_register(base)
-            {
+        if plain && address.index.is_none() {
+            let direct = match mode {
+                AddressMode::General => {
+                    displacement_fields(address.displacement, scale).map(|f| (f, 0))
+                }
+                AddressMode::UnscaledImm9 if (-256..=255).contains(&address.displacement) => {
+                    Some((mem_uimm12_fields(0, 0), address.displacement as i32))
+                }
+                AddressMode::BaseOnly if address.displacement == 0 => {
+                    Some((mem_uimm12_fields(0, 0), 0))
+                }
+                _ => None,
+            };
+            if let Some((fields, simm9)) = direct {
+                // [Xn] 用 [X27, Xhw] 一条指令访存；SP 与未驻留保留寄存器仍按基址映射。
+                if general
+                    && address.displacement == 0
+                    && let Value::Register(base) = address.base
+                    && let Some(index) = self.hardware_register(base)
+                {
+                    return Ok(MemoryOperand {
+                        native_base: true,
+                        cached_base: self.a64_reuse_base,
+                        ..MemoryOperand::direct(mem_reg_fields(
+                            27,
+                            u32::from(index),
+                            Extend::Lsl,
+                            false,
+                        ))
+                    });
+                }
+                let (rn, cached_base) = match self
+                    .sp_cache_carrier(instruction.pc, address.base)
+                    .or_else(|| self.shadow_of(&address))
+                {
+                    Some(shadow) => (u32::from(shadow), self.a64_reuse_base),
+                    None if general => {
+                        self.register_base_reusing(address.base, instruction, access)?
+                    }
+                    None => (self.register_base(address.base, instruction, access)?, None),
+                };
                 return Ok(MemoryOperand {
-                    native_base: true,
-                    cached_base: self.a64_reuse_base,
-                    ..MemoryOperand::direct(mem_reg_fields(
-                        27,
-                        u32::from(index),
-                        Extend::Lsl,
-                        false,
-                    ))
+                    simm9,
+                    cached_base,
+                    ..MemoryOperand::direct(fields | (rn << 5))
                 });
             }
-            let (rn, cached_base) = match self
-                .sp_cache_carrier(instruction.pc, address.base)
-                .or_else(|| self.shadow_of(&address))
-            {
-                Some(shadow) => (u32::from(shadow), self.a64_reuse_base),
-                None if register_form => {
-                    self.register_base_reusing(address.base, instruction, access)?
-                }
-                None => (self.register_base(address.base, instruction, access)?, None),
-            };
-            return Ok(MemoryOperand {
-                cached_base,
-                ..MemoryOperand::direct(fields | (rn << 5))
-            });
         }
-        if plain
+        if general
+            && plain
             && address.displacement == 0
             && let Some(index) = address.index
             && (index.shift == 0 || u32::from(index.shift) == scale.trailing_zeros())
@@ -351,10 +360,7 @@ impl Compiler {
                 .or_else(|| self.shadow_of(&address))
             {
                 Some(shadow) => (u32::from(shadow), self.a64_reuse_base),
-                None if register_form => {
-                    self.register_base_reusing(address.base, instruction, access)?
-                }
-                None => (self.register_base(address.base, instruction, access)?, None),
+                None => self.register_base_reusing(address.base, instruction, access)?,
             };
             let register = self.read(Value::Register(index.register), 17)?;
             return Ok(MemoryOperand {
@@ -370,9 +376,7 @@ impl Compiler {
         }
         if let Some(shadow) = self.shadow_of(&address) {
             // 基址加索引再带位移：索引并入影子，位移并入访存的立即数。
-            if register_form
-                && let Some(fields) = Self::displacement_fields(address.displacement, scale)
-            {
+            if general && let Some(fields) = displacement_fields(address.displacement, scale) {
                 self.address(
                     Address {
                         displacement: 0,
@@ -385,8 +389,22 @@ impl Compiler {
                     ..MemoryOperand::direct(fields | (16 << 5))
                 });
             }
+            if mode == AddressMode::UnscaledImm9 && (-256..=255).contains(&address.displacement) {
+                self.address(
+                    Address {
+                        displacement: 0,
+                        ..address
+                    },
+                    shadow,
+                )?;
+                return Ok(MemoryOperand {
+                    original_base: false,
+                    simm9: address.displacement as i32,
+                    ..MemoryOperand::direct(mem_uimm12_fields(0, 16))
+                });
+            }
             self.address(address, shadow)?;
-        } else if register_form && plain {
+        } else if general && plain {
             // x16 只合成 guest 有效地址，窗口基址由寄存器偏移 `[X27, X16]` 加上。
             let base = self.memory_base(address.base, instruction, access)?;
             self.address(address, base)?;
@@ -402,19 +420,6 @@ impl Compiler {
             original_base: false,
             ..MemoryOperand::direct(mem_uimm12_fields(0, 16))
         })
-    }
-
-    /// 访问宽度上的位移编码：按宽度缩放的无符号立即数，或 9 位带符号立即数。
-    fn displacement_fields(displacement: i64, scale: u32) -> Option<u32> {
-        if let Ok(offset) = u32::try_from(displacement)
-            && offset.is_multiple_of(scale)
-            && offset / scale < 4096
-        {
-            return Some(mem_uimm12_fields(offset / scale, 0));
-        }
-        (-256..=255)
-            .contains(&displacement)
-            .then_some(mem_imm9_fields(displacement as i32, MEM_UNSCALED, 0))
     }
 
     /// 单寄存器访存的普通 GPR 前/后索引改用 `[X27, Xn]` 寄存器偏移：前索引先
@@ -469,17 +474,6 @@ impl Compiler {
             cached_base,
             ..MemoryOperand::direct(fields)
         })
-    }
-
-    /// `ADD/SUB Xn, Xn, #|delta|`，|delta| < 4096。
-    fn add_immediate(index: u8, delta: i16) -> u32 {
-        add_sub_imm(
-            delta < 0,
-            u32::from(index),
-            u32::from(index),
-            u32::from(delta.unsigned_abs()),
-            false,
-        )
     }
 
     /// 成对访存没有寄存器偏移形式：普通 GPR 的前/后索引先推进基址，再用 x16

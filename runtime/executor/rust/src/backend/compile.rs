@@ -16,6 +16,7 @@ struct AssembleInput<'a> {
     continuations: &'a [u64],
     dead_flags: &'a [bool],
     fused_flags: &'a [Option<usize>],
+    tso_unaligned: Option<&'a BTreeSet<u64>>,
 }
 
 impl Compiler {
@@ -28,10 +29,20 @@ impl Compiler {
         target: Target,
         mode: SoftMmuMode<'_>,
     ) -> Result<Artifact, CompileError> {
-        Self::compile_block_with(
+        Self::compile_with_tso(source, target, mode, None)
+    }
+
+    pub fn compile_with_tso(
+        source: Source,
+        target: Target,
+        mode: SoftMmuMode<'_>,
+        tso_unaligned: Option<&BTreeSet<u64>>,
+    ) -> Result<Artifact, CompileError> {
+        Self::compile_block_with_tso(
             frontend::Block::linear(source, target.guest_a64())?,
             target,
             mode,
+            tso_unaligned,
         )
     }
 
@@ -45,6 +56,16 @@ impl Compiler {
         block: frontend::Block,
         target: Target,
         mode: SoftMmuMode<'_>,
+    ) -> Result<Artifact, CompileError> {
+        Self::compile_block_with_tso(block, target, mode, None)
+    }
+
+    /// 按显式 Soft-MMU 与非对齐 TSO 降级集合发射区域（两者正交，互不污染去优化路径）。
+    pub fn compile_block_with_tso(
+        block: frontend::Block,
+        target: Target,
+        mode: SoftMmuMode<'_>,
+        tso_unaligned: Option<&BTreeSet<u64>>,
     ) -> Result<Artifact, CompileError> {
         let has_soft_mmu = !mode.is_direct();
         let (source, entry_pc, instructions, deferred, continuations) = block.into_parts();
@@ -139,6 +160,7 @@ impl Compiler {
                 continuations: &continuations,
                 dead_flags: &dead_flags,
                 fused_flags: &fused_flags,
+                tso_unaligned,
             };
             let compiler = Self::assemble_fitting(
                 input,
@@ -325,7 +347,10 @@ impl Compiler {
             .code
             .finalize()
             .map_err(|e| CompileError::Relocation(e.to_string()))?;
-        let rebase_safe = self.rebase_safe && !has_soft_mmu && source.execution_entry().is_none();
+        let rebase_safe = self.rebase_safe
+            && !has_soft_mmu
+            && self.tso_unaligned.is_empty()
+            && source.execution_entry().is_none();
         Ok(Artifact {
             source,
             entry: entry_pc,
@@ -366,6 +391,7 @@ impl Compiler {
             continuations,
             dead_flags,
             fused_flags,
+            tso_unaligned,
         } = input;
         // 按指令数预留，避免逐条发射时反复扩容；不足时仍按需增长。
         let count = instructions.len();
@@ -395,10 +421,16 @@ impl Compiler {
             x64_address_width: target.x64_address_width(),
             x64_fast_nan: target.x64_fast_nan(),
             x64_fast_round: target.x64_fast_round(),
+            x64_tso: target.x64_tso(),
             native_lse: target.native().lse(),
             native_aes: target.native().aes(),
             native_pmull: target.native().pmull(),
             native_crc: target.native().crc(),
+            native_lrcpc: target.native().lrcpc(),
+            native_lrcpc2: target.native().lrcpc2(),
+            native_lrcpc3: target.native().lrcpc3(),
+            tso_unaligned: tso_unaligned.cloned().unwrap_or_default(),
+            current_pc: entry_pc,
             mmx_pc: None,
             stop,
             native,

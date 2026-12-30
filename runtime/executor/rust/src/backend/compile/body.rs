@@ -66,6 +66,7 @@ impl Compiler {
                 self.x64_deferred_dirty = true;
             }
             let pc = fused_compare_pc.unwrap_or(instruction.pc);
+            self.current_pc = instruction.pc;
             self.checkpoint(Pc::Guest(pc), 0, false);
             self.shadow_load(position);
             if self.isa == Isa::A64

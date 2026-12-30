@@ -51,6 +51,13 @@ impl SoftMmuTrapKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::runtime) struct TsoUnalignedBlock {
+    pub block_id: u64,
+    pub block_entry: u64,
+    pub block_isa: Isa,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::runtime) enum NativeOutcome {
     Stop(super::Stop),
     /// Arena 产物内的同步故障，附带精确产物归属以支持 16 KiB 宿主跨链去优化。
@@ -66,6 +73,11 @@ pub(in crate::runtime) enum NativeOutcome {
         kind: SoftMmuTrapKind,
         guest_ea: u64,
     },
+    /// x64/x86 强序访存（`LDAPR`/`LDAPUR`/`STLR`/`STLUR`/LRCPC3 SIMD）触发 `SIGBUS/BUS_ADRALN`：
+    /// 记录故障 guest PC 并降级为 Half-Barrier 后重编重试。
+    TsoUnaligned {
+        block: Option<TsoUnalignedBlock>,
+    },
     AliasRetry,
     AliasBusRetry,
 }
@@ -75,7 +87,10 @@ impl NativeOutcome {
         match self {
             Self::Stop(stop) => Some(stop),
             Self::NativeFault { fault, .. } => Some(super::Stop::Fault(fault)),
-            Self::SoftMmuTrap { .. } | Self::AliasRetry | Self::AliasBusRetry => None,
+            Self::SoftMmuTrap { .. }
+            | Self::TsoUnaligned { .. }
+            | Self::AliasRetry
+            | Self::AliasBusRetry => None,
         }
     }
 }

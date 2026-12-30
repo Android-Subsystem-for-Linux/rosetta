@@ -114,15 +114,25 @@ impl<'a> PublishData<'a> {
 
 impl Arena {
     pub(super) fn host_features() -> A64Features {
+        // Linux arch/arm64/include/uapi/asm/hwcap.h：显式位掩码避免 Android NDK libc 缺 HWCAP2_LRCPC3。
+        const HWCAP_LRCPC: usize = 1 << 15;
+        const HWCAP_ILRCPC: usize = 1 << 26;
+        const HWCAP2_LRCPC3: usize = 1 << 46;
         static FEATURES: OnceLock<A64Features> = OnceLock::new();
         *FEATURES.get_or_init(|| {
-            let hwcap = rustix::param::linux_hwcap().0 as libc::c_ulong;
+            let (raw_hwcap, raw_hwcap2) = rustix::param::linux_hwcap();
+            let hwcap = raw_hwcap as libc::c_ulong;
             A64Features::new(
                 hwcap & libc::HWCAP_DIT != 0,
                 hwcap & libc::HWCAP_ATOMICS != 0,
             )
             .with_crypto(hwcap & libc::HWCAP_AES != 0, hwcap & libc::HWCAP_PMULL != 0)
             .with_crc(hwcap & libc::HWCAP_CRC32 != 0)
+            .with_lrcpc(
+                raw_hwcap & HWCAP_LRCPC != 0,
+                raw_hwcap & HWCAP_ILRCPC != 0,
+                raw_hwcap2 & HWCAP2_LRCPC3 != 0,
+            )
         })
     }
 
