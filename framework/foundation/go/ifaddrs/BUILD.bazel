@@ -1,0 +1,30 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+_LINUX_OR_ANDROID_ARM64 = select({
+    "@platforms//os:linux": [],
+    "@platforms//os:android": ["@platforms//cpu:aarch64"],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+go_library(
+    name = "ifaddrs",
+    srcs = [
+        "ifaddrs_cgo.go",
+        "ifaddrs_nocgo.go",
+        "types.go",
+    ],
+    cgo = True,
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/framework/foundation/go/ifaddrs",
+    target_compatible_with = _LINUX_OR_ANDROID_ARM64,
+    visibility = ["//visibility:public"],
+    deps = ["@org_golang_x_sys//unix"],
+)
+
+go_test(
+    name = "ifaddrs_test",
+    size = "small",
+    srcs = ["ifaddrs_test.go"],
+    embed = [":ifaddrs"],
+    target_compatible_with = _LINUX_OR_ANDROID_ARM64,
+    deps = ["@org_golang_x_sys//unix"],
+)

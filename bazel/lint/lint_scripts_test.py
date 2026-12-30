@@ -353,6 +353,7 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
     def _run_module_boundaries(
         all_dirs: set[str],
         builds: dict[str, str],
+        rules: dict[str, object] | None = None,
     ) -> list[str]:
         build_trees: dict[str, tuple[str, ast.Module]] = {}
         for pkg, content in builds.items():
@@ -364,6 +365,7 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
             set(build_trees.keys()),
             build_trees,
             errors,
+            rules,
         )
         return errors
 
@@ -623,6 +625,67 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
         self._assert_violation(bad_errors, "M4_GO_SUBDIR_SRC", "go_sub/BUILD.bazel", "src/main.go")
         self._assert_violation(
             bad_errors, "M4_MULTIPLE_PY_LIBRARIES", "py_bad/BUILD.bazel", "lib_one", "lib_two"
+        )
+
+    def test_m4_go_cgo_whitelist(self) -> None:
+        cgo_rules: dict[str, object] = {
+            "allowed_go_cgo_prefixes": ["framework/foundation/go/"],
+            "allowed_go_cgo_packages": [
+                "framework/gobind/go",
+                "runtime/sentry/go/pkg/hosted/host",
+            ],
+        }
+        ok_errors = self._run_module_boundaries(
+            {
+                "framework/foundation/go/statx",
+                "framework/gobind/go",
+                "runtime/sentry/go/pkg/hosted/host",
+                "framework/netstack/gateway",
+                "tests/hosted/probe",
+            },
+            {
+                "framework/foundation/go/statx": (
+                    'go_library(name = "statx", srcs = ["statx.go"], cgo = True)\n'
+                ),
+                "framework/gobind/go": (
+                    'go_library(name = "gobindrt", srcs = ["abi.go"], cgo = True)\n'
+                ),
+                "runtime/sentry/go/pkg/hosted/host": (
+                    'go_library(name = "host", srcs = ["binder.go"], cgo = True)\n'
+                ),
+                "framework/netstack/gateway": (
+                    'go_library(name = "gateway", srcs = ["dns.go"], cgo = False)\n'
+                ),
+                "tests/hosted/probe": (
+                    'go_binary(name = "probe", srcs = ["main.go"], cgo = True)\n'
+                ),
+            },
+            rules=cgo_rules,
+        )
+        self.assertEqual(ok_errors, [])
+
+        bad_errors = self._run_module_boundaries(
+            {"framework/netstack/gateway", "runtime/sentry/go/pkg/sentry/boot"},
+            {
+                "framework/netstack/gateway": (
+                    "_USE_CGO = True\n"
+                    'go_library(name = "gateway", srcs = ["dns.go"], cgo = _USE_CGO)\n'
+                ),
+                "runtime/sentry/go/pkg/sentry/boot": (
+                    'go_test(name = "boot_test", srcs = ["boot_test.go"], '
+                    'cgo = select({"@platforms//os:android": True, "//conditions:default": False}))\n'
+                ),
+            },
+            rules=cgo_rules,
+        )
+        self._assert_violation(
+            bad_errors, "M4_GO_CGO_FORBIDDEN", "framework/netstack/gateway/BUILD.bazel", "gateway"
+        )
+        self._assert_violation(
+            bad_errors,
+            "M4_GO_CGO_FORBIDDEN",
+            "runtime/sentry/go/pkg/sentry/boot/BUILD.bazel",
+            "boot_test",
         )
 
     def test_module_boundaries_bypass_hardening_regressions(self) -> None:

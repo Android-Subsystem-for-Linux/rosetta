@@ -51,6 +51,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//framework/decorfs",
+        "//framework/foundation/go/statx",
         "@dev_gvisor_gvisor//pkg/abi/linux",
         "@dev_gvisor_gvisor//pkg/atomicbitops",
         "@dev_gvisor_gvisor//pkg/cleanup",
@@ -59,7 +60,6 @@ go_library(
         "@dev_gvisor_gvisor//pkg/fdnotifier",
         "@dev_gvisor_gvisor//pkg/fspath",
         "@dev_gvisor_gvisor//pkg/hostarch",
-        "@dev_gvisor_gvisor//pkg/hostcompat",
         "@dev_gvisor_gvisor//pkg/log",
         "@dev_gvisor_gvisor//pkg/rand",
         "@dev_gvisor_gvisor//pkg/refs",

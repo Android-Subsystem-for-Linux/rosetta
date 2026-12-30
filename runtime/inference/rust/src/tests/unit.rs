@@ -17,9 +17,8 @@ use prost::Message;
 use super::{ShortTempDir, create_test_shm_file, write_mock_model};
 use crate::{
     backend::{
-        ANDROID_M_PURGE, ANDROID_M_PURGE_ALL, EngineError, ExternalEpSpec, InferOutputRequest,
-        LoadOptions, MAX_SESSION_INSTANCES, OutputPlan, OutputTarget, SessionPool,
-        plan_requested_outputs, preferred_android_mallopt_purge_param, resolve_backend_preference,
+        EngineError, ExternalEpSpec, InferOutputRequest, LoadOptions, MAX_SESSION_INSTANCES,
+        OutputPlan, OutputTarget, SessionPool, plan_requested_outputs, resolve_backend_preference,
         resolve_instance_count,
     },
     ep_cache::{
@@ -338,20 +337,6 @@ fn shm_output_plan_classifies_static_dynamic_unaligned_and_errors() {
     // SAFETY: No shared memory targets are included in `unknown_req`.
     let unknown_res = unsafe { plan_requested_outputs("m", &outputs, &unknown_req) };
     assert!(matches!(unknown_res, Err(EngineError::InvalidArgument(_))));
-}
-
-#[test]
-fn android_mallopt_purge_param_selects_m_purge_all_on_api_34_plus() {
-    assert_eq!(preferred_android_mallopt_purge_param(29), ANDROID_M_PURGE);
-    assert_eq!(preferred_android_mallopt_purge_param(33), ANDROID_M_PURGE);
-    assert_eq!(
-        preferred_android_mallopt_purge_param(34),
-        ANDROID_M_PURGE_ALL
-    );
-    assert_eq!(
-        preferred_android_mallopt_purge_param(36),
-        ANDROID_M_PURGE_ALL
-    );
 }
 
 #[test]

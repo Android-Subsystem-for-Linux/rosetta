@@ -1,17 +1,18 @@
 //go:build android && cgo
 
-package boot
+// Package sysfonts enumerates Android system font files via the NDK
+// ASystemFontIterator API (API 29+).
+package sysfonts
 
 /*
+#cgo LDFLAGS: -landroid
 #include <android/system_fonts.h>
 */
 import "C"
 
-import "github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/fsimpl/hostfonts"
-
-// discoverHostSystemFonts enumerates readable Android system and Mainline
-// updated font files via the NDK ASystemFontIterator API (API 29+).
-func discoverHostSystemFonts() []hostfonts.FontEntry {
+// SystemPaths returns raw font file paths reported by Android's
+// ASystemFontIterator (including Mainline updated system fonts).
+func SystemPaths() []string {
 	iter := C.ASystemFontIterator_open()
 	if iter == nil {
 		return nil
@@ -29,5 +30,5 @@ func discoverHostSystemFonts() []hostfonts.FontEntry {
 		}
 		C.AFont_close(font)
 	}
-	return collectSystemFontEntries(paths)
+	return paths
 }

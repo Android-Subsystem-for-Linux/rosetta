@@ -120,10 +120,10 @@ flowchart TB
 
 ### 宿主侧调用方
 
-中立存储引擎 `framework/decorfs` 不依赖 gVisor 或 `stateify`（内部自带 API 29 的 `internal/statx` 兼容回退），由 `runtime/engine/go`（负责解镜像层、计算层差异、清理卷）和 `runtime/sentry/go/pkg/sentry/fsimpl/decorfs` 共用。两者使用同一套 `Host`/`HostFile` API，涵盖 `OpenHost`、`NeedsScrub`/`Scrub`、`Resolve`、`Lookup`/`ReadDir`/`Stat`/`Readlink`/`Open`、`Create`/`Mkdir`/`Mknod`/`Symlink`、`Link`/`Unlink`/`Rename`/`RemoveAll` 与 `SetStat`/`Chmod`/`*Xattr`。
+中立存储引擎 `framework/decorfs` 不依赖 gVisor 或 `stateify`（通过 `framework/foundation/go/{statx,dirent}` 复用 API 29 `statx` 兼容回退与零分配 `getdents64` 解码），由 `runtime/engine/go`（负责解镜像层、计算层差异、清理卷）和 `runtime/sentry/go/pkg/sentry/fsimpl/decorfs` 共用。两者使用同一套 `Host`/`HostFile` API，涵盖 `OpenHost`、`NeedsScrub`/`Scrub`、`Resolve`、`Lookup`/`ReadDir`/`Stat`/`Readlink`/`Open`、`Create`/`Mkdir`/`Mknod`/`Symlink`、`Link`/`Unlink`/`Rename`/`RemoveAll` 与 `SetStat`/`Chmod`/`*Xattr`。
 
 | 组件层 | 代码位置 | 职责分组 |
 |---|---|---|
 | 中立元数据与持久化 | `framework/decorfs/`（`store` · `state_page` · `metadata_*` · `scrub`） | `AFS2` 状态页、`AFM2` 双副本桶表与压缩、Quick Scrub 与全量 `Scrub` |
-| 宿主文件操作与兼容 | `framework/decorfs/`（`host_*` · `links` · `dirent` · `fence*` · `internal/statx/`） | 256 桶锁、`seqcount` 屏障、单步创建、无 `statx` 枚举、宿主 UDS、DAC 适配、`l2s` 与 API 29 `statx` 回退 |
+| 宿主文件操作与兼容 | `framework/decorfs/`（`host_*` · `links` · `fence*`）· `framework/foundation/go/{statx,dirent}` | 256 桶锁、`seqcount` 屏障、单步创建、无 `statx` 枚举、宿主 UDS、DAC 适配、`l2s` 与 API 29 `statx` 回退 |
 | Sentry VFS 适配层 | `runtime/sentry/go/pkg/sentry/fsimpl/decorfs/` | 挂载选项（`Exclusive`/`Shared`）、正/负 dentry 与 `attrEpoch` 新鲜度、直映数据 I/O、宿主 FIFO/UDS 与 checkpoint 保存/恢复（保存时自动剥离负 dentry） |

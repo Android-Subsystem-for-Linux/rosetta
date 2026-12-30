@@ -4,7 +4,6 @@ package host
 
 import (
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/foundation/go/dirent"
 	"golang.org/x/sys/unix"
 )
 
@@ -202,42 +202,13 @@ func seekStart(fd int) error {
 }
 
 func countOpenFDs(dirFD int, buf []byte) (uint32, error) {
-	if err := seekStart(dirFD); err != nil {
+	var count uint32
+	if err := dirent.ForEach(dirFD, buf, func(uint64, uint8, []byte) {
+		count++
+	}); err != nil {
 		return 0, err
 	}
-	var count uint32
-	for {
-		n, err := unix.Getdents(dirFD, buf)
-		if err == unix.EINTR {
-			continue
-		}
-		if err != nil {
-			return 0, err
-		}
-		if n == 0 {
-			return count, nil
-		}
-		// Linux getdents64 ABI: d_ino(8) + d_off(8) + d_reclen(2) + d_type(1) + d_name[].
-		for pos := 0; pos < n; {
-			if pos+20 > n {
-				return 0, fmt.Errorf("truncated linux_dirent64 entry at offset %d/%d", pos, n)
-			}
-			reclen := int(binary.LittleEndian.Uint16(buf[pos+16 : pos+18]))
-			if reclen < 20 || pos+reclen > n {
-				return 0, fmt.Errorf("invalid linux_dirent64 reclen=%d at offset %d/%d", reclen, pos, n)
-			}
-			nameField := buf[pos+19 : pos+reclen]
-			end := bytes.IndexByte(nameField, 0)
-			if end < 0 {
-				end = len(nameField)
-			}
-			name := nameField[:end]
-			if !isDotEntry(name) {
-				count++
-			}
-			pos += reclen
-		}
-	}
+	return count, nil
 }
 
 func readNofileSoftLimit(limitsFD int, buf []byte) (uint32, error) {
@@ -288,10 +259,6 @@ func parseNofileSoftLimit(data []byte) (uint32, error) {
 		return soft, nil
 	}
 	return 0, errors.New("proc limits missing Max open files entry")
-}
-
-func isDotEntry(name []byte) bool {
-	return (len(name) == 1 && name[0] == '.') || (len(name) == 2 && name[0] == '.' && name[1] == '.')
 }
 
 func parseLimitToken(token []byte) (uint32, error) {

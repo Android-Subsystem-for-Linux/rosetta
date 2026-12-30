@@ -1,4 +1,20 @@
-//! Android system properties, device API level, and kernel thread ID utilities.
+//! Android system properties, device API level, Bionic allocator purge, and kernel thread ID
+//! utilities.
+
+/// Bionic `mallopt` parameter to reclaim unused pages on Android 10–13 (API 29–33).
+pub const ANDROID_M_PURGE: i32 = -101;
+/// Bionic `mallopt` parameter to aggressively reclaim all unused pages on Android 14+ (API 34+).
+pub const ANDROID_M_PURGE_ALL: i32 = -104;
+
+/// Selects Bionic `mallopt` purge parameter: `M_PURGE_ALL` (-104) on Android 14+ (API 34+),
+/// `M_PURGE` (-101) on Android 10–13 (API 29–33).
+pub const fn preferred_mallopt_purge_param(api_level: i32) -> i32 {
+    if api_level >= 34 {
+        ANDROID_M_PURGE_ALL
+    } else {
+        ANDROID_M_PURGE
+    }
+}
 
 /// Trims an Android system property value, returning `None` when empty or whitespace-only.
 pub fn normalize_property_value(raw: &str) -> Option<String> {
@@ -15,7 +31,15 @@ mod android {
     use std::ffi::{CStr, c_char, c_void};
     use std::sync::OnceLock;
 
-    use super::normalize_property_value;
+    use super::{
+        ANDROID_M_PURGE, ANDROID_M_PURGE_ALL, normalize_property_value,
+        preferred_mallopt_purge_param,
+    };
+
+    const _: () = {
+        assert!(ANDROID_M_PURGE == ndk_sys::M_PURGE);
+        assert!(ANDROID_M_PURGE_ALL == ndk_sys::M_PURGE_ALL);
+    };
 
     #[allow(
         non_camel_case_types,
@@ -84,10 +108,29 @@ mod android {
     pub fn current_thread_tid() -> i32 {
         rustix::thread::gettid().as_raw_nonzero().get()
     }
+
+    /// Reclaims idle allocator pages via Bionic `mallopt` (`M_PURGE_ALL` on API 34+ with
+    /// fallback to `M_PURGE`).
+    pub fn purge_allocator_memory() {
+        let preferred = preferred_mallopt_purge_param(device_api_level());
+        // SAFETY: Bionic `mallopt` (public since API 26) with `M_PURGE_ALL`/`M_PURGE` is a
+        // thread-safe advisory allocator page-reclaim hint.
+        unsafe {
+            if ndk_sys::mallopt(preferred, 0) == 0 && preferred != ANDROID_M_PURGE {
+                let _ = ndk_sys::mallopt(ANDROID_M_PURGE, 0);
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "android")]
-pub use android::{current_thread_tid, device_api_level, read_system_property};
+pub use android::{
+    current_thread_tid, device_api_level, purge_allocator_memory, read_system_property,
+};
+
+#[cfg(not(target_os = "android"))]
+/// No-op on non-Android hosts where Bionic `mallopt` purge parameters do not exist.
+pub fn purge_allocator_memory() {}
 
 #[cfg(test)]
 mod tests {
@@ -103,6 +146,14 @@ mod tests {
         );
         let long = "a".repeat(200);
         assert_eq!(normalize_property_value(&long), Some(long));
+    }
+
+    #[test]
+    fn mallopt_purge_param_selects_m_purge_all_on_api_34_plus() {
+        assert_eq!(preferred_mallopt_purge_param(29), ANDROID_M_PURGE);
+        assert_eq!(preferred_mallopt_purge_param(33), ANDROID_M_PURGE);
+        assert_eq!(preferred_mallopt_purge_param(34), ANDROID_M_PURGE_ALL);
+        assert_eq!(preferred_mallopt_purge_param(36), ANDROID_M_PURGE_ALL);
     }
 
     #[cfg(target_os = "android")]

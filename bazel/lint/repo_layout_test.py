@@ -1001,11 +1001,50 @@ def _check_pkg_m2_cross_subdir_srcs(
                 )
 
 
+def _may_enable_cgo(
+    node: ast.expr | None,
+    env: dict[str, ast.expr],
+    seen: frozenset[str] = frozenset(),
+) -> bool:
+    if node is None:
+        return False
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, bool):
+            return node.value
+        if isinstance(node.value, int):
+            return node.value != 0
+        return True
+    if isinstance(node, ast.Name) and node.id in env and node.id not in seen:
+        return _may_enable_cgo(env[node.id], env, seen | {node.id})
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "select"
+        and node.args
+    ):
+        sel_arg = node.args[0]
+        sel_seen = seen
+        while isinstance(sel_arg, ast.Name) and sel_arg.id in env and sel_arg.id not in sel_seen:
+            sel_seen = sel_seen | {sel_arg.id}
+            sel_arg = env[sel_arg.id]
+        if isinstance(sel_arg, ast.Dict):
+            return any(_may_enable_cgo(val, env, sel_seen) for val in sel_arg.values)
+    return True
+
+
+def _is_go_cgo_allowed(pkg: str, rules: dict[str, Any]) -> bool:
+    allowed_pkgs: set[str] = set(rules.get("allowed_go_cgo_packages", []))
+    allowed_prefixes: list[str] = list(rules.get("allowed_go_cgo_prefixes", []))
+    return pkg in allowed_pkgs or any(pkg.startswith(prefix) for prefix in allowed_prefixes)
+
+
 def _check_pkg_m4_rust_go_python(
+    pkg: str,
     rel: str,
     calls: list[_NamedCall],
     env: dict[str, ast.expr],
     errors: list[str],
+    rules: dict[str, Any] | None = None,
 ) -> None:
     rust_crates: dict[str, list[str]] = {}
     go_handwritten_libs: list[str] = []
@@ -1064,6 +1103,22 @@ def _check_pkg_m4_rust_go_python(
                             f"{fn}:{name} must not reference subdirectory Go source '{raw_src}'",
                         )
                     )
+
+        if (
+            rules is not None
+            and fn in ("go_library", "go_test")
+            and _may_enable_cgo(_get_kw(call, "cgo"), env)
+            and not _is_go_cgo_allowed(pkg, rules)
+        ):
+            errors.append(
+                _fmt_violation(
+                    "M4_GO_CGO_FORBIDDEN",
+                    rel,
+                    f"{fn}:{name} must not enable cgo=True outside framework/foundation/go/ "
+                    "and explicit FFI/Binder bridges; move OS/NDK cgo wrappers to "
+                    "framework/foundation/go/",
+                )
+            )
 
         if fn == "py_library":
             py_libs.append(name)
@@ -1158,6 +1213,7 @@ def _check_module_boundaries(
     bazel_packages: set[str],
     build_trees: dict[str, tuple[str, ast.Module]],
     errors: list[str],
+    rules: dict[str, Any] | None = None,
 ) -> None:
     # M2 (container vs leaf): no package may own both src/main/kotlin/ and child Bazel packages.
     for pkg in sorted(bazel_packages):
@@ -1183,7 +1239,7 @@ def _check_module_boundaries(
         calls = _iter_named_calls(tree, env)
         _check_pkg_m1_kotlin_jvm(rel, calls, env, errors)
         _check_pkg_m2_cross_subdir_srcs(pkg, rel, calls, env, errors)
-        _check_pkg_m4_rust_go_python(rel, calls, env, errors)
+        _check_pkg_m4_rust_go_python(pkg, rel, calls, env, errors, rules)
         if pkg and _is_ide_indexed_pkg(calls, env):
             ide_pkgs.append(pkg)
 
@@ -1305,7 +1361,7 @@ def main(argv: list[str]) -> int:
     bazel_packages, pkg_targets, dynamic_target_pkgs = _check_starlark_dag_and_docs_refs(
         rules, starlark_manifest, starlark_repo_dir, errors, build_trees
     )
-    _check_module_boundaries(all_dirs_set, bazel_packages, build_trees, errors)
+    _check_module_boundaries(all_dirs_set, bazel_packages, build_trees, errors, rules)
     _check_py_target_refs(
         args.py_target_srcs, bazel_packages, pkg_targets, dynamic_target_pkgs, errors
     )

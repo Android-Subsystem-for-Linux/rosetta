@@ -46,16 +46,6 @@ pub use crate::tensor::{
 };
 
 pub(crate) const MAX_SESSION_INSTANCES: usize = 64;
-#[cfg(any(target_os = "android", test))]
-pub(crate) const ANDROID_M_PURGE: i32 = -101;
-#[cfg(any(target_os = "android", test))]
-pub(crate) const ANDROID_M_PURGE_ALL: i32 = -104;
-
-#[cfg(target_os = "android")]
-const _: () = {
-    assert!(ANDROID_M_PURGE == ndk_sys::M_PURGE);
-    assert!(ANDROID_M_PURGE_ALL == ndk_sys::M_PURGE_ALL);
-};
 
 #[derive(Debug, Error)]
 pub enum EngineError {
@@ -678,7 +668,7 @@ impl InferenceEngine for OrtEngine {
     }
 
     fn trim_idle(&self) {
-        purge_allocator_memory();
+        asl_ndk_compat::system::purge_allocator_memory();
     }
 }
 
@@ -995,34 +985,4 @@ unsafe fn finalize_ort_outputs<'a>(
         }
     }
     Ok(results)
-}
-
-/// Selects Bionic `mallopt` purge parameter: `M_PURGE_ALL` (-104) on Android 14+ (API 34+),
-/// `M_PURGE` (-101) on Android 10–13 (API 29–33).
-#[cfg(any(target_os = "android", test))]
-pub(crate) const fn preferred_android_mallopt_purge_param(api_level: i32) -> i32 {
-    if api_level >= 34 {
-        ANDROID_M_PURGE_ALL
-    } else {
-        ANDROID_M_PURGE
-    }
-}
-
-fn purge_allocator_memory() {
-    #[cfg(target_os = "android")]
-    {
-        static API_LEVEL: OnceLock<i32> = OnceLock::new();
-        let api = *API_LEVEL.get_or_init(|| {
-            // SAFETY: Thread-safe Bionic API 29+ symbol (`minSdk = 29`).
-            unsafe { ndk_sys::android_get_device_api_level() }
-        });
-        let preferred = preferred_android_mallopt_purge_param(api);
-        // SAFETY: Bionic `mallopt` (public since API 26) with `M_PURGE_ALL`/`M_PURGE` is a
-        // thread-safe advisory allocator page-reclaim hint.
-        unsafe {
-            if ndk_sys::mallopt(preferred, 0) == 0 && preferred != ANDROID_M_PURGE {
-                let _ = ndk_sys::mallopt(ANDROID_M_PURGE, 0);
-            }
-        }
-    }
 }

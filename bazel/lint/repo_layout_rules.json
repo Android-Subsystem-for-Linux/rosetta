@@ -68,5 +68,12 @@
   },
   "forbid_sibling_module_deps": [
     "runtime"
+  ],
+  "allowed_go_cgo_prefixes": [
+    "framework/foundation/go/"
+  ],
+  "allowed_go_cgo_packages": [
+    "framework/gobind/go",
+    "runtime/sentry/go/pkg/hosted/host"
   ]
 }

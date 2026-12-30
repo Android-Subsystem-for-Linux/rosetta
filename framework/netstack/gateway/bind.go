@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"syscall"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/foundation/go/multinetwork"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/atomicbitops"
 )
@@ -38,7 +39,7 @@ func (b NetworkBinding) BindSocketFD(fd int) error {
 	if b.Handle == 0 {
 		return unix.ENETUNREACH
 	}
-	return setSockNetwork(b.Handle, fd)
+	return multinetwork.SetSockNetwork(b.Handle, fd)
 }
 
 // DialControl 返回用于 net.Dialer.Control 的 socket 绑定回调；未绑定时返回 nil。
@@ -120,7 +121,7 @@ func (h *HostSocketBinder) applyOutbound(fd int, boundNet *atomicbitops.Uint64) 
 	b := h.Load()
 	bind := h.bindFD
 	if bind == nil {
-		bind = setSockNetwork
+		bind = multinetwork.SetSockNetwork
 	}
 	if !b.Pinned {
 		if boundNet.Load() != 0 {

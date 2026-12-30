@@ -1,0 +1,24 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+_LINUX_OR_ANDROID_ARM64 = select({
+    "@platforms//os:linux": [],
+    "@platforms//os:android": ["@platforms//cpu:aarch64"],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+go_library(
+    name = "multinetwork",
+    srcs = [
+        "multinetwork_android.go",
+        "multinetwork_other.go",
+    ],
+    cgo = True,
+    clinkopts = select({
+        "@io_bazel_rules_go//go/platform:android": ["-landroid"],
+        "//conditions:default": [],
+    }),
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/framework/foundation/go/multinetwork",
+    target_compatible_with = _LINUX_OR_ANDROID_ARM64,
+    visibility = ["//visibility:public"],
+    deps = ["@org_golang_x_sys//unix"],
+)

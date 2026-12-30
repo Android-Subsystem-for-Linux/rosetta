@@ -52,7 +52,7 @@ flowchart TB
   - **M1（Kotlin/JVM 单包上限）**：单个包里最多只能有 1 个 `kt_android_*` 目标（含 `testonly`），以及最多 1 个带 `srcs` 的非 `testonly` JVM/Android 模块，禁止对 `src/main/kotlin` 使用 `exclude`。
   - **M2（容器目录与叶模块分离）**：同一目录不能既有 `src/main/kotlin/` 又有子包；父目录 `BUILD` 也不得越界直接引用独立子目录的源码。
   - **M3（Gradle 9 IDE Sync 扁平路径唯一性）**：`BazelIdeSync.toGradlePath` 只保留 `:app:base`，其余库模块统一映射为单层扁平路径并显式绑定 `projectDir`，保证全局无冲突。
-  - **M4（Rust / Go / Python 单包约束）**：Rust 单包内 `crate_name` 唯一；Go 单包手写 `go_library` 最多 1 个且禁止越界引用子目录 `.go`；Python 单包 `py_library` 最多 1 个。
+  - **M4（Rust / Go / Python 单包与 Go cgo 约束）**：Rust 单包内 `crate_name` 唯一；Go 单包手写 `go_library` 最多 1 个、禁止越界引用子目录 `.go`，且除 `framework/foundation/go/`、`framework/gobind/go` 与 `runtime/sentry/go/pkg/hosted/host` 外禁止 Go 库/测试开启 `cgo = True`；Python 单包 `py_library` 最多 1 个。
 - **新增代码归属规则**：跨进程/跨语言契约 → `contracts/`；外部第三方 C/C++ 库 → `bindings/`；2 个及以上领域复用的自研通用机制 → `framework/`；宿主角色及同域客户端 → `runtime/<domain>/`；容器内组件 → `guest/<domain>/`；产品壳、UI 与品牌素材 → `app/`；构建或测试工具 → `tools/` 或 `tests/`。
 
 ---
@@ -74,7 +74,7 @@ flowchart TB
 
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
-| `framework/foundation/` | Go、Kotlin、Rust | 跨语言基础底座：`kotlin/{core,net,io,uds}` 4 平铺子模块（`ProcessContext`、`AssetSlices`、`ErofsArchive`、`ZipArchiveInspector`/`Elf64Inspector`、`AndroidCaCertStore`）、`logcat`/`proctitle` 与纯 `std` `asl_foundation`，见 [framework/AGENTS.md](../../framework/AGENTS.md) |
+| `framework/foundation/` | Go、Kotlin、Rust | 跨语言基础底座：`kotlin/{core,net,io,uds}` 4 平铺子模块（`ProcessContext`、`AssetSlices`、`ErofsArchive`、`ZipArchiveInspector`/`Elf64Inspector`、`AndroidCaCertStore`）、`go/{logcat,proctitle,statx,dirent,multinetwork,sysfonts,ifaddrs}` 唯一 OS/NDK cgo 封装层与纯 `std` `asl_foundation`，见 [framework/AGENTS.md](../../framework/AGENTS.md) |
 | `framework/container/` | Go、Kotlin | 容器领域契约层（零 Go/Rust 运行库依赖）：`go/mountspec` 路径常量、`kotlin/driver`（`ContainerDriver`/`HostFontImage` SPI）与 `kotlin/control`（`SentryControl` 等接口） |
 | `framework/binder/` · `framework/hilt/` · `framework/startup/` | Kotlin | `@BinderService` 协程 RPC 与 `BinderDiscovery`（[Binder RPC](../subsystems/ipc/binder.md)）、跨 Split Hilt 2.61 桥接、按进程路由的并发启动 DAG |
 | `framework/process/` | Kotlin | 通用多进程 Supervisor/Employee 框架，拆为轻量契约 `api/` 与编排 `runtime/`（`SupervisorService`、Room、动态 FGS 与槽位交接），见[服务与进程树](../subsystems/process/architecture.md) |
@@ -119,7 +119,7 @@ flowchart TB
 | 路径 | 内容 |
 |---|---|
 | `contracts/proto` · `contracts/abi/go/{hosted,netring}` | 跨语言 Go Protobuf 生成包与共享内存/虚拟网卡 ABI 单源 |
-| `framework/{decorfs,netstack,gobind/go,container/go/mountspec,foundation/go}` | 中立宿主存储、网络栈、GoBind 运行时、挂载路径常量与日志/进程名适配 |
+| `framework/{decorfs,netstack,gobind/go,container/go/mountspec,foundation/go}` | 中立宿主存储、网络栈、GoBind 运行时、挂载路径常量与 OS/NDK cgo 基础原语 |
 | `app/webui/go` · `runtime/engine/go` | 宿主原生 WebUI（`libasl.webui.so`）与容器引擎（`libasl.engine.so`） |
 | `runtime/sentry/go/pkg/{roles/sentry,sentry/boot,sentry/platform/asl,sentry/extensions,sentry/fsimpl,hosted}` · `runtime/sentry/go/assets` | Sentry 引导、树外 `platform/asl`、9 项虚拟设备扩展、薄 VFS 适配、NDK Binder 通道与多 EROFS 资源交付 |
 

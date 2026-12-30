@@ -1,0 +1,25 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+_LINUX_OR_ANDROID_ARM64 = select({
+    "@platforms//os:linux": [],
+    "@platforms//os:android": ["@platforms//cpu:aarch64"],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+go_library(
+    name = "dirent",
+    srcs = ["dirent.go"],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/framework/foundation/go/dirent",
+    target_compatible_with = _LINUX_OR_ANDROID_ARM64,
+    visibility = ["//visibility:public"],
+    deps = ["@org_golang_x_sys//unix"],
+)
+
+go_test(
+    name = "dirent_test",
+    size = "small",
+    srcs = ["dirent_test.go"],
+    embed = [":dirent"],
+    target_compatible_with = _LINUX_OR_ANDROID_ARM64,
+    deps = ["@org_golang_x_sys//unix"],
+)

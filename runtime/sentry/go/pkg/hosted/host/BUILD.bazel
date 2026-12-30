@@ -33,6 +33,7 @@ go_library(
         "@io_bazel_rules_go//go/platform:android_arm64": [
             "//contracts/abi/go/hosted",
             "//contracts/proto:hosted_go",
+            "//framework/foundation/go/dirent",
             "//runtime/sentry/go/pkg/hosted/files",
             "//runtime/sentry/go/pkg/hosted/proxy",
             "@dev_gvisor_gvisor//pkg/abi/linux",

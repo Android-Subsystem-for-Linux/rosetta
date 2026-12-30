@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/foundation/go/sysfonts"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/fsimpl/hostfonts"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
@@ -236,7 +237,7 @@ func (r *Runtime) ensureSystemFontsMountLocked() (*vfs.Mount, error) {
 	if r.hostSystemFontsSet {
 		entries = r.hostSystemFonts
 	} else {
-		entries = discoverHostSystemFonts()
+		entries = collectSystemFontEntries(sysfonts.SystemPaths())
 	}
 	if len(entries) == 0 {
 		r.fontsSystemChecked = true

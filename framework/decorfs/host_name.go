@@ -6,7 +6,8 @@ import (
 	"errors"
 	"os"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs/internal/statx"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/foundation/go/dirent"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/foundation/go/statx"
 	"golang.org/x/sys/unix"
 )
 
@@ -27,8 +28,8 @@ func (f *HostFile) ReadDir(fd int) ([]HostDirent, error) {
 		dType uint8
 	}
 	var raw []rawEntry
-	if err := forEachDirent(fd, func(ino uint64, dType uint8, name string) {
-		raw = append(raw, rawEntry{name: name, ino: ino, dType: dType})
+	if err := dirent.ForEach(fd, nil, func(ino uint64, dType uint8, name []byte) {
+		raw = append(raw, rawEntry{name: string(name), ino: ino, dType: dType})
 	}); err != nil {
 		return nil, err
 	}

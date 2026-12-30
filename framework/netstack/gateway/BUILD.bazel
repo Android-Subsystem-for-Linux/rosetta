@@ -2,6 +2,7 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
 _COMMON_DEPS = [
     "//contracts/abi/go/netring",
+    "//framework/foundation/go/multinetwork",
     "@com_github_hashicorp_golang_lru_v2//simplelru",
     "@dev_gvisor_gvisor//pkg/atomicbitops",
     "@dev_gvisor_gvisor//pkg/buffer",
@@ -48,8 +49,6 @@ go_library(
     name = "gateway",
     srcs = [
         "bind.go",
-        "bind_android.go",
-        "bind_other.go",
         "config.go",
         "datagram.go",
         "dns.go",
@@ -66,11 +65,6 @@ go_library(
         "sockaddr.go",
         "tcp.go",
     ],
-    cgo = True,
-    clinkopts = select({
-        "@io_bazel_rules_go//go/platform:android": ["-landroid"],
-        "//conditions:default": [],
-    }),
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway",
     visibility = ["//visibility:public"],
     deps = _COMMON_DEPS + select({

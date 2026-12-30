@@ -14,6 +14,7 @@ asl-bhook = { workspace = true }
 asl-dbus = { workspace = true }
 asl-dbus-contracts = { workspace = true }
 asl-foundation = { workspace = true }
+asl-ndk-compat = { workspace = true }
 asl-zstd = { workspace = true }
 async-trait = "0.1"
 half = "2.7"
@@ -42,5 +43,4 @@ tower = { version = "0.5", features = ["util"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.15", default-features = false }
-ndk-sys = "0.6"
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }

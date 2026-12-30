@@ -20,7 +20,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs/internal/statx"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/foundation/go/statx"
 	"golang.org/x/sys/unix"
 )
 

@@ -8,7 +8,8 @@
 - `framework/foundation/kotlin/` 平铺 4 子模块：`core`（`os/`、`split/`、`HexIds`、`IoUtils`，零 JNI）、`net`（零 JNI）、`io`（`AssetSlices`/`ApkErofsLocator`/`ErofsArchive`/`Elf64Inspector`/`ZipArchiveInspector`/`Shared*Channel`，绑 `foundation_uniffi`）与 `uds`（绑 `foundation_uniffi`）。
 - ZIP/ELF64 与防符号链接校验统一在 `foundation/rust/jni` 复用 `zip`+`goblin`（零 `unsafe`），已删不可达 `DEFLATED` 分支（非 `ZIP_STORED` 抛 `IOException`）。JVM 单测需真实反射 `ProcessContext` 时，将 `//framework/foundation/kotlin/core:process_context_jvm_test_stub` 排在 `mockable_android_jar` 前。
 - `framework/container/`（零 Go/Rust 运行库）单源定义 `dev.asl.*` 与短哈希目录（`go/mountspec`、`kotlin/driver` 零 KSP、`kotlin/control` 仅 `binder/ksp`），已删 `dev.gvisor.flag.allow-suid`。
-- `framework/ndk` 共享 `egl/ahb_fence.rs` 与 `sync_file.rs`；`framework/media` 导出 `EglBlitter`/`AhbEglImageCache` 与 testonly `MockAhbTransport`，已移除非 Linux 模拟层，Linux 单测标 `@platforms//os:linux`。
+- `framework/foundation/go/` 收口全仓 OS / Bionic / NDK Go 原语与 cgo 封装：`logcat`、`proctitle`、`statx`、`dirent`、`multinetwork`、`sysfonts`、`ifaddrs`；除 `framework/foundation/go/`、`framework/gobind/go` 与 `runtime/sentry/go/pkg/hosted/host` 外，由 `repo_layout_test`（`M4_GO_CGO_FORBIDDEN`）禁止其他 Go 库/测试开启 `cgo = True`。
+- `framework/ndk` 共享 `egl/ahb_fence.rs`、`sync_file.rs` 与 `system.rs`（`device_api_level`/`read_system_property`/`purge_allocator_memory`）；`framework/media` 导出 `EglBlitter`/`AhbEglImageCache` 与 testonly `MockAhbTransport`，已移除非 Linux 模拟层，Linux 单测标 `@platforms//os:linux`。
 
 ## `ProcessContext` 使用边界
 
@@ -21,4 +22,4 @@
 - **Binder 与 `BinderDiscovery`**：生产 `@BinderService` 禁 `runBlocking`；`Parcelable` 不落盘。`BinderDiscovery` 的 `QUERY` 经 `goAsync()` 切 `Dispatchers.IO` 回调（**绝不阻塞共享 `QueuedWork.handler`**），`DiscoveryStore` **入桶严禁用户态远端 RPC**（仅调内核 Binder `isBinderAlive`/`linkToDeath`/`unlinkToDeath` ioctl，权威 `interfaceDescriptor` 校验在调用协程执行）。
 - **`gobind` 取消与异常契约**：单进程只载一个 Go `.so`（`GoRuntime.load`）；空切片严格映射为非空 `ByteArray(0)`；`awaitGoCall` 与 Go→Kotlin `suspend` 回调不在入场前因预取消短路，Kotlin 用 `CoroutineStart.ATOMIC` 派至 `Dispatchers.IO` 保 `adoptFd` 与 `finally`；**无 `error` 返回值的同步 Kotlin 回调抛异常时在 Go 侧显式 `panic` 传播**；取消竞态 Go 优先保成功值防 FD 泄漏。
 - **`decorfs`**（零 gVisor 依赖）：256 桶 `AFM2` v3（64/128 B 双副本槽，`Gen u32` + 32-bit CRC32C、`int32(g1-g0)>0` 防回绕）；l2s 首转写双 `fsync` `decorfs/l2s.intent` 由 Scrub 恢复；属性绑 `(dev, ino)` 不含 `container_id`。
-- **`netstack`**：`netring`（`memfd`+`eventfd`）与 `gateway`（`tcpip` + NDK `android_res_nsend`/`multinetwork`）。
+- **`netstack`**：`netring`（`memfd`+`eventfd`）与纯 Go `gateway`（`tcpip` + `framework/foundation/go/multinetwork`）。

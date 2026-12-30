@@ -1,4 +1,4 @@
-//go:build (linux || android) && (!android || !cgo)
+//go:build linux && !android
 
 package gateway
 

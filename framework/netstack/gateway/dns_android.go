@@ -1,20 +1,12 @@
-//go:build android && cgo
+//go:build android
 
 package gateway
 
-/*
-#cgo LDFLAGS: -landroid
-#include <android/multinetwork.h>
-#include <stdint.h>
-*/
-import "C"
-
 import (
 	"context"
-	"unsafe"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/foundation/go/multinetwork"
 	"golang.org/x/net/dns/dnsmessage"
-	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/fdnotifier"
 	"gvisor.dev/gvisor/pkg/waiter"
 )
@@ -26,32 +18,18 @@ func exchangeSystemDNS(ctx context.Context, netHandle uint64, query []byte, _ dn
 	if err := ctx.Err(); err != nil {
 		return dnsExchangeResult{}, err
 	}
-	if len(query) == 0 {
-		return dnsExchangeResult{}, unix.EINVAL
-	}
-	fd := int(C.android_res_nsend(
-		C.net_handle_t(netHandle),
-		(*C.uint8_t)(unsafe.Pointer(&query[0])),
-		C.size_t(len(query)),
-		0,
-	))
-	if fd < 0 {
-		return dnsExchangeResult{}, unix.Errno(-fd)
+	fd, err := multinetwork.ResNSend(netHandle, query)
+	if err != nil {
+		return dnsExchangeResult{}, err
 	}
 	if err := waitDNSResultFD(ctx, int32(fd)); err != nil {
-		C.android_res_cancel(C.int(fd))
+		multinetwork.ResCancel(fd)
 		return dnsExchangeResult{}, err
 	}
 	buf := make([]byte, androidDNSMaxPacket)
-	var rcode C.int
-	n := int(C.android_res_nresult(
-		C.int(fd),
-		&rcode,
-		(*C.uint8_t)(unsafe.Pointer(&buf[0])),
-		C.size_t(len(buf)),
-	))
-	if n < 0 {
-		return dnsExchangeResult{}, unix.Errno(-n)
+	n, rcode, err := multinetwork.ResNResult(fd, buf)
+	if err != nil {
+		return dnsExchangeResult{}, err
 	}
 	if n > len(buf) {
 		return dnsExchangeResult{rcode: dnsmessage.RCode(rcode), truncated: true}, nil

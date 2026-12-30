@@ -41,9 +41,11 @@ _BOOT_SRCS = [
 ]
 
 _BOOT_PLATFORM_DEPS = [
+    "//framework/container/go/mountspec",
+    "//framework/foundation/go/ifaddrs",
+    "//framework/foundation/go/sysfonts",
     "//framework/netstack/gateway",
     "//framework/netstack/netring",
-    "//framework/container/go/mountspec",
     "//runtime/sentry/go/assets",
     "//runtime/sentry/go/pkg/sentry/extensions/binfmt",
     "//runtime/sentry/go/pkg/sentry/extensions/bluetooth",
@@ -211,18 +213,10 @@ go_stateify(
 go_library(
     name = "boot",
     srcs = _BOOT_SRCS + [
-        "hostfonts_android.go",
-        "hostfonts_other.go",
         "hostinet_ifaddrs.go",
-        "hostinet_ifaddrs_nocgo.go",
         ":boot_state_autogen",
         ":inference_dbus_generated",
     ],
-    cgo = True,
-    clinkopts = select({
-        "@io_bazel_rules_go//go/platform:android": ["-landroid"],
-        "//conditions:default": [],
-    }),
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/boot",
     target_compatible_with = _ARM64_LINUX_OR_ANDROID,
     visibility = ["//visibility:public"],
