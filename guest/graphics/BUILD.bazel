@@ -1,4 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_shared_library")
+load("@rules_python//python:defs.bzl", "py_binary")
 load("//bazel/rules:erofs_image.bzl", "erofs_elf_so", "erofs_image", "erofs_layer")
 load("//bazel/rules:transitions.bzl", "linux_guest_cxx_so", "linux_guest_opt_artifact")
 load(":rules.bzl", "graphics_assets_bundle")
@@ -13,6 +14,13 @@ exports_files([
 filegroup(
     name = "py_srcs",
     srcs = ["pack_bundle.py"],
+)
+
+py_binary(
+    name = "pack_bundle_tool",
+    srcs = ["pack_bundle.py"],
+    main = "pack_bundle.py",
+    deps = ["//bazel/rules:rules_py_lib"],
 )
 
 # 1. Native Bazel MobileGlues & shared guest libdrm.so.2 (zero CMake)

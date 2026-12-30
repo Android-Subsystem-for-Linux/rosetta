@@ -2,7 +2,6 @@
 
 load(":apk_pack.bzl", "AabPackInfo", "ApkPackInfo")
 load(":fgs_manifest.bzl", "FgsManifestInfo")
-load(":py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
 
 def _append_pack_audit_args(args, target, required_nonempty_entries, forbidden_asset_prefixes):
     extra_inputs = []
@@ -86,11 +85,9 @@ def _append_erofs_audit_args(args, ctx):
 
 def _apk_audit_test_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
-    py3 = resolve_exec_py3(ctx)
     report = ctx.actions.declare_file(ctx.attr.name + "_report.txt")
 
     args = [
-        ctx.file._audit_script.path,
         "--apk",
         ctx.file.apk.path,
         "--zipalign",
@@ -136,42 +133,37 @@ def _apk_audit_test_impl(ctx):
     ctx.actions.run(
         mnemonic = "ApkAudit",
         progress_message = "Auditing APK contract for %{label}",
-        executable = py3.executable,
+        executable = ctx.executable._audit_tool,
         arguments = args,
-        inputs = [ctx.file.apk, ctx.file._audit_script, ctx.file._elf_audit] + extra_inputs,
-        tools = [android_sdk.zip_align, android_sdk.apk_signer, android_sdk.aapt2, py3.files],
+        inputs = [ctx.file.apk] + extra_inputs,
+        tools = [android_sdk.zip_align, android_sdk.apk_signer, android_sdk.aapt2],
         outputs = [report],
-        env = {"PYTHONPATH": "."},
     )
     return _audit_runner_providers(ctx, report)
 
 apk_audit_test = rule(
     implementation = _apk_audit_test_impl,
     test = True,
-    attrs = dict(
-        EXEC_PYTHON_ATTR,
-        apk = attr.label(allow_single_file = [".apk"], mandatory = True),
-        base_apk = attr.label(allow_single_file = [".apk"]),
-        expected_split_name = attr.string(default = ""),
-        fgs_manifests = attr.label_list(providers = [FgsManifestInfo]),
-        forbidden_asset_prefixes = attr.string_list(),
-        forbidden_entries = attr.string_list(),
-        min_process_prefix_counts = attr.string_dict(),
-        require_feature_split = attr.bool(default = False),
-        required_nonempty_entries = attr.string_list(),
-        erofs_lib_prefix = attr.string(default = "libasl.erofs."),
-        erofs_note_name = attr.string(default = "ASL_EROFS"),
-        erofs_note_type = attr.string(default = "0x41534c01"),
-        erofs_note_version = attr.int(default = 1),
-        _audit_script = attr.label(
-            default = Label("//bazel/rules:apk_audit.py"),
-            allow_single_file = True,
+    attrs = {
+        "apk": attr.label(allow_single_file = [".apk"], mandatory = True),
+        "base_apk": attr.label(allow_single_file = [".apk"]),
+        "expected_split_name": attr.string(default = ""),
+        "fgs_manifests": attr.label_list(providers = [FgsManifestInfo]),
+        "forbidden_asset_prefixes": attr.string_list(),
+        "forbidden_entries": attr.string_list(),
+        "min_process_prefix_counts": attr.string_dict(),
+        "require_feature_split": attr.bool(default = False),
+        "required_nonempty_entries": attr.string_list(),
+        "erofs_lib_prefix": attr.string(default = "libasl.erofs."),
+        "erofs_note_name": attr.string(default = "ASL_EROFS"),
+        "erofs_note_type": attr.string(default = "0x41534c01"),
+        "erofs_note_version": attr.int(default = 1),
+        "_audit_tool": attr.label(
+            default = Label("//bazel/rules:apk_audit_tool"),
+            executable = True,
+            cfg = "exec",
         ),
-        _elf_audit = attr.label(
-            default = Label("//bazel/rules:elf_audit.py"),
-            allow_single_file = True,
-        ),
-    ),
+    },
     toolchains = [
         "@rules_android//toolchains/android_sdk:toolchain_type",
     ],
@@ -179,7 +171,6 @@ apk_audit_test = rule(
 
 def _aab_audit_test_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
-    py3 = resolve_exec_py3(ctx)
     java_runtime = ctx.toolchains["@bazel_tools//tools/jdk:runtime_toolchain_type"].java_runtime
     jarsigner = java_runtime.java_executable_exec_path.rsplit("/", 1)[0] + "/jarsigner"
     if java_runtime.java_executable_exec_path.endswith(".exe"):
@@ -187,7 +178,6 @@ def _aab_audit_test_impl(ctx):
     report = ctx.actions.declare_file(ctx.attr.name + "_report.txt")
 
     args = [
-        ctx.file._aab_audit_script.path,
         "--aab",
         ctx.file.aab.path,
         "--bundletool",
@@ -221,64 +211,49 @@ def _aab_audit_test_impl(ctx):
     ctx.actions.run(
         mnemonic = "AabAudit",
         progress_message = "Auditing AAB contract for %{label}",
-        executable = py3.executable,
+        executable = ctx.executable._audit_tool,
         arguments = args,
         inputs = depset(
-            [
-                ctx.file.aab,
-                ctx.file._aab_audit_script,
-                ctx.file._apk_audit_script,
-                ctx.file._elf_audit,
-            ] + extra_inputs,
+            [ctx.file.aab] + extra_inputs,
             transitive = [java_runtime.files],
         ),
         tools = [
             android_sdk.aapt2,
             android_sdk.zip_align,
             ctx.attr._bundletool[DefaultInfo].files_to_run,
-            py3.files,
         ],
         outputs = [report],
-        env = {"PYTHONPATH": "."},
     )
     return _audit_runner_providers(ctx, report)
 
 aab_audit_test = rule(
     implementation = _aab_audit_test_impl,
     test = True,
-    attrs = dict(
-        EXEC_PYTHON_ATTR,
-        aab = attr.label(allow_single_file = [".aab"], mandatory = True),
-        forbidden_asset_prefixes = attr.string_list(),
-        require_signature = attr.bool(default = True),
-        required_nonempty_entries = attr.string_list(),
-        verify_build_apks = attr.bool(default = True),
-        erofs_lib_prefix = attr.string(default = "libasl.erofs."),
-        erofs_note_name = attr.string(default = "ASL_EROFS"),
-        erofs_note_type = attr.string(default = "0x41534c01"),
-        erofs_note_version = attr.int(default = 1),
-        _aab_audit_script = attr.label(
-            default = Label("//bazel/rules:aab_audit.py"),
-            allow_single_file = True,
+    attrs = {
+        "aab": attr.label(allow_single_file = [".aab"], mandatory = True),
+        "forbidden_asset_prefixes": attr.string_list(),
+        "require_signature": attr.bool(default = True),
+        "required_nonempty_entries": attr.string_list(),
+        "verify_build_apks": attr.bool(default = True),
+        "erofs_lib_prefix": attr.string(default = "libasl.erofs."),
+        "erofs_note_name": attr.string(default = "ASL_EROFS"),
+        "erofs_note_type": attr.string(default = "0x41534c01"),
+        "erofs_note_version": attr.int(default = 1),
+        "_audit_tool": attr.label(
+            default = Label("//bazel/rules:aab_audit_tool"),
+            executable = True,
+            cfg = "exec",
         ),
-        _apk_audit_script = attr.label(
-            default = Label("//bazel/rules:apk_audit.py"),
-            allow_single_file = True,
-        ),
-        _bundletool = attr.label(
+        "_bundletool": attr.label(
             default = Label("//tools/apk-packer:bundletool_runner"),
             executable = True,
             cfg = "exec",
         ),
-        _elf_audit = attr.label(
-            default = Label("//bazel/rules:elf_audit.py"),
-            allow_single_file = True,
-        ),
-        _keystore = attr.label(
+        "_keystore": attr.label(
             default = Label("@rules_android//tools/android:debug_keystore"),
             allow_single_file = True,
         ),
-    ),
+    },
     toolchains = [
         "@bazel_tools//tools/jdk:runtime_toolchain_type",
         "@rules_android//toolchains/android_sdk:toolchain_type",

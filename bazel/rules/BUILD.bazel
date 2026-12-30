@@ -130,14 +130,37 @@ filegroup(
 py_library(
     name = "rules_py_lib",
     srcs = [
+        "aab_audit.py",
+        "apk_audit.py",
+        "elf_audit.py",
         "file_size_manifest_codegen.py",
         "pack_tar.py",
         "process_manifest_codegen.py",
         "py_host_entry.py",
+        "stage_bundle.py",
     ],
     deps = [
+        "@host_pypi//pyelftools",
         "@rules_python//python/runfiles",
     ],
+)
+
+py_binary(
+    name = "elf_audit_tool",
+    main_module = "bazel.rules.elf_audit",
+    deps = [":rules_py_lib"],
+)
+
+py_binary(
+    name = "apk_audit_tool",
+    main_module = "bazel.rules.apk_audit",
+    deps = [":rules_py_lib"],
+)
+
+py_binary(
+    name = "aab_audit_tool",
+    main_module = "bazel.rules.aab_audit",
+    deps = [":rules_py_lib"],
 )
 
 py_binary(
@@ -147,6 +170,13 @@ py_binary(
         "@host_pypi//grpclib",
         "@host_pypi//protobuf",
     ],
+)
+
+py_test(
+    name = "elf_audit_test",
+    size = "small",
+    srcs = ["elf_audit_test.py"],
+    deps = [":rules_py_lib"],
 )
 
 py_test(

@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from typing import Any
 
@@ -148,15 +149,20 @@ def copy_and_strip(strip_bin: str, src: str, dst: str, *, executable: bool) -> N
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.copyfile(src, dst)
     os.chmod(dst, 0o755 if executable else 0o644)
-    elf_audit.run_tool([strip_bin, "--strip-unneeded", dst])
+    res = subprocess.run(
+        [strip_bin, "--strip-unneeded", dst], check=False, capture_output=True, text=True
+    )
+    if res.returncode != 0:
+        raise RuntimeError(
+            f"strip failed ({res.returncode}): {strip_bin} --strip-unneeded {dst}\n{res.stderr}"
+        )
 
 
 def verify_elf_common(
-    readelf_bin: str,
     elf_path: str,
     expected_rpath_pattern: str,
     expected_soname: str = "",
-) -> str:
+) -> None:
     spec: dict[str, object] = {
         "elf": elf_path,
         "expected_rpath_pattern": expected_rpath_pattern,
@@ -166,16 +172,16 @@ def verify_elf_common(
     }
     if expected_soname:
         spec["expected_soname"] = expected_soname
-    return elf_audit.audit_guest_elf(readelf_bin, spec)
+    elf_audit.audit_guest_elf(spec)
 
 
-def _verify_single_elf_symbols(readelf_bin: str, name: str, elf_path: str, role: str) -> None:
+def _verify_single_elf_symbols(name: str, elf_path: str, role: str) -> None:
     if (
         name in _REQUIRED_EXPORTS
         or name in _FORBIDDEN_EXPORT_PREFIXES
         or name == "libasl.graphics.vulkan.so"
     ):
-        syms = elf_audit.read_exported_symbols(readelf_bin, elf_path)
+        syms = elf_audit.read_exported_symbols(elf_path)
         forbidden = _FORBIDDEN_EXPORT_PREFIXES.get(name)
         if forbidden is not None:
             prefix, reason = forbidden
@@ -203,13 +209,8 @@ def _verify_single_elf_symbols(readelf_bin: str, name: str, elf_path: str, role:
 
     if name in _FORBIDDEN_PLT_PREFIXES:
         prefix = _FORBIDDEN_PLT_PREFIXES[name]
-        relocs = elf_audit.run_tool([readelf_bin, "-r", "-W", elf_path])
         interposable = sorted(
-            {
-                p[4].split("@", 1)[0]
-                for p in (line.split() for line in relocs.splitlines())
-                if len(p) >= 5 and p[2] == "R_AARCH64_JUMP_SLOT" and p[4].startswith(prefix)
-            }
+            s for s in elf_audit.read_jump_slot_relocations(elf_path) if s.startswith(prefix)
         )
         if interposable:
             raise RuntimeError(
@@ -217,23 +218,16 @@ def _verify_single_elf_symbols(readelf_bin: str, name: str, elf_path: str, role:
                 f"(missing -Wl,-Bsymbolic-functions): {interposable[:10]}"
             )
 
-    if name == "libgallium_zink.so":
-        zink_notes = elf_audit.run_tool([readelf_bin, "-n", elf_path])
-        if "NT_GNU_BUILD_ID" not in zink_notes:
-            raise RuntimeError(
-                "libgallium_zink.so missing NT_GNU_BUILD_ID (required by zink disk_cache_init)"
-            )
+    if name == "libgallium_zink.so" and not elf_audit.has_gnu_build_id(elf_path):
+        raise RuntimeError(
+            "libgallium_zink.so missing NT_GNU_BUILD_ID (required by zink disk_cache_init)"
+        )
 
     if role == "zink":
         # Mesa's emulated C11 threads (thrd_busy == 3) share names with glibc's <threads.h>
         # (thrd_busy == 1); any unversioned dynamic mtx_*/cnd_* reference can bind to glibc.
-        out = elf_audit.run_tool([readelf_bin, "--dyn-syms", "-W", elf_path])
         leaked = sorted(
-            {
-                p[7]
-                for p in (line.split() for line in out.splitlines())
-                if len(p) >= 8 and _C11_THREAD_SYM.search(p[7])
-            }
+            s for s in elf_audit.read_dynamic_symbols_display(elf_path) if _C11_THREAD_SYM.search(s)
         )
         if leaked:
             raise RuntimeError(f"{name} has unversioned dynamic C11 thread symbols: {leaked[:10]}")
@@ -241,7 +235,6 @@ def _verify_single_elf_symbols(readelf_bin: str, name: str, elf_path: str, role:
 
 def _cmd_strip_audit(spec: dict[str, Any]) -> None:
     strip_bin: str = spec["strip"]
-    readelf_bin: str = spec["readelf"]
     src: str = spec["src"]
     dst: str = spec["dst"]
     name: str = spec["name"]
@@ -250,13 +243,12 @@ def _cmd_strip_audit(spec: dict[str, Any]) -> None:
     copy_and_strip(strip_bin, src, dst, executable=(role == "bin"))
     rpath_pat = _BIN_RPATH_PATTERN if role == "bin" else _PRIVATE_RPATH_PATTERN
     soname = _EXPECTED_PRIVATE_SONAMES.get(name, "") if role == "private" else ""
-    verify_elf_common(readelf_bin, dst, rpath_pat, expected_soname=soname)
-    _verify_single_elf_symbols(readelf_bin, name, dst, role)
+    verify_elf_common(dst, rpath_pat, expected_soname=soname)
+    _verify_single_elf_symbols(name, dst, role)
 
 
 def _cmd_sysroot_one(spec: dict[str, Any]) -> None:
     strip_bin: str = spec["strip"]
-    readelf_bin: str = spec["readelf"]
     sysroot: str = spec["sysroot_dir"]
     rel_src: str = spec["rel_src"]
     dst: str = spec["dst"]
@@ -266,7 +258,7 @@ def _cmd_sysroot_one(spec: dict[str, Any]) -> None:
     if not os.path.isfile(src_path):
         raise RuntimeError(f"missing sysroot library for {name}: {src_path}")
     copy_and_strip(strip_bin, src_path, dst, executable=False)
-    verify_elf_common(readelf_bin, dst, "", expected_soname=name)
+    verify_elf_common(dst, "", expected_soname=name)
 
 
 def _cmd_pack(spec: dict[str, Any]) -> None:

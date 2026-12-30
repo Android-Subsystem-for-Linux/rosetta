@@ -291,6 +291,7 @@ mypy_test(
     srcs = _PY_SCRIPT_TARGETS,
     deps = [
         "@host_pypi//grpclib",
+        "@host_pypi//pyelftools",
         "@rules_python//python/runfiles",
     ],
 )

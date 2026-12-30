@@ -1,7 +1,6 @@
 """Starlark rule packing the guest graphics runtime bundle with parallel per-ELF strip/audit."""
 
 load("//bazel/rules:erofs_image.bzl", "ErofsLayerInfo")
-load("//bazel/rules:py_toolchain.bzl", "EXEC_PYTHON_ATTR", "resolve_exec_py3")
 load("//bazel/rules:staging.bzl", "expect_single_file")
 
 _SYSROOT_RTS = [
@@ -52,7 +51,7 @@ _XTA64_SYSROOT_RTS = [
     "libva-wayland.so.2",
 ]
 
-def _strip_audit_one(ctx, py3, ndk, src, dst_name, rel_dir, role):
+def _strip_audit_one(ctx, ndk, src, dst_name, rel_dir, role):
     rel_dst = rel_dir + "/" + dst_name
     out_elf = ctx.actions.declare_file(ctx.label.name + "_elfs/" + rel_dst)
     spec_file = ctx.actions.declare_file(ctx.label.name + "_elfs/" + rel_dst + ".spec.json")
@@ -60,7 +59,6 @@ def _strip_audit_one(ctx, py3, ndk, src, dst_name, rel_dir, role):
         output = spec_file,
         content = json.encode({
             "strip": ndk.llvm_strip.path,
-            "readelf": ndk.llvm_readelf.path,
             "src": src.path,
             "dst": out_elf.path,
             "name": dst_name,
@@ -68,33 +66,26 @@ def _strip_audit_one(ctx, py3, ndk, src, dst_name, rel_dir, role):
         }),
     )
     args = ctx.actions.args()
-    args.add(ctx.file._packer)
     args.add("strip-audit")
     args.add(spec_file)
     ctx.actions.run(
-        executable = py3.executable,
+        executable = ctx.executable._packer,
         arguments = [args],
         inputs = depset(
             direct = [
-                ctx.file._packer,
-                ctx.file._elf_audit,
-                ctx.file._stage_bundle,
                 spec_file,
                 ndk.llvm_strip,
-                ndk.llvm_readelf,
                 src,
             ],
             transitive = [ndk.llvm_runtime_libs],
         ),
-        tools = [py3.files],
         outputs = [out_elf],
-        env = {"PYTHONPATH": "."},
         mnemonic = "StripAuditGuestElf",
         progress_message = "Stripping and auditing guest ELF %s" % dst_name,
     )
     return rel_dst, out_elf
 
-def _strip_audit_sysroot_one(ctx, py3, ndk, name, rel_src, rel_dir):
+def _strip_audit_sysroot_one(ctx, ndk, name, rel_src, rel_dir):
     rel_dst = rel_dir + "/" + name
     out_elf = ctx.actions.declare_file(ctx.label.name + "_sysroot/" + rel_dst)
     spec_file = ctx.actions.declare_file(ctx.label.name + "_sysroot/" + rel_dst + ".spec.json")
@@ -102,7 +93,6 @@ def _strip_audit_sysroot_one(ctx, py3, ndk, name, rel_src, rel_dir):
         output = spec_file,
         content = json.encode({
             "strip": ndk.llvm_strip.path,
-            "readelf": ndk.llvm_readelf.path,
             "sysroot_dir": ctx.file._sysroot_marker.dirname,
             "rel_src": rel_src,
             "dst": out_elf.path,
@@ -110,34 +100,26 @@ def _strip_audit_sysroot_one(ctx, py3, ndk, name, rel_src, rel_dir):
         }),
     )
     args = ctx.actions.args()
-    args.add(ctx.file._packer)
     args.add("sysroot-one")
     args.add(spec_file)
     ctx.actions.run(
-        executable = py3.executable,
+        executable = ctx.executable._packer,
         arguments = [args],
         inputs = depset(
             direct = [
-                ctx.file._packer,
-                ctx.file._elf_audit,
-                ctx.file._stage_bundle,
                 spec_file,
                 ndk.llvm_strip,
-                ndk.llvm_readelf,
                 ctx.file._sysroot_marker,
             ] + ctx.files._sysroot,
             transitive = [ndk.llvm_runtime_libs],
         ),
-        tools = [py3.files],
         outputs = [out_elf],
-        env = {"PYTHONPATH": "."},
         mnemonic = "StripAuditGraphicsSysrootElf",
         progress_message = "Stripping and auditing guest sysroot ELF %s" % name,
     )
     return rel_dst, out_elf
 
 def _graphics_assets_bundle_impl(ctx):
-    py3 = resolve_exec_py3(ctx)
     ndk = ctx.toolchains["//bazel/toolchains/ndk:tools_toolchain_type"].ndk
 
     staged_files = {}
@@ -145,7 +127,6 @@ def _graphics_assets_bundle_impl(ctx):
 
     rel_dst, out_elf = _strip_audit_one(
         ctx,
-        py3,
         ndk,
         ctx.file.mobileglues,
         "libmobileglues.so",
@@ -162,18 +143,18 @@ def _graphics_assets_bundle_impl(ctx):
     ):
         for target, dst_name in sorted(attr_dict.items(), key = lambda item: item[1]):
             src = expect_single_file(target, "graphics_assets_bundle")
-            rel_dst, out_elf = _strip_audit_one(ctx, py3, ndk, src, dst_name, rel_dir, role)
+            rel_dst, out_elf = _strip_audit_one(ctx, ndk, src, dst_name, rel_dir, role)
             staged_files[rel_dst] = out_elf.path
             staged_inputs.append(out_elf)
 
     for name, rel_src in _SYSROOT_RTS:
-        rel_dst, out_elf = _strip_audit_sysroot_one(ctx, py3, ndk, name, rel_src, "lib/private")
+        rel_dst, out_elf = _strip_audit_sysroot_one(ctx, ndk, name, rel_src, "lib/private")
         staged_files[rel_dst] = out_elf.path
         staged_inputs.append(out_elf)
 
     for soname in _XTA64_SYSROOT_RTS:
         rel_src = "usr/lib/aarch64-linux-gnu/" + soname
-        rel_dst, out_elf = _strip_audit_sysroot_one(ctx, py3, ndk, soname, rel_src, "lib/xta64")
+        rel_dst, out_elf = _strip_audit_sysroot_one(ctx, ndk, soname, rel_src, "lib/xta64")
         staged_files[rel_dst] = out_elf.path
         staged_inputs.append(out_elf)
 
@@ -202,25 +183,19 @@ def _graphics_assets_bundle_impl(ctx):
     )
 
     args = ctx.actions.args()
-    args.add(ctx.file._packer)
     args.add("pack")
     args.add(spec_file)
 
     ctx.actions.run(
-        executable = py3.executable,
+        executable = ctx.executable._packer,
         arguments = [args],
         inputs = depset(
             direct = [
-                ctx.file._packer,
-                ctx.file._elf_audit,
-                ctx.file._stage_bundle,
                 spec_file,
                 ctx.file.config_json,
             ] + staged_inputs + license_inputs,
         ),
-        tools = [py3.files],
         outputs = [out_dir, manifest_file],
-        env = {"PYTHONPATH": "."},
         mnemonic = "PackGraphicsAssets",
         progress_message = "Assembling guest graphics runtime bundle",
     )
@@ -241,20 +216,21 @@ def _graphics_assets_bundle_impl(ctx):
 
 graphics_assets_bundle = rule(
     implementation = _graphics_assets_bundle_impl,
-    attrs = dict(
-        EXEC_PYTHON_ATTR,
-        mobileglues = attr.label(mandatory = True, allow_single_file = True),
-        private_libs = attr.label_keyed_string_dict(mandatory = True, allow_files = True),
-        zink_libs = attr.label_keyed_string_dict(mandatory = True, allow_files = True),
-        bin_exes = attr.label_keyed_string_dict(default = {}, allow_files = True),
-        config_json = attr.label(mandatory = True, allow_single_file = True),
-        license_files = attr.label_keyed_string_dict(mandatory = True, allow_files = True),
-        _packer = attr.label(default = Label("//guest/graphics:pack_bundle.py"), allow_single_file = True),
-        _elf_audit = attr.label(default = Label("//bazel/rules:elf_audit.py"), allow_single_file = True),
-        _stage_bundle = attr.label(default = Label("//bazel/rules:stage_bundle.py"), allow_single_file = True),
-        _sysroot = attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot")),
-        _sysroot_marker = attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot_marker"), allow_single_file = True),
-    ),
+    attrs = {
+        "mobileglues": attr.label(mandatory = True, allow_single_file = True),
+        "private_libs": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
+        "zink_libs": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
+        "bin_exes": attr.label_keyed_string_dict(default = {}, allow_files = True),
+        "config_json": attr.label(mandatory = True, allow_single_file = True),
+        "license_files": attr.label_keyed_string_dict(mandatory = True, allow_files = True),
+        "_packer": attr.label(
+            default = Label("//guest/graphics:pack_bundle_tool"),
+            executable = True,
+            cfg = "exec",
+        ),
+        "_sysroot": attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot")),
+        "_sysroot_marker": attr.label(default = Label("@linux_arm64_gnu_sysroot//:sysroot_marker"), allow_single_file = True),
+    },
     toolchains = [
         "//bazel/toolchains/ndk:tools_toolchain_type",
     ],
