@@ -592,17 +592,6 @@ class VulkanDriverStoreTest {
         elfInspector = elfInspector,
         installedSplitsProvider = installedSplitsProvider,
         builtinDriverPathResolver = builtinDriverPathResolver,
-        atomicWriter = { file, bytes ->
-            file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, ".${file.name}.tmp")
-            tmp.writeBytes(bytes)
-            Files.move(
-                tmp.toPath(),
-                file.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        },
         nowEpochMs = { 1_700_000_000_000L },
     )
 

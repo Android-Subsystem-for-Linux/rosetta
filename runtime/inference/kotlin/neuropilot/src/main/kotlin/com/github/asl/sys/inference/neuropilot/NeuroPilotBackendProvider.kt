@@ -51,11 +51,12 @@ class NeuroPilotBackendProvider : InferenceBackendProvider {
         // Upstream EPContext compilation stages temporary `.dla` files via
         // `std::filesystem::temp_directory_path()`, which falls back to non-existent `/tmp` on
         // Android unless `TMPDIR` is populated (and fails on blank `TMPDIR`).
-        ensureTmpDirEnv(
-            existing = Os.getenv(TMPDIR_ENV),
-            fallbackDir = context.cacheDir.apply { mkdirs() }.absolutePath,
-            setEnv = { value -> Os.setenv(TMPDIR_ENV, value, true) },
-        )
+        if (Os.getenv(TMPDIR_ENV).isNullOrBlank()) {
+            val cachePath = context.cacheDir.apply { mkdirs() }.absolutePath
+            if (cachePath.isNotBlank()) {
+                Os.setenv(TMPDIR_ENV, cachePath, true)
+            }
+        }
 
         val socModel = DeviceSocInfo.socModel()
         val cacheDir = VendorBackendSupport.epContextCacheDir(
@@ -90,15 +91,5 @@ class NeuroPilotBackendProvider : InferenceBackendProvider {
         const val ORT_NEUROPILOT_PROVIDER_LIB = "onnxruntime_providers_neuropilot"
         const val TMPDIR_ENV = "TMPDIR"
         val PRELOAD_LIBS = listOf("neuron_op_capability")
-
-        internal fun ensureTmpDirEnv(
-            existing: String?,
-            fallbackDir: String,
-            setEnv: (String) -> Unit,
-        ) {
-            if (existing.isNullOrBlank() && fallbackDir.isNotBlank()) {
-                setEnv(fallbackDir)
-            }
-        }
     }
 }

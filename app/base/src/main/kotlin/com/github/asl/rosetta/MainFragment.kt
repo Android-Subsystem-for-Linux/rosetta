@@ -382,22 +382,11 @@ class MainFragment : Fragment() {
          * `systemBars` and `displayCutout` intact and leaving sibling views (such as `ComposeView`
          * running `DashboardViewport`) unaffected.
          */
-        internal fun consumeImeInsets(insets: WindowInsetsCompat): WindowInsetsCompat {
-            val builder = WindowInsetsCompat.Builder(insets)
-            consumeImeInsets(
-                setInsets = { typeMask, value -> builder.setInsets(typeMask, value) },
-                setVisible = { typeMask, visible -> builder.setVisible(typeMask, visible) },
-            )
-            return builder.build()
-        }
-
-        internal inline fun consumeImeInsets(
-            setInsets: (typeMask: Int, value: Insets) -> Unit,
-            setVisible: (typeMask: Int, visible: Boolean) -> Unit,
-        ) {
-            setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)
-            setVisible(WindowInsetsCompat.Type.ime(), false)
-        }
+        private fun consumeImeInsets(insets: WindowInsetsCompat): WindowInsetsCompat =
+            WindowInsetsCompat.Builder(insets)
+                .setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)
+                .setVisible(WindowInsetsCompat.Type.ime(), false)
+                .build()
 
         /**
          * Mounts a fixed-ID container (`R.id.main_fragment_container`) inside [root] when [root]

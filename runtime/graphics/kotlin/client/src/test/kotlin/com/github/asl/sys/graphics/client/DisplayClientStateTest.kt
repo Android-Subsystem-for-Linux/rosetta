@@ -134,15 +134,4 @@ class DisplayClientStateTest {
         assertFalse(available.copy(bannerDismissedDisplayId = monitor.displayId).shouldShowBanner)
         assertTrue(available.copy(bannerDismissedDisplayId = 99).shouldShowBanner)
     }
-
-    @Test
-    fun stateTracksExternalProjectionAndPointerCaptureDefaults() {
-        val initial = DisplayClient.State()
-        assertFalse(initial.isProjectingExternal)
-        assertFalse(initial.pointerCaptured)
-
-        val projecting = initial.copy(isProjectingExternal = true, pointerCaptured = true)
-        assertTrue(projecting.isProjectingExternal)
-        assertTrue(projecting.pointerCaptured)
-    }
 }

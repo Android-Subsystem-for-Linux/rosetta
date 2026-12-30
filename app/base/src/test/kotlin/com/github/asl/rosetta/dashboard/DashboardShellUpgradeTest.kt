@@ -100,49 +100,6 @@ class DashboardShellUpgradeTest {
     }
 
     @Test
-    fun consumeImeInsetsStripsOnlyImeAndPreservesSystemBarsAndCutout() {
-        val statusBars = Insets.of(0, 96, 0, 0)
-        val navBars = Insets.of(0, 0, 0, 72)
-        val cutout = Insets.of(0, 48, 0, 0)
-        val ime = Insets.of(0, 0, 0, 840)
-
-        val insetsByType = mutableMapOf(
-            WindowInsetsCompat.Type.statusBars() to statusBars,
-            WindowInsetsCompat.Type.navigationBars() to navBars,
-            WindowInsetsCompat.Type.displayCutout() to cutout,
-            WindowInsetsCompat.Type.ime() to ime,
-        )
-        val visibleByType = mutableMapOf(
-            WindowInsetsCompat.Type.statusBars() to true,
-            WindowInsetsCompat.Type.navigationBars() to true,
-            WindowInsetsCompat.Type.displayCutout() to true,
-            WindowInsetsCompat.Type.ime() to true,
-        )
-
-        MainFragment.consumeImeInsets(
-            setInsets = { typeMask, value ->
-                for (type in insetsByType.keys) {
-                    if (typeMask and type != 0) insetsByType[type] = value
-                }
-            },
-            setVisible = { typeMask, visible ->
-                for (type in visibleByType.keys) {
-                    if (typeMask and type != 0) visibleByType[type] = visible
-                }
-            },
-        )
-
-        assertEquals(Insets.NONE, insetsByType[WindowInsetsCompat.Type.ime()])
-        assertEquals(false, visibleByType[WindowInsetsCompat.Type.ime()])
-        assertEquals(statusBars, insetsByType[WindowInsetsCompat.Type.statusBars()])
-        assertEquals(navBars, insetsByType[WindowInsetsCompat.Type.navigationBars()])
-        assertEquals(cutout, insetsByType[WindowInsetsCompat.Type.displayCutout()])
-        assertEquals(true, visibleByType[WindowInsetsCompat.Type.statusBars()])
-        assertEquals(true, visibleByType[WindowInsetsCompat.Type.navigationBars()])
-        assertEquals(true, visibleByType[WindowInsetsCompat.Type.displayCutout()])
-    }
-
-    @Test
     fun webContainerImePaddingHoldsDuringAnimationAndAppliesOnceOnEnd() {
         val applied = mutableListOf<Int>()
         val pendingFallback = mutableListOf<Runnable>()

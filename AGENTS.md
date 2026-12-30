@@ -42,7 +42,7 @@
 - **代码与质量**：不做过度防御，能在构造/编译/发布期校验的不进热路径；函数 >80 行或文件 >600 行拆分；注释只写原因、不变量与外部契约；每个 `unsafe` 紧邻 `// SAFETY:`；编译与 Lint 警告须直接修复，禁 baseline 文件或大范围抑制清空告警，`#[expect]`/`@Suppress`/`//nolint` 写明原因。
 - **ProcessContext**：Kotlin 进程级设施经 `ProcessContext.application` 与 Split 刷新方法取用，禁静态缓存 `Context` 或 `@SuppressLint("StaticFieldLeak")`，见 [framework/AGENTS.md](framework/AGENTS.md#processcontext-使用边界)。
 - **构建与仓库卫生**：源码/语料拉取与交叉编译由 Bazel 声明式完成，禁在 `tests/device` 手写下载、拼编译器参数或调 `make`/`cmake`/`ar`/`docker`；生成物仅落 Bazel 输出树 / `.ide/` / `build/outputs/`，禁新建独立输出根；`tests/build/reports/` 与 `.tools/handoffs/` 仅存文本证据、指纹与压缩样本，禁拷构建目录/AVD/APK/可执行文件，实验后清 `/tmp`、临时 worktree 与冻结二进制；子模块只读，`MODULE.bazel.lock` 禁本机路径，全新 clone 连续两次构建通过且工作树干净。
-- **测试与验收**：按风险写测试（护指令语义/协议格式/并发生命周期/跨语言布局），一种行为一例；改名/默认值/注释/文档/配置不补冗余测试，修 bug 仅在可复发且现测抓不住时加最小复现，不断言脆弱报错文案。ARM64 baseline 对标固定 release（255/259，三层零回退），x64 用 Box64/Box32 官方套件。
+- **测试与验收**：按风险写测试（护指令语义/协议格式/并发生命周期/跨语言布局），一种行为一例；改名/默认值/注释/文档/配置不补冗余测试，修 bug 仅在可复发且现测抓不住时加最小复现，不断言脆弱报错文案。**严禁**为写 JVM/本机单测而往薄平台封装（`ActivityManager`/`Os.*`/`WindowInsetsCompat` 等）塞入仅测试用的假 lambda/provider 钩子，**严禁**写零检错能力的重言式单测（传 `null`/空回调断言假 lambda 未被调用、断言假回调原样返回、测常量/默认值/`data class copy`、测已退化为透传的空壳函数）；无独立于平台 API 的非平凡逻辑时不建单测目标（`unit_tests_lib`），改由真机 `androidTest` 或上层集成覆盖。ARM64 baseline 对标固定 release（255/259，三层零回退），x64 用 Box64/Box32 官方套件。
 - **文档与 `docs/todo/`**：中文文档放 `docs/`，只描述现行设计、接口、性能与限制，单源不重复抄写，改动行为/接口/边界须同提交更新；`docs/todo/` 记录代理任务上下文（不拆分改写），仅在补测/实现完成（或放弃并在提交说明交代）后删除。
 
 ## 提交与验证命令卡

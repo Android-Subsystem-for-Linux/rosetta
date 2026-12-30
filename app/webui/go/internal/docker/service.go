@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -35,7 +34,6 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/dhi"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/startup"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/timeouts"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
@@ -280,7 +278,7 @@ func (s *DockerClientService) DockerHost() (string, error) {
 	if s.boundHost != "" {
 		return s.boundHost, nil
 	}
-	return startup.ResolveDockerHost(s.settingsService.GetSettingsConfig().DockerHost.Value, os.Stat), nil
+	return s.settingsService.GetSettingsConfig().DockerHost.Value, nil
 }
 
 func (s *DockerClientService) Close() {

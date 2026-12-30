@@ -35,9 +35,6 @@ class VulkanDriverStore internal constructor(
     private val elfInspector: (File, List<String>) -> Elf64Inspector.SharedLibraryInfo,
     private val installedSplitsProvider: () -> Set<String>,
     private val builtinDriverPathResolver: (VulkanDriverCatalog.BuiltinSpec) -> String?,
-    private val atomicWriter: (File, ByteArray) -> Unit = { file, bytes ->
-        writeAtomic0600(file, bytes, privateParent = true)
-    },
     private val nowEpochMs: () -> Long = { System.currentTimeMillis() },
 ) {
     @Serializable
@@ -499,7 +496,7 @@ class VulkanDriverStore internal constructor(
 
     private fun writePersistedState(state: PersistedState) {
         val bytes = JSON.encodeToString(state).encodeToByteArray()
-        atomicWriter(stateFile, bytes)
+        writeAtomic0600(stateFile, bytes, privateParent = true)
     }
 
     private fun <T> withStoreLock(block: () -> T): T {

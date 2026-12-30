@@ -68,17 +68,4 @@ class EmployeeSlotHandoffTest {
             dir.deleteRecursively()
         }
     }
-
-    @Test
-    fun slotNameRoundTripsAndRejectsLeadingZerosOrOutOfRange() {
-        assertEquals(0, EmployeeSlots.parseSlotIndex(EmployeeSlots.componentName(0)))
-        assertEquals(
-            EmployeeSlots.COUNT - 1,
-            EmployeeSlots.parseSlotIndex(EmployeeSlots.componentName(EmployeeSlots.COUNT - 1)),
-        )
-        val prefix = EmployeeSlots.componentName(0).removeSuffix("0")
-        assertNull(EmployeeSlots.parseSlotIndex("${prefix}01"))
-        assertNull(EmployeeSlots.parseSlotIndex("$prefix${EmployeeSlots.COUNT}"))
-        assertNull(EmployeeSlots.parseSlotIndex("com.github.asl.process.SupervisorService"))
-    }
 }

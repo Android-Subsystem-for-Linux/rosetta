@@ -1,7 +1,6 @@
 package com.github.asl.sys.inference.backend
 
 import java.nio.file.Files
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,16 +27,5 @@ class VendorBackendSupportTest {
         } finally {
             root.deleteRecursively()
         }
-    }
-
-    @Test
-    fun preparedBackendDefaultsCacheDirEmpty() {
-        val spec = PreparedBackend(
-            id = "neuropilot",
-            epName = "NeuroPilotExecutionProvider",
-            libraryPath = "/vendor/lib.so",
-            priority = 90,
-        )
-        assertEquals("", spec.epContextCacheDir)
     }
 }

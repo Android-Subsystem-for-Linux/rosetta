@@ -17,11 +17,6 @@ import java.io.FileNotFoundException
 internal class EncryptedTpmStateStore(
     private val target: TpmPaths.PersistentTarget,
     private val envelope: KeyStoreEnvelope = KeyStoreEnvelope(),
-    private val readUnsealed: (File, String, ByteArray) -> ByteArray? = envelope::unsealFileOrNull,
-    private val writeSealed: (File, String, ByteArray, ByteArray) -> Unit =
-        { file, alias, data, aad ->
-            envelope.sealToFile(file, alias, data, aad, privateParent = true)
-        },
 ) : TpmStateStore {
     fun prepareKeys() {
         envelope.ensureKey(target.keyAlias)
@@ -29,11 +24,17 @@ internal class EncryptedTpmStateStore(
     }
 
     override fun load(name: String): ByteArray? = wrapError("load($name)") {
-        readUnsealed(blobFile(name), target.keyAlias, blobAad(name))
+        envelope.unsealFileOrNull(blobFile(name), target.keyAlias, blobAad(name))
     }
 
     override fun store(name: String, data: ByteArray) = wrapError("store($name)") {
-        writeSealed(blobFile(name), target.keyAlias, data, blobAad(name))
+        envelope.sealToFile(
+            blobFile(name),
+            target.keyAlias,
+            data,
+            blobAad(name),
+            privateParent = true,
+        )
     }
 
     override fun delete(name: String, mustExist: Boolean) = wrapError("delete($name)") {

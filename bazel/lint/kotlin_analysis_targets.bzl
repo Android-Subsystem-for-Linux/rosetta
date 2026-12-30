@@ -74,7 +74,6 @@ KOTLIN_ANALYSIS_TARGETS = [
     "//runtime/inference/kotlin/core:core_kotlin_analysis",
     "//runtime/inference/kotlin/core:unit_tests_lib_kotlin_analysis",
     "//runtime/inference/kotlin/neuropilot:neuropilot_kotlin_analysis",
-    "//runtime/inference/kotlin/neuropilot:unit_tests_lib_kotlin_analysis",
     "//runtime/inference/kotlin/qnn:qnn_kotlin_analysis",
     "//runtime/inference/kotlin/qnn:unit_tests_lib_kotlin_analysis",
     "//runtime/sentry/kotlin:sentry_kotlin_analysis",
