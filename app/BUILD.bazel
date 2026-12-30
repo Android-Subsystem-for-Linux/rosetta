@@ -290,6 +290,7 @@ _APK_VARIANTS = [
         output_group = "feature_%s" % s["name"],
     )
     for s in FEATURE_SPLITS
+    if s["feature_deps"] or s.get("resource_files", [])
 ]
 
 [
@@ -310,7 +311,7 @@ _APK_VARIANTS = [
         ],
         build_mode = mode,
         compressed_asset_files = s["compressed_asset_files"],
-        dex_zip = (":rosetta_release_split_%s_dex" % s["name"]) if mode == "release" else None,
+        dex_zip = (":rosetta_release_split_%s_dex" % s["name"]) if (mode == "release" and (s["feature_deps"] or s.get("resource_files", []))) else None,
         excluded_native_libs = BASE_NATIVE_LIBS.values(),
         feature_deps = s["feature_deps"],
         linked_resources_apk = (":rosetta_release_split_%s_linked_res" % s["name"]) if (mode == "release" and s.get("resource_files", [])) else None,

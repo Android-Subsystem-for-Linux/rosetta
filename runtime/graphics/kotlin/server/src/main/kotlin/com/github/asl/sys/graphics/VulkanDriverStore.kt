@@ -9,7 +9,6 @@ import com.github.asl.foundation.io.HexIds
 import com.github.asl.foundation.io.writeAtomic0600
 import com.github.asl.foundation.os.DeviceSocInfo
 import com.github.asl.foundation.os.ProcessContext
-import com.github.asl.foundation.split.ApkServiceLoader
 import java.io.File
 import java.io.IOException
 import java.nio.channels.FileChannel
@@ -18,7 +17,6 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.concurrent.ConcurrentHashMap
-import java.util.zip.ZipFile
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -527,7 +525,6 @@ class VulkanDriverStore internal constructor(
         private const val LOCK_FILE_NAME = ".lock"
         private const val CUSTOM_DIR_NAME = "custom"
         private const val STAGING_DIR_NAME = ".staging"
-        private const val NATIVE_LIB_ABI = "arm64-v8a"
         private const val PAGE_SIZE_16K = 16_384L
 
         private val STORE_LOCKS = ConcurrentHashMap<String, Any>()
@@ -547,8 +544,7 @@ class VulkanDriverStore internal constructor(
                     Elf64Inspector.inspectSharedLibrary(file, requiredExports)
                 },
                 installedSplitsProvider = {
-                    ApkServiceLoader.load(VulkanDriverSplitProvider::class.java)
-                        .mapTo(HashSet()) { it.splitName }
+                    VulkanDriverSplitProbe.installedSplitNames(context)
                 },
                 builtinDriverPathResolver = { spec ->
                     val appInfo = ProcessContext.liveApplicationInfo(context)
@@ -570,37 +566,13 @@ class VulkanDriverStore internal constructor(
             nativeLibraryDir: String?,
             splitNames: Array<String>?,
             splitSourceDirs: Array<String>?,
-        ): String? {
-            if (!nativeLibraryDir.isNullOrEmpty()) {
-                val extracted = File(nativeLibraryDir, libraryName)
-                if (extracted.isFile && extracted.length() > 0L) {
-                    return extracted.absolutePath
-                }
-            }
-            val names = splitNames ?: return null
-            val dirs = splitSourceDirs ?: return null
-            if (names.size != dirs.size) return null
-            val entryPath = "lib/$NATIVE_LIB_ABI/$libraryName"
-            val configPrefix = "$splitName.config."
-            for (index in names.indices) {
-                val name = names[index]
-                if (name != splitName && !name.startsWith(configPrefix)) continue
-                val apkPath = dirs[index]
-                if (apkPath.isEmpty()) continue
-                val hasEntry = try {
-                    ZipFile(apkPath).use { zip ->
-                        val entry = zip.getEntry(entryPath)
-                        entry != null && entry.size > 0L
-                    }
-                } catch (_: IOException) {
-                    false
-                }
-                if (hasEntry) {
-                    return "$apkPath!/$entryPath"
-                }
-            }
-            return null
-        }
+        ): String? = VulkanDriverSplitProbe.resolveSplitLibraryPath(
+            splitName = splitName,
+            libraryName = libraryName,
+            nativeLibraryDir = nativeLibraryDir,
+            splitNames = splitNames,
+            splitSourceDirs = splitSourceDirs,
+        )
 
         private fun moveDirectory(source: File, target: File) {
             try {

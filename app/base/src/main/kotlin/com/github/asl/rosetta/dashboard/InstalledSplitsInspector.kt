@@ -1,5 +1,6 @@
 package com.github.asl.rosetta.dashboard
 
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
@@ -12,7 +13,7 @@ import com.github.asl.dashboard.proto.InstalledSplitApk
 import com.github.asl.dashboard.proto.SplitApkCategory
 import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.foundation.split.ApkServiceLoader
-import com.github.asl.sys.graphics.VulkanDriverSplitProvider
+import com.github.asl.sys.graphics.VulkanDriverSplitProbe
 import com.github.asl.sys.inference.backend.InferenceBackendProvider
 import java.io.File
 import java.io.FileNotFoundException
@@ -90,7 +91,7 @@ object InstalledSplitsInspector {
             versionCode = PackageInfoCompat.getLongVersionCode(packageInfo),
             baseApkSizeBytes = File(sourceDir).length(),
             splits = splits,
-            discoveredFeatureIds = discoverInstalledFeatureIds(),
+            discoveredFeatureIds = discoverInstalledFeatureIds(appInfo),
         )
     }
 
@@ -192,12 +193,16 @@ object InstalledSplitsInspector {
             packageManager.getPackageInfo(packageName, 0)
         }
 
-    private fun discoverInstalledFeatureIds(): Set<String> = buildSet {
+    private fun discoverInstalledFeatureIds(appInfo: ApplicationInfo): Set<String> = buildSet {
         for (id in ContainerDriverRegistry.discover().installedIds()) {
             if (id in FEATURE_MODULE_ID_SET) add(id)
         }
-        for (provider in ApkServiceLoader.load(VulkanDriverSplitProvider::class.java)) {
-            if (provider.splitName in FEATURE_MODULE_ID_SET) add(provider.splitName)
+        for (splitName in VulkanDriverSplitProbe.installedSplitNames(
+            nativeLibraryDir = appInfo.nativeLibraryDir,
+            splitNames = appInfo.splitNames,
+            splitSourceDirs = appInfo.splitSourceDirs,
+        )) {
+            if (splitName in FEATURE_MODULE_ID_SET) add(splitName)
         }
         for (provider in ApkServiceLoader.load(InferenceBackendProvider::class.java)) {
             when (provider.id) {

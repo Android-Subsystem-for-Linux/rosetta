@@ -540,6 +540,33 @@ class VulkanDriverStoreTest {
                 splitSourceDirs = arrayOf(emptyLibApk.absolutePath),
             ),
         )
+
+        assertEquals(
+            setOf("graphics_turnip", "graphics_panvk", "graphics_radv"),
+            VulkanDriverSplitProbe.installedSplitNames(
+                nativeLibraryDir = null,
+                splitNames = splitNames,
+                splitSourceDirs = splitDirs,
+            ),
+        )
+        // Half-installed AAB split (master APK present, ABI config APK missing) reports uninstalled.
+        assertEquals(
+            emptySet<String>(),
+            VulkanDriverSplitProbe.installedSplitNames(
+                nativeLibraryDir = null,
+                splitNames = arrayOf("graphics_panvk"),
+                splitSourceDirs = arrayOf(panvkMasterApk.absolutePath),
+            ),
+        )
+        // Extracted nativeLibraryDir fallback reports turnip installed without split APKs.
+        assertEquals(
+            setOf("graphics_turnip"),
+            VulkanDriverSplitProbe.installedSplitNames(
+                nativeLibraryDir = nativeDir.absolutePath,
+                splitNames = null,
+                splitSourceDirs = null,
+            ),
+        )
     }
 
     private fun createStore(
