@@ -102,21 +102,6 @@ func rate(previous, current uint64, elapsed time.Duration) *float64 {
 	return new(float64(current-previous) / elapsed.Seconds())
 }
 
-// cpuBusyPercent is the share of non-idle CPU time between two cumulative readings.
-func cpuBusyPercent(previous, current cpu.TimesStat) float64 {
-	busy := func(t cpu.TimesStat) (float64, float64) {
-		// Guest time is already part of User on Linux.
-		total := t.User + t.System + t.Idle + t.Nice + t.Iowait + t.Irq + t.Softirq + t.Steal
-		return total - t.Idle - t.Iowait, total
-	}
-	previousBusy, previousTotal := busy(previous)
-	currentBusy, currentTotal := busy(current)
-	if currentTotal <= previousTotal {
-		return 0
-	}
-	return min(max((currentBusy-previousBusy)/(currentTotal-previousTotal)*100, 0), 100)
-}
-
 func newHistoryWindow(now time.Time, r types.MetricsRange, sampleInterval time.Duration) historyWindow {
 	span := r.Duration()
 	bucket := max(int64(sampleInterval.Seconds()), int64((span / maxHistoryPoints).Seconds()), 1)

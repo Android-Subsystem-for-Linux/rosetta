@@ -31,6 +31,7 @@ import (
 	projectInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/project"
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	systemInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/system"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/system/children/host"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
 
@@ -167,27 +168,26 @@ func (s *MetricsService) Sample(ctx context.Context) error {
 
 func (s *MetricsService) sampleHost(ctx context.Context, now time.Time) (HostMetricSample, []types.HostDiskUsage, error) {
 	previous := s.host
-	times, cpuErr := cpu.TimesWithContext(ctx, false)
+	sampledCPU, cpuErr := host.ReadCPUTimes(ctx)
 	var cpuUsage float64
 	var currentCPU cpu.TimesStat
-	if cpuErr == nil && len(times) > 0 {
+	if cpuErr == nil {
 		if previous == nil || previous.at.IsZero() {
-			baseline := times[0]
+			baseline := sampledCPU
 			select {
 			case <-ctx.Done():
 				return HostMetricSample{}, nil, ctx.Err()
 			case <-time.After(firstCPUWindow):
 			}
-			if nextTimes, nextErr := cpu.TimesWithContext(ctx, false); nextErr == nil && len(nextTimes) > 0 {
-				currentCPU = nextTimes[0]
-				cpuUsage = cpuBusyPercent(baseline, currentCPU)
+			if nextSample, nextErr := host.ReadCPUTimes(ctx); nextErr == nil {
+				currentCPU = nextSample
+				cpuUsage = host.CPUBusyPercent(baseline, currentCPU)
 			}
 		} else {
-			currentCPU = times[0]
-			cpuUsage = cpuBusyPercent(previous.cpu, currentCPU)
+			currentCPU = sampledCPU
+			cpuUsage = host.CPUBusyPercent(previous.cpu, currentCPU)
 		}
-	} else if cpuErr != nil {
-		// Android SELinux denies /proc/stat to untrusted apps; degrade host CPU to 0 and continue sampling containers.
+	} else {
 		slog.DebugContext(ctx, "Host CPU times unavailable; degrading host CPU metric to 0", "error", cpuErr)
 	}
 

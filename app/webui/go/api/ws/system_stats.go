@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v5"
-	"github.com/shirou/gopsutil/v4/cpu"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/ws"
@@ -167,13 +166,6 @@ func (h *WebSocketHandler) runSystemStatsSampler(ctx context.Context, wake <-cha
 func (h *WebSocketHandler) collectSystemStats(ctx context.Context) types.SystemStats {
 	cpuUsage, _ := h.cpuCache.Load()
 	return h.systemService.HostStats(ctx, cpuUsage)
-}
-
-func readHostCPUUsage(interval time.Duration) (float64, bool) {
-	if vals, err := cpu.Percent(interval, false); err == nil && len(vals) > 0 {
-		return vals[0], true
-	}
-	return 0, false
 }
 
 func (h *WebSocketHandler) SystemStats(c *echo.Context) error {

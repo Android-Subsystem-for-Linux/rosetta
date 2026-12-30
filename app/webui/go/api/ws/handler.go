@@ -25,6 +25,7 @@ import (
 	projectInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/project"
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	systemInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/system"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/system/children/host"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/jsonx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/ws"
@@ -86,6 +87,7 @@ var defaultWebSocketMetrics = ws.NewWebSocketMetrics()
 
 func NewWebSocketHandler(p HandlerParams) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(p.AppCtx))
+	cpuSampler := host.NewCPUPercentSampler()
 	handler := &WebSocketHandler{
 		ctx:                ctx,
 		authService:        p.AuthService,
@@ -98,8 +100,10 @@ func NewWebSocketHandler(p HandlerParams) {
 		logStreams:         make(map[string]*wsLogStream),
 		systemStatsSampler: systemStatsSampler{intervals: make(map[time.Duration]int)},
 		containersStatsHub: &agg.Hub[containersStatsResult]{},
-		cpuUsageReader:     readHostCPUUsage,
-		checkWSOrigin:      httpx.ValidateWebSocketOrigin(p.Config.GetAppURL()),
+		cpuUsageReader: func(interval time.Duration) (float64, bool) {
+			return cpuSampler.Read(ctx, interval)
+		},
+		checkWSOrigin: httpx.ValidateWebSocketOrigin(p.Config.GetAppURL()),
 	}
 	// Send the close frames before cancelling hubs, whose teardown closes connections without a handshake.
 	context.AfterFunc(p.AppCtx, func() {

@@ -56,11 +56,21 @@ type MemoryInfo struct {
 	AvailBytes int64
 }
 
+// ProcessCPUInfo reports same-UID process IDs supplied by Android ActivityManager
+// and the kernel USER_HZ clock tick rate for /proc/<pid>/stat parsing.
+//
+//gobind:record
+type ProcessCPUInfo struct {
+	ProcessIDs []int32
+	ClockTicks int64
+}
+
 // Host supplies platform callbacks to the embedded WebUI server.
 //
 //gobind:export
 type Host interface {
 	MemoryInfo() MemoryInfo
+	ProcessCPUInfo() ProcessCPUInfo
 }
 
 // Server owns a running embedded WebUI HTTP server, database, and actor host.

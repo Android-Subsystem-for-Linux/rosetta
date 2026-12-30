@@ -21,6 +21,7 @@ go_library(
         "//app/webui/go/internal/project",
         "//app/webui/go/internal/settings",
         "//app/webui/go/internal/system",
+        "//app/webui/go/internal/system/children/host",
         "//app/webui/go/pkg/authz",
         "//app/webui/go/pkg/handlerutil",
         "//app/webui/go/types",

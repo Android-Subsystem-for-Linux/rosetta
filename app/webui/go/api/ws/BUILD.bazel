@@ -23,6 +23,7 @@ go_library(
         "//app/webui/go/internal/project",
         "//app/webui/go/internal/settings",
         "//app/webui/go/internal/system",
+        "//app/webui/go/internal/system/children/host",
         "//app/webui/go/pkg/authz",
         "//app/webui/go/pkg/httpx",
         "//app/webui/go/pkg/jsonx",
@@ -34,7 +35,6 @@ go_library(
         "@app_getarcane_kit_docker//streams/logs",
         "@com_github_coder_websocket//:websocket",
         "@com_github_labstack_echo_v5//:echo",
-        "@com_github_shirou_gopsutil_v4//cpu",
     ],
 )
 

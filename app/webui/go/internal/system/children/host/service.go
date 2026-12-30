@@ -69,7 +69,7 @@ func NewService(p ServiceParams) *Service {
 func (s *Service) Collect(ctx context.Context, cpuUsage float64) types.SystemStats {
 	s.static.once.Do(func() {
 		hostInfo, _ := host.Info()
-		s.static.cpuCount = max(runtime.NumCPU(), 1)
+		s.static.cpuCount = readOnlineCPUCount()
 		s.static.hostname = kit.FromPtr(hostInfo).Hostname
 	})
 

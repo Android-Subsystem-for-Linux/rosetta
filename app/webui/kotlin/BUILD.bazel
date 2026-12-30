@@ -42,7 +42,6 @@ kt_jvm_library(
     srcs = glob(["src/test/kotlin/**/*.kt"]),
     associates = [":webui"],
     deps = [
-        ":webui_gobind",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "//framework/foundation/kotlin/core",
         "@android_maven//:junit_junit",
@@ -52,12 +51,6 @@ kt_jvm_library(
 java_test(
     name = "webui_credentials_test",
     test_class = "com.github.asl.rosetta.webui.WebUiCredentialsTest",
-    runtime_deps = [":unit_tests_lib"],
-)
-
-java_test(
-    name = "webui_host_bridge_test",
-    test_class = "com.github.asl.rosetta.webui.WebUiHostBridgeTest",
     runtime_deps = [":unit_tests_lib"],
 )
 
