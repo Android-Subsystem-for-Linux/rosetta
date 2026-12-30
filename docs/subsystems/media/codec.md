@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [显示与图形总体架构](../graphics/architecture.md) · [摄像头子系统](camera.md) · [服务、进程树与管理链](../process/architecture.md) · [编解码实测](../../results/codec.md)
 
-> 对应代码：`runtime/codec/` · `guest/codec/vaapi/` · `framework/media/` · `framework/ndk/` · `bindings/libyuv/` · `contracts/dbus/` · `runtime/sentry/go/pkg/sentry/extensions/v4l2/`
+> 对应代码：`runtime/codec/` · `guest/codec/vaapi/` · `framework/media/` · `framework/foundation/rust/ndk/` · `bindings/libyuv/` · `contracts/dbus/` · `runtime/sentry/go/pkg/sentry/extensions/v4l2/`
 
 **ASL 通过独立按需单例 `CodecService`（归属可选 `split_codec` 分包）为容器提供硬件视频解码与编码服务，与 `GraphicsService` 完全解耦。** 只要宿主机具备真实的硬件编解码器，Sentry 就会在容器内暴露 `/dev/video32`（V4L2 M2M 硬解）和 `/dev/video33`（V4L2 M2M 硬编）；配合图形容器使用时，还会自动提供客体 VA-API 驱动 `/mnt/asl/opt/codec/lib/dri/libasl.codec.vaapi.so`（附 `asl_drv_video.so` 软链），并通过 `framework/media` 的持久 `AhbPool` 与显示和摄像头实现零拷贝互通。
 

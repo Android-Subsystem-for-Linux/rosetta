@@ -15,5 +15,4 @@ pub mod egl;
 pub mod surface_control;
 #[cfg(unix)]
 pub mod sync_file;
-pub mod system;
 pub mod window;

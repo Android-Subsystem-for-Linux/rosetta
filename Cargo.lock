@@ -316,6 +316,12 @@ dependencies = [
 [[package]]
 name = "asl-foundation"
 version = "0.1.0"
+dependencies = [
+ "bindgen",
+ "ndk-sys",
+ "rust-build-support",
+ "rustix",
+]
 
 [[package]]
 name = "asl-foundation-jni"
@@ -427,7 +433,6 @@ dependencies = [
  "asl-dbus",
  "asl-dbus-contracts",
  "asl-foundation",
- "asl-ndk-compat",
  "asl-zstd",
  "async-trait",
  "half",
@@ -497,7 +502,6 @@ dependencies = [
  "log",
  "ndk-sys",
  "rust-build-support",
- "rustix",
 ]
 
 [[package]]

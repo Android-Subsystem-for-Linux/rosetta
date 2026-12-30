@@ -53,7 +53,6 @@ rust_library(
             ":ndk_compat_build_script",
             "@crates//:libloading",
             "@crates//:ndk-sys",
-            "@crates//:rustix",
         ],
         "//conditions:default": [],
     }),

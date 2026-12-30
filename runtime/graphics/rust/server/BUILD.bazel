@@ -208,7 +208,7 @@ rust_shared_library(
     deps = _KMS_DEPS + [
         ":asl_graphics_build_script",
         "//bindings/adrenotools:asl_adrenotools",
-        "//framework/ndk:asl_ndk_compat",
+        "//framework/foundation/rust/ndk:asl_ndk_compat",
         "@crates//:android_logger",
         "@crates//:ash",
         "@crates//:magma-gpu",

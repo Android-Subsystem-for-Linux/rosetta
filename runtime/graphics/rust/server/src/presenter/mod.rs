@@ -102,8 +102,8 @@ pub trait FramePresenter {
 pub fn create_presenter(
     ahb_2d: Arc<ahb_2d::Native2dStore>,
 ) -> Result<Box<dyn FramePresenter>, String> {
-    let api_level = asl_ndk_compat::system::device_api_level();
-    let prop_override = asl_ndk_compat::system::read_system_property(c"debug.asl.presenter");
+    let api_level = asl_foundation::sys::device_api_level();
+    let prop_override = asl_foundation::sys::read_system_property(c"debug.asl.presenter");
     let env_override = std::env::var("ASL_PRESENTER").ok();
     let override_str = prop_override.as_deref().or(env_override.as_deref());
 

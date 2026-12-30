@@ -1,5 +1,5 @@
-//! Android system properties, device API level, Bionic allocator purge, and kernel thread ID
-//! utilities.
+//! Lightweight Android/Bionic host system primitives: system properties, cached device API level,
+//! Bionic allocator page purging (`mallopt`), and Linux kernel thread ID.
 
 /// Bionic `mallopt` parameter to reclaim unused pages on Android 10–13 (API 29–33).
 pub const ANDROID_M_PURGE: i32 = -101;

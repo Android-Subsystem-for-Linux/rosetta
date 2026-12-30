@@ -61,7 +61,7 @@ rust_shared_library(
     ],
     target_compatible_with = _ANDROID_ARM64,
     deps = _COMMON_DEPS + [
-        "//framework/ndk:asl_ndk_compat",
+        "//framework/foundation/rust/ndk:asl_ndk_compat",
         "@crates//:android_logger",
         "@crates//:log",
         "@crates//:ndk",

@@ -14,7 +14,6 @@ asl-bhook = { workspace = true }
 asl-dbus = { workspace = true }
 asl-dbus-contracts = { workspace = true }
 asl-foundation = { workspace = true }
-asl-ndk-compat = { workspace = true }
 asl-zstd = { workspace = true }
 async-trait = "0.1"
 half = "2.7"

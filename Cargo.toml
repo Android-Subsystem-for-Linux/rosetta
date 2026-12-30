@@ -17,8 +17,8 @@ members = [
     "framework/dbus",
     "framework/foundation/rust/core",
     "framework/foundation/rust/jni",
+    "framework/foundation/rust/ndk",
     "framework/media",
-    "framework/ndk",
     "guest/codec/vaapi",
     "guest/graphics/agent",
     "guest/graphics/drm-uapi",
@@ -60,7 +60,7 @@ asl-libtpms = { path = "bindings/libtpms" }
 asl-libyuv = { path = "bindings/libyuv" }
 asl-media = { path = "framework/media" }
 asl-mimalloc = { path = "bindings/mimalloc" }
-asl-ndk-compat = { path = "framework/ndk" }
+asl-ndk-compat = { path = "framework/foundation/rust/ndk" }
 asl-oboe = { path = "bindings/oboe" }
 asl-pulseaudio = { path = "bindings/pulseaudio" }
 asl-zstd = { path = "bindings/zstd" }

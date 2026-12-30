@@ -465,7 +465,7 @@ fn write_host_env(dir: &std::path::Path) -> Result<(), GraphicsError> {
 }
 
 fn host_timezone_id() -> Option<String> {
-    let raw = asl_ndk_compat::system::read_system_property(c"persist.sys.timezone")?;
+    let raw = asl_foundation::sys::read_system_property(c"persist.sys.timezone")?;
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || !trimmed

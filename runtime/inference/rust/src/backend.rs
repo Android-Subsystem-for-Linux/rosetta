@@ -668,7 +668,7 @@ impl InferenceEngine for OrtEngine {
     }
 
     fn trim_idle(&self) {
-        asl_ndk_compat::system::purge_allocator_memory();
+        asl_foundation::sys::purge_allocator_memory();
     }
 }
 

@@ -7,8 +7,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use asl_foundation::sys::current_thread_tid;
 use asl_ndk_compat::adpf::AdpfSession;
-use asl_ndk_compat::system::current_thread_tid;
 use log::error;
 use ndk::looper::{ForeignLooper, ThreadLooper};
 use ndk::native_window::NativeWindow;

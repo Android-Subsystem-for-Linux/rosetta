@@ -52,7 +52,6 @@ _COMMON_DEPS = [
     "//contracts/dbus:asl_dbus_contracts",
     "//framework/dbus:asl_dbus",
     "//framework/foundation/rust/core:asl_foundation",
-    "//framework/ndk:asl_ndk_compat",
     "@crates//:half",
     "@crates//:libc",
     "@crates//:log",

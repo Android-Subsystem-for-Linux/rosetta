@@ -1,4 +1,6 @@
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_library", "rust_test")
+load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -9,11 +11,48 @@ filegroup(
     srcs = glob(["**/*.rs"]),
 )
 
+_ANDROID_ARM64 = [
+    "@platforms//os:android",
+    "@platforms//cpu:aarch64",
+]
+
+cargo_build_script(
+    name = "foundation_sys_build_script",
+    srcs = ["build.rs"],
+    build_script_env = {
+        "CLANG_PATH": "$(execpath //bazel/toolchains/ndk:clang)",
+        "LIBCLANG_PATH": "$(execpath //bazel/toolchains/ndk:libclang_files)",
+        "NDK_SYS_ANDROID_API": str(ANDROID_MIN_SDK),
+    },
+    crate_name = "build_script_build",
+    data = [
+        "//bazel/toolchains/ndk:clang",
+        "//bazel/toolchains/ndk:libclang_files",
+        "//bazel/toolchains/ndk:libclang_runtime_files",
+        "//bazel/toolchains/ndk:sysroot_files",
+    ],
+    edition = "2024",
+    rundir = ".",
+    target_compatible_with = _ANDROID_ARM64,
+    deps = [
+        "//tools/rust-build-support:rust_build_support_bindgen",
+        "@crates//:bindgen",
+    ],
+)
+
 rust_library(
     name = "asl_foundation",
     srcs = glob(["src/**/*.rs"]),
     crate_name = "asl_foundation",
     edition = "2024",
+    deps = select({
+        "@platforms//os:android": [
+            ":foundation_sys_build_script",
+            "@crates//:ndk-sys",
+            "@crates//:rustix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 rust_test(
@@ -32,5 +71,8 @@ rust_clippy_test(
 rust_clippy_test(
     name = "foundation_clippy_android_test",
     platform = "//bazel/platforms:android_arm64_api29",
-    targets = [":asl_foundation"],
+    targets = [
+        ":asl_foundation",
+        ":foundation_unit_test",
+    ],
 )

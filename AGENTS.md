@@ -4,7 +4,7 @@
 
 | 模块规则 | 覆盖范围 |
 |---|---|
-| [framework/AGENTS.md](framework/AGENTS.md) | 基础框架：`foundation/`、`container/`、`binder/`、`hilt/`、`startup/`、`process/`、`gobind/`、`grpcjsb/`、`decorfs/`、`netstack/`、`dbus/`、`media/`、`ndk/` |
+| [framework/AGENTS.md](framework/AGENTS.md) | 基础框架：`foundation/`、`container/`、`binder/`、`hilt/`、`startup/`、`process/`、`gobind/`、`grpcjsb/`、`decorfs/`、`netstack/`、`dbus/`、`media/` |
 | [bindings/AGENTS.md](bindings/AGENTS.md) | 14 个第三方原生库 `.so` 封装、`overlay.BUILD.bazel` 与 Prefab |
 | [runtime/sentry/AGENTS.md](runtime/sentry/AGENTS.md) | 容器内核：`platform/asl`、EROFS、VFS 缓存、`libasl.sentry.so`/`SentryService` |
 | [runtime/executor/AGENTS.md](runtime/executor/AGENTS.md) | DBT 执行端：Rust `shim`（`libasl.executor.so`/`SHC3`）与 `ExecutorService` |

@@ -9,7 +9,7 @@ flowchart TB
     App["app/ · Rosetta 产品壳、:webui、13 Split 与 AAB 打包"] --> Runtime["runtime/ · 10 个平级宿主运行时域（域间零依赖）"]
     App --> Guest["guest/ · 7 项 ARM64 客体载荷（EROFS 与 Wine PE）"]
     App --> DevTools["devtools/ · 宿主 Fat APE CLI 与 DevToolsProvider"]
-    App & DevTools --> Framework["framework/ · 13 个跨领域通用与容器框架"]
+    App & DevTools --> Framework["framework/ · 12 个跨领域通用与容器框架"]
     Runtime --> Framework
     Runtime --> Bindings["bindings/ · 14 个外部第三方原生库独立封装"]
     Guest --> Framework
@@ -35,7 +35,7 @@ flowchart TB
 | 产品与入口 | `devtools/` | 宿主开发者 CLI（`devtools/python/{common,cli}/`）与 `:supervisor` `DevToolsProvider`（`devtools/kotlin/`） | `framework/`、`contracts/`（零 `runtime/` 依赖） |
 | 运行时与客体 | `runtime/` | 10 个平级宿主运行时域：`sentry`、`executor`、`engine`、`graphics`、`audio`、`bluetooth`、`camera`、`codec`、`inference`、`tpm` | `framework/`、`bindings/`、`contracts/`（10 域间双向零依赖） |
 | 运行时与客体 | `guest/` | 打入 EROFS 挂至 `/mnt/asl/opt/*` 的 7 项 ARM64 客体载荷：`audio`、`codec`、`glibc`、`graphics`、`inference`、`init`、`xta64` | `framework/foundation/rust/core`、`contracts/` |
-| 基础与契约 | `framework/` | 13 个自研通用与容器框架：`foundation`、`container`、`binder`、`hilt`、`startup`、`process`、`gobind`、`grpcjsb`、`decorfs`、`netstack`、`dbus`、`media`、`ndk` | `bindings/`、`contracts/` |
+| 基础与契约 | `framework/` | 12 个自研通用与容器框架：`foundation`、`container`、`binder`、`hilt`、`startup`、`process`、`gobind`、`grpcjsb`、`decorfs`、`netstack`、`dbus`、`media` | `bindings/`、`contracts/` |
 | 基础与契约 | `bindings/` | 14 个外部第三方原生库与 Prefab 独立共享库封装及安全绑定 | 外部 `@*`、`contracts/` |
 | 基础与契约 | `contracts/` | 唯一跨语言/跨进程契约源：`proto/`、`aidl/`、`parcel/`、`dbus/`、`abi/{go,rust}/` | 外部 `@*`（零向上依赖） |
 | 工程基础设施 | `bazel/` | 项目无关命名的构建规则、工具链、第三方 overlay、补丁与静态门禁 | — |
@@ -74,13 +74,13 @@ flowchart TB
 
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
-| `framework/foundation/` | Go、Kotlin、Rust | 跨语言基础底座：`kotlin/{core,net,io,uds}` 4 平铺子模块（`ProcessContext`、`AssetSlices`、`ErofsArchive`、`ZipArchiveInspector`/`Elf64Inspector`、`AndroidCaCertStore`）、`go/{logcat,proctitle,statx,dirent,multinetwork,sysfonts,ifaddrs}` 唯一 OS/NDK cgo 封装层与纯 `std` `asl_foundation`，见 [framework/AGENTS.md](../../framework/AGENTS.md) |
+| `framework/foundation/` | Go、Kotlin、Rust | 跨语言基础底座：`kotlin/{core,net,io,uds}` 4 平铺子模块（`ProcessContext`、`AssetSlices`、`ErofsArchive`、`ZipArchiveInspector`/`Elf64Inspector`、`AndroidCaCertStore`）、`go/{logcat,proctitle,statx,dirent,multinetwork,sysfonts,ifaddrs}` 唯一 OS/NDK cgo 封装层，以及 `rust/{core,ndk,jni}`（`asl_foundation` 含纯 `std` `sync` 与 Android Bionic `sys`、图形/媒体 NDK `asl_ndk_compat` 与 UniFFI 桥），见 [framework/AGENTS.md](../../framework/AGENTS.md) |
 | `framework/container/` | Go、Kotlin | 容器领域契约层（零 Go/Rust 运行库依赖）：`go/mountspec` 路径常量、`kotlin/driver`（`ContainerDriver`/`HostFontImage` SPI）与 `kotlin/control`（`SentryControl` 等接口） |
 | `framework/binder/` · `framework/hilt/` · `framework/startup/` | Kotlin | `@BinderService` 协程 RPC 与 `BinderDiscovery`（[Binder RPC](../subsystems/ipc/binder.md)）、跨 Split Hilt 2.61 桥接、按进程路由的并发启动 DAG |
 | `framework/process/` | Kotlin | 通用多进程 Supervisor/Employee 框架，拆为轻量契约 `api/` 与编排 `runtime/`（`SupervisorService`、Room、动态 FGS 与槽位交接），见[服务与进程树](../subsystems/process/architecture.md) |
 | `framework/gobind/` · `framework/grpcjsb/` | Go、Kotlin、TS | 唯一共享 Go ↔ Kotlin C ABI 运行时与通用 WebView 同源 gRPC 桥接 |
 | `framework/decorfs/` · `framework/netstack/` | Go | 零 gVisor 依赖的宿主元数据引擎（[decorfs](../subsystems/decorfs/overview.md)）与 `netring`/NAT 网关/DNS 库（[容器网络](../subsystems/kernel/network.md)） |
-| `framework/ndk/` · `framework/media/` · `framework/dbus/` | Rust | NDK API 29/高版本符号适配（`asl_ndk_compat`）、跨进程 `AhbPool`/GLES3 媒体原语（`asl_media`）与无 Broker P2P D-Bus 服务端底座（`asl_dbus`） |
+| `framework/media/` · `framework/dbus/` | Rust | 跨进程 `AhbPool`/GLES3 媒体原语（`asl_media`）与无 Broker P2P D-Bus 服务端底座（`asl_dbus`） |
 | `bindings/` | C/C++、Rust、Bazel | 14 个外部原生库独立 `.so` 封装、就近 `overlay.BUILD.bazel` 与安全绑定，见 [bindings/AGENTS.md](../../bindings/AGENTS.md) |
 | `contracts/` | Proto、AIDL、Kotlin、Rust、Go | `proto/{asl,gobind,grpcjsb}/`、`aidl/executor/`、`parcel/`、`dbus/`（7 模块 / 8 接口自动生成 Go 客户端）与 `abi/{go,rust}/` |
 

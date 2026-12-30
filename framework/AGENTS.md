@@ -9,7 +9,7 @@
 - ZIP/ELF64 与防符号链接校验统一在 `foundation/rust/jni` 复用 `zip`+`goblin`（零 `unsafe`），已删不可达 `DEFLATED` 分支（非 `ZIP_STORED` 抛 `IOException`）。JVM 单测需真实反射 `ProcessContext` 时，将 `//framework/foundation/kotlin/core:process_context_jvm_test_stub` 排在 `mockable_android_jar` 前。
 - `framework/container/`（零 Go/Rust 运行库）单源定义 `dev.asl.*` 与短哈希目录（`go/mountspec`、`kotlin/driver` 零 KSP、`kotlin/control` 仅 `binder/ksp`），已删 `dev.gvisor.flag.allow-suid`。
 - `framework/foundation/go/` 收口全仓 OS / Bionic / NDK Go 原语与 cgo 封装：`logcat`、`proctitle`、`statx`、`dirent`、`multinetwork`、`sysfonts`、`ifaddrs`；除 `framework/foundation/go/`、`framework/gobind/go` 与 `runtime/sentry/go/pkg/hosted/host` 外，由 `repo_layout_test`（`M4_GO_CGO_FORBIDDEN`）禁止其他 Go 库/测试开启 `cgo = True`。
-- `framework/ndk` 共享 `egl/ahb_fence.rs`、`sync_file.rs` 与 `system.rs`（`device_api_level`/`read_system_property`/`purge_allocator_memory`）；`framework/media` 导出 `EglBlitter`/`AhbEglImageCache` 与 testonly `MockAhbTransport`，已移除非 Linux 模拟层，Linux 单测标 `@platforms//os:linux`。
+- `framework/foundation/rust/` 平铺 3 子 crate：`core`（`asl_foundation`：`#[forbid(unsafe_code)]` 纯 `std` `sync` 与 Android Bionic `sys`——`device_api_level`/`read_system_property`/`current_thread_tid`/`purge_allocator_memory`，Linux/Guest 下零外部依赖）、`ndk`（`asl_ndk_compat`：图形/媒体 NDK、`egl/ahb_fence.rs`、`sync_file.rs`）与 `jni`（UniFFI 桥）；`framework/media` 导出 `EglBlitter`/`AhbEglImageCache` 与 testonly `MockAhbTransport`，已移除非 Linux 模拟层，Linux 单测标 `@platforms//os:linux`。
 
 ## `ProcessContext` 使用边界
 
