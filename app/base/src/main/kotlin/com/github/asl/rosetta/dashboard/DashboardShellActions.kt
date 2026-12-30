@@ -12,7 +12,10 @@ import androidx.activity.ComponentActivity
 import androidx.core.net.toUri
 import java.net.URI
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -117,9 +120,25 @@ internal object DashboardShellActions {
         }
     }
 
-    fun syncResponseCookies(cookieManager: CookieManager, url: String, cookies: List<String>) {
+    suspend fun syncResponseCookies(
+        cookieManager: CookieManager,
+        url: String,
+        cookies: List<String>,
+    ) {
         if (cookies.isEmpty()) return
-        for (cookie in cookies) cookieManager.setCookie(url, cookie)
+        for (cookie in cookies) {
+            val accepted: Boolean = suspendCancellableCoroutine { cont ->
+                val resumed = AtomicBoolean(false)
+                cookieManager.setCookie(url, cookie) { value ->
+                    if (resumed.compareAndSet(false, true) && cont.isActive) {
+                        cont.resume(value == true)
+                    }
+                }
+            }
+            if (!accepted) {
+                Log.w(TAG, "CookieManager rejected dashboard cookie for $url")
+            }
+        }
         cookieManager.flush()
     }
 

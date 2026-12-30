@@ -71,6 +71,7 @@ class DashboardBridge(
         oled: Boolean,
     ) -> Unit,
     private val onOpenPermissions: () -> Unit,
+    discoverSplitServices: Boolean = true,
 ) : AutoCloseable {
     /** The first interactive page, in the pixels of a [viewWidth] x [viewHeight] WebView. */
     data class Frame(
@@ -106,18 +107,22 @@ class DashboardBridge(
     val server: GrpcJsbServer = GrpcJsbServer.builder()
         .addService(DashboardServiceImpl())
         .addService(DashboardHostServiceImpl())
-        .fallbackHandlerRegistry(
-            SplitHandlerRegistry.discover(
-                service = DashboardServiceContributor::class.java,
-            ) { contributor ->
-                contributor.createServices(
-                    DashboardServiceContributor.HostContext(
-                        supervisor = session.supervisor,
-                        pickDocument = onPickDocument,
-                    ),
+        .apply {
+            if (discoverSplitServices) {
+                fallbackHandlerRegistry(
+                    SplitHandlerRegistry.discover(
+                        service = DashboardServiceContributor::class.java,
+                    ) { contributor ->
+                        contributor.createServices(
+                            DashboardServiceContributor.HostContext(
+                                supervisor = session.supervisor,
+                                pickDocument = onPickDocument,
+                            ),
+                        )
+                    },
                 )
-            },
-        )
+            }
+        }
         .build()
 
     init {
@@ -157,6 +162,11 @@ class DashboardBridge(
         val completed = frame.completeExceptionally(error)
         if (completed) firstPagePhase = FirstPagePhase.Completed
         return completed
+    }
+
+    internal fun completeFirstFrame(measured: Frame): Boolean {
+        firstPagePhase = FirstPagePhase.Completed
+        return frame.complete(measured)
     }
 
     override fun close() {
@@ -246,8 +256,7 @@ class DashboardBridge(
             reduceMotion = content.reduceMotion,
         )
         postVisualState {
-            firstPagePhase = FirstPagePhase.Completed
-            frame.complete(measuredFrame)
+            completeFirstFrame(measuredFrame)
         }
     }
 
