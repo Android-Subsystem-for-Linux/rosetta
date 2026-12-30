@@ -14,7 +14,7 @@ use futures_core::Stream;
 use zbus::connection::AuthMechanism;
 use zerocopy::{FromBytes, IntoBytes};
 
-use super::agent::AgentBridge;
+use super::agent::{AgentBridge, MAX_CLIPBOARD_BYTES};
 use super::input::{
     INPUT_DEV_ABS_MOUSE, INPUT_DEV_GEOMETRY, INPUT_DEV_GRAPHICS_TABLET, INPUT_DEV_IME_COMMIT,
     INPUT_DEV_KEYBOARD, INPUT_DEV_REL_MOUSE, INPUT_DEV_STYLUS, INPUT_DEV_TOUCH, INPUT_DEV_TOUCHPAD,
@@ -312,6 +312,35 @@ async fn agent_bridge_exchanges_ime_clipboard_and_inhibit_messages() {
         *events.clipboard.lock().unwrap(),
         Some(("text/plain;charset=utf-8".into(), b"hello".to_vec()))
     );
+
+    // Exact 128 KiB payload is delivered; anything exceeding 128 KiB or empty is dropped.
+    let exact_cap = vec![b'x'; MAX_CLIPBOARD_BYTES];
+    proxy
+        .report_clipboard("text/plain;charset=utf-8".into(), exact_cap.clone())
+        .await
+        .expect("report_clipboard exact cap");
+    assert_eq!(
+        *events.clipboard.lock().unwrap(),
+        Some(("text/plain;charset=utf-8".into(), exact_cap))
+    );
+
+    *events.clipboard.lock().unwrap() = None;
+    proxy
+        .report_clipboard(
+            "text/plain;charset=utf-8".into(),
+            vec![b'y'; MAX_CLIPBOARD_BYTES + 1],
+        )
+        .await
+        .expect("report_clipboard oversized");
+    proxy
+        .report_clipboard("text/plain;charset=utf-8".into(), Vec::new())
+        .await
+        .expect("report_clipboard empty");
+    proxy
+        .report_clipboard("image/png".into(), b"png".to_vec())
+        .await
+        .expect("report_clipboard non-text");
+    assert_eq!(*events.clipboard.lock().unwrap(), None);
 
     bridge.send_ime_commit("", "你好", true, 1, 0);
     let sig = tokio::time::timeout(

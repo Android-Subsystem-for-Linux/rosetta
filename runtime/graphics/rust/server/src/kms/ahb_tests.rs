@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use asl_media::ahb_pool::{AhbFrameMeta, AhbLeaseRequest, AhbPoolReceiver, AhbPoolSender};
+use asl_media::ahb_pool::{
+    AhbFrameMeta, AhbLeaseRequest, AhbPoolReceiver, AhbPoolSender, MockAhbHandle, MockAhbTransport,
+};
 use asl_media::seqpacket::{
     connect_seqpacket as connect_client, create_seqpacket_pair, create_stream_pair,
     recv_seqpacket_with_fds,
@@ -21,7 +23,6 @@ use crate::bridge::{
 use crate::exported_ahb::ColorBufferAhbExporter;
 use crate::imported_ahb::{EXTERNAL_AHB_ID_BASE, ImportedAhbStore, is_external_ahb_handle};
 use crate::pixel::{DRM_FORMAT_ABGR8888, DRM_FORMAT_NV12, DmabufFormatSet, PixelRect};
-use crate::test_ahb_transport::{MockHandle, MockTransport};
 
 use super::protocol::*;
 use super::server::{KmsDisplayConfig, KmsEvents, KmsServer};
@@ -30,8 +31,8 @@ use super::tests::{
 };
 
 struct AhbMockBackend {
-    imported: Arc<ImportedAhbStore<MockTransport>>,
-    exporter: Arc<ColorBufferAhbExporter<MockTransport>>,
+    imported: Arc<ImportedAhbStore<MockAhbTransport>>,
+    exporter: Arc<ColorBufferAhbExporter<MockAhbTransport>>,
     submitted_scenes: Mutex<Vec<Vec<u32>>>,
     on_frame_result: Arc<dyn Fn(FrameResult) + Send + Sync>,
 }
@@ -130,15 +131,15 @@ fn start_ahb_kms_server(
     let inc = Arc::clone(open_3d_refs);
     let dec = Arc::clone(open_3d_refs);
     let imported = Arc::new(ImportedAhbStore::with_config(
-        Arc::new(MockTransport::new(1280, 720, 0x23)),
+        Arc::new(MockAhbTransport::default()),
         Duration::from_millis(500),
         |_| {},
     ));
     let exporter = Arc::new(ColorBufferAhbExporter::with_transport(
-        Arc::new(MockTransport::new(1080, 2400, 1)),
+        Arc::new(MockAhbTransport::default()),
         move |cb| {
             inc.fetch_add(1, Ordering::SeqCst);
-            Some(MockHandle(u64::from(cb)))
+            Some(MockAhbHandle::with_format(u64::from(cb), 1080, 2400, 1))
         },
         move |_| {
             dec.fetch_sub(1, Ordering::SeqCst);
@@ -171,7 +172,12 @@ fn start_ahb_kms_server(
     (kms_sock, backend, server)
 }
 
-fn lease_frame(sender: &AhbPoolSender<MockTransport>, peer_id: u64, buf_id: u64, generation: u64) {
+fn lease_frame(
+    sender: &AhbPoolSender<MockAhbTransport>,
+    peer_id: u64,
+    buf_id: u64,
+    generation: u64,
+) {
     sender
         .lease_to_peer(
             peer_id,
@@ -179,7 +185,7 @@ fn lease_frame(sender: &AhbPoolSender<MockTransport>, peer_id: u64, buf_id: u64,
                 pool_id: 99,
                 buf_id,
                 generation,
-                handle: MockHandle(buf_id),
+                handle: MockAhbHandle::with_format(buf_id, 1280, 720, 0x23),
                 meta: AhbFrameMeta {
                     crop: [0, 0, 1280, 720],
                     dataspace: 0,
@@ -192,7 +198,7 @@ fn lease_frame(sender: &AhbPoolSender<MockTransport>, peer_id: u64, buf_id: u64,
 
 fn run_producer_import_client(
     kms_sock: &std::path::Path,
-    producer: &AhbPoolSender<MockTransport>,
+    producer: &AhbPoolSender<MockAhbTransport>,
     prod_peer_id: u64,
     ctrl_r: &OwnedFd,
     side_r: &OwnedFd,
@@ -256,7 +262,7 @@ fn run_producer_import_client(
 
 fn release_and_verify_disconnect_cleanup(
     sock: OwnedFd,
-    producer: &AhbPoolSender<MockTransport>,
+    producer: &AhbPoolSender<MockAhbTransport>,
     prod_peer_id: u64,
     base_req: KmsImportExternalAhbReq,
     cb_handle: u32,
@@ -350,12 +356,9 @@ async fn kms_ahb_producer_import_update_scanout_and_disconnect_cleanup() {
     tokio::time::sleep(Duration::from_millis(20)).await;
 
     let (rel_tx, rel_rx) = mpsc::channel::<(u64, u64, u64)>();
-    let producer = AhbPoolSender::new(
-        Arc::new(MockTransport::new(1280, 720, 0x23)),
-        move |p, b, g, _| {
-            let _ = rel_tx.send((p, b, g));
-        },
-    );
+    let producer = AhbPoolSender::new(Arc::new(MockAhbTransport::default()), move |p, b, g, _| {
+        let _ = rel_tx.send((p, b, g));
+    });
 
     let (ctrl_s, ctrl_r) = create_seqpacket_pair().expect("ctrl pair");
     let (side_s, side_r) = create_stream_pair().expect("side pair");
@@ -383,13 +386,13 @@ async fn kms_ahb_producer_import_update_scanout_and_disconnect_cleanup() {
 
 struct ConsumerExportArgs<'a> {
     kms_sock: &'a std::path::Path,
-    consumer: &'a AhbPoolReceiver<MockTransport>,
+    consumer: &'a AhbPoolReceiver<MockAhbTransport>,
     chan_id: u64,
     ctrl_s: OwnedFd,
     side_s: OwnedFd,
     expected_pool_id: u64,
     open_3d_refs: &'a AtomicUsize,
-    frame_rx: &'a mpsc::Receiver<asl_media::ahb_pool::ReceivedAhbFrame<MockHandle>>,
+    frame_rx: &'a mpsc::Receiver<asl_media::ahb_pool::ReceivedAhbFrame<MockAhbHandle>>,
 }
 
 fn run_consumer_export_client(args: ConsumerExportArgs<'_>) {
@@ -443,7 +446,7 @@ fn run_consumer_export_client(args: ConsumerExportArgs<'_>) {
     let rx = frame_rx
         .recv_timeout(Duration::from_secs(2))
         .expect("received exported frame");
-    assert_eq!(rx.handle, MockHandle(0x4000_0009));
+    assert_eq!(rx.handle.tag, 0x4000_0009);
     assert!(rx.acquire_fence.is_none());
     consumer
         .release_lease(chan_id, rx.pool_id, rx.buf_id, rx.generation, None)
@@ -502,7 +505,7 @@ async fn kms_ahb_consumer_export_color_buffer_and_validation() {
 
     let (frame_tx, frame_rx) = mpsc::channel();
     let consumer = AhbPoolReceiver::new(
-        Arc::new(MockTransport::new(1080, 2400, 1)),
+        Arc::new(MockAhbTransport::default()),
         move |f| {
             let _ = frame_tx.send(f);
         },

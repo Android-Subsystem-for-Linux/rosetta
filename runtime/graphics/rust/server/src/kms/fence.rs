@@ -8,7 +8,6 @@
 //! shared eventfd counter observed by Sentry).
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::time::Duration;
 
 use asl_media::async_seqpacket::register_fd;
 use asl_media::sync_fence::{is_sync_file_fd, poll_fence};
@@ -31,13 +30,6 @@ pub fn classify_acquire_fence(fd: OwnedFd) -> AcquireFence {
 /// Non-blocking `poll(0)` check for whether a fence/eventfd is already signaled.
 pub fn poll_fd_ready(fd: BorrowedFd<'_>) -> bool {
     poll_fence(fd, 0).unwrap_or(false)
-}
-
-/// Waits up to `timeout` for `fd` to become readable (`POLLIN`), retrying across `EINTR`.
-#[allow(dead_code, reason = "used by Android EGL shader presenter")]
-pub fn wait_fd_bounded(fd: BorrowedFd<'_>, timeout: Duration) {
-    let ms = timeout.as_millis().clamp(1, i32::MAX as u128) as i32;
-    let _ = poll_fence(fd, ms);
 }
 
 /// Awaits readability (`POLLIN`) on every non-`sync_file` fence FD without reading from it.

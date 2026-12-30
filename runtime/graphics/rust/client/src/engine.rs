@@ -6,6 +6,8 @@ mod keyboard;
 pub(crate) mod mouse;
 mod stylus;
 
+pub use keyboard::AKEYCODE_STYLUS_BUTTON_TAIL;
+
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 

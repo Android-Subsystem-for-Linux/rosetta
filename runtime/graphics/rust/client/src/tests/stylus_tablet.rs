@@ -1,21 +1,23 @@
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use super::{DecodedGeometry, Harness};
+use crate::engine::AKEYCODE_STYLUS_BUTTON_TAIL;
 use crate::evdev::{
     ABS_DISTANCE, ABS_MAX, ABS_MT_TRACKING_ID, ABS_PRESSURE, ABS_TILT_X, ABS_X, ABS_Y, BTN_MIDDLE,
     BTN_STYLUS, BTN_STYLUS2, BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_TOUCH, DEV_GRAPHICS_TABLET,
-    DEV_REL_MOUSE, DEV_STYLUS, DEV_TOUCH, DISTANCE_MAX, EV_ABS, EV_KEY, EV_REL, EV_SYN,
-    PRESSURE_MAX, REL_X, REL_Y, SYN_REPORT,
+    DEV_KEYBOARD, DEV_REL_MOUSE, DEV_STYLUS, DEV_TOUCH, DISTANCE_MAX, EV_ABS, EV_KEY, EV_REL,
+    EV_SYN, PRESSURE_MAX, REL_X, REL_Y, SYN_REPORT,
 };
 use crate::stylus::palm_guard::PALM_COOLDOWN_MS;
 use crate::stylus::tablet::spherical_tilt_deg;
 use crate::stylus::{PROXIMITY_OUT_DEBOUNCE_MS, normalize_stylus_action};
 use crate::types::{
     BUTTON_STYLUS_PRIMARY, BUTTON_STYLUS_SECONDARY, DisplayInputEvent, EdgeInsets, InputDevice,
-    MOTION_ACTION_BUTTON_PRESS, MOTION_ACTION_BUTTON_RELEASE, MOTION_ACTION_DOWN,
-    MOTION_ACTION_HOVER_ENTER, MOTION_ACTION_HOVER_EXIT, MOTION_ACTION_HOVER_MOVE,
-    MOTION_ACTION_MOVE, MOTION_ACTION_POINTER_DOWN, MOTION_ACTION_POINTER_UP, MOTION_ACTION_UP,
-    MotionAxis, StylusSample, StylusTool, SurfaceEdges, TabletConfig, TabletMode, TouchMode,
+    KEY_ACTION_DOWN, KEY_ACTION_UP, MOTION_ACTION_BUTTON_PRESS, MOTION_ACTION_BUTTON_RELEASE,
+    MOTION_ACTION_DOWN, MOTION_ACTION_HOVER_ENTER, MOTION_ACTION_HOVER_EXIT,
+    MOTION_ACTION_HOVER_MOVE, MOTION_ACTION_MOVE, MOTION_ACTION_POINTER_DOWN,
+    MOTION_ACTION_POINTER_UP, MOTION_ACTION_UP, MotionAxis, StylusSample, StylusTool, SurfaceEdges,
+    TabletConfig, TabletMode, TouchMode,
 };
 
 fn pen_sample(action: i32, time_ms: i64, x: f32, y: f32, pressure: f32) -> StylusSample {
@@ -549,5 +551,101 @@ fn canceled_stylus_up_and_mmb_lifecycle_never_leak_buttons_or_indicator() {
             .evdev
             .iter()
             .any(|e| e.dev_idx == DEV_STYLUS && e.code == BTN_TOUCH && e.value == 1)
+    );
+}
+
+#[test]
+fn stylus_tail_button_toggles_pen_and_eraser_and_consumes_repeat_and_up() {
+    let mut h = Harness::new(TouchMode::Multitouch);
+    h.stylus(pen_sample(
+        MOTION_ACTION_HOVER_ENTER,
+        100,
+        500.0,
+        1000.0,
+        0.0,
+    ));
+    h.pkts.clear();
+
+    // First KEY_ACTION_DOWN (repeat=0) toggles Pen -> Eraser in strict 2-frame sequence.
+    assert!(h.engine.process_key(
+        KEY_ACTION_DOWN,
+        0,
+        AKEYCODE_STYLUS_BUTTON_TAIL,
+        0,
+        120,
+        &mut h.pkts,
+        &mut h.ui,
+    ));
+    assert_eq!(h.engine.stylus_indicator().tool, StylusTool::Eraser);
+    assert_eq!(h.pkts.evdev_packets.len(), 2);
+    assert!(h.pkts.evdev.iter().all(|e| e.dev_idx != DEV_KEYBOARD));
+    assert_eq!(
+        (
+            h.pkts.evdev_packets[0][0].code,
+            h.pkts.evdev_packets[0][0].value
+        ),
+        (BTN_TOOL_PEN, 0)
+    );
+    assert_eq!(
+        (
+            h.pkts.evdev_packets[1][0].code,
+            h.pkts.evdev_packets[1][0].value
+        ),
+        (BTN_TOOL_RUBBER, 1)
+    );
+
+    // Held repeat event is consumed without toggling again.
+    h.pkts.clear();
+    assert!(h.engine.process_key(
+        KEY_ACTION_DOWN,
+        0,
+        AKEYCODE_STYLUS_BUTTON_TAIL,
+        1,
+        130,
+        &mut h.pkts,
+        &mut h.ui,
+    ));
+    assert_eq!(h.engine.stylus_indicator().tool, StylusTool::Eraser);
+    assert!(h.pkts.evdev.is_empty());
+
+    // Paired KEY_ACTION_UP is consumed without emitting keyboard or stylus events.
+    assert!(h.engine.process_key(
+        KEY_ACTION_UP,
+        0,
+        AKEYCODE_STYLUS_BUTTON_TAIL,
+        0,
+        140,
+        &mut h.pkts,
+        &mut h.ui,
+    ));
+    assert_eq!(h.engine.stylus_indicator().tool, StylusTool::Eraser);
+    assert!(h.pkts.evdev.is_empty());
+
+    // Second tap toggles Eraser -> Pen even if hardware provides a non-zero scan_code.
+    assert!(h.engine.process_key(
+        KEY_ACTION_DOWN,
+        42,
+        AKEYCODE_STYLUS_BUTTON_TAIL,
+        0,
+        160,
+        &mut h.pkts,
+        &mut h.ui,
+    ));
+    assert_eq!(h.engine.stylus_indicator().tool, StylusTool::Pen);
+    assert_eq!(h.pkts.evdev_packets.len(), 2);
+    assert!(h.pkts.evdev.iter().all(|e| e.dev_idx != DEV_KEYBOARD));
+    assert_eq!(
+        (
+            h.pkts.evdev_packets[0][0].code,
+            h.pkts.evdev_packets[0][0].value
+        ),
+        (BTN_TOOL_RUBBER, 0)
+    );
+    assert_eq!(
+        (
+            h.pkts.evdev_packets[1][0].code,
+            h.pkts.evdev_packets[1][0].value
+        ),
+        (BTN_TOOL_PEN, 1)
     );
 }

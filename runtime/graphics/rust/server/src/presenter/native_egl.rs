@@ -2,11 +2,12 @@
 //! non-SurfaceFlinger offscreen AHB fallback composer and `debug.asl.presenter=egl` override).
 
 use std::collections::HashMap;
-use std::ffi::{c_int, c_uint};
+use std::ffi::c_int;
 use std::os::fd::OwnedFd;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
+use asl_media::egl_blitter::{AhbCacheKey, AhbEglImageCache, CachedAhbTexture};
 use asl_ndk_compat::ahb::OwnedAhb;
 use asl_ndk_compat::egl::*;
 use log::{error, info, warn};
@@ -18,22 +19,8 @@ use crate::viewport::apply_viewport_layers;
 
 use super::ahb_2d::{Native2dStore, acquire_layer_ahb};
 pub use super::egl_shader::ComposedAhbFrame;
-use super::egl_shader::{
-    OffscreenRing, ShaderProgram, compile_program, create_draw_done_fence,
-    create_egl_image_for_ahb, wait_acquire_fence_on_gpu,
-};
+use super::egl_shader::{FENCE_CPU_WAIT_TIMEOUT, OffscreenRing, ShaderProgram, compile_program};
 use super::{FramePresenter, FrameResultFn, PresentOutcome, PresentTarget, PresenterTier};
-
-const MAX_IMAGE_CACHE: usize = 64;
-
-struct CachedImage {
-    ahb_raw_ptr: usize,
-    egl_image: EglImageKhr,
-    gl_tex: c_uint,
-    width: u32,
-    height: u32,
-    last_seq: u64,
-}
 
 pub struct NativeEglPresenter {
     api: &'static EglApi,
@@ -41,8 +28,9 @@ pub struct NativeEglPresenter {
     egl: EglPbufferContext,
     window_surface: EglSurface,
     shader: ShaderProgram,
-    has_native_fence: bool,
-    image_cache: HashMap<u32, CachedImage>,
+    native_fence: Option<EglNativeFence>,
+    image_cache: AhbEglImageCache,
+    handle_keys: HashMap<u32, AhbCacheKey>,
     offscreen: OffscreenRing,
 }
 
@@ -51,14 +39,8 @@ impl NativeEglPresenter {
         let api = EglApi::load()?;
         let egl = EglPbufferContext::new(EGL_WINDOW_BIT | EGL_PBUFFER_BIT)?;
         let shader = compile_program()?;
-
         // SAFETY: `egl.display()` was initialized by `EglPbufferContext::new`.
-        let has_native_fence =
-            unsafe { has_egl_extension(egl.display(), "EGL_ANDROID_native_fence_sync") }
-                && api.egl_create_sync_khr.is_some()
-                && api.egl_destroy_sync_khr.is_some()
-                && api.egl_wait_sync_khr.is_some()
-                && api.egl_dup_native_fence_fd.is_some();
+        let native_fence = unsafe { EglNativeFence::probe(egl.display(), api) };
 
         Ok(Self {
             api,
@@ -66,8 +48,9 @@ impl NativeEglPresenter {
             egl,
             window_surface: EGL_NO_SURFACE,
             shader,
-            has_native_fence,
-            image_cache: HashMap::new(),
+            native_fence,
+            image_cache: AhbEglImageCache::default(),
+            handle_keys: HashMap::new(),
             offscreen: OffscreenRing::default(),
         })
     }
@@ -76,21 +59,13 @@ impl NativeEglPresenter {
         self.egl.make_current(surface)
     }
 
-    fn destroy_cached_image(&self, img: &CachedImage, context_current: bool) {
-        // SAFETY: `eglDestroyImageKHR` is display-scoped; `glDeleteTextures` runs only when current.
-        unsafe {
-            if context_current {
-                glDeleteTextures(1, &img.gl_tex);
-            }
-            (self.api.egl_destroy_image_khr)(self.egl.display(), img.egl_image);
-        }
-    }
-
     fn clear_image_cache(&mut self) {
+        self.handle_keys.clear();
         let current = self.make_current(self.egl.pbuffer()).is_ok();
-        let entries: Vec<CachedImage> = self.image_cache.drain().map(|(_, v)| v).collect();
-        for img in entries {
-            self.destroy_cached_image(&img, current);
+        // SAFETY: `self.egl.display()` owns all cached entries; `current` reflects make_current status.
+        unsafe {
+            self.image_cache
+                .clear(self.egl.display(), self.api, current);
         }
     }
 
@@ -103,76 +78,39 @@ impl NativeEglPresenter {
         &mut self,
         cb_handle: u32,
         ahb: &OwnedAhb,
-        seq: u64,
-    ) -> Option<(c_uint, u32, u32)> {
-        let raw_ptr = ahb.as_ptr() as usize;
-
-        if let Some(entry) = self.image_cache.get_mut(&cb_handle)
-            && entry.ahb_raw_ptr == raw_ptr
+    ) -> Option<CachedAhbTexture> {
+        let key = AhbCacheKey::from_ahb(ahb);
+        if let Some(prev_key) = self.handle_keys.insert(cb_handle, key)
+            && prev_key != key
+            && !self.handle_keys.values().any(|&k| k == prev_key)
         {
-            entry.last_seq = seq;
-            return Some((entry.gl_tex, entry.width, entry.height));
+            // SAFETY: Context is current on `self.egl.display()`.
+            unsafe {
+                self.image_cache
+                    .evict(self.egl.display(), self.api, prev_key, true);
+            }
         }
-        if let Some(stale) = self.image_cache.remove(&cb_handle) {
-            self.destroy_cached_image(&stale, true);
-        }
-
-        if self.image_cache.len() >= MAX_IMAGE_CACHE
-            && let Some(oldest_key) = self
-                .image_cache
-                .iter()
-                .min_by_key(|(_, v)| v.last_seq)
-                .map(|(&k, _)| k)
-            && let Some(evicted) = self.image_cache.remove(&oldest_key)
-        {
-            self.destroy_cached_image(&evicted, true);
-        }
-
-        let desc = ahb.describe();
-        let egl_image = match create_egl_image_for_ahb(self.api, self.egl.display(), ahb) {
-            Ok(img) => img,
+        // SAFETY: Context is current on `self.egl.display()`.
+        match unsafe {
+            self.image_cache
+                .get_or_import(self.egl.display(), self.api, ahb)
+        } {
+            Ok(tex) => Some(tex),
             Err(err) => {
                 warn!("EGLImage import failed for cb={cb_handle}: {err}");
-                return None;
+                None
             }
-        };
-
-        let mut gl_tex: c_uint = 0;
-        // SAFETY: Context is current; binding external AHB EGLImage to GL_TEXTURE_EXTERNAL_OES.
-        unsafe {
-            glGenTextures(1, &mut gl_tex);
-            glBindTexture(GL_TEXTURE_EXTERNAL_OES, gl_tex);
-            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            (self.api.gl_egl_image_target_texture_2d_oes)(GL_TEXTURE_EXTERNAL_OES, egl_image);
-            glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
         }
-
-        self.image_cache.insert(
-            cb_handle,
-            CachedImage {
-                ahb_raw_ptr: raw_ptr,
-                egl_image,
-                gl_tex,
-                width: desc.width.max(1),
-                height: desc.height.max(1),
-                last_seq: seq,
-            },
-        );
-        Some((gl_tex, desc.width.max(1), desc.height.max(1)))
     }
 
     fn bind_layer_source(
         &mut self,
-        seq: u64,
         layer: &AslComposeLayer,
         ahb: &OwnedAhb,
     ) -> Option<(f32, f32, f32, f32)> {
-        let (gl_tex, buf_w, buf_h) = self.get_or_import_texture(layer.cb_handle, ahb, seq)?;
-        let bw = buf_w as f32;
-        let bh = buf_h as f32;
+        let cached = self.get_or_import_texture(layer.cb_handle, ahb)?;
+        let bw = cached.width as f32;
+        let bh = cached.height as f32;
         let u0 = (layer.src_left / bw).clamp(0.0, 1.0);
         let v0 = (layer.src_top / bh).clamp(0.0, 1.0);
         let u1 = (layer.src_right / bw).clamp(0.0, 1.0);
@@ -183,7 +121,7 @@ impl NativeEglPresenter {
         // SAFETY: Binding layer external texture and uniforms on current context.
         unsafe {
             glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_EXTERNAL_OES, gl_tex);
+            glBindTexture(GL_TEXTURE_EXTERNAL_OES, cached.gl_tex);
             glUniform1i(self.shader.u_force_opaque, force_opaque);
             glUniform1i(self.shader.u_swizzle_rb, swizzle_rb);
         }
@@ -192,7 +130,6 @@ impl NativeEglPresenter {
 
     fn draw_layer(
         &mut self,
-        seq: u64,
         mut layer: AslComposeLayer,
         fb_size: (f32, f32),
         flip_output_y: bool,
@@ -216,7 +153,20 @@ impl NativeEglPresenter {
             layer.acquire_fence = acquired.default_acquire_fence;
         }
         if let Some(fence) = layer.acquire_fence.take() {
-            wait_acquire_fence_on_gpu(self.api, self.egl.display(), self.has_native_fence, fence);
+            // SAFETY: Context is current on `self.egl.display()`.
+            if let Err(err) = unsafe {
+                wait_native_fence_fd(
+                    self.egl.display(),
+                    self.native_fence,
+                    fence,
+                    FENCE_CPU_WAIT_TIMEOUT,
+                )
+            } {
+                warn!(
+                    "NativeEglPresenter acquire fence wait failed for cb={}: {err}",
+                    layer.cb_handle
+                );
+            }
         }
 
         let (x0, y0, x1, y1) = compute_layer_ndc(&layer, fb_size, flip_output_y);
@@ -233,7 +183,7 @@ impl NativeEglPresenter {
             glUniform1f(self.shader.u_alpha, layer.alpha.clamp(0.0, 1.0));
         }
 
-        let Some((u0, v0, u1, v1)) = self.bind_layer_source(seq, &layer, &acquired.ahb) else {
+        let Some((u0, v0, u1, v1)) = self.bind_layer_source(&layer, &acquired.ahb) else {
             return;
         };
 
@@ -268,7 +218,6 @@ impl NativeEglPresenter {
 
     fn draw_layers(
         &mut self,
-        seq: u64,
         layers: Vec<AslComposeLayer>,
         fb_w: i32,
         fb_h: i32,
@@ -288,7 +237,7 @@ impl NativeEglPresenter {
 
         let fb_size = (fb_w as f32, fb_h as f32);
         for layer in layers {
-            self.draw_layer(seq, layer, fb_size, flip_output_y, &mut used_pins);
+            self.draw_layer(layer, fb_size, flip_output_y, &mut used_pins);
         }
 
         // SAFETY: Restoring clean vertex attrib and texture state before creating release fence.
@@ -299,7 +248,8 @@ impl NativeEglPresenter {
             glUseProgram(0);
         }
 
-        let fence = create_draw_done_fence(self.api, self.egl.display(), self.has_native_fence);
+        // SAFETY: Context is current on `self.egl.display()`.
+        let fence = unsafe { create_native_fence_fd(self.egl.display(), self.native_fence) }.ok();
         if !used_pins.is_empty() {
             if let Some(ref draw_fence) = fence {
                 for pin in used_pins {
@@ -320,7 +270,6 @@ impl NativeEglPresenter {
     /// Used by `SurfaceControlPresenter` when the scene exceeds hardware overlay limits.
     pub fn compose_to_ahb(
         &mut self,
-        seq: u64,
         layers: Vec<AslComposeLayer>,
         width: i32,
         height: i32,
@@ -329,14 +278,14 @@ impl NativeEglPresenter {
         let (fbo, out_ahb, target_release_slot) = self.offscreen.acquire_next(
             self.api,
             self.egl.display(),
-            self.has_native_fence,
+            self.native_fence,
             width,
             height,
         )?;
 
         // SAFETY: Binding our offscreen FBO on current context.
         unsafe { glBindFramebuffer(GL_FRAMEBUFFER, fbo) };
-        let acquire_fence = self.draw_layers(seq, layers, width, height, true);
+        let acquire_fence = self.draw_layers(layers, width, height, true);
         // SAFETY: Unbinding offscreen FBO.
         unsafe { glBindFramebuffer(GL_FRAMEBUFFER, 0) };
 
@@ -449,7 +398,7 @@ impl FramePresenter for NativeEglPresenter {
         );
         // SAFETY: Rendering to default window FBO 0.
         unsafe { glBindFramebuffer(GL_FRAMEBUFFER, 0) };
-        let present_fence = self.draw_layers(seq, layers, width, height, false);
+        let present_fence = self.draw_layers(layers, width, height, false);
 
         let swap_ok = if let Some(swap_dmg) = self.api.egl_swap_buffers_with_damage_khr {
             let full = [0, 0, width, height];
@@ -481,16 +430,22 @@ impl FramePresenter for NativeEglPresenter {
         if handles.is_empty() {
             return;
         }
-        let mut to_destroy = Vec::new();
+        let mut keys = Vec::new();
         for &h in handles {
-            if let Some(img) = self.image_cache.remove(&h) {
-                to_destroy.push(img);
+            if let Some(key) = self.handle_keys.remove(&h) {
+                keys.push(key);
             }
         }
-        if !to_destroy.is_empty() {
+        if !keys.is_empty() {
             let current = self.make_current(self.egl.pbuffer()).is_ok();
-            for img in to_destroy {
-                self.destroy_cached_image(&img, current);
+            for key in keys {
+                if !self.handle_keys.values().any(|&k| k == key) {
+                    // SAFETY: `self.egl.display()` owns cached entries; `current` reflects make_current status.
+                    unsafe {
+                        self.image_cache
+                            .evict(self.egl.display(), self.api, key, current);
+                    }
+                }
             }
         }
     }

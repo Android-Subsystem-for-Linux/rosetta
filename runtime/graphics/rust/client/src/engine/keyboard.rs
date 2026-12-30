@@ -12,6 +12,9 @@ use crate::types::{
     DisplayInputEvent, GestureFeedback, KEY_ACTION_DOWN, KEY_ACTION_UP, PacketSink, UiEventSink,
 };
 
+/// Android 14+ (API 34) standard stylus tail-button keycode (`KeyEvent.KEYCODE_STYLUS_BUTTON_TAIL`).
+pub const AKEYCODE_STYLUS_BUTTON_TAIL: i32 = 311;
+
 impl InputEngine {
     #[expect(
         clippy::too_many_arguments,
@@ -27,6 +30,18 @@ impl InputEngine {
         packets: &mut dyn PacketSink,
         ui: &mut dyn UiEventSink,
     ) -> bool {
+        if key_code == AKEYCODE_STYLUS_BUTTON_TAIL {
+            return match action {
+                KEY_ACTION_DOWN => {
+                    if repeat_count == 0 {
+                        self.on_pencil_double_click(time_ms, packets, ui);
+                    }
+                    true
+                }
+                KEY_ACTION_UP => true,
+                _ => false,
+            };
+        }
         let code = key_event_to_evdev(scan_code, key_code);
         if code == 0 {
             return false;

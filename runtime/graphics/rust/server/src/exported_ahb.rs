@@ -247,11 +247,10 @@ mod tests {
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
-    use asl_media::ahb_pool::AhbPoolReceiver;
+    use asl_media::ahb_pool::{AhbPoolReceiver, MockAhbHandle, MockAhbTransport};
     use asl_media::seqpacket::{create_seqpacket_pair, create_stream_pair};
 
     use crate::pixel::DRM_FORMAT_ABGR8888;
-    use crate::test_ahb_transport::{MockHandle, MockTransport};
 
     use super::ColorBufferAhbExporter;
 
@@ -262,10 +261,10 @@ mod tests {
         let open_dec = Arc::clone(&open_refs);
 
         let exporter = ColorBufferAhbExporter::with_transport(
-            Arc::new(MockTransport::new(1080, 2400, 1)),
+            Arc::new(MockAhbTransport::default()),
             move |cb| {
                 open_inc.fetch_add(1, Ordering::SeqCst);
-                Some(MockHandle(u64::from(cb)))
+                Some(MockAhbHandle::with_format(u64::from(cb), 1080, 2400, 1))
             },
             move |_| {
                 open_dec.fetch_sub(1, Ordering::SeqCst);
@@ -275,7 +274,7 @@ mod tests {
         let (frame_tx, frame_rx) = mpsc::channel();
         let (evict_tx, evict_rx) = mpsc::channel();
         let receiver = AhbPoolReceiver::new(
-            Arc::new(MockTransport::new(1080, 2400, 1)),
+            Arc::new(MockAhbTransport::default()),
             move |f| {
                 let _ = frame_tx.send(f);
             },
@@ -315,7 +314,7 @@ mod tests {
         let rx_frame = frame_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("received exported frame");
-        assert_eq!(rx_frame.handle, MockHandle(0x4000_0005));
+        assert_eq!(rx_frame.handle.tag, 0x4000_0005);
         assert_eq!(
             (rx_frame.pool_id, rx_frame.buf_id, rx_frame.generation),
             (exported.pool_id, exported.buf_id, exported.generation)
@@ -356,10 +355,10 @@ mod tests {
         let open_dec = Arc::clone(&open_refs);
 
         let exporter = ColorBufferAhbExporter::with_transport(
-            Arc::new(MockTransport::new(1280, 720, 1)),
+            Arc::new(MockAhbTransport::default()),
             move |cb| {
                 open_inc.fetch_add(1, Ordering::SeqCst);
-                Some(MockHandle(u64::from(cb)))
+                Some(MockAhbHandle::with_format(u64::from(cb), 1280, 720, 1))
             },
             move |_| {
                 open_dec.fetch_sub(1, Ordering::SeqCst);
@@ -368,7 +367,7 @@ mod tests {
 
         let (frame_tx, frame_rx) = mpsc::channel();
         let receiver = AhbPoolReceiver::new(
-            Arc::new(MockTransport::new(1280, 720, 1)),
+            Arc::new(MockAhbTransport::default()),
             move |f| {
                 let _ = frame_tx.send(f);
             },

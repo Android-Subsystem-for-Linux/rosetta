@@ -251,7 +251,7 @@ impl SurfaceControlPresenter {
             target_release_slot,
         } = match self
             .ensure_fallback_egl()
-            .and_then(|egl| egl.compose_to_ahb(seq, layers, kms_w, kms_h))
+            .and_then(|egl| egl.compose_to_ahb(layers, kms_w, kms_h))
         {
             Ok(res) => res,
             Err(err) => {

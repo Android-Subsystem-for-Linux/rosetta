@@ -27,6 +27,7 @@ const IFACE_XML = `
 </node>`;
 
 const BridgeProxy = Gio.DBusProxy.makeProxyWrapper(IFACE_XML);
+const MAX_CLIPBOARD_BYTES = 128 * 1024;
 
 export default class AslBridgeExtension extends Extension {
     enable() {
@@ -70,6 +71,8 @@ export default class AslBridgeExtension extends Extension {
                 if (!this._proxy || !text || text === this._lastHostText)
                     return;
                 const bytes = new TextEncoder().encode(text);
+                if (bytes.length === 0 || bytes.length > MAX_CLIPBOARD_BYTES)
+                    return;
                 this._proxy.ReportClipboardRemote('text/plain;charset=utf-8', bytes);
             });
         });

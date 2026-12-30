@@ -5,7 +5,9 @@ use std::thread;
 use std::time::Duration;
 
 use asl_abi_kms::KmsImportExternalAhbReq;
-use asl_media::ahb_pool::{AhbFrameMeta, AhbLeaseRequest, AhbPoolSender};
+use asl_media::ahb_pool::{
+    AhbFrameMeta, AhbLeaseRequest, AhbPoolSender, MockAhbHandle, MockAhbTransport,
+};
 use asl_media::seqpacket::{create_seqpacket_pair, create_stream_pair};
 use rustix::pipe::pipe;
 
@@ -13,11 +15,14 @@ use crate::pixel::{
     DRM_FORMAT_ABGR8888, DRM_FORMAT_ABGR2101010, DRM_FORMAT_ABGR16161616F, DRM_FORMAT_ARGB8888,
     DRM_FORMAT_NV12, DRM_FORMAT_P010, DRM_FORMAT_XBGR8888,
 };
-use crate::test_ahb_transport::{MockHandle, MockTransport};
 
 use super::{
     EXTERNAL_AHB_ID_BASE, ImportedAhbStore, ahb_format_to_drm_fourcc, is_external_ahb_handle,
 };
+
+fn mock_nv12(tag: u64) -> MockAhbHandle {
+    MockAhbHandle::with_format(tag, 1280, 720, 0x23)
+}
 
 fn make_pair() -> ((OwnedFd, OwnedFd), (OwnedFd, OwnedFd)) {
     let (ctrl_a, ctrl_b) = create_seqpacket_pair().expect("ctrl pair");
@@ -49,7 +54,7 @@ fn make_import_req(
 fn import_waits_for_delayed_frame_and_preserves_two_phase_gl_teardown() {
     let (rel_tx, rel_rx) = mpsc::channel::<(u64, u64, u64, bool)>();
     let sender = AhbPoolSender::new(
-        Arc::new(MockTransport::new(1280, 720, 0x23)),
+        Arc::new(MockAhbTransport::default()),
         move |p, b, g, fence| {
             let _ = rel_tx.send((p, b, g, fence.is_some()));
         },
@@ -57,12 +62,12 @@ fn import_waits_for_delayed_frame_and_preserves_two_phase_gl_teardown() {
 
     let gl_closed = Arc::new(AtomicUsize::new(0));
     let gl_closed_cb = Arc::clone(&gl_closed);
-    let store_slot: Arc<Mutex<Option<Arc<ImportedAhbStore<MockTransport>>>>> =
+    let store_slot: Arc<Mutex<Option<Arc<ImportedAhbStore<MockAhbTransport>>>>> =
         Arc::new(Mutex::new(None));
     let store_for_cb = Arc::clone(&store_slot);
 
     let store = Arc::new(ImportedAhbStore::with_config(
-        Arc::new(MockTransport::new(1280, 720, 0x23)),
+        Arc::new(MockAhbTransport::default()),
         Duration::from_millis(500),
         move |handle| {
             gl_closed_cb.fetch_add(1, Ordering::SeqCst);
@@ -93,7 +98,7 @@ fn import_waits_for_delayed_frame_and_preserves_two_phase_gl_teardown() {
                 pool_id: 7,
                 buf_id: 11,
                 generation: 1,
-                handle: MockHandle(42),
+                handle: mock_nv12(42),
                 meta: AhbFrameMeta {
                     crop: [0, 0, 1280, 720],
                     dataspace: 99,
@@ -108,10 +113,7 @@ fn import_waits_for_delayed_frame_and_preserves_two_phase_gl_teardown() {
     assert_eq!(handle, EXTERNAL_AHB_ID_BASE);
 
     let (h, _, w, height, fourcc) = store.resolve_for_gfxstream(handle).expect("resolve");
-    assert_eq!(
-        (h, w, height, fourcc),
-        (MockHandle(42), 1280, 720, DRM_FORMAT_NV12)
-    );
+    assert_eq!((h.tag, w, height, fourcc), (42, 1280, 720, DRM_FORMAT_NV12));
     assert!(store.release(handle, None));
     assert_eq!(gl_closed.load(Ordering::SeqCst), 1);
 
@@ -127,13 +129,13 @@ fn import_waits_for_delayed_frame_and_preserves_two_phase_gl_teardown() {
 fn mutable_slot_update_bumps_generation_and_defers_old_release_until_pin_drops() {
     let (rel_tx, rel_rx) = mpsc::channel::<(u64, u64, u64, bool)>();
     let sender = AhbPoolSender::new(
-        Arc::new(MockTransport::new(1280, 720, 0x23)),
+        Arc::new(MockAhbTransport::default()),
         move |p, b, g, fence| {
             let _ = rel_tx.send((p, b, g, fence.is_some()));
         },
     );
     let store = ImportedAhbStore::with_config(
-        Arc::new(MockTransport::new(1280, 720, 0x23)),
+        Arc::new(MockAhbTransport::default()),
         Duration::from_millis(500),
         |_| {},
     );
@@ -151,7 +153,7 @@ fn mutable_slot_update_bumps_generation_and_defers_old_release_until_pin_drops()
                     pool_id: 1,
                     buf_id,
                     generation,
-                    handle: MockHandle(tag),
+                    handle: mock_nv12(tag),
                     meta: AhbFrameMeta::default(),
                     acquire_fence: None,
                 },
@@ -171,7 +173,7 @@ fn mutable_slot_update_bumps_generation_and_defers_old_release_until_pin_drops()
     );
 
     let acq1 = store.acquire_lease_meta(h).expect("acq1");
-    assert_eq!(acq1.handle, MockHandle(100));
+    assert_eq!(acq1.handle.tag, 100);
 
     send_gen(1, 2, 200);
     assert_eq!(
@@ -182,7 +184,7 @@ fn mutable_slot_update_bumps_generation_and_defers_old_release_until_pin_drops()
     );
 
     let acq2 = store.acquire_lease_meta(h).expect("acq2");
-    assert_eq!(acq2.handle, MockHandle(200));
+    assert_eq!(acq2.handle.tag, 200);
     assert!(acq2.display_generation > acq1.display_generation);
     assert!(rel_rx.recv_timeout(Duration::from_millis(50)).is_err());
 

@@ -18,8 +18,9 @@ use zbus::object_server::SignalEmitter;
 use zbus::{OwnedObjectPath, OwnedVariant, Str, Variant};
 
 use crate::proto::{
-    CursorRect, GuestMessage, HostEvent, ReportedImeKey, make_clipboard_changed, make_ime_state,
-    make_manual_ime_toggle, spawn_host_client, utf16_delete_to_chars,
+    CursorRect, GuestMessage, HostEvent, MAX_CLIPBOARD_BYTES, ReportedImeKey,
+    make_clipboard_changed, make_ime_state, make_manual_ime_toggle, spawn_host_client,
+    utf16_delete_to_chars,
 };
 
 pub async fn run_gnome_display_bridge(
@@ -34,6 +35,9 @@ pub async fn run_gnome_display_bridge(
     #[zbus::interface(name = "org.asl.DisplayBridge")]
     impl DisplayBridgeIface {
         fn report_clipboard(&self, mime_type: String, data: Vec<u8>) {
+            if data.is_empty() || data.len() > MAX_CLIPBOARD_BYTES {
+                return;
+            }
             let _ = self.host_tx.send(make_clipboard_changed(mime_type, data));
         }
 

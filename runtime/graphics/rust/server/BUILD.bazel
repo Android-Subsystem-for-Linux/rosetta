@@ -32,14 +32,19 @@ _ANDROID_ARM64 = [
     "@platforms//cpu:aarch64",
 ]
 
-_KMS_DEPS = [
+_LINUX_OR_ANDROID = select({
+    "@platforms//os:linux": [],
+    "@platforms//os:android": ["@platforms//cpu:aarch64"],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+_KMS_COMMON_DEPS = [
+    "//bindings/libyuv:asl_libyuv",
     "//contracts/abi/rust/input:asl_abi_input",
     "//contracts/abi/rust/kms:asl_abi_kms",
     "//contracts/dbus:asl_dbus_contracts",
     "//framework/dbus:asl_dbus",
     "//framework/foundation/rust/core:asl_foundation",
-    "//bindings/libyuv:asl_libyuv",
-    "//framework/media:asl_media",
     "@crates//:libc",
     "@crates//:log",
     "@crates//:rustix",
@@ -47,6 +52,14 @@ _KMS_DEPS = [
     "@crates//:tokio",
     "@crates//:zbus",
     "@crates//:zerocopy",
+]
+
+_KMS_DEPS = _KMS_COMMON_DEPS + [
+    "//framework/media:asl_media",
+]
+
+_KMS_TEST_DEPS = _KMS_COMMON_DEPS + [
+    "//framework/media:asl_media_test_support",
 ]
 
 _KMS_PROC_MACRO_DEPS = [
@@ -167,13 +180,11 @@ _LIB_SRCS = glob(
         "src/*_tests.rs",
         "src/kms/*_tests.rs",
         "src/kms/tests.rs",
-        "src/test_ahb_transport.rs",
     ],
 )
 
 _TEST_SRCS = [
     "src/kms/tests.rs",
-    "src/test_ahb_transport.rs",
 ] + glob([
     "src/*_tests.rs",
     "src/kms/*_tests.rs",
@@ -228,21 +239,25 @@ uniffi_kotlin_bindings(
 
 rust_library(
     name = "asl_graphics_host",
+    testonly = True,
     srcs = _LIB_SRCS + _TEST_SRCS,
     crate_name = "asl_graphics",
     edition = "2024",
     proc_macro_deps = _KMS_PROC_MACRO_DEPS,
-    deps = _KMS_DEPS,
+    target_compatible_with = _LINUX_OR_ANDROID,
+    deps = _KMS_TEST_DEPS,
 )
 
 rust_test(
     name = "host_test",
     crate = ":asl_graphics_host",
+    target_compatible_with = ["@platforms//os:linux"],
     deps = ["@crates//:futures-core"],
 )
 
 rust_clippy_test(
     name = "graphics_clippy_host_test",
+    target_compatible_with = ["@platforms//os:linux"],
     targets = [
         ":asl_graphics_host",
         ":host_test",

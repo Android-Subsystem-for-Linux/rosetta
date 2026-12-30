@@ -15,6 +15,8 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use rustix::event::{EventfdFlags, eventfd};
+use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, ftruncate, memfd_create};
 use rustix::io::fcntl_dupfd_cloexec;
 use rustix::mm::ProtFlags;
 
@@ -36,54 +38,18 @@ struct TimelineInner {
 
 struct NotifyChannel {
     write_fd: OwnedFd,
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    read_fd: Mutex<Option<OwnedFd>>,
 }
 
 impl NotifyChannel {
     fn new() -> Result<(Self, OwnedFd), String> {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        {
-            use rustix::event::{EventfdFlags, eventfd};
-            let write_fd = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
-                .map_err(|e| format!("eventfd failed: {e}"))?;
-            let peer_fd = dup_cloexec(write_fd.as_fd())?;
-            Ok((Self { write_fd }, peer_fd))
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        {
-            use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-            use rustix::io::ioctl_fioclex;
-            use rustix::pipe::pipe;
-
-            let (read_fd, write_fd) = pipe().map_err(|e| format!("pipe failed: {e}"))?;
-            for fd in [&read_fd, &write_fd] {
-                let _ = ioctl_fioclex(fd);
-                if let Ok(flags) = fcntl_getfl(fd) {
-                    let _ = fcntl_setfl(fd, flags | OFlags::NONBLOCK);
-                }
-            }
-            let peer_fd = dup_cloexec(read_fd.as_fd())?;
-            Ok((
-                Self {
-                    write_fd,
-                    read_fd: Mutex::new(Some(read_fd)),
-                },
-                peer_fd,
-            ))
-        }
+        let write_fd = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
+            .map_err(|e| format!("eventfd failed: {e}"))?;
+        let peer_fd = dup_cloexec(write_fd.as_fd())?;
+        Ok((Self { write_fd }, peer_fd))
     }
 
     fn wake(&self) {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        {
-            let _ = rustix::io::write(&self.write_fd, &1u64.to_ne_bytes());
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        {
-            let _ = rustix::io::write(&self.write_fd, &[1u8]);
-            let _ = &self.read_fd;
-        }
+        let _ = rustix::io::write(&self.write_fd, &1u64.to_ne_bytes());
     }
 }
 
@@ -360,36 +326,14 @@ fn dup_cloexec(fd: BorrowedFd<'_>) -> Result<OwnedFd, String> {
 }
 
 fn create_shared_sync_memfd() -> Result<OwnedFd, String> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, ftruncate, memfd_create};
-        let fd = memfd_create(
-            "asl_syncobj",
-            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
-        )
-        .map_err(|e| format!("memfd_create(asl_syncobj): {e}"))?;
-        ftruncate(&fd, SHARED_PAGE_SIZE as u64)
-            .map_err(|e| format!("ftruncate(asl_syncobj): {e}"))?;
-        let _ = fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL);
-        Ok(fd)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("asl-syncobj-{}-{seq}.tmp", std::process::id()));
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| format!("create temp syncobj memfd: {e}"))?;
-        let _ = std::fs::remove_file(&path);
-        file.set_len(SHARED_PAGE_SIZE as u64)
-            .map_err(|e| format!("set_len temp syncobj memfd: {e}"))?;
-        Ok(file.into())
-    }
+    let fd = memfd_create(
+        "asl_syncobj",
+        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+    )
+    .map_err(|e| format!("memfd_create(asl_syncobj): {e}"))?;
+    ftruncate(&fd, SHARED_PAGE_SIZE as u64).map_err(|e| format!("ftruncate(asl_syncobj): {e}"))?;
+    let _ = fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL);
+    Ok(fd)
 }
 
 #[cfg(test)]

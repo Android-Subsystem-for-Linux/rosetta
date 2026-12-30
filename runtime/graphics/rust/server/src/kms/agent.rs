@@ -25,6 +25,7 @@ use crate::util::MutexUnpoisonExt;
 use super::KmsEvents;
 
 const CLIPBOARD_FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
+pub const MAX_CLIPBOARD_BYTES: usize = 128 * 1024;
 
 /// Tracks which connected agent clients currently hold a boolean state and reports empty/non-empty
 /// edge transitions.
@@ -171,6 +172,9 @@ impl GraphicsAgentService for AgentClient {
     }
 
     async fn report_clipboard(&self, mime_type: String, data: Vec<u8>) {
+        if !mime_type.starts_with("text/") || data.is_empty() || data.len() > MAX_CLIPBOARD_BYTES {
+            return;
+        }
         self.events.on_clipboard(mime_type, data);
     }
 

@@ -16,6 +16,10 @@ use tokio::sync::mpsc;
 
 pub(crate) use crate::host_client::run_host_client_loop;
 
+/// Maximum clipboard payload size transferred between guest and host (matches
+/// `DisplayClipboardSync.MAX_CLIPBOARD_BYTES` and stays well below Binder's 508 KiB async cap).
+pub const MAX_CLIPBOARD_BYTES: usize = 128 * 1024;
+
 /// Normalized text-input cursor bounding box in display space (`[0.0, 1.0]`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CursorRect {

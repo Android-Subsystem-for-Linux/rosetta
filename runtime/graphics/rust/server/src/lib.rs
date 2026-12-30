@@ -14,14 +14,12 @@ pub mod pixel;
 pub mod presenter;
 #[cfg(unix)]
 pub mod syncobj_registry;
-#[cfg(all(test, unix))]
-pub(crate) mod test_ahb_transport;
 #[cfg(unix)]
 pub(crate) mod util;
 pub mod viewport;
 pub mod vsync;
 
-#[cfg(all(target_os = "android", feature = "android-graphics"))]
+#[cfg(unix)]
 mod kumquat;
 #[cfg(all(target_os = "android", feature = "android-graphics"))]
 mod kumquat_client;
@@ -45,13 +43,9 @@ uniffi::setup_scaffolding!();
 
 #[cfg(all(target_os = "android", feature = "android-graphics"))]
 pub(crate) fn init_android_logger() {
-    use std::sync::Once;
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        android_logger::init_once(
-            android_logger::Config::default()
-                .with_max_level(log::LevelFilter::Info)
-                .with_tag("AslGraphics"),
-        );
-    });
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_max_level(log::LevelFilter::Info)
+            .with_tag("AslGraphics"),
+    );
 }

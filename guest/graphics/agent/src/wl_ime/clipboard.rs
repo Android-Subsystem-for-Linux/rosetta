@@ -27,12 +27,11 @@ use wayland_protocols_wlr::data_control::v1::client::{
 
 use super::WlState;
 use crate::proto::{
-    ClipboardPayload, GuestMessage, HostEvent, WakeReceiver, make_clipboard_changed,
-    poll_fd_with_wake,
+    ClipboardPayload, GuestMessage, HostEvent, MAX_CLIPBOARD_BYTES, WakeReceiver,
+    make_clipboard_changed, poll_fd_with_wake,
 };
 
 const TEXT_MIMES: &[&str] = &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
-const MAX_CLIPBOARD_BYTES: usize = 4 * 1024 * 1024;
 const CLIPBOARD_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PENDING_READS: usize = 8;
 const MAX_PENDING_WRITES: usize = 16;
@@ -316,23 +315,25 @@ impl ClipboardState {
         for &idx in ready_reads {
             let r = &mut self.pending_reads[idx];
             loop {
-                let remaining = MAX_CLIPBOARD_BYTES.saturating_sub(r.buf.len());
+                // Read up to `MAX_CLIPBOARD_BYTES + 1` bytes so payloads strictly exceeding the
+                // 128 KiB cap are detected and dropped immediately without truncating UTF-8.
+                let remaining = (MAX_CLIPBOARD_BYTES + 1).saturating_sub(r.buf.len());
                 if remaining == 0 {
-                    finish_read(r, host_tx);
                     done.push(idx);
                     break;
                 }
                 let to_read = remaining.min(chunk.len());
                 match rustix::io::read(&r.fd, &mut chunk[..to_read]) {
                     Ok(0) => {
-                        finish_read(r, host_tx);
+                        if r.buf.len() <= MAX_CLIPBOARD_BYTES {
+                            finish_read(r, host_tx);
+                        }
                         done.push(idx);
                         break;
                     }
                     Ok(n) => {
                         r.buf.extend_from_slice(&chunk[..n]);
-                        if r.buf.len() >= MAX_CLIPBOARD_BYTES {
-                            finish_read(r, host_tx);
+                        if r.buf.len() > MAX_CLIPBOARD_BYTES {
                             done.push(idx);
                             break;
                         }
@@ -518,3 +519,59 @@ impl_data_control_dispatch!(
     source_mod: zwlr_data_control_source_v1,
     variant: Wlr,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pump_pipe_read(payload: Vec<u8>) -> Option<ClipboardPayload> {
+        let (rd, wr) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).expect("pipe");
+        set_nonblocking(rd.as_fd()).expect("nonblock");
+        let writer = std::thread::spawn(move || {
+            let mut off = 0usize;
+            while off < payload.len() {
+                match rustix::io::write(&wr, &payload[off..]) {
+                    Ok(n) if n > 0 => off += n,
+                    Err(Errno::INTR) => {}
+                    Ok(_) | Err(_) => break,
+                }
+            }
+        });
+
+        let mut state = ClipboardState::new();
+        state.pending_reads.push(PendingRead {
+            fd: rd,
+            mime: "text/plain;charset=utf-8".to_owned(),
+            buf: Vec::new(),
+            last_host: Vec::new(),
+            deadline: Instant::now() + CLIPBOARD_IO_TIMEOUT,
+        });
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        while !state.pending_reads.is_empty() {
+            state.drive_reads(&[0], &tx);
+            if !state.pending_reads.is_empty() {
+                std::thread::yield_now();
+            }
+        }
+        writer.join().expect("writer thread");
+        match rx.try_recv().ok()? {
+            GuestMessage::ClipboardChanged(cb) => Some(cb),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn clipboard_pipe_accepts_exact_128_kib_and_drops_oversized() {
+        let exact = vec![b'a'; MAX_CLIPBOARD_BYTES];
+        let delivered = pump_pipe_read(exact.clone()).expect("128 KiB payload should pass");
+        assert_eq!(delivered.mime_type, "text/plain;charset=utf-8");
+        assert_eq!(delivered.data.len(), MAX_CLIPBOARD_BYTES);
+        assert_eq!(delivered.data, exact);
+
+        let oversized = vec![b'b'; MAX_CLIPBOARD_BYTES + 1];
+        assert!(
+            pump_pipe_read(oversized).is_none(),
+            "payload exceeding 128 KiB must be dropped"
+        );
+    }
+}
