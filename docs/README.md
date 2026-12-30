@@ -39,7 +39,7 @@ flowchart LR
 
 | 文档 | 一句话职责 |
 |---|---|
-| [总体架构](architecture/overview.md) | **权威 10 类角色与 11 分包**、指令执行链路、跨语言边界、ASL/Rosetta 命名边界与已知限制 |
+| [总体架构](architecture/overview.md) | **权威 10 类角色与 14 模块（`base` + 13 Split）**、指令执行链路、跨语言边界、ASL/Rosetta 命名边界与已知限制 |
 | [模块职责](architecture/modules.md) | **权威 12 顶层目录与依赖 DAG**、语言目录规范、Kotlin/Go 分层与 Bazel 512 槽清单生成 |
 | [应用界面与启动](architecture/app-ui.md) | `SplitComponentFactory` 零跳转分包、三层视图栈、`:webui`、并发冷启动 DAG 与统一运行期权限 |
 | [存储布局](architecture/storage-layout.md) | **权威 `<dataDir>` 唯一所有权**、`run/` 端点、`supervisor.db` 事务与崩溃清理行为 |
@@ -79,7 +79,7 @@ flowchart LR
 | [代码生成](subsystems/execution/codegen.md) | 寄存器契约、基址影子、直接模式访存、系统指令、控制流区域与目标 CPU 特性 |
 | [故障与中断恢复](subsystems/execution/recovery.md) | 精确架构状态恢复、Helper 跳板、x86/x64 延迟标志、部分进度指令与信号处理 |
 | [Hosted 执行](subsystems/execution/hosted.md) | 线程生命周期、`RunControl` 无锁许可、映射编辑暂停与关闭回收 |
-| [缓存与代码一致性](subsystems/execution/cache-and-coherence.md) | 源码取码、24 MiB L1 Arena、`SHC3` L2 持久缓存、两级跳转表与自修改代码一致性 |
+| [缓存与代码一致性](subsystems/execution/cache-and-coherence.md) | 源码取码、64 MiB L1 Arena、`SHC3` L2 持久缓存、两级跳转表与自修改代码一致性 |
 | [x86 / x86_64 兼容层](subsystems/execution/x64-compat.md) | `/dev/xta64` 平台中立接口、纯汇编 `interwork`、Box64/Box32 ELF 装载与库包装 |
 | [原生 ARM64 Wine 仿真器](subsystems/execution/wine-compat.md) | 无 CRT 薄 PE DLL（`asl.xtajit{64,}.dll`）、ARM64EC/WoW64 热路径与 `pe_audit` |
 | [x86 / x64 前端指令语义](subsystems/execution/x64-frontend.md) | 控制流与标志融合、32/64 位整数与串指令、内存序与原子访存、SSE/x87 与 SIMD 降级 |
@@ -112,7 +112,7 @@ flowchart LR
 
 | 文档 | 一句话职责 |
 |---|---|
-| [构建指南](development/building.md) | 全仓单一 Bazel 9 + RBE 构建、Android Studio 桥接、产物路径与 **45/58 `.so` 清单** |
+| [构建指南](development/building.md) | 全仓单一 Bazel 9 + RBE 构建、Android Studio 扁平桥接、产物路径与 **48/65 个 `.so` 清单** |
 | [质量检查与门禁](development/quality.md) | **权威质量门**（`bazel test --build_tests_only //...`）、全语言静态检查、二进制/APK 审计与 CI |
 | [第三方依赖管理](development/third-party.md) | 外部依赖单一来源铁律、固定版本清单与音频/上游许可发布材料 |
 | [上游子模块分支与补丁维护](development/forks.md) | 8 个只读 fork 子模块（gVisor、Docker 系列、图形栈）的基线、树内补丁台账与升级流程 |

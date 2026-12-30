@@ -4,7 +4,7 @@
 
 **本仓库执行外部依赖单一来源铁律：同一类工具链或第三方原生库在全仓依赖图中只允许一份来源，由 `//bazel/lint:no_duplicate_deps` 强制门禁。** 根 [MODULE.bazel](../../MODULE.bazel) 按职责拆分并引入 `bazel/overlays/{remote_deps,gfxstream}.MODULE.bazel` 与 `bazel/toolchains/{deb_packages,go,rust/rust,android_maven}.MODULE.bazel`，将外部依赖分为三层：
 
-1. **未 fork 的 C/C++ 库**：在 `bazel/overlays/remote_deps.MODULE.bazel` 固定官方归档版本（摘要由 Bazel 9 `facts` 自动锁在 `MODULE.bazel.lock`），经 `bazel/overlays/` 由 Bazel 直接编译。
+1. **未 fork 的 C/C++ 库**：在 `bazel/overlays/remote_deps.MODULE.bazel` 固定官方归档版本（摘要由 Bazel 9 `facts` 自动锁在 `MODULE.bazel.lock`），由就近内聚在 `bindings/<lib>/overlay.BUILD.bazel`（及 `bazel/overlays/` 中的客体/基准叠加层）由 Bazel 直接编译。
 2. **预编译工具链、JVM/Python/Node.js 依赖与客体运行库**：由 Bzlmod 扩展与 `bazel/toolchains/android_versions.bzl` 统一锁定，摘要持久化在 `MODULE.bazel.lock`、`uv.lock`、`pnpm-lock.yaml`、`android_maven_install.json`、`build_tools_maven_install.json`、`go.sum` 与 `Cargo.lock`；全仓 C/C++ 工具链复用单一 Android NDK。
 3. **组织 fork 子模块**：8 个只读子模块位于 `3rdparty/`（统一工作分支 `rosetta`），基线与补丁清单单一维护于[上游子模块分支](forks.md#当前分支基线总览)。
 
@@ -76,12 +76,12 @@
 | 仓库 / 工具链 | 版本 / 基线 | 用途 |
 |---|---|---|
 | `rules_python` CPython / `@cosmo_python` | `3.14` / `3.12.12` | 唯一宿主构建/测试运行时 / 专供 `devtools` 双架构单文件 Fat APE |
-| `@py_deps` / `@ruff_tools` / `@qodana_jvm_community_*` | `uv.lock` / `0.17.8` / `2026.3` | 宿主与 `devtools` Python 依赖、Python Lint 与离线 Qodana K2 分析 |
+| `@host_pypi` / `@cosmo_pypi` / `@ruff_tools` / `@qodana_jvm_community_*` | `uv.lock`（`rules_python` 原生 `pip.parse`，`dev` 组含 `pyelftools`） / `0.17.8` / `2026.3` | 宿主脚本与 `devtools` 纯 Python 依赖、Python Lint 与离线 Qodana K2 分析 |
 | `@expat` / `@wayland` / `@wayland_protocols` | `2.11.0` / `1.26.0` / `1.50` | 仅编译宿主 `wayland-scanner` 生成客体 Vulkan WSI 协议代码 |
 | `@qemu_user_linux_x86_64` | `11.1.1+ds-1` | Linux/RBE 下运行 `qemu_aarch64_test` |
 | `@guest_busybox` / `@guest_libstdcxx` | Debian `20260929` | 仪器测试与推理测试客体运行库 |
 | `@gvisor_upstream_tests` / `@linux_ntsync_selftests` | `release-20261214.0` / `0fcb05b7` | 未修改上游 syscall 与 `ntsync` 一致性测试源码 |
-| `@bench_{coremark,scimark2,7zip_*,sqlite*,net_bins}` | CoreMark `96a71e47` / SciMark2 `1c` / 7-Zip `26.06` / SQLite `3.55.0` / `iperf3 3.20` / `netperf 2.7.0` | CPU（`cpubench`）与网络（`netbench`）公开基准；`@bench_sqlite` 兼供 cgo 头文件与宿主 `go_test` |
+| `@bench_{coremark,scimark2,7zip_*,sqlite*,net_bins}` | CoreMark `96a71e47` / SciMark2 `1c` / 7-Zip `26.06` / SQLite `3.50.1` / `iperf3 3.20` / `netperf 2.7.0` | CPU（`cpubench`）与网络（`netbench`）公开基准；`@bench_sqlite` 与 `bindings/sqlite` 严格同版，兼供 cgo 头文件与宿主 `go_test` |
 | `@kishonti_gfxbench` / `@vkmark` / `@glm` / `@assimp` | `89aa956f` / `83a128d6` / `1.0.3` / `6.0.6` | GFXBench 4.0/5.0 与 `vkmark` 离屏 GPU 基准（`gpubench`） |
 | `@test_mobilenetv2_{fp32,int8}` / `@guest_tritonclient_wheels` | `c5cae0f1` / `tritonclient 2.76.0` | 推理 E2E 验证模型与 ARM64 `cp314` `tritonclient[grpc]` wheel |
 

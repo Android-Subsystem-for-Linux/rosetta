@@ -83,7 +83,7 @@ sequenceDiagram
 ```
 
 - **单源路径常量与零依赖接口**：容器挂载常量统一在 `framework/container/go/mountspec`；`runtime/sentry/go/assets` 提供 `OpenImage(name) -> (fd, offset, length)`，交由 gVisor `fsimpl/erofs` `OpenImageRange` 挂载并在 `Runtime.erofsMounts` 按进程缓存复用。`standalone`/测试模式通过 `assets.NewMemory` 写入匿名 memfd（偏移 0）。
-- **直映解析与回退**：`framework/foundation/kotlin` 的 `ApkErofsLocator` + `AssetSlices` 优先命中 `nativeLibraryDir` 或按指纹缓存的 APK/Split 索引（支持 ZIP64 与 `ASL_EROFS` `PT_NOTE`，遇未命中重查 `liveApplicationInfo`），在切片偏移处探测 `MAP_SHARED`；仅当条目被重压缩、未页对齐或 `mmap` 受限时原子提取纯 EROFS 载荷至 `cache/asset-fd/`（布局见[存储布局](../../architecture/storage-layout.md)）。
+- **直映解析与回退**：`framework/foundation/kotlin/io` 的 `ApkErofsLocator` + `AssetSlices` 委托 `libasl.foundation.jni.so`（基于 Rust `zip` + `goblin`，零 `unsafe`）解析 `nativeLibraryDir` 或按指纹缓存的 APK/Split `ZIP_STORED` 索引（支持 ZIP64 与 `ASL_EROFS` `PT_NOTE`，遇未命中重查 `liveApplicationInfo`，非 `ZIP_STORED` 直接抛 `IOException`），在切片偏移处探测 `MAP_SHARED`；仅当未页对齐或 `mmap` 受限时原子提取纯 EROFS 载荷至 `cache/asset-fd/`（布局见[存储布局](../../architecture/storage-layout.md)）。
 - **宿主复用（`ErofsArchive`）**：`libasl.foundation.jni.so` 基于纯 Rust `erofs-rs 0.3.0` 提供无锁 `pread` 与平面区间零拷贝 `FileChannel.map`，支撑宿主 Compose `AppFonts` 与 `:webui` `/__rosetta_fonts/` 同源读取 `fonts.erofs`。
 - **Checkpoint 兼容**：各 EROFS 镜像按 `imageName` `UniqueID` 保存并在 restore 时重开最新切片偏移，详见 [checkpoint 与 restore](checkpoint.md)。
 

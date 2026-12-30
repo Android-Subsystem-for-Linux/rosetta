@@ -9,7 +9,8 @@
 ```text
 <dataDir>/decorfs/
   state                          4096 B，mmap（AFS2 v2），永不替换
-  buckets/000..255/m             表头 1 页 + 双副本 128 B 槽数组 + xattr arena
+  l2s.intent                     l2s 首转崩溃恢复意图（magic + CRC32C，双 fsync）
+  buckets/000..255/m             表头 1 页 + 双副本 128 B 槽数组 + xattr arena（AFM2 v3）
   buckets/000..255/m.new         扩容或压缩临时文件，fsync + rename 原子替换
   buckets/000..255/dac           冷路径临时 DAC 补位撤销记录
   buckets/000..255/{object_id}   l2s 承载对象（原宿主 inode，128 位十六进制 ID）
@@ -36,10 +37,10 @@
 | `1632` | `u32[256]` | `lease`：跨进程 `seqcount` 租约序号（写者持桶 EX 期间为奇数） |
 | `2656` | `u32[256]` | `attrEpoch`：各桶单调属性/链接/xattr 变更纪元，供 `Exclusive` 缓存做 O(1) 新鲜度核对 |
 
-### `m` 文件、双副本槽与 xattr blob（`AFM2` v2）
+### `m` 文件、双副本槽与 xattr blob（`AFM2` v3）
 
-- **文件分区**：`[0, 4096)` 为表头（`AFM2`、version 2、capacity、used、arena 高水位、waste）；`[4096, 4096 + capacity x 128)` 为按 `(dev, ino)` 开放寻址的槽数组（**无槽即无覆盖**，默认 owner 不建槽；墓碑保留探测链）；其后为仅存放 guest xattr 的 arena。
-- **抗撕裂双副本槽（128 B = 2 x 64 B）**：写者交替写入非权威副本——先置 `gen` 为奇数、写载荷与 CRC32C、再置 `gen` 为偶数，防止 `SIGKILL` 撕裂已有槽。每份 64 B 副本含：`gen (u64)`、`dev/ino (u64/u64)`、`uid/gid (u32/u32)`、`links (u32)`、`flags/crc (u16/u16)`（`UID`/`GID`/`Cap`/`Xattr`/`Tomb`）、`blobOff/blobLen (u32/u32)`、`object (byte[16])`。
+- **文件分区**：`[0, 4096)` 为表头（`AFM2`、version 3、capacity、used、arena 高水位、waste）；`[4096, 4096 + capacity x 128)` 为按 `(dev, ino)` 开放寻址的槽数组（**无槽即无覆盖**，默认 owner 不建槽；墓碑保留探测链）；其后为仅存放 guest xattr 的 arena。
+- **抗撕裂双副本槽（128 B = 2 x 64 B）**：写者交替写入非权威副本——先置 `gen` 为奇数、写载荷与完整 32-bit CRC32C（覆盖单段连续 `src[8:64]`）、再置 `gen` 为偶数，防止 `SIGKILL` 撕裂已有槽；`selectSlotCopy` 以有符号模差 `int32(g1 - g0) > 0` 选最新副本且 `nextSlotGen` 跳过 `0` 免疫 `uint32` 回绕 ABA。每份 64 B 副本布局为：`gen (u32)`、`crc32c (u32)`、`dev/ino (u64/u64)`、`uid/gid (u32/u32)`、`links (u32)`、`flags (u16)`（`UID`/`GID`/`Cap`/`Xattr`/`Tomb`）、`reserved (u16)`、`blobOff/blobLen (u32/u32)`、`object (byte[16])`（严守 64 B 单缓存行与 8 字节对齐）。
 - **扩容、压缩与落盘**：占用超 3/4 或 arena 不足时，写者在桶 EX 内构建 `m.new` -> `fsync` -> 推进 `state.generation[b]` -> `rename` 原子替换 `m`；Scrub 在墓碑/waste 过高或过度稀疏时调用 `compact()` 收缩。常规写入依赖 `MAP_SHARED` 写回；guest `fsync` 同步真实 FD 与当前桶 `msync`，实例关闭只同步本进程写过的桶。
 
 #### xattr blob
@@ -76,7 +77,7 @@ flowchart TB
 | 目录枚举 `ReadDir` | **零 `flock` · 普通项零 `statx`** | 直接消费 `getdents64` 的 `d_ino`/`d_type`，仅遇 `DT_LNK` 时栈缓冲 `readlinkat` 识别托管 l2s 别名 |
 | 普通写入 `DropCapability` | **零 `flock` · 零观察** | `capTotal == 0 || bucketCap[b] == 0` 时一次原子读纳秒返回 |
 | `chown` / `setxattr` / `chmod` / 临时 DAC | 仅目标桶 EX | 临时 DAC 在同一次桶 EX 内写 `<桶>/dac` 并置 `state.dacPending`，读者因 `lease` 变化转 SH 不会看到临时位；完成后递增 `attrEpoch[b]` |
-| 首次 l2s 转换（原生 `linkat` 被拒） | `state` EX -> 参与桶升序 EX | 移动原 inode 至 `buckets/{b}/{object_id}` 并建立双边软链接 |
+| 首次 l2s 转换（原生 `linkat` 被拒） | `state` EX -> 参与桶升序 EX | `Renameat2` 前持久化写入带 magic + CRC32C 的 `decorfs/l2s.intent`（文件与目录双 `fsync`），将原 inode 移至 `buckets/{b}/{object_id}` 并建双边软链接后删除 intent 并 `fsync` 目录（仅冷路径，常规热路径零开销） |
 
 ---
 
@@ -90,9 +91,9 @@ flowchart TB
     Check -->|"是"| Full["Host.Scrub：遍历树 -> 删孤儿 l2s · 校准 links · 剪枝死槽 · 重算能力计数 · 压缩桶表"]
 ```
 
-- **Quick Scrub**（每次 `OpenHost` 自动运行）：以非阻塞 `LOCK_EX | LOCK_NB` 探测，绝不阻塞活写者，清理残留 `l2sConverting`、补偶死租约并删残缺 `m.new`、按 `state.dacPending` 撤回 `<桶>/dac` 临时权限。
+- **Quick Scrub**（每次 `OpenHost` 自动运行）：以非阻塞 `LOCK_EX | LOCK_NB` 探测，绝不阻塞活写者，清理残留 `l2sConverting`、恢复未完成的 `decorfs/l2s.intent`（若 `bodyID` 已入表说明首转已提交则仅清 intent 绝不回迁破坏硬链接，否则在原名缺失时先恢复 `dacPending` 再回迁 `bodyPath -> oldName`，计入 `ScrubReport.RecoveredL2SIntents`）、补偶死租约并删残缺 `m.new`、按 `state.dacPending` 撤回 `<桶>/dac` 临时权限。
 - **全量 `Host.Scrub(roots...)`**（引擎启动前按 `NeedsScrub(24h)` 触发或显式调用）：
-  1. 扫描前拍下全局 `beforeRename = state.renameEpoch` 与全部 256 桶 `beforeAttr[b]` 快照。
+  1. 扫描前先阻塞恢复残留 `l2s.intent`，并拍下全局 `beforeRename = state.renameEpoch` 与全部 256 桶 `beforeAttr[b]` 快照（存在未完成 intent 时拦截孤儿清理，杜绝误删承载对象）。
   2. 遍历 `roots`（跳过 `decorfs/`）收集存活 `fileID` 与各 l2s 承载对象的真实软链接引用数。
   3. 逐桶取 EX：仅当 `renameEpoch == beforeRename && attrEpoch[b] == beforeAttr[b]`（期间无并发改名或桶写入）才删除孤儿承载对象、校准 `links` 与剪枝死槽；并发受影响桶自动跳过破坏性清理，仅做安全的租约/能力重算与压缩。
   4. 重算 `capTotal`/`bucketCap`，若 `renameEpoch` 未变则更新 `lastScrub` 并清除崩溃标记，对高墓碑/高 waste 桶调用 `compact()`。

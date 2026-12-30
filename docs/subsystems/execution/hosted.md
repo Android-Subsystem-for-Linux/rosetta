@@ -38,7 +38,7 @@ flowchart TB
     S --> A["AddressSpace 与文件资源表"]
     S --> M["ProtocolRegion（映射通道 · 分派队列 · ContextSlot）"]
     S --> R["RunControl（本地命令与执行许可）"]
-    S --> B["Code（产物目录与 24 MiB Arena）"]
+    S --> B["Code（产物目录与 64 MiB Arena）"]
     B --> X["entries（Executable 强所有权）"]
     B --> N["JumpTables（每 ISA 非拥有两级入口表）"]
 ```

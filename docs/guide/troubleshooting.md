@@ -28,7 +28,7 @@ flowchart TD
 | 报 `FeatureNotInstalledException` | 缺少对应 Split（`graphics`/`audio`/`codec`/`camera`/`bluetooth`/`tpm`/`inference*`/`devtools`）；改装单包或用 `--splits --features=...` 补装 |
 | 安装 APK 后容器消失 | 包管理器覆盖安装会重启应用；部署前先停止容器 |
 | 命令中途断线 | 首次业务 `Start` 发送后不自动重放，先用 `list`/`state` 核对状态，见[DevTools 协议](../subsystems/devtools/protocol.md) |
-| 启动页超时（45 s）或弹错误卡 | 展开错误卡复制原始异常，排查 `engine`/`:webui` 启动、`127.0.0.1:3552` 与 `/data` 剩余空间 |
+| 启动页超时（45 s）或弹错误卡 | 展开错误卡复制原始异常，排查 `engine`/`:webui` 启动、随机回环端口与 `rosetta_gate` 鉴权及 `/data` 剩余空间 |
 | 镜像拉取失败或 `docker --context asl` 断连 | 点底部「Rosetta」查 `daemon.json` 镜像源与联网/VPN 规则；重启宿主机 `devtools docker` 重建转发 |
 | 切回 App 后 WebView 短暂模糊或重载 | Android 后台回收了渲染进程，App 自动模糊铺底恢复；失败时点重试即可，不影响后台容器 |
 

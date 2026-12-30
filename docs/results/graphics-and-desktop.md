@@ -208,7 +208,7 @@
 
 #### 8.2 无头硬编（`/dev/video33`）与 VA-API 0 跳转码（Release APK）
 
-条件：Redmi 22101317C（Snapdragon 4 Gen 1 / Adreno 619，Qualcomm Venus `c2.qti.{avc,hevc}.encoder` + `c2.qti.{avc,hevc,vp9}.decoder`，Android 14 / API 34），`rosetta-release.apk`（`debuggable=false`，`cmd package compile -m speed -f`，ARM64 8 核，基于提交 `88b0d0f7` 并合入本轮 `CodecRole` 色彩 dataspace、`priority=1`、`encMinCaptureBufs=16`、`RGBA32`/`RGBX32` 与 0 跳裁切修复）。输入为 1080p60 300 帧（5 s、`testsrc2`、`8 Mbps`、`GOP=60`），默认 FFmpeg 命令（无 `-num_capture_buffers` 覆盖）；对照同机同容器 FFmpeg 软编（`libx264`/`libx265`）。硬件 Surface 编码器按 BT.601 Limited 转换并如实标注 `smpte170m/tv` VUI，RGB PSNR 将源按源色域、编码输出按其内嵌 `smpte170m` VUI 同转 `rgb24` 后测算。
+条件：Redmi 22101317C（Snapdragon 4 Gen 1 / Adreno 619，Qualcomm Venus `c2.qti.{avc,hevc}.encoder` + `c2.qti.{avc,hevc,vp9}.decoder`，Android 14 / API 34），`rosetta-release.apk`（`debuggable=false`，`cmd package compile -m speed -f`，ARM64 8 核，基于提交 `88b0d0f7` 并合入本轮 `CodecService` 色彩 dataspace、`priority=1`、`encMinCaptureBufs=16`、`RGBA32`/`RGBX32` 与 0 跳裁切修复）。输入为 1080p60 300 帧（5 s、`testsrc2`、`8 Mbps`、`GOP=60`），默认 FFmpeg 命令（无 `-num_capture_buffers` 覆盖）；对照同机同容器 FFmpeg 软编（`libx264`/`libx265`）。硬件 Surface 编码器按 BT.601 Limited 转换并如实标注 `smpte170m/tv` VUI，RGB PSNR 将源按源色域、编码输出按其内嵌 `smpte170m` VUI 同转 `rgb24` 后测算。
 
 | 场景与路径 | 帧数 | 墙钟 / 帧率 | 码率 | RGB PSNR | 客体 CPU（`user+sys`） | 宿主 CPU（Sentry / QTI C2 / Codec） | `CodecService` 峰值 PSS / `EGL mtrack`（退出净增） |
 |---|---:|---|---:|---:|---|---|---|

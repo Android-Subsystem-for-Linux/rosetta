@@ -13,7 +13,7 @@ flowchart TB
     Call --> RustAsync["Kotlin 与 Rust（Tokio 异步 UniFFI 0.33）：audio · bluetooth · camera · codec · graphics"]
     Call --> NdkB["Go 与 Rust 直连（AIDL NDK Binder）：BpExecutor 与 BnExecutor"]
     Call --> Dbus["非实时控制面（P2P D-Bus）：zbus 单源 7 模块 8 接口"]
-    Proto["contracts/proto/（10 份单一源 schema）"] --> Go & RustSync & RustAsync
+    Proto["contracts/proto/（9 份单一源 schema）"] --> Go & RustSync & RustAsync
     Abi["contracts/aidl/executor · contracts/abi/{go,rust}/"] --> Go & RustSync & RustAsync & NdkB
 ```
 
@@ -73,11 +73,11 @@ flowchart LR
 ### 帧池、GC 回收与双向协程安全不变量
 
 - **有界帧池与极小 ABI 面**：Kotlin 侧 `GoCallFrame` 维护 8 槽有界无锁池（每槽 4 KiB = 16 B 帧头 + 4080 B 内联区，常驻 native 内存封顶 32 KiB），Go 侧以 `sync.Pool` 复用 `*[4096]byte` `noscan` 缓冲，仅导出 7 个共享 C ABI 符号并注册 5 个静态 JNA `Callback`（外层捕获 `Throwable` 防异常穿透 `libffi`）。小载荷 ≤ 4080 B 原地读写，大载荷确定性分配并在 `finally` 释放；异步调用在挂起前 100% 归还入参帧。
-- **跨语言句柄兜底回收**：Go 持有 Kotlin 代理挂 `runtime.AddCleanup` 与 `runtime.KeepAlive`；Kotlin `Handle`/`GoProxy` 经 `framework/foundation/kotlin` 的 `SystemCleaner.cleaner` 释放 Go 句柄（API 33+ 委托系统 `SystemCleaner`，API 29–32 用 `ReferenceQueue` + `GcSentinel` 唤醒 `Dispatchers.IO`，零常驻阻塞线程）。
+- **跨语言句柄兜底回收**：Go 持有 Kotlin 代理挂 `runtime.AddCleanup` 与 `runtime.KeepAlive`；Kotlin `Handle`/`GoProxy` 经 `framework/foundation/kotlin/core` 的 `SystemCleaner.cleaner` 释放 Go 句柄（API 33+ 委托系统 `SystemCleaner`，API 29–32 用 `ReferenceQueue` + `GcSentinel` 唤醒 `Dispatchers.IO`，零常驻阻塞线程）。
 
 | 双向协程安全不变量 | 保障语义 |
 |---|---|
-| 双向无条件入场 | `awaitGoCall` 与 Go -> Kotlin `suspend` 回调不在入场前因预取消短路；Kotlin 以 `CoroutineStart.UNDISPATCHED` 保证完成 FD 接管与关闭，杜绝 FD 泄漏 |
+| 双向无条件入场 | `awaitGoCall` 与 Go -> Kotlin `suspend` 回调不在入场前因预取消短路；Kotlin 以 `CoroutineStart.ATOMIC` 派发至 `Dispatchers.IO`，保证预取消场景仍无条件入场完成 FD 接管与关闭，杜绝 FD 泄漏 |
 | 登记顺序与线程隔离 | 先登记在途调用再入场、返回后挂取消钩子；完成回调解码后不直接在 JNA 回调线程同步跑 `Unconfined` 业务协程；仅 `context.Canceled` 映为 `CancellationException`，超时保持 `GoException` |
 | 取消竞态保留成功值 | 回调先入表再于 `Dispatchers.IO` 启动，`finally` 移除；Go 发出取消后继续等待 Kotlin `finally` 回包，成功结果优先于取消，防止竞态泄漏 FD 或 `SpawnedExecutor` |
 | 全路径 panic 与原子提交 | 所有 Go `//export` 入口捕获 panic 转为 `GoException`（经 `BinderRpc` 映为 `IllegalStateException`）；多接口参数最后一步才登记回调句柄，任一前置失败或 panic 立即回滚；返回 `(nil, nil)` 统一报错，空地址短路返回静态空 `ByteBuffer` |
@@ -99,17 +99,17 @@ Android 侧业务 Go 日志经 `framework/foundation/go/logcat`（`Sentry`/`dock
 
 #### `engine.Start`
 
-`engine.Start`（`runtime/engine/go`）在 `engine` 进程启动 `dockerd`（见[容器引擎](../engine/overview.md)），传入 `ctx`、`root`、`dataDir`、`apiSocket`、平台列表（`linux/arm64,linux/amd64,linux/386`）、启动期 `caCertsPEM` 与 `EngineContainerHost`。返回的 `*engine.Daemon` 暴露 `suspend` 方法 `Stop`/`ReadConfig`/`UpdateConfig`/`ProbeRegistry` 与同步方法 `ContainerExited`/`SetContainerNetworkBinding`/`SocketPath`。`engine.Host` 回调中除 `Signal`/`SignalForeground`/`DestroyContainer` 外均为 `suspend`，Kotlin 挂起前以 `CoroutineStart.UNDISPATCHED` 接管 FD，Go ↔ Go Protobuf 经 `SentryControl` 零解包透传。
+`engine.Start`（`runtime/engine/go`）在 `engine` 进程启动 `dockerd`（见[容器引擎](../engine/overview.md)），传入 `ctx`、`root`、`dataDir`、`apiSocket`、平台列表（`linux/arm64,linux/amd64,linux/386`）、启动期 `caCertsPEM` 与 `EngineContainerHost`。返回的 `*engine.Daemon` 暴露 `suspend` 方法 `Stop`/`ReadConfig`/`UpdateConfig`/`ProbeRegistry` 与同步方法 `ContainerExited`/`SetContainerNetworkBinding`/`SocketPath`。`engine.Host` 回调中除 `Signal`/`SignalForeground`/`DestroyContainer` 外均为 `suspend`，Kotlin 侧以 `CoroutineStart.ATOMIC` 无条件入场在挂起前接管 FD，Go ↔ Go Protobuf 经 `SentryControl` 零解包透传。
 
 ---
 
 ## Kotlin ↔ Rust（`UniFFI 0.33` 与 `AIDL NDK Binder`）
 
-全部 **10 个**宿主原生 Rust 库由 Bazel 驱动 `uniffi-bindgen`（`0.33.0`）在输出树生成私有 Kotlin 绑定。Android NDK 系统库的 JNA 绑定统一收口在 `framework/foundation/kotlin` 的 `com.github.asl.foundation.os`（`LibBinderNdk` 封装 `libbinder_ndk.so`，`LibAndroid` 封装 `libandroid.so`）。
+全部 **10 个**宿主原生 Rust 库由 Bazel 驱动 `uniffi-bindgen`（`0.33.0`）在输出树生成私有 Kotlin 绑定。Android NDK 系统库的 JNA 绑定统一收口在 `framework/foundation/kotlin/core` 的 `com.github.asl.foundation.os`（`LibBinderNdk` 封装 `libbinder_ndk.so`，`LibAndroid` 封装 `libandroid.so`）。
 
 | 分类 | 原生库与所属域 | 核心对象与线程模型 |
 |---|---|---|
-| 同步 · 零 Tokio（3） | `libasl.foundation.jni.so`（`framework/foundation/rust/jni`） | `NativeSharedReader`/`NativeSharedWriter`/`NativeUnixSocket`/`NativeErofsArchive`；懒加载、零拷贝 `&mut [u8]` |
+| 同步 · 零 Tokio（3） | `libasl.foundation.jni.so`（`framework/foundation/rust/jni`） | `NativeSharedReader`/`NativeSharedWriter`/`NativeUnixSocket`/`NativeErofsArchive` 与基于 Rust `zip`+`goblin` 的 `Elf64Inspector`/`ZipArchiveInspector`；懒加载、零拷贝 `&mut [u8]` |
 | 同步 · 零 Tokio（3） | `libasl.executor.so`（`runtime/executor/rust`） | `createExecutorBinder` 返回 `+1` `AIBinder*` 经 `LibBinderNdk` 转为 `IBinder` 交 Sentry Go `BpExecutor` 独占接管 |
 | 同步 · 零 Tokio（3） | `libasl.graphics.client.so`（`runtime/graphics/rust/client`） | `DisplayInputClient`；独立 `ALooper` 线程处理原生触控/按键/`GameTextInput` 并经 `SOCK_SEQPACKET` 直投 `InputHub` |
 | 同步 · 内置 Tokio（2） | `libasl.tpm.so`（`runtime/tpm/rust`） | `NativeTpmSession` + 同步回调 `TpmStateStore`；单容器独占进程内置单线程 Tokio 承载 `dev.asl.Tpm1` |
@@ -147,7 +147,7 @@ Android 侧业务 Go 日志经 `framework/foundation/go/logcat`（`Sentry`/`dock
 
 ## Protobuf 与二进制 ABI 契约
 
-跨语言运行期 Protobuf schema 统一维护在 `contracts/proto/`（共 **10 份** `.proto` 文件，外加 `@gvisor_sandbox_options` 只读描述符），跨组件二进制/线协议 ABI 统一维护在 `contracts/aidl/executor/` 与 `contracts/abi/{go/{hosted,netring},rust/{input,kms,shim}}/`（共 **6 套**），全部由 Bazel 在输出树单源生成，工具链版本由[第三方依赖](../../development/third-party.md)统一锁定。
+跨语言运行期 Protobuf schema 统一维护在 `contracts/proto/`（共 **9 份** `.proto` 文件，外加 `@gvisor_sandbox_options` 只读描述符），跨组件二进制/线协议 ABI 统一维护在 `contracts/aidl/executor/` 与 `contracts/abi/{go/{hosted,netring},rust/{input,kms,shim}}/`（共 **6 套**），全部由 Bazel 在输出树单源生成，工具链版本由[第三方依赖](../../development/third-party.md)统一锁定。
 
 ```mermaid
 flowchart TB
@@ -157,7 +157,7 @@ flowchart TB
     Proto --> BazelTs["TypeScript：ts_proto_library"]
     Proto --> BazelPy["Python：protoc + pyi + grpclib"]
     Proto --> Prost["Rust：prost-build · tonic + 唯一 protoc"]
-    BazelGo --> Core["hosted_go · webui_tunnel_go_proto · gobind_ir_go"]
+    BazelGo --> Core["hosted_go · gobind_ir_go"]
     BazelJvm --> Android["hosted · devtools · dashboard · grpcjsb · gobind_ir_java"]
     BazelTs --> Web["grpcjsb_ts · dashboard_ts · dashboard_display_ts"]
     BazelPy --> DevTools["devtools/python/cli（Cosmo Python Fat APE）"]
@@ -174,7 +174,6 @@ flowchart TB
 | `contracts/proto/asl/hosted/trace.proto` | Go / JVM / Python（`:hosted_go`, `:hosted_jvm`） | gVisor seccheck 事件会话配置 |
 | `contracts/proto/asl/hosted/executor.proto` | Go / JVM / Rust（`:hosted_go`, `:hosted_jvm`, `executor`） | [Executor 引导、就绪与映射批次协议](executor-channel.md#引导消息与就绪握手) |
 | `contracts/proto/asl/dashboard/{dashboard,display}.proto` | JVM / TypeScript（`:dashboard_*`） | 仪表盘状态查询、引擎配置/探测、视口控制与显示状态服务（`DisplayBridgeService`） |
-| `contracts/proto/asl/webui/tunnel.proto` | Go（`:webui_tunnel_go_proto`，`API_OPAQUE` gRPC） | `:webui` 远程代理反向隧道协议（`TunnelService.Connect`） |
 | `contracts/proto/gobind/ir.proto` | Go / JVM（`:gobind_ir_go`, `:gobind_ir_java`） | 双 Action `gobind` 中间表示契约，独立于 `asl/**` |
 | `contracts/proto/grpcjsb/frame.proto` | JVM / TypeScript（`:grpcjsb_jvm`, `:grpcjsb_ts`） | 通用 WebView gRPC 二进制多路复用帧协议（`ClientFrame`/`ServerFrame`） |
 | `sandboxexec/proto/sandbox_options.proto`（`@gvisor_sandbox_options`） | Python（`devtools/python/cli`） | `devtools runsc sandboxexec --options` 解析 |

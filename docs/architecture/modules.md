@@ -48,7 +48,7 @@ flowchart TB
 
 - **模块命名**：Level 1 使用 `kebab-case` 按真实能力域命名；不设无边界杂物目录。
 - **多语言分目录、单语言不套壳**：含 ≥ 2 种语言时在 Level 2 使用完整小写标准语言名（`kotlin`、`rust`、`go`、`python`、`cpp`、`c`、`js`、`ts`，可选 `assets`）；单语言模块直接在模块根组织源码（1–2 个薄 FFI 胶水文件归属主语言目录）。
-- **Kotlin 源根与全语言单目录单模块铁律**：全仓非 `.kts` 的 `.kt` 文件均须位于 `src/{main,test,androidTest}/kotlin/` 下。`kt_android_module` 内置固定名哨兵 `_single_kt_android_module_guard` 并在宏内固定 `srcs = glob(["src/main/kotlin/**/*.kt"])`，同目录写第 2 个在 Bazel loading phase 立即失败；`//bazel/lint:repo_layout_test` 以零例外 AST 门禁强制约束全仓单目录单模块（**M1** 单包至多 1 个 `kt_android_*`（含 `testonly`）与至多 1 个带 `srcs` 非 `testonly` JVM/Android 模块，禁对 `src/main/kotlin` 用 `exclude`；**M2** 容器/叶模块分离，禁同目录同时含 `src/main/kotlin/` 与子包，禁父 `BUILD` 越界直引独立子目录源码；**M3** Gradle 9 IDE Sync 静态校验：按 `toGradlePath` 去 `kotlin` 段后每层中间父目录须真实存在、路径全局唯一、`kotlin/` 子目录深度 ≤ 1；**M4** Rust 单包唯一 `crate_name`、Go 单包手写 `go_library ≤ 1` 且禁越界引子目录 `.go`、Python 单包 `py_library ≤ 1`）。
+- **Kotlin 源根与全语言单目录单模块铁律**：全仓非 `.kts` 的 `.kt` 文件均须位于 `src/{main,test,androidTest}/kotlin/` 下。`kt_android_module` 内置固定名哨兵 `_single_kt_android_module_guard` 并在宏内固定 `srcs = glob(["src/main/kotlin/**/*.kt"])`，同目录写第 2 个在 Bazel loading phase 立即失败；`//bazel/lint:repo_layout_test` 以零例外 AST 门禁（附结构化 `[CODE]` 错误码）强制约束全仓单目录单模块（**M1** 单包至多 1 个 `kt_android_*`（含 `testonly`）与至多 1 个带 `srcs` 非 `testonly` JVM/Android 模块，禁对 `src/main/kotlin` 用 `exclude`；**M2** 容器/叶模块分离，禁同目录同时含 `src/main/kotlin/` 与子包，禁父 `BUILD` 越界直引独立子目录源码；**M3** Gradle 9 IDE Sync 扁平逻辑路径唯一性校验：`BazelIdeSync.toGradlePath` 保留 `:app:base`，其余库模块统一映射为单层扁平路径并显式绑定 `projectDir`，全局无碰撞；**M4** Rust 单包唯一 `crate_name`、Go 单包手写 `go_library ≤ 1` 且禁越界引子目录 `.go`、Python 单包 `py_library ≤ 1`）。
 - **归属准入**：跨进程/跨语言 Schema → `contracts/`；外部第三方 C/C++ 库 → `bindings/`；≥ 2 域复用的自研通用机制 → `framework/`；宿主角色与同域客户端 → `runtime/<domain>/`；客体载荷 → `guest/<domain>/`；产品壳/UI/品牌素材 → `app/`；构建/测试工具 → `tools/` 或 `tests/`。
 
 ---
@@ -70,14 +70,14 @@ flowchart TB
 
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
-| `framework/foundation/` | Go、Kotlin、Rust | 跨语言基础底座：`ProcessContext`、`AssetSlices`、`ErofsArchive`、`AndroidCaCertStore`、`logcat`/`proctitle` 与纯 `std` `asl_foundation`，见 [framework/AGENTS.md](../../framework/AGENTS.md) |
+| `framework/foundation/` | Go、Kotlin、Rust | 跨语言基础底座：`kotlin/{core,net,io,uds}` 4 平铺子模块（`ProcessContext`、`AssetSlices`、`ErofsArchive`、`ZipArchiveInspector`/`Elf64Inspector`、`AndroidCaCertStore`）、`logcat`/`proctitle` 与纯 `std` `asl_foundation`，见 [framework/AGENTS.md](../../framework/AGENTS.md) |
 | `framework/container/` | Go、Kotlin | 容器领域契约层（零 Go/Rust 运行库依赖）：`go/mountspec` 路径常量、`kotlin/driver`（`ContainerDriver`/`HostFontImage` SPI）与 `kotlin/control`（`SentryControl` 等接口） |
 | `framework/binder/` · `framework/hilt/` · `framework/startup/` | Kotlin | `@BinderService` 协程 RPC 与 `BinderDiscovery`（[Binder RPC](../subsystems/ipc/binder.md)）、跨 Split Hilt 2.61 桥接、按进程路由的并发启动 DAG |
 | `framework/process/` | Kotlin | 通用多进程 Supervisor/Employee 框架，拆为轻量契约 `api/` 与编排 `runtime/`（`SupervisorService`、Room、动态 FGS 与槽位交接），见[服务与进程树](../subsystems/process/architecture.md) |
 | `framework/gobind/` · `framework/grpcjsb/` | Go、Kotlin、TS | 唯一共享 Go ↔ Kotlin C ABI 运行时与通用 WebView 同源 gRPC 桥接 |
 | `framework/decorfs/` · `framework/netstack/` | Go | 零 gVisor 依赖的宿主元数据引擎（[decorfs](../subsystems/decorfs/overview.md)）与 `netring`/NAT 网关/DNS 库（[容器网络](../subsystems/kernel/network.md)） |
 | `framework/ndk/` · `framework/media/` · `framework/dbus/` | Rust | NDK API 29/高版本符号适配（`asl_ndk_compat`）、跨进程 `AhbPool`/GLES3 媒体原语（`asl_media`）与无 Broker P2P D-Bus 服务端底座（`asl_dbus`） |
-| `bindings/` | C/C++、Rust、Bazel | 14 个外部原生库独立 `.so` 封装与安全绑定，见 [bindings/AGENTS.md](../../bindings/AGENTS.md) |
+| `bindings/` | C/C++、Rust、Bazel | 14 个外部原生库独立 `.so` 封装、就近 `overlay.BUILD.bazel` 与安全绑定，见 [bindings/AGENTS.md](../../bindings/AGENTS.md) |
 | `contracts/` | Proto、AIDL、Kotlin、Rust、Go | `proto/{asl,gobind,grpcjsb}/`、`aidl/executor/`、`parcel/`、`dbus/`（7 模块 / 8 接口自动生成 Go 客户端）与 `abi/{go,rust}/` |
 
 ### 3. 运行时、客体与基础设施（`runtime/`、`guest/`、`bazel/`、`tools/`、`tests/`、`3rdparty/`）
@@ -85,7 +85,7 @@ flowchart TB
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
 | `runtime/sentry/` · `runtime/executor/` · `runtime/engine/` | Go、Kotlin、Rust | 容器内核与内置 USB（`libasl.sentry.so`）、DBT 执行端 `shim`（`libasl.executor.so`）与容器引擎（`libasl.engine.so`、`kotlin/api` 纯接口与 `kotlin/core`） |
-| `runtime/{graphics,audio,codec,camera,bluetooth,tpm,inference}/` | Kotlin、Rust（+C++） | 7 个可选扩展运行时域（`graphics/kotlin/` 含平级 `api`/`server`/`client` 及 `turnip`/`panvk`/`radv` 驱动分包；`inference/kotlin/` 含平级 `api`/`core` 及 `qnn`/`neuropilot` 厂商分包），域间零依赖 |
+| `runtime/{graphics,audio,codec,camera,bluetooth,tpm,inference}/` | Kotlin、Rust（+C++） | 7 个可选扩展运行时域（`graphics/kotlin/` 含平级 `api`/`server`/`client`，3 个 Vulkan 驱动分包为 `hasCode="false"` 纯原生分包；`inference/kotlin/` 含平级 `api`/`core` 及 `qnn`/`neuropilot` 厂商分包），域间零依赖 |
 | `guest/` | Rust、C/C++、Assets | 7 项 ARM64 客体载荷（`audio`/`codec`/`glibc`/`graphics`/`inference`/`init`/`xta64`），打入 `libasl.erofs.{core,features.*}.so` 与 Wine PE DLL |
 | `bazel/` · `tools/` · `tests/` · `3rdparty/` | Starlark、多语言 | 通用构建规则与门禁、20 个离线工具、15 个测试与真机编排套件（[测试索引](../testing/overview.md)）及 8 个只读 fork 子模块（[Fork 补丁](../development/forks.md)） |
 

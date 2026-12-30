@@ -34,7 +34,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **P1** | **机身传感器总线（IMU / 光感 / 距离 / 气压 / 铰链角）** | `base` + `sentry`（无新 Role，原生多进程共享） | NDK `<android/sensor.h>`（`ASensorManager`、`ASENSOR_TYPE_HINGE_ANGLE` 30+、`HEAD_TRACKER` 33+）；SDK `SensorDirectChannel`（26+，基于 AHB/SHM 零拷贝高频环） | Linux IIO（`/sys/bus/iio/devices/iio:device*` + `/dev/iio:device*`）及/或 `net.hadess.SensorProxy`（`iio-sensor-proxy` D-Bus） | Phosh / Plasma / GNOME 原生自动旋屏、自动亮度、折叠屏展开角感知；ROS/SLAM 高频 IMU 采集；机身游戏体感 | 高于 200 Hz 需 `HIGH_SAMPLING_RATE_SENSORS`（31+ 普通权限）；心率等体征需 `BODY_SENSORS` |
 | **P1** | **外设内置传感器（手柄陀螺仪 / 加速度计）** | 既有 `graphics`（`vinput`） | SDK `InputDevice.getSensorManager()`（31+，读取 DualSense / Switch Pro 等外设 IMU） | 随对应手柄动态暴露关联 `evdev` Motion Sensor 节点（`INPUT_PROP_ACCELEROMETER`，对齐 Linux `hid-playstation`/`hid-nintendo` 惯例） | Steam Input / SDL3 / Wine 原生识别手柄陀螺仪瞄准与体感输入 | 依赖 API 31+ 且外设驱动向 Android 暴露传感器；生命周期随对应外设热插拔联动 |
-| **P1** | **GNSS 定位与原始卫星观测** | `base` + `sentry`（无新 Role，`SentryRole` 按需租借 `location` FGS） | SDK `LocationManager`（位置、`addNmeaListener` NMEA-0183、`registerGnssMeasurementsCallback` 原始伪距/多普勒/载波、`GnssStatus`） | 虚拟串口 `/dev/ttyGPS0`（NMEA 流）+ `gpsd` socket + `org.freedesktop.GeoClue2` D-Bus | 地图/导航（GNOME Maps / OpenCPN / QGIS）、浏览器定位、ROS NavSat、RTKLIB 专业原始伪距解算 | `ACCESS_FINE_LOCATION` + `FOREGROUND_SERVICE_LOCATION` |
+| **P1** | **GNSS 定位与原始卫星观测** | `base` + `sentry`（无新 Role，`SentryService` 按需租借 `location` FGS） | SDK `LocationManager`（位置、`addNmeaListener` NMEA-0183、`registerGnssMeasurementsCallback` 原始伪距/多普勒/载波、`GnssStatus`） | 虚拟串口 `/dev/ttyGPS0`（NMEA 流）+ `gpsd` socket + `org.freedesktop.GeoClue2` D-Bus | 地图/导航（GNOME Maps / OpenCPN / QGIS）、浏览器定位、ROS NavSat、RTKLIB 专业原始伪距解算 | `ACCESS_FINE_LOCATION` + `FOREGROUND_SERVICE_LOCATION` |
 
 ---
 
@@ -99,8 +99,8 @@
 
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **P1** | **NPU 缓冲与抢占管理** | 既有 `inference`（扩展 `InferenceRole` 内部权重/缓存分配层） | **API 37 新 NDK**：`<android/npumanager/buffer.h>` & `buffer_fd.h`（`ANpuManager_allocAsync`、`ANpuBuffer_getFd`、`ANpuBuffer_setPriority`、抢占回调） | 无新增 Guest 接口（集成进现有 KServe v2 + `dev.asl.Shm1` 内部） | 端侧 LLM / 大模型 NPU 权重常驻内存的统一分配、异步加载与系统内存压力下的优雅抢占恢复 | 仅 API 37+ 且依赖设备 NPU HAL 支持 |
-| **P2** | **宿主录屏采集（视频）** | 既有 `camera` 或共享 `MediaProjection` 轻会话（复用 `framework/media` `AhbPoolSender`） | SDK `MediaProjectionManager` + `ImageReader` | 虚拟 V4L2 Capture（如 `/dev/video16`） | 容器内桌面版 OBS / FFmpeg / WebRTC 零拷贝直连 `CodecRole` 录播或推流 Android 画面 | 需用户每次确认系统投屏弹窗 + `FOREGROUND_SERVICE_MEDIA_PROJECTION`；受保护内容（DRM / `FLAG_SECURE`）黑屏 |
+| **P1** | **NPU 缓冲与抢占管理** | 既有 `inference`（扩展 `InferenceService` 内部权重/缓存分配层） | **API 37 新 NDK**：`<android/npumanager/buffer.h>` & `buffer_fd.h`（`ANpuManager_allocAsync`、`ANpuBuffer_getFd`、`ANpuBuffer_setPriority`、抢占回调） | 无新增 Guest 接口（集成进现有 KServe v2 + `dev.asl.Shm1` 内部） | 端侧 LLM / 大模型 NPU 权重常驻内存的统一分配、异步加载与系统内存压力下的优雅抢占恢复 | 仅 API 37+ 且依赖设备 NPU HAL 支持 |
+| **P2** | **宿主录屏采集（视频）** | 既有 `camera` 或共享 `MediaProjection` 轻会话（复用 `framework/media` `AhbPoolSender`） | SDK `MediaProjectionManager` + `ImageReader` | 虚拟 V4L2 Capture（如 `/dev/video16`） | 容器内桌面版 OBS / FFmpeg / WebRTC 零拷贝直连 `CodecService` 录播或推流 Android 画面 | 需用户每次确认系统投屏弹窗 + `FOREGROUND_SERVICE_MEDIA_PROJECTION`；受保护内容（DRM / `FLAG_SECURE`）黑屏 |
 | **P2** | **系统音频内录（音频）** | 共享上述 `MediaProjection` 令牌 + 既有 `audio` | SDK `AudioPlaybackCaptureConfiguration`（29+，依赖 `MediaProjection`） | PulseAudio source（`asl_host_audio`） | 与宿主录屏配合采集 Android 游戏与应用音轨 | 共享 `MediaProjection` 投屏弹窗与 FGS；应用声明 `ALLOW_CAPTURE_BY_NONE` 时静音 |
 | **P2** | **硬件 DRM（`MediaDrm`）** | 独立自研播放器 CDM 桥（暂不建 Role） | NDK `<media/NdkMediaDrm.h>` | 自定义播放器 CDM 桥 | 自研播放器硬件解密受保护媒体流 | Widevine L1 受限于 Linux 浏览器闭源 CDM 签名校验，仅自研播放器可用，性价比偏低 |
 

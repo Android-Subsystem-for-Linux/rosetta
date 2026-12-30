@@ -78,9 +78,10 @@ flowchart LR
 
 1. **双向 P2P D-Bus 建链**：Sentry 在 `r.Stage()` 获得 `RootMountNamespace` 后拨号 `{hex16}/dbus.sock`（`AuthMode::External`、`0600`），先导出 `dev.asl.Shm1`（`/dev/asl/Shm`），再调用 `dev.asl.Inference1.Attach()` 登记会话。
 2. **同步反向交付 FD**：宿主收到 `SystemSharedMemoryRegister` 后调用 `Shm1.Lookup(req_id, clean_key)`。Sentry 以 `O_RDWR | O_NOFOLLOW` 打开 `/dev/shm/{clean_key}`、核验 `S_IFREG`、经 `tmpfs.PrepareHostMemFD` 懒晋升为宿主 `memfd` 并 `F_DUPFD_CLOEXEC`，再同步反向调用 `ShmSink1.Deliver(req_id, dupFD)` 交付 FD 后立即关闭副本并释放 VFS 引用，规避 `godbus` 异步返 FD 风险。
-3. **防 `SIGBUS` 与沙箱隔离**：
+3. **防 `SIGBUS`、输出零拷贝与沙箱隔离**：
    - `prepareHostMemFD` 仅对真实 `memfd_create` 文件（`rf.memfd == true`）透传宿主机 seal，避免普通 `/dev/shm` 文件误传 `F_SEAL_SEAL`。
    - 宿主 `ShmRegion::from_memfd` 对收到的 `memfd` 施加 `F_SEAL_SHRINK`（容器随后 `ftruncate(0)` 返回 `EPERM`，绝不触发 `SIGBUS`），并以 `memmap2::MmapRaw` 建立原始指针 `MAP_SHARED` 映射消除 Rust 别名 UB；`BOOL` 输入先拷入私有缓冲再校验 `0/1`。
+   - **ORT `IoBinding` 输出零拷贝与多 `Session` 并发池**：输入张量经 `OrtApi::BindInput` 避免借用 CPU 张量的隐式克隆；静态已知正形状且元素对齐的 `/dev/shm` 输出经 `IoBinding::bind_output` 直接绑定至收缩密封 `MmapRaw`（0 拷贝，前置 `validate_no_shm_overlap` 防重叠）；动态形状或未对齐 `/dev/shm` 输出经 `IoBinding::bind_output_to_device` 写回 `ShmRegion::write_disjoint`（2 拷贝降为 1 拷贝），并保留纯 raw 与混合输出。`config.pbtxt` 的 `instance_group.count` 由 `SessionPool<Session>`（`Mutex` + `Condvar` + RAII `SessionLease`）落实真并发推理（`count == 1` 保持单实例内存，严禁绕过 `&mut self` 并发调单 `Session`）。
    - 模型加载对 `{models_dir}` 逐层 `O_NOFOLLOW` + `verify_contained` 防逃逸；单文件 `.onnx` 完整读入私有内存，含外部权重时复制至 `{codeCacheDir}/inference/staging/{hex16}/`（加载即删，启动时清扫残留），源目录截断或删除不影响活跃会话。
 
 ### 后端路由、EP 生命周期与厂商 NPU 分包
@@ -96,7 +97,7 @@ flowchart LR
 
 - **统一注册与 EPContext 缓存**：按 `"<ep_name>."` 前缀绑定 `SessionBuilder::with_devices`（优先匹配 `DeviceType::NPU`，对以 CPU 内存呈现的 NeuroPilot 自动回退选取首个匹配设备）。单文件 `InMemory` 模型以 128 位 `xxh3` 原子缓存编译结果至 `{codeCacheDir}/inference/ep_context/{vendor}/{sdkVersion}/{socModel}/{key}.ctx.onnx`；含外部权重的 `StagedDir` 模型走 `commit_from_file` 并跳过该缓存。
 - **启动硬件探针**：进程启动时以含常量权重的 4 节点量化 QDQ `UINT8` `MatMul` ONNX 配合 `session.disable_cpu_ep_fallback = "1"` 验证硬件后端真实可用（同时兼容高通 HTP v68–v85 与联发科 NeuroPilot 默认选项及 `compute_light_min_nodes = 16` 门槛），防止 ORT 在 `GetCapability()` 失败时吞错静默退回未加速 CPU。
-- **`OrtEnv` 与 30 s `M_PURGE`**：因 `ort 2.0.0-rc.15` 全局 `CURRENT_ENV` 单进程仅允许构建一次，`OrtEngine` 以 `OnceLock<Environment>` 惰性创建并常驻轻量 `OrtEnv`，卸载或解绑时立即释放 `Session`；连续 30 s 无模型且无在途请求（或收到 `onTrimMemory`）时经 `dlsym(RTLD_DEFAULT, "mallopt")(M_PURGE, 0)` 归还堆页。
+- **`OrtEnv` 与 30 s `mallopt` 归还**：因 `ort 2.0.0-rc.15` 全局 `CURRENT_ENV` 单进程仅允许构建一次，`OrtEngine` 以 `OnceLock<Environment>` 惰性创建并常驻轻量 `OrtEnv`，卸载或解绑时立即释放 `Session`；连续 30 s 无模型且无在途请求（或收到 `onTrimMemory`）时经 `@crates//:ndk-sys` 直接调用 Bionic `mallopt`（API 34+ 优先 `M_PURGE_ALL = -104`，其余及不支持时回退 `M_PURGE = -101`）归还堆页。
 
 | 分包与单体策略 | 核心组件与加载机制 | 许可与边界 |
 | --- | --- | --- |

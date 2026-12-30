@@ -63,7 +63,7 @@ flowchart TB
 
 ### 能力标签装配
 
-用户侧完整 `dev.asl.*` 标签取值与前置条件见[运行指南 — 容器能力开关](../../guide/running.md#容器能力开关devasl-标签)；引擎侧在 `sentrySpec` 中按三类模式完成装配：
+用户侧完整 `dev.asl.*` 标签取值与前置条件见[运行指南 — 容器能力开关](../../guide/running.md#容器能力开关devasl-标签)（注解键名与短哈希目录规则单源收口于 `framework/container/{go/mountspec,kotlin/driver}`，已移除旧别名 `dev.gvisor.flag.allow-suid`）；引擎侧在 `sentrySpec` 中按三类模式完成装配：
 
 | 装配模式 | 覆盖标签 | 引擎动作与约束 |
 |---|---|---|

@@ -59,7 +59,7 @@ flowchart TB
 | **容器内挂载点** | `/mnt/asl/run/graphics/{agent,host.env}`（只读 bind，P2P D-Bus `dev.asl.GraphicsAgent1` 与宿主时区 `ASL_HOST_TZ`）、`/mnt/asl/run/xdg`（`0700` 可写 `tmpfs`）、`/mnt/asl/opt/graphics/`（懒挂 `lib/arm64-v8a/libasl.erofs.features.graphics.so`，机制见[运行期资产](../kernel/assets-and-rootfs.md)） |
 | **自动注入环境变量** | 始终注入 `XDG_RUNTIME_DIR=/mnt/asl/run/xdg`、`GFXSTREAM_TESTDATA_PATH=/mnt/asl/opt/graphics/lib/private` 与 `LD_LIBRARY_PATH` 追加 `/mnt/asl/opt/graphics/lib`（显式 `-e` 优先）；按能力位条件注入 `VK_DRIVER_FILES`、Zink 覆盖（仅 `ASL_GL_BACKEND=zink` 且置位 `HOST_CAP_ZINK`）与 `LIBVA_*`（`virtgpu` 与 `CodecService` 均就绪时） |
 | **宿主机进程与分包** | `OnDemand` 具名子服务 `graphics:{containerId}`（`retainSelf = true`，随父 `sentry` 级联停止），端点位于 `{dataDir}/run/graphics/{hex16}/`（`SHA-256(containerId)` 前 16 位）；归属可选 `split_graphics` 分包，缺包时抛出 `FeatureNotInstalledException` 且 `DisplayBridgeService` 返回 gRPC `UNIMPLEMENTED` |
-| **权限与 FGS** | 外接投屏（`Presentation`）、Pointer Capture 与手写笔均零运行时危险权限、无专用 FGS 类型；清单额外声明可选 OEM 广播接收权限 `com.oplus.ipemanager.permission.receiver.DOUBLE_CLICK` 以支持笔身双击切橡皮 |
+| **权限与 FGS** | 外接投屏（`Presentation`）、Pointer Capture 与手写笔均零运行时危险权限、无专用 FGS 类型；`runtime/graphics/kotlin/client/src/main/AndroidManifest.xml` 额外声明可选 OEM 广播接收权限 `com.oplus.ipemanager.permission.receiver.DOUBLE_CLICK` 以支持笔身双击切橡皮 |
 | **多容器与 Checkpoint** | 共享网络子容器不支持单独开启；启用 `dev.asl.graphics` 或 `virtgpu` 的容器在 Checkpoint / Restore 阶段显式拒绝（见 `boot/devices.go`） |
 
 `WAYLAND_DISPLAY` 与 `MG_DIR_PATH` 由客体会话脚本（如 `asl-desktop-session`）按需设置，不由 Engine 或 Sentry 预注入。
@@ -94,7 +94,7 @@ flowchart TB
 | 维度 | 实现与关键参数 |
 | --- | --- |
 | **Sentry 客户端与宿主页对齐** | `virtgpu/kumquat.go` 在 `drmFD.mu` 下复用固定收发与 `oob` 缓冲消除热路径堆分配；GEM / 2D Dumb / 外部 DMA-BUF 内存对象统一经 `hostdev.HostPageRoundUp` 按宿主页大小（4 KiB / 16 KiB）对齐，详见[双宿主页与子页虚拟化](../execution/subpage-virtualization.md#layer-1-sentry-与-gvisor-双页兼容) |
-| **宿主并发与导出** | `KumquatServer` 为每条连接派生 `asl-kq-{id}` 线程，开启 `RENDERER_FLAG_USE_EXTERNAL_BLOB` 导出 ASG `memfd`；锁内仅校验归属并钉住 `Arc<MemoryMapping>`，锁外释放并提取 AHB 主 DMA-BUF FD |
+| **宿主并发与导出** | `KumquatServer` 为每条连接派生 `asl-kq-{id}` 线程（强制并发上限 `MAX_ACTIVE_CLIENTS = 128`，超限拒绝报错），开启 `RENDERER_FLAG_USE_EXTERNAL_BLOB` 导出 ASG `memfd`；锁内仅校验归属并钉住 `Arc<MemoryMapping>`，锁外释放并提取 AHB 主 DMA-BUF FD |
 | **ASG 共享环与合批** | 写缓冲 2 MiB、`kAsgWriteStepSize` 256 KiB、`maxOutstanding = 7`、宿主 `kStreamBufferSize` 288 KiB、大包分块 1 MiB；客体经 `asg_context_attach` 只读附着，≤ 256 KiB 小包在 `writeFully` 合批，`eglDestroySyncKHR` 走异步 `rcDestroySyncKHRAsync` |
 | **双向 Dekker 唤醒** | `GFXSTREAM_CONTEXT_CREATE` 经 `KUMQUAT_CMD_ASG_ATTACH_WAKE`（`0x405`）绑定持久 `eventfd`；客体 500 µs 自旋后经 `VIRTGPU_WAIT_ASG_EVENT`（`0x02`）等待，宿主 200 µs 自旋、唤醒后单次延展至 600 µs，零 `sched_yield` 并感知客体退出 |
 

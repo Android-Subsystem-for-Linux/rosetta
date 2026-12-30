@@ -4,7 +4,7 @@
 
 > 对应代码：`runtime/executor/rust/src/runtime/cache/` · `runtime/executor/rust/src/runtime/arena/` · `runtime/executor/rust/src/runtime/native/` · `runtime/executor/rust/src/source.rs` · `bindings/zstd/`
 
-`shim` 采用三层代码复用与一致性架构：进程内 24 MiB L1 Arena 承载正在执行的机器码，跨进程共享的 L2 `SHC3` 持久缓存免去冷启重复编译，每 ISA 独立两级跳转表则在产物间完成原生衔接。已准入产物通过跳转表直接分派，直到[失效事件](#源码一致性)撤销其入口；L2 落盘时裁剪为不含源码与展开恢复表的紧凑 `CachedPackage`，命中时校验、解压并原地重定位后直通发布为精简 L1 `Executable`，冷故障或中断时才在普通栈按需解码恢复表。
+`shim` 采用三层代码复用与一致性架构：进程内 64 MiB L1 Arena 承载正在执行的机器码，跨进程共享的 L2 `SHC3` 持久缓存免去冷启重复编译，每 ISA 独立两级跳转表则在产物间完成原生衔接。已准入产物通过跳转表直接分派，直到[失效事件](#源码一致性)撤销其入口；L2 落盘时裁剪为不含源码与展开恢复表的紧凑 `CachedPackage`，命中时校验、解压并原地重定位后直通发布为精简 L1 `Executable`，冷故障或中断时才在普通栈按需解码恢复表。
 
 ```mermaid
 flowchart TB
@@ -39,7 +39,7 @@ flowchart TB
 | 区域来源 | 冷入口读取所在完整页，使入口前的同页循环也可纳入；独占区域按可达 PC 扩取所需页。跨度上限 16 KiB 见[代码区域](codegen.md#控制流与代码区域)，发布的 `Source` 仅含实际译码字节段 |
 | 复用键与准入 | `Code.entries` 以 `(入口 PC, ISA)` 为键，A64、x64 与 x86 产物各自独立索引并持有所有权；未准入产物逐段核对 `READ`/`EXEC` 与精确字节后再写入跳转表 |
 | 缺边 | 独占活动路径可先发布已知子图并登记待补缺边（`deferred` 边，异于 x86/x64 延迟标志），缺边可读时撤销重建；普通区域不登记缺边 |
-| L1 Arena 满额回收 | 每实例分配 24 MiB 双映射代码区追加发布。满额时取得写许可、排空执行线程并按 `arena_epoch` 合并同代请求，清空索引与目录后退回分配点至取码探针之后 |
+| L1 Arena 满额回收 | 每实例分配 64 MiB 稀疏双映射代码区（位于 ARM64 ±128 MiB `B` 跳程内，未触碰页不占物理内存）追加发布。满额时取得写许可、排空执行线程并按 `arena_epoch` 合并同代请求，清空索引与目录后退回分配点至取码探针之后 |
 | 物理页归还与闲置回收 | 满额或整窗 `munmap` 回收时对未用代码页执行 `fallocate(FALLOC_FL_PUNCH_HOLE \| FALLOC_FL_KEEP_SIZE)`，对未用 owner 与 4 KiB 页 rank 目录执行 `MADV_DONTNEED`，并唤醒执行线程清空冷恢复 LRU 与执行 `mi_collect(true)`；整窗 `munmap` 另解除全部跳转表叶并清理改写页与 `deopt_pcs`（16 KiB 平坦 PTE 归还与 `AliasPool` 重置见[双宿主页虚拟化](subpage-virtualization.md#layer-2-executor-子页内存与别名池)） |
 
 ### 持久缓存的文件

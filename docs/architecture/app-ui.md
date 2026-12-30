@@ -52,8 +52,8 @@ flowchart LR
 
 ### 仪表盘、共享字体与同源 gRPC
 
-- **视觉与共享字体**：`RosettaTheme` 与 WebUI 保持 1:1 对应的 Light / Dark / OLED 色板与圆角阶梯。HarmonyOS Sans SC 与 JetBrains Mono 封装于 `libasl.erofs.fonts.so`（逻辑名 `fonts.erofs`）：Compose 经 `ErofsArchive` 零拷贝直读、WebView 经 `/__rosetta_fonts/` 同源直读、外部浏览器由 `:webui` 按请求懒开区间（零空闲常驻 FD），容器经 `HostFontImage` SPI 共享，机制见[运行期资产](../subsystems/kernel/assets-and-rootfs.md#宿主工具资产与-ui-字体)。
-- **常驻 WebView 与同源 gRPC**：`DashboardHost` 预热空白 `DashboardBrowser`（`LayoutAlgorithm.NORMAL`、`textZoom = 100`），拿到 `:webui` 动态端口（默认 `127.0.0.1:3552`，冲突回落随机端口）后绑定 `origin`、写入 `mintLocalSession()` 会话 Cookie 并直开 `/containers`；经 `framework/grpcjsb` 暴露 `DashboardService`/`DashboardHostService` 及可选 `DisplayBridgeService`。
+- **视觉与共享字体**：`RosettaTheme` 与 WebUI 保持 1:1 对应的 Light / Dark / OLED 色板与圆角阶梯。HarmonyOS Sans SC 与 JetBrains Mono 封装于 `libasl.erofs.fonts.so`（逻辑名 `fonts.erofs`）：Compose 经 `ErofsArchive` 零拷贝直读、WebView 经 `/__rosetta_fonts/` 本地拦截直读（`:webui` 按请求懒开区间，零空闲常驻 FD），容器经 `HostFontImage` SPI 共享，机制见[运行期资产](../subsystems/kernel/assets-and-rootfs.md#宿主工具资产与-ui-字体)。
+- **常驻 WebView 与同源 gRPC**：`DashboardHost` 预热空白 `DashboardBrowser`（`LayoutAlgorithm.NORMAL`、`textZoom = 100`），拿到 `:webui` 随机回环端口（`127.0.0.1:0`）后绑定 `origin`、写入 `mintLocalSession()` 签发的 256-bit `rosetta_gate` Gate Cookie 与管理员会话 Cookie 并直开 `/containers`（不支持外部浏览器访问）；经 `framework/grpcjsb` 暴露 `DashboardService`/`DashboardHostService` 及可选 `DisplayBridgeService`。`:webui` 默认关闭后台轮询（`pollingEnabled = false`、`vulnerabilityThreatIntelEnabled = false`），Francis 走单机内存+SQLite 模式无 UDP 监听，保留 Trivy `docker.sock` 扫描与 `:webui` 常驻。
 
 ### 显示进出转场与交互
 
@@ -66,6 +66,18 @@ flowchart LR
 | **返回与输入法** | `BackHandler` 优先关抽屉/软键盘并按偏好发送 `Esc`/`Alt+←`/`Super` 防误退；`libasl.graphics.client.so` 在 `ALooper` 线程处理多点触控、缩放平移、`GameTextInput` 中文/Emoji 与双向剪贴板；软键盘展开时合并 `WindowInsets.ime` 与辅助键栏高度，通知客体独占区并平滑抬升视口 |
 
 全面屏挖孔、手势区与旋转策略见[原生桌面 — 全面屏适配](../subsystems/graphics/desktop.md#全面屏挖孔系统手势与旋转)。
+
+### 外接屏投屏引导与 OLED 伴侣界面（`app/graphics`）
+
+插入 USB-C DP / HDMI 外接显示器时，`app/graphics` 与 `DisplayExternalController` 协同 `runtime/graphics/kotlin/client` 提供单输出投屏与手机伴侣交互（底层 KMS/输入机制见[显示与图形总体架构](../subsystems/graphics/architecture.md)）：
+
+| 界面组件 | 触发时机与交互职责 |
+|---|---|
+| `DisplayExternalBanner` | 检测到外接屏且存在活跃图形容器时，在 Dashboard 与显示页顶部安全区展示引导条（默认不自动抢屏），支持一键投屏、直达外接屏设置与关闭 |
+| `DisplayTouchpadCompanionOverlay` / `DisplayTabletOverlay` | 外接投屏期间手机端自动切换为纯黑 `#000000` OLED 触控板或压感数位板伴侣画布（互斥隐藏悬浮球、虚拟鼠标与缩放胶囊）；数位板在绘制期 `Canvas` 读取 `stylusIndicator` 避免 120–240 Hz 重组 |
+| `DisplayCompanionExpressKeysBar` | 竖屏停靠顶部横栏，宽横屏（`≥ 640 dp`）切换为 `56 dp` 可左右镜像侧边栏（`systemGestureExclusion ≤ 200 dp`），提供 `MMB` 笔拖、鼠标锁定、OLED 调暗、键盘、设置与退出投屏快捷项 |
+| `OledDimWakeBox` | 仅在开启 OLED 调暗时包裹边缘控制条，压低亮度与透明度并拦截边缘误触唤醒，中央触控/绘图画布始终零拦截直通底层 `SurfaceView` |
+| `DisplayExternalSettingsSection` | 集成于显示设置面板，统一管理自动投屏开关、桌面协作模式（`AUTO` / `FORCE_PRESENTATION` / `NATIVE_DESKTOP`）、6 档外接分辨率预设与伴侣模式（触控板 / 数位板比例与左手翻转） |
 
 ### 统一运行期权限与配置
 
@@ -98,8 +110,8 @@ flowchart TB
     B & D --> G["启动遮罩原位淡出 · reportFullyDrawn"]
 ```
 
-- **免密本地会话**：`webui_ready` 经同 UID Binder 调用 `mintLocalSession()`（内存直签，零 Argon2id），写入 `CookieManager` 并立即 `flush()`；外部浏览器继续维持本地会话鉴权。Release 包内置 Baseline 与 Startup Profile。
-- **本地资产拦截与三级 WebView gRPC 桥接**：`DashboardBrowser` 拦截服务 `/__rosetta_fonts/*` 与 `assets/webui/*`（仅 `/api/*` 与 WebSocket 放行至 `127.0.0.1:<port>`）；`app/webui/ts/src/lib/rosetta/shell.ts` 在内置 WebView 提供同源壳交互（外部浏览器由 `isGrpcJsbAvailable()` 门控空转）。按 WebView Chromium 版本自动选择传输：
+- **免密本地会话**：`webui_ready` 经同 UID Binder 调用 `mintLocalSession()`（内存直签 `rosetta_gate` 与管理员会话 Cookie，零 Argon2id），写入 `CookieManager` 并立即 `flush()`；`:webui` 仅对持有 Gate Cookie 的 App 内 WebView 放行。Release 包内置 Baseline 与 Startup Profile。
+- **本地资产拦截与三级 WebView gRPC 桥接**：`DashboardBrowser` 拦截服务 `/__rosetta_fonts/*` 与 `assets/webui/*`（仅 `/api/*` 与 WebSocket 放行至 `127.0.0.1:<port>`）；`app/webui/ts/src/lib/rosetta/shell.ts` 在内置 WebView 提供同源壳交互（非桥接上下文由 `isGrpcJsbAvailable()` 门控空转）。按 WebView Chromium 版本自动选择传输：
 
 | WebView Chromium 版本 | 传输通道 | 载荷编码 | 脚本注入 |
 |---|---|---|---|

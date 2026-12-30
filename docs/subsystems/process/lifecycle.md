@@ -30,7 +30,7 @@ flowchart TB
 | 启动环节 | 契约与顺序 |
 |---|---|
 | 前台服务保活 | `SupervisorService` 在每次 `onStartCommand` 同步调用 `SupervisorFgsController.ensureForeground()` 再返回 `START_STICKY`，避免新前台启动请求把活跃动态 FGS 类型（`microphone`/`camera`/`connectedDevice`）覆回纯 `specialUse`；初始化由就绪门统一协调 |
-| 可转储状态（`PR_SET_DUMPABLE`） | `EmployeeService` 在 `onCreate` 中、懒加载 Go 原生库前将进程设为可转储。zygote 对非 debuggable/profileable 进程默认关闭 dumpable，会导致 `/proc/self/auxv` 不可读，使 Go 与 gVisor 无法取得 vDSO 与 `AT_HWCAP`（缺失时 glibc/V8 会退化为独占循环并失去 AES/CRC 指令）；安全影响见[安全模型](../../architecture/security.md) |
+| 可转储状态（`PR_SET_DUMPABLE`） | `EmployeeService` 默认 `enableDumpable = false`（8 类非 Go Employee 保持不可转储）；仅加载 Go 原生库的 `SentryService` 与 `EngineService` 覆写 `enableDumpable = true`，在 `onCreate` 中设为可转储。zygote 对非 debuggable/profileable 进程默认关闭 dumpable，会导致 `/proc/self/auxv` 不可读，使 Go 与 gVisor 无法取得 vDSO 与 `AT_HWCAP`（缺失时 glibc/V8 会退化为独占循环并失去 AES/CRC 指令）；安全影响见[安全模型](../../architecture/security.md) |
 | 重要绑定与 `attachHost` | Supervisor 以 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 发起绑定（API 29+ 经后台 `Executor` 回调避免阻塞主线程）；连接后先调用 `EmployeeControl.attachHost` 交付专属 `EmployeeHost`（重启认养时自动重放活跃 `ForegroundLease`），再提交 `READY` 并返回 endpoint。首次业务初始化（`SentryControl.initialize`、`engine.Start`）均在拿到 host 后执行 |
 | 自身保活（`retainSelf`） | 除 `executor` 外，其余 9 类角色均在 `onStartEmployee()` 前建立自身保活绑定；关停时先完成 `onClose()` 并释放全部残留 `ForegroundLease`，最后解除自身保活，防止无外部客户端时 AMS 提前销毁 Service。Sentry 同样对子进程持 `BIND_IMPORTANT` 连接以保障资源回收前的死亡确认 |
 

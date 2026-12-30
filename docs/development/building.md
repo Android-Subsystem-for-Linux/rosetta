@@ -19,7 +19,7 @@ flowchart TB
 
 | 工具 | 版本 | 说明 |
 |---|---|---|
-| Bazel / Bazelisk | [.bazelversion](../../.bazelversion) 固定（`9.4.0`） | Bzlmod（含 Bazel 9 `facts` 锁文件）自动锁定 Go、Rust、Kotlin、Node.js、`aspect_rules_{js,esbuild,ts}`、宿主封闭 CPython 3.14、`cosmo-python` 与 `protoc` |
+| Bazel / Bazelisk | [.bazelversion](../../.bazelversion) 固定（`9.4.0`） | Bzlmod（含 Bazel 9 `facts` 锁文件）自动锁定 Go、Rust、Kotlin、Node.js、`aspect_rules_{js,esbuild,ts}`、宿主封闭 CPython 3.14、`rules_python` 原生 `pip.parse(uv_lock)`（`@host_pypi`/`@cosmo_pypi`）、`cosmo-python`、`bazel/toolchains/macos_cc/` 动态 macOS 工具链与 `protoc` |
 | JDK | `./gradlew` 需 JDK 17+ | Gradle daemon 固定使用 JDK 25（[gradle-daemon-jvm.properties](../../gradle/gradle-daemon-jvm.properties)），缺失自动下载；Bazel 使用自带 JDK |
 | Android SDK / NDK | [android_versions.bzl](../../bazel/toolchains/android_versions.bzl) | 统一声明 SDK/NDK/Build-Tools 与 Kotlin/KSP/Hilt/AGP/gRPC/JNA（`5.19.1`）/ktlint/Qodana；`@ndk_tools` 与 `@android_sdk_tools` 直接复用 NDK 内置 LLVM/Clang/LLD、`libclang` 与 `clang-format` |
 
@@ -38,7 +38,7 @@ git submodule update --init --recursive
 | 模式 | 标志 / 配置 | 行为 |
 |---|---|---|
 | **本地默认** | 零配置（无 `.bazelrc.user`） | 克隆即用，走 `//bazel/platforms:local` 与本机 SDK/NDK |
-| **BuildBuddy RBE** | `--config=rbe` | 任意宿主 OS 在 `rbe_linux_x86_64`（Ubuntu 24.04 + GCC 13 + CPython 3.14）以 `--jobs=80` 远端构建，本机免装 Android SDK/NDK，并启用 Remote Downloader；已配置 `.bazelrc.user` 的环境默认走 RBE |
+| **BuildBuddy RBE** | `--config=rbe` | 任意宿主 OS 在 `rbe_linux_x86_64`（Ubuntu 24.04 + GCC 13 + CPython 3.14）以 `--jobs=80` 远端构建，本机免装 Android SDK/NDK（RBE NDK/SDK 零宿主机环境变量泄露，100% 跨平台对称），开启 `--experimental_remote_mark_tool_inputs` 支持远端常驻 JVM Worker 并开启 `export_stdlib=True`；已配置 `.bazelrc.user` 的环境默认走 RBE |
 | **远端编译 + 本地运行** | `--config=rbe_run` | 远端交叉编译宿主工具，仅下载顶层可执行文件到本机运行 |
 | **强制本地** | `--config=local` | 关闭远端执行/缓存/下载器，用于需写本机工作区的命令（如 `//bazel/lint:format`）或设备编排（`//tests/device`） |
 
@@ -106,7 +106,7 @@ bazel run --config=local //tests/device -- baseline-profile --serial <序列号>
 直接用 Android Studio 打开仓库根目录即可开发，零子模块 `build.gradle.kts`：
 
 - **自包含 Bazel 引导**：按 `bazel.bin`/`BAZEL_BIN`/`local.properties` → 本机匹配 `.bazelversion` 的 `bazel`/`bazelisk` 顺序查找，缺失时自动下载并校验 `.sha256` 至 `~/.gradle/bazel-toolchains/`。
-- **自动发现与生成源码**：Gradle Sync 经 `bazel query` 发现 `//...` 下的 Kotlin/Android 目标，经 `//bazel/ide:project_info.bzl` Aspect 将 AIDL/KSP2/Hilt/Room/Proto/GoBind/UniFFI 生成源码展开至 `.ide/generated/`；`BazelIdeSync` 在 Sync 与缓存加载阶段强制校验 Gradle 路径唯一性与 Gradle 9 中间父目录存在性，Gradle 输出重定向至 `.ide/build/` 并排除 `bazel-*` 防重索引。
+- **自动发现与生成源码**：Gradle Sync 经 `bazel query` 发现 `//...` 下的 Kotlin/Android 目标，经 `//bazel/ide:project_info.bzl` Aspect 将 AIDL/KSP2/Hilt/Room/Proto/GoBind/UniFFI 生成源码展开至 `.ide/generated/`；`BazelIdeSync.toGradlePath` 保留 `:app:base`，其余 64 个库模块统一映射为单层扁平逻辑路径（如 `:framework-foundation-core`）并显式绑定 `projectDir` 与唯一 `.ide/build/<subDir>`，强制校验全局路径唯一性，同时排除 `bazel-*` 防重索引。
 - **100% Bazel 出包、本地重签与 CI 守护**：`assemble{Debug,Release,DebugAndroidTest}` 与 `bundle{Debug,Release}` 委托 Bazel 构建并硬链镜像至 `build/outputs/`；签名向导仅在本地重签，不向 Bazel/RBE 缓存泄露私钥。CI 每次运行均端到端执行 `./gradlew -p tools/gradle-bridge check`、`./gradlew help -Pbazel.ide.sync=true` 与 `:app:base:assembleDebug`（及全变体 `--dry-run`），防止目录结构或构建规则改动击穿 Android Studio Sync。
 
 ---
@@ -115,8 +115,8 @@ bazel run --config=local //tests/device -- baseline-profile --serial <序列号>
 
 | 产物 | Debug（`//app:rosetta_debug`） | Release（`//app:rosetta_release`） |
 |---|---|---|
-| DEX 与优化 | 分布式 per-JAR D8（RBE 并行） | `//bazel/rules:dex_r8.bzl` 全程序 R8 + `profgen` 生成 `baseline.prof{,m}`；分包 Release 经 R8 `--feature` 联合编译并共享 `R.jar` |
-| Go 原生库（`engine` / `sentry` / `webui`） | `fastbuild`，保留调试信息 | `opt`（发版按需显式传 `--stamp`），Go linker `-s -w` |
+| DEX 与优化 | 分布式 per-JAR D8（RBE 并行）；原生构建过渡收敛至 `native_libs` 边界，Kotlin/Java/KSP2/Hilt/AAPT2 跨 Debug/Release/AAB 共享唯一配置 | `//bazel/rules:dex_r8.bzl` 全程序 R8 + `profgen` 生成 `baseline.prof{,m}`；直连 `base_binary` `.ap_` 跳过上游冗余 D8/zipalign/首签；分包 Release 仅对含代码/资源的分包经 R8 `--feature` 编译（3 驱动分包为 `hasCode="false"` 纯原生分包） |
+| Go 原生库（`engine` / `sentry` / `webui`） | `fastbuild`，保留调试信息 | `opt`（`android_arm64_api29_opt`，日常继承 `--nostamp`，发版按需显式传 `--stamp`），Go linker `-s -w` |
 | 10 个自研宿主 Rust `.so` | `fastbuild` + Rust `-Copt-level=2` | `opt`（`-Copt-level=3`，保留 UniFFI 符号供绑定解析） |
 | `libgfxstream_backend.so` | `opt` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 | 其余第三方 C/C++ `.so` | `fastbuild` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |

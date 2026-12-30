@@ -1,11 +1,20 @@
-# xta64 的约定
+# guest/xta64 模块约定
 
-本文件是 x86/x64 兼容层 `guest/xta64/`（`xta64` 意为 **X86/X64 to A64**，包含 Linux ELF 兼容层 `linux/` 与原生 ARM64 Wine PE 仿真器 `wine/`）的模块规则，与[仓库约定](../../AGENTS.md)和 [runtime/executor 的约定](../../runtime/executor/AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。
+本文件覆盖 x86/x64 兼容层 `guest/xta64/`（Linux ELF `linux/` 与原生 ARM64 Wine PE 仿真器 `wine/`），与[仓库约定](../../AGENTS.md)及[执行端约定](../../runtime/executor/AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。
 
-- **Linux ELF 兼容层（`guest/xta64/linux/`）由启用 `BOX32` 的 Box64 源码构建**：保留其 ELF32/ELF64 装载器、动态符号解析、A64 库 wrapping（`wrapped` 与 `wrapped32`）、ABI、回调、信号（`signals.c` 与 `signal32.c`）和线程实现；不构建或链接 Box64 的解释器、dynarec 或私有执行入口。xta64 自己的逻辑用 Rust 实现，由 `bazel/overlays/box64.BUILD.bazel` 与 `guest/xta64/linux/BUILD.bazel` 直接编排只读 `@box64_src` 归档源码与宏定义（不依赖或修改上游 `CMakeLists.txt`）。
-- **原生 ARM64 Wine 仿真器（`guest/xta64/wine/`）产出两个无 CRT、无伴生 `.so` 的薄 Windows PE DLL**：64 位 ARM64EC `asl.xtajit64.dll`（20 导出，CHPE v2）与 32 位 WoW64 `asl.xtajit.dll`（23 导出），100% 复用既有 NDK LLVM（`lld-link` / `llvm-dlltool` / `llvm-readobj`）与官方 `rustc` Windows 目标交叉构建，经 `pe_audit` 强制门禁校验 PE 头、LoadConfig/CHPE v2、`RedirectionMetadata`、严格 `ntdll.dll`/`wow64.dll` 导入白名单与单源 `.def` 1:1 导出。通过直接 Linux AArch64 `svc #0` 对接 `/dev/xta64`（初始化期 4 次系统调用，热路径零 `svc #0`），绝不引入 FEX/Box64 JIT 或向 `runtime/sentry/`/`runtime/executor/`/`framework/` 渗透 Wine/Windows 私有概念。
-- xta64 与 Wine PE 仿真器统一经 `/dev/xta64` 的执行映像入口把全部 x86/x64 执行交给 shim，不做双重翻译、不留执行回退。shim 保持平台中立，只认识公开的 `/dev/xta64` 契约，不识别 `x64emu_t`、Wine/Windows 结构体或程序名。
-- 原版 Box64 源码由 `@box64_src`（`MODULE.bazel` 的 `remote_deps.archive`）只读提供，仅经 `bazel/patches/box64_x64_abi_and_xcb.patch` 修复上游 v0.4.4 的两项确定性缺陷（64 位 `SetupInitialStack`/`callback.c`/`EmuCall`/`signals.c` System V AMD64 16 字节栈对齐与 `wrappedlibxcb_private.h` `xcb_disconnect` `vFEb` -> `vFEp` 双重翻译/UAF），完整原版仍用于功能与性能对照，不得关闭功能、缩减输入或静默回退。
-- 跨语言接口由生成器从契约源派生：`/dev/xta64` 的执行接口只在 `contracts/abi/rust/shim/src/lib.rs`（`asl-abi-shim`）定义，C 头文件由 `//tools/xta64-bindings` 派生、Go 常量由 `//tools/abi-codegen` 派生并在 Bazel 输出树中消费；Box64/Box32 与 Wine `ntdll.dll`/`wow64.dll` 导入签名均由 `bindgen` 生成（禁止 `windows-sys` `raw-dylib` 与手写 `extern` 块），兼容层与 Windows/Wine POD 结构体布局由 Rust 编译期 `offset_of!`/`size_of!` 静态断言锁死；Rust 导出给 Box64 的 C 符号由 `cbindgen` 生成并在 Box64 编译单元里核对。
-- 最终 `boot` ELF 经 `guest_elf_audit` 硬断言 `PT_INTERP=/mnt/asl/opt/glibc/lib/ld-linux-aarch64.so.1`、无 `DT_RUNPATH` 且零 `libc++.so*`/`libc++abi.so*` 依赖；与经 `pe_audit` 审计的 `asl.xtajit64.dll`、`asl.xtajit.dll` 一并由 `//guest/xta64:payload` 经 `//guest:core_erofs` 与 `erofs_elf_so` 封装为 `lib/arm64-v8a/libasl.erofs.core.so` 并挂至 `/mnt/asl/opt/xta64/`（PE DLL 位于 `opt/xta64/wine/`，原生 ARM64 Wine/DXVK/VKD3D-Proton 归属上层容器镜像）。
-- 验收使用与当前 Box64 成品对应的官方 64 位（34 项）与 32 位（24 项）测试集（`bazel run --config=local //tests/device -- box64 --arch all --serial <序列号>`）及 Wine 探针，见[仓库约定的测试与验收](../../AGENTS.md#5-测试与验收)。
+## 架构边界与单层执行红线
+
+- **统一经 `/dev/xta64` 交 `shim` 单层执行**：不做双重翻译、不留解释器或 dynarec 回退。`shim`、`runtime/` 与 `framework/` 保持平台中立，绝不引入 `x64emu_t`、Box64 或 Wine/Windows 私有概念。
+- **Linux ELF 兼容层（`guest/xta64/linux/`）**：基于启用 `BOX32` 的只读 `@box64_src`（仅带最小上游缺陷补丁 `box64_x64_abi_and_xcb.patch`），由 `bazel/overlays/box64.BUILD.bazel` 编排，仅保留 ELF32/64 装载器、符号解析、A64 库包装、信号与线程；不构建/链接 Box64 解释器或 dynarec，不改上游 `CMakeLists.txt`。
+- **原生 ARM64 Wine PE 仿真器（`guest/xta64/wine/`）**：复用 NDK LLVM（`lld-link`/`llvm-dlltool`/`llvm-readobj`）与 `rustc` Windows 目标交叉构建两份无 CRT 薄 PE DLL——`asl.xtajit64.dll`（ARM64EC，CHPE v2）与 `asl.xtajit.dll`（WoW64），直发 AArch64 `svc #0` 对接 `/dev/xta64`（热路径零 `svc #0`）。
+
+## 契约生成与产物门禁
+
+- `/dev/xta64` ABI 单源位于 `contracts/abi/rust/shim`（`//tools/xta64-bindings` 派生 C 头、`//tools/abi-codegen` 派生 Go 常量）；Box64/Wine 导入由 `bindgen` 生成（禁 `windows-sys` `raw-dylib` 与手写 `extern`），POD 布局由 `offset_of!`/`size_of!` 静态锁死，导出给 Box64 的 C 符号经 `cbindgen` 核对。
+- `boot` 须过 `guest_elf_audit`（`PT_INTERP=/mnt/asl/opt/glibc/lib/ld-linux-aarch64.so.1`、零 `DT_RUNPATH`/`libc++`）；两份 DLL 须过 `pe_audit`（严格 `ntdll.dll`/`wow64.dll` 白名单与 `.def` 1:1 导出）；随 `//guest:core_erofs` 打入 `libasl.erofs.core.so`。
+
+## 验证命令
+
+```sh
+bazel run --config=local //tests/device -- box64 --arch all --serial <序列号>
+```

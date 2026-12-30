@@ -17,8 +17,8 @@ flowchart TB
 
 | 套件 | 通过门槛与绑定要求 | 详细协议 |
 |---|---|---|
-| **ARM64 gVisor baseline** | 固定 release 全部原版 arm64 ELF、Jobs2、沿用上游分片与时限；在 API 36（4 KiB / 16 KiB 宿主页）验证并通过数不低于历史下限 **229 项**（另在 API 29 做 4 KiB 兼容核验）；`upstream-compare` 核对 target / shard / GTest body 三层零回退，`freeze.json` 绑定 APK/CLI/ELF 指纹与 dexopt 状态 | [gVisor 上游测试](conformance.md#gvisor-上游系统调用测试) |
-| **Linux x86 / x64（Box64 + Box32）** | 与产品同提交的 Box64（34 项）+ Box32（24 项）官方测试集，经真实 binfmt / APK assets / Sentry / 执行端执行；退出码 0 且 stdout 逐字节匹配参考输出（gVisor x64 仅作主动诊断，不设 229 门槛） | [Box64 官方测试集](conformance.md#box64-官方测试集与-wine-验证) |
+| **ARM64 gVisor baseline** | 固定 release 全部原版 arm64 ELF、Jobs2、沿用上游分片与时限；在 API 36（4 KiB / 16 KiB 宿主页）验证并与现行 **255/259** 基线经 `upstream-compare` 核对 target / shard / GTest body 三层零回退（另在 API 29 做 4 KiB 兼容核验）；`freeze.json` 绑定 APK/CLI/ELF 指纹与 dexopt 状态 | [gVisor 上游测试](conformance.md#gvisor-上游系统调用测试) |
+| **Linux x86 / x64（Box64 + Box32）** | 与产品同提交的 Box64（34 项）+ Box32（24 项）官方测试集，经真实 binfmt / APK assets / Sentry / 执行端执行；退出码 0 且 stdout 逐字节匹配参考输出（gVisor x64 仅作主动诊断，不设 baseline 门槛） | [Box64 官方测试集](conformance.md#box64-官方测试集与-wine-验证) |
 | **Wine ARM64EC / WoW64** | 构建期 `pe_audit` 通过 + 真机 `wine-probe` 通过 + 参考 Wine 11 容器 `asl-wine-selftest` 通过 | [Wine 仿真器验证](conformance.md#wine-arm64ec--wow64-仿真器验证) |
 | **Linux `/dev/ntsync`** | 官方 Linux `ntsync` selftests 完整 TAP 覆盖（保留 `/proc/self/ns/time` skip）+ 补充契约测试 + Go 状态/竞态单测 | [Linux ntsync 测试](conformance.md#linux-ntsync-设备测试) |
 
@@ -68,7 +68,7 @@ decorfs 存储与并发协议见[decorfs 内部实现](../subsystems/decorfs/int
 | 桶锁与并发观察 | 256 桶哈希一致与按需桶 FD 释放；API 29 / 36 多进程 SH/EX、写者重叠重读、死写者奇数序号补偶、首次 l2s 先于桶锁、多桶升序加锁 |
 | 共享身份与 VFS 缓存 | `l2sConverting`/`l2sConvertSeq` 并发竞争；不同挂载指向同 inode 同桶同对象；`Shared` 逐级核对、`Exclusive` 正/负 dentry/元数据/dirents/xattr 缓存与 `attrEpoch` 跨挂载感知 |
 | 临时权限、数据句柄与发布 | API 29 / 36 `O_PATH`/已删除 FD/`dac` 恢复；追加写单 inode 协调、`PWrite`、`F_SETFL`、失败写不扩大小；跨实例扩容/压缩、换代中断重开、后置能力清除与 unlink 后原 FD/mmap 生存 |
-| Scrub 与新建快路径 | Quick Scrub 与全量 Scrub 覆盖死租约补偶、`m.new`/`dac` 恢复、孤儿清理与桶表压缩；默认 `0:0` 无旧槽新建零 `flock` |
+| Scrub 与新建快路径 | Quick Scrub 与全量 Scrub 覆盖死租约补偶、`l2s.intent` 崩溃恢复、`AFM2` v3 完整 32-bit CRC32C 与 `uint32 Gen` 回绕、`m.new`/`dac` 恢复、孤儿清理与桶表压缩；默认 `0:0` 无旧槽新建零 `flock` |
 
 ## 性能与验收边界
 

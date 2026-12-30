@@ -150,7 +150,7 @@ Split APK 按需安装、完整能力标签与底层 `devtools runsc` 用法见[
 | **Phosh / Plasma Mobile / GNOME 48.7**（120 Hz 实屏） | Tier 1 HWC `DEVICE` | **106.2 FPS** 拖拽 · **0 ms** 静置 | **+0 KiB** EGL 泄漏 | [graphics-and-desktop.md](docs/results/graphics-and-desktop.md) |
 | **TCP 网络吞吐**（`host` / NAT / L2 网桥 4 流） | 23.84 Gbps `native_lo` | **13.59 / 7.12 / 3.95 Gbps** | 网桥 **0 重传** | [network.md](docs/results/network.md) |
 | **文件系统（`decorfs` v2）**（默认新建删除 / 3 级 `StatAt`） | — / 6,634 ns（`Shared`） | **39.1 µs / 581 ns** | `Exclusive` `stat` **11.4×** | [filesystem.md](docs/results/filesystem.md) |
-| **硬件视频解码与音频**（1080p60 V4L2/VA-API · AAudio MMAP） | FFmpeg 软解 / 纯 socket | **171 FPS（`PSNR=inf`）· 25.9 ms** | 总 CPU 降 **1.7–2.5× / 2.23×** | [audio.md](docs/results/audio.md) |
+| **硬件视频解码与音频**（1080p60 V4L2/VA-API · AAudio MMAP） | FFmpeg 软解 / 纯 socket | **171 FPS（`PSNR=inf`）· 25.9 ms** | 总 CPU 降 **1.7–2.5× / 2.23×** | [编解码](docs/results/graphics-and-desktop.md#8-独立-codecservice-与硬件视频编解码--va-api--零拷贝录屏实测) · [audio.md](docs/results/audio.md) |
 
 另见[执行成本详报](docs/results/shim.md)（系统调用、库调用与 PMU 归因）与[验收结果](docs/results/acceptance.md)（一致性套件与 16 KiB 验证）。
 
@@ -168,7 +168,7 @@ Split APK 按需安装、完整能力标签与底层 `devtools runsc` 用法见[
 
 | 分类 | 标签（`dev.asl.*`） | 容器内暴露能力 |
 | :--- | :--- | :--- |
-| **显示与 GPU** | `graphics`、`graphics.vulkan-driver` | 虚拟 DRM/KMS（`/dev/dri/card0`）、`/dev/input/event0..3`、Vulkan 1.1–1.4（含内置 Turnip / PanVK / RADV）、GLES 3.2、GL 4.0/4.6 |
+| **显示与 GPU** | `graphics`、`graphics.vulkan-driver` | 虚拟 DRM/KMS（`/dev/dri/card0`）、`/dev/input/event0..6`、Vulkan 1.1–1.4（含内置 Turnip / PanVK / RADV）、GLES 3.2、GL 4.0/4.6 |
 | **音频、编解码与摄像头** | `audio`、`codec`、`camera` | PulseAudio（`asl_output`/`asl_input`）、V4L2/VA-API `/dev/video32..33`、CameraX `/dev/video0..N`（CPU/AHB 零拷贝） |
 | **硬件外设** | `bluetooth`、`usb`、`tpm`、`tpm.name` | BlueZ `AF_BLUETOOTH`（`hci0`）、动态 `/dev/bus/usb/*` 与 uevent、TEE 加密 TPM 2.0（`/dev/tpm{0,rm0}`） |
 | **NPU 与宿主集成** | `inference`、`fonts`、`ca-certs`、`network.bind`、`allow-suid` | KServe v2 gRPC 与 `/dev/shm` 零拷贝、只读系统/宿主字体、热更新 Android CA 证书束、多网络路由与免密 `sudo` |

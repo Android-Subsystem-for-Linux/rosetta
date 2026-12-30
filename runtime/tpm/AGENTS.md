@@ -1,14 +1,14 @@
 # runtime/tpm 模块约定
 
-本文件覆盖宿主软件 TPM 2.0 扩展（`runtime/tpm/rust/`、`runtime/tpm/kotlin/`），与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。`libtpms` 原生绑定见 [bindings/AGENTS.md](../../bindings/AGENTS.md)，架构设计见 [docs/subsystems/devices/tpm.md](../../docs/subsystems/devices/tpm.md)。
+本文件覆盖宿主软件 TPM 2.0 扩展 `runtime/tpm/{kotlin,rust}/`，与[仓库约定](../../AGENTS.md)一起遵守；`CLAUDE.md` 是指向它的符号链接。`libtpms` 原生封装见 [bindings/AGENTS.md](../../bindings/AGENTS.md)，架构见 [docs/subsystems/devices/tpm.md](../../docs/subsystems/devices/tpm.md)。
 
 ## 模块边界
 
-- `runtime/tpm/kotlin`（包 `com.github.asl.sys.tpm`，归属可选 `split_tpm` Split APK，同包打包 `libasl.tpm.so`、`libtpms.so`、`libcrypto.so` 与许可证）只依赖 `//framework/{foundation/kotlin,process/api}`、`//contracts/parcel/process` 与 `//framework/container/kotlin/driver`（复用默认空令牌 `Binder`，零 `@BinderService` 依赖），同包持有 `TpmArguments`，以 `@AutoService(EmployeeFactory::class)` 注册命名子服务 `EmployeeType("tpm")`（`TpmService`），并以 `@AutoService(ContainerDriver::class)` 注册 `TpmDriver`（承载容器启动与 `onContainerRemoved` 销毁清理），**不依赖**任何其他 `runtime/*` 兄弟模块或 `//app`。未安装 `split_tpm` 时请求 `dev.asl.tpm=true` 抛出 `FeatureNotInstalledException`，未开启 vTPM 的容器与 Supervisor 保持原行为。
-- `runtime/tpm/rust`（Rust，`libasl.tpm.so`）消费 `//framework/dbus`、`//contracts/dbus` 与 `//bindings/libtpms`（`libtpms.so` 动态链接 `libcrypto.so`，均纳入 Android API 29 与 16 KB 页对齐 ELF 审计），在 `<dataDir>/run/tpm/<hex16>/tpm` 暴露 P2P D-Bus 接口 `dev.asl.Tpm1`（`/dev/asl/Tpm`），使用同步 UniFFI 0.33（内部单线程 Tokio 承载 D-Bus 连接）向 Kotlin 暴露 `NativeTpmSession` 与 `TpmStateStore` 回调接口。
+- `runtime/tpm/kotlin` 仅依赖 `framework/{foundation/kotlin/core,process/api,container/kotlin/driver}` 与 `contracts/parcel/process`（复用空令牌 `Binder`，零 `@BinderService`、零兄弟 `runtime/*`、零 `//app`）；归属可选 `split_tpm`（同包打包 `libasl.tpm.so`、`libtpms.so`、`libcrypto.so` 与许可证，缺装抛 `FeatureNotInstalledException`）。
+- `runtime/tpm/rust`（`libasl.tpm.so`，同步 UniFFI + 内置单线程 Tokio）在 `<dataDir>/run/tpm/<hex16>/tpm` 暴露 P2P D-Bus `dev.asl.Tpm1`（`/dev/asl/Tpm`），通过 `TpmStateStore` 回调 Kotlin 持久化。
 
-## 关键不变量
+## 关键不变量与雷区
 
-- `libtpms` 底层源自 TCG/MS TPM 2.0 参考实现，使用进程全局 C 静态变量，因此**每开启 `dev.asl.tpm=true` 的容器独占一个 `tpm:<containerId>` Employee 进程**，不得在同进程并发实例化多颗 TPM。
-- 运行时持久态（`permall` 等）经 `//framework/foundation/kotlin` 的 `KeyStoreEnvelope`（`AndroidKeyStore` 硬件 TEE 不可导出 `AES-256-GCM`）加密后原子写入 `<dataDir>/tpm/{c,n}/<hex32>/<blob>.bin`（`0600`），AAD 绑定 `<bucket>:<hex32>:<blob>`；匿名态 `c/` 随 `docker rm` 清理，具名态 `n/`（`dev.asl.tpm.name`）跨容器重建复用。
-- 热 checkpoint/restore 通过 `TPMLIB_GetState`/`TPMLIB_SetState` 覆盖 `PERMANENT + VOLATILE + SAVE_STATE`，经 D-Bus `ay` 字节数组在 Sentry 与 `TpmService` 间传输，并使用本机全局快照密钥 `asl.tpm.checkpoint.v1` 加密后随 `checkpoint.img` 单文件原子保存；恢复前必须先验签解密再切换 `libtpms` 状态，成功后立即以目标容器对应的 KeyStore 密钥落盘 `permall`。
+- **严格每容器独占进程**：`libtpms` 底层源自 TCG/MS TPM 2.0 参考实现并持有进程全局 C 静态变量，因此每个启用 `dev.asl.tpm=true` 的容器必须独占独立 `tpm:<containerId>` Employee，严禁同进程并发多实例。
+- **TEE 静态加密与匿名/具名分离**：运行态经 `framework/foundation/kotlin/core` `KeyStoreEnvelope`（`AndroidKeyStore` 不可导出 `AES-256-GCM`，AAD 绑定 `<bucket>:<hex32>:<blob>`）原子写入 `<dataDir>/tpm/{c,n}/<hex32>/<blob>.bin`（`0600`）；匿名态 `c/` 随 `docker rm` 销毁，具名态 `n/`（`dev.asl.tpm.name`）跨容器保留。
+- **热快照先验签后切换**：checkpoint/restore 覆盖 `PERMANENT + VOLATILE + SAVE_STATE`，经本机密钥 `asl.tpm.checkpoint.v1` 加密并随 `checkpoint.img` 原子落盘；恢复前必须先验签解密再调 `TPMLIB_SetState`，成功后立即按目标容器密钥落盘 `permall`。

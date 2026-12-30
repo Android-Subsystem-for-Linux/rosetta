@@ -12,7 +12,7 @@
 │   └── inference/                   # InferenceService：模型暂存 staging/ 与编译缓存 ep_context/
 ├── cache/
 │   └── asset-fd/                    # AssetSlices：重压缩/未对齐时的纯 EROFS 回退缓存（直映时为空）
-├── decorfs/                         # framework/decorfs：state 页与 buckets/000..255/
+├── decorfs/                         # framework/decorfs：state 页、l2s.intent 与 buckets/000..255/
 ├── engine/                          # EngineService：daemon.json、containerd.d/、docker/、run/ca-certificates.crt
 ├── run/                             # 跨服务运行时 UDS 端点（排除备份）
 │   ├── audio/pulse/native           # AudioService（共享单例 PulseAudio）
@@ -44,7 +44,7 @@
 | `code_cache/inference/` | `InferenceService` | `staging/` 加载完即删；`ep_context/` 原子重命名缓存并按版本自动淘汰 | [加速推理](../subsystems/inference/overview.md) |
 | `cache/asset-fd/` | `AssetSlices`（`framework/foundation`） | 直映 16 KiB 对齐 `libasl.erofs.*.so` 时为空并自动清扫；仅回退路径按指纹原子落盘 | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
 | `no_backup/employee-slots/` | `EmployeeSlotHandoff` | `:supervisor` 原子 `rename` 写入，`:employeeN` 实例化单次读取；死亡先验 ID 删除，`recover()` 清孤儿 | [服务与进程树](../subsystems/process/architecture.md) |
-| `decorfs/` | `framework/decorfs`（Sentry / Engine） | `AFS2`/`AFM2` 共享 `mmap` + `attrEpoch` + 256 桶 `flock` + 两级 Scrub | [decorfs 内部](../subsystems/decorfs/internals.md) |
+| `decorfs/` | `framework/decorfs`（Sentry / Engine） | `AFS2`/`AFM2` v3（32-bit CRC32C）共享 `mmap` + `attrEpoch` + 256 桶 `flock` + `l2s.intent` 与两级 Scrub | [decorfs 内部](../subsystems/decorfs/internals.md) |
 | `engine/` | `EngineService` | 上游 boltdb + decorfs 解层清理；`run/ca-certificates.crt` 启动期写入一次 `0600` 快照 | [容器引擎](../subsystems/engine/overview.md#进程目录与配置) |
 | `run/{audio,bluetooth,codec,camera}/` | 对应共享单例服务 | 全局单一监听端点，多容器复用；`audio/pulse/` 保留目录 inode | 各子系统文档 |
 | `run/{graphics,inference,tpm}/<hex16>/` | `EngineService` 建目录、对应服务监听 | `SHA-256(containerId)` 前 16 位防 `sun_path` 溢出；容器停止即移除（保留 `inference/models/<hex16>/` 至 `docker rm`） | 各子系统文档 |

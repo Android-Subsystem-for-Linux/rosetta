@@ -75,7 +75,7 @@ Sentry 公共层 `extensions/internal/hostdev/` 统一提供 P2P D-Bus 拨号与
 | `/dev/xta64` | 始终注册；A64 -> x86/x64 执行映像设备，同时服务 Linux ELF（Box64/Box32）与原生 ARM64 Wine PE DLL | [`/dev/xta64` 接口](../execution/x64-compat.md#devxta64-执行接口) · [Wine 仿真器](../execution/wine-compat.md) |
 | `/dev/ntsync` | 始终注册；内置 Linux NT 同步原语设备，供 Wine/Proton 使用 | [NT 同步设备](#nt-同步设备) |
 | `/dev/dri/card0` · `renderD128` | `dev.asl.virtgpu.socket`；VirtIO-GPU DRM 主/渲染节点（`226:0`/`226:128`），支持 KMS、page-flip、EDID 与热插拔 | [图形架构](../graphics/architecture.md) |
-| `/dev/input/event0..3` | 随 `dev.asl.virtgpu.socket`；4 节点 `evdev` 虚拟输入设备（触摸屏、键盘、相对/绝对鼠标） | [原生桌面与输入法](../graphics/desktop.md) |
+| `/dev/input/event0..6` | 随 `dev.asl.virtgpu.socket`；7 节点 `evdev` 虚拟输入设备（触摸屏、键盘、相对/绝对鼠标、直触手写笔、外接数位板、虚拟触控板） | [原生桌面与输入法](../graphics/desktop.md) |
 | `/dev/video0..N` | `dev.asl.camera.socket`；V4L2 Capture 虚拟摄像头（`81:0..N`，后摄/前摄/外接） | [摄像头子系统](../media/camera.md) |
 | `/dev/video32` · `video33` | `dev.asl.codec.socket`；V4L2 M2M 硬件视频解码（`81:32`）与编码（`81:33`） | [硬件视频编解码](../media/codec.md) |
 | `/dev/tpm0` · `tpmrm0` | `dev.asl.tpm.socket`；虚拟 TPM 2.0 原始帧（`10:224`）与内核资源管理器（`{dyn}:65536`） | [虚拟 TPM 2.0](../devices/tpm.md) |
@@ -106,7 +106,7 @@ Sentry 公共层 `extensions/internal/hostdev/` 统一提供 P2P D-Bus 拨号与
 |---|---|---|
 | `asl` 共享协议区 | 共享 `pgalloc.MemoryFile`（`"asl-memory"`），每 `AddressSpace` 以 `16 KiB` 对齐分配 `ProtocolBytes`（`0x814000`），经 `IExecutor.attach` 交付 | 引用归零并完成[executor Binder 死亡确认](../process/lifecycle.md#最终退役)后归还区间 |
 | guest / `tmpfs` `MemoryFile` | 普通 `memfd` + 上游 `pgalloc`（不启用 `DiskBackedFile`）；经[映射文件协议](../ipc/executor-channel.md#映射文件协议与闲置缓存)批量交付复用 | 16 KiB 宿主页上的 `DelayedEvictionManual`、`subreleased16k` 空洞归并及 48 MiB 共享不可变相位重对齐缓存（`PhaseCache`）机制见[双宿主页与子页虚拟化](../execution/subpage-virtualization.md#layer-1-sentry-与-gvisor-双页兼容) |
-| JIT code arena | executor 私有普通 `memfd`（24 MiB L1 Arena） | 随 W^X 发布与整窗 `munmap` 回收，见[缓存与代码一致性](../execution/cache-and-coherence.md) |
+| JIT code arena | executor 私有普通 `memfd`（64 MiB 稀疏 L1 Arena） | 随 W^X 发布与整窗 `munmap` 回收，见[缓存与代码一致性](../execution/cache-and-coherence.md) |
 | [共享内存字节通道](../ipc/binder.md#共享内存字节通道sharedreadablechannel--sharedwritablechannel) | Sentry 创建 8 x 16 KiB 环形 `memfd`，随控制 socket 交付消费方 | 流结束或取消后随 FD 与映射立即释放 |
 | DBT 持久缓存 | 普通文件（`code_cache/shim/{group}/`），`SHC3` 跨进程无锁 `MAP_SHARED` 哈希表 `.table` + 追加 Zstd `.data` | 非 `memfd`，由 executor 缓存线程读写并在进程间共享页缓存，详见[缓存与代码一致性](../execution/cache-and-coherence.md) |
 

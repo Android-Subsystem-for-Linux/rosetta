@@ -150,7 +150,7 @@ Headline numbers measured on a **Redmi 22101317C (Snapdragon 4 Gen 1 / Adreno 61
 | **Phosh / Plasma Mobile / GNOME 48.7** (120 Hz real panel) | Tier 1 HWC `DEVICE` | **106.2 FPS** drag · **0 ms** idle | **+0 KiB** EGL leak | [graphics-and-desktop.md](docs/results/graphics-and-desktop.md) |
 | **TCP networking** (`host` / NAT / L2 bridge 4-stream) | 23.84 Gbps `native_lo` | **13.59 / 7.12 / 3.95 Gbps** | **0 retransmits** on bridge | [network.md](docs/results/network.md) |
 | **Filesystem (`decorfs` v2)** (default `CreateUnlink` / 3-level `StatAt`) | — / 6,634 ns (`Shared`) | **39.1 µs / 581 ns** | **11.4×** `Exclusive` `stat` | [filesystem.md](docs/results/filesystem.md) |
-| **HW video decode & audio** (1080p60 V4L2/VA-API · AAudio MMAP) | FFmpeg SW / pure socket | **171 FPS (`PSNR=inf`) · 25.9 ms** | **1.7–2.5× / 2.23×** lower CPU | [audio.md](docs/results/audio.md) |
+| **HW video decode & audio** (1080p60 V4L2/VA-API · AAudio MMAP) | FFmpeg SW / pure socket | **171 FPS (`PSNR=inf`) · 25.9 ms** | **1.7–2.5× / 2.23×** lower CPU | [codec](docs/results/graphics-and-desktop.md#8-独立-codecservice-与硬件视频编解码--va-api--零拷贝录屏实测) · [audio.md](docs/results/audio.md) |
 
 See also [shim.md](docs/results/shim.md) (syscalls, library calls, PMU) and [acceptance.md](docs/results/acceptance.md) (conformance & 16 KiB verification).
 
@@ -168,7 +168,7 @@ All host virtualization extensions are **disabled by default** and enabled decla
 
 | Category | Labels (`dev.asl.*`) | Exposed Inside Container |
 | :--- | :--- | :--- |
-| **Display & GPU** | `graphics`, `graphics.vulkan-driver` | Virtual DRM/KMS (`/dev/dri/card0`), `/dev/input/event0..3`, Vulkan 1.1–1.4 (incl. built-in Turnip / PanVK / RADV), GLES 3.2, GL 4.0/4.6 |
+| **Display & GPU** | `graphics`, `graphics.vulkan-driver` | Virtual DRM/KMS (`/dev/dri/card0`), `/dev/input/event0..6`, Vulkan 1.1–1.4 (incl. built-in Turnip / PanVK / RADV), GLES 3.2, GL 4.0/4.6 |
 | **Audio, Codec & Camera** | `audio`, `codec`, `camera` | PulseAudio (`asl_output`/`asl_input`), V4L2/VA-API `/dev/video32..33`, CameraX `/dev/video0..N` (CPU/AHB zero-copy) |
 | **Hardware Peripherals** | `bluetooth`, `usb`, `tpm`, `tpm.name` | BlueZ `AF_BLUETOOTH` (`hci0`), dynamic `/dev/bus/usb/*` + uevent, TEE-encrypted TPM 2.0 (`/dev/tpm{0,rm0}`) |
 | **NPU & Host Integration** | `inference`, `fonts`, `ca-certs`, `network.bind`, `allow-suid` | KServe v2 gRPC + `/dev/shm` zero-copy, read-only system/host fonts, hot-reloaded Android CA bundle, per-network routing & `sudo` support |

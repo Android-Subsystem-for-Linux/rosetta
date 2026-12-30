@@ -68,7 +68,7 @@ flowchart TB
 | A64 控制流 | 支持区域、调用区域与跨产物跳转表衔接；跨冷边界的独占进展未实现 |
 | A64 系统指令 | 显式白名单，见[系统指令](codegen.md#系统指令) |
 | x86 / x64 前端 | 覆盖 32 位 `Isa::X86` 与 64 位 `Isa::X64`；已支持指令与语义差异见 [x86 / x64 前端](x64-frontend.md)，完整 AVX/AVX2、全部 Linux 信号与线程语义尚未验收 |
-| 代码缓存 | 进程内 24 MiB L1 Arena 满额整体回收；L2 `SHC3` 共享 mmap 持久缓存由后台线程复用兼容产物；普通绝对数据地址重定位与多块组合缓存未实现，见[缓存与代码一致性](cache-and-coherence.md) |
+| 代码缓存 | 进程内 64 MiB L1 Arena 满额整体回收；L2 `SHC3` 共享 mmap 持久缓存由后台线程复用兼容产物；普通绝对数据地址重定位与多块组合缓存未实现，见[缓存与代码一致性](cache-and-coherence.md) |
 | 线程与进程 | Hosted Create/Start/停止、`fork`、`clone`/`clone3`、pthread、`vfork`、`execve` 已有验证；线程迁移、全部 clone 选项与非局部跳转未全量验收 |
 | 产品 | Employee 进程使用 `shim`；[验收结果](../../results/acceptance.md)与[分层成本](../../results/shim.md)分别标注产品 APK 或独立 Hosted 路径 |
 
