@@ -13,11 +13,20 @@ impl X64 {
         let Value::Immediate(control) = self.value(self.vector_immediate()?)? else {
             return Err(self.unsupported());
         };
+        // Intel SDM Vol. 2 (Type 4 例外)：PCMP{E,I}STR{I,M} 及其 VEX 形式均不要求 16 B 对齐。
+        let right = if self.instruction.operand(self.vector.right).is_memory() {
+            VectorSource::Memory {
+                address: self.address(self.vector.right, true)?,
+                aligned: false,
+            }
+        } else {
+            VectorSource::Register(self.xmm(self.vector.right)?)
+        };
         Ok(Operation::X64StringCompare {
             implicit,
             result,
             left,
-            right: self.vector_source(self.vector.right)?,
+            right,
             control: control as u8,
             vex: self.vector.vex,
         })

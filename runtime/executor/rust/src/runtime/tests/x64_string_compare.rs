@@ -1,6 +1,6 @@
 //! SSE4.2 字符串矩阵的索引、掩码和独立标志验证。
 use super::x64_fixture::Fixture;
-use super::x64_simd::{CAPACITY, PC, finish, state};
+use super::x64_simd::{CAPACITY, PC, SLOT, finish, state};
 use super::*;
 
 fn execute(fixture: &mut Fixture, bytes: &[u8], before: &Frame) -> Frame {
@@ -90,4 +90,37 @@ fn explicit_equal_ordered_finds_substring_without_inventing_of() {
     let mut expected = after(&before, bytes.len(), false, true, false, false);
     expected.gpr[1] = 16;
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn unaligned_legacy_sse42_memory_operands_execute_without_gp() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let unaligned = SLOT + 0x0e;
+    fixture.write_bytes(unaligned as usize, b"GET / HTTP/1.1\r\n");
+
+    // 精确复现 node:26-slim llhttp 指令：`66 41 0f 3a 61 06 14` = `pcmpestri xmm0, [r14], 0x14`
+    // （imm8=0x14：无符号字节 Ranges + 负极性，找出首个不在 `0x20..=0x7e` 范围内的 `\r` 下标 14）。
+    let mut before = state(&fixture);
+    before.q[0] = *b" ~              ";
+    before.gpr[0] = 2; // eax = 1 range pair [0x20, 0x7e]
+    before.gpr[2] = 16; // edx = len([r14])
+    before.gpr[14] = unaligned;
+    let pcmpestri = &[0x66, 0x41, 0x0f, 0x3a, 0x61, 0x06, 0x14][..];
+    let actual = execute(&mut fixture, pcmpestri, &before);
+    assert_eq!(actual.pc, PC + pcmpestri.len() as u64);
+    assert_eq!(
+        actual.gpr[1], 14,
+        "first CR (0x0d outside 0x20..=0x7e) at index 14"
+    );
+
+    // legacy SSE PCMPISTRI xmm0, [r14], 0x00 (unaligned offset SLOT + 1)
+    let odd = SLOT + 1;
+    fixture.write_bytes(odd as usize, b"hello world\0    ");
+    let mut before = state(&fixture);
+    before.q[0] = *b"w\0              ";
+    before.gpr[14] = odd;
+    let pcmpistri = &[0x66, 0x41, 0x0f, 0x3a, 0x63, 0x06, 0x00][..];
+    let actual = execute(&mut fixture, pcmpistri, &before);
+    assert_eq!(actual.pc, PC + pcmpistri.len() as u64);
+    assert_eq!(actual.gpr[1], 6, "'w' in 'hello world' at index 6");
 }
