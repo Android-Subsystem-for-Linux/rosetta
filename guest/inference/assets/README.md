@@ -9,7 +9,7 @@ You do **not** need custom drivers, patched runtimes, or host SDKs inside the co
 | --- | --- | --- | --- |
 | KServe v2 gRPC endpoint | `unix:///mnt/asl/run/inference/grpc.sock` | `ro` dir, `0666` socket | Isolated per container; gRPC only (no HTTP/REST socket) |
 | Model repository | `/mnt/inference/models/` | `rw` | Isolated per container; persists across `stop`/`start`, deleted on `rm` |
-| Zero-copy shared memory | `/dev/shm/<key>` | `rw` (`tmpfs`) | Standard POSIX `shm_open`; host maps the same physical pages zero-copy |
+| Zero-copy shared memory | `/dev/shm/<key>` | `rw` (`tmpfs`) | Standard POSIX `shm_open`; the host maps the same physical pages without copying |
 | Context guide | `/mnt/asl/opt/inference/README.md` | `ro` (EROFS) | Usage guide & protocol reference |
 
 ## Model Repository Layout
@@ -28,7 +28,7 @@ Place ONNX models under `/mnt/inference/models/` using the standard Triton direc
 Rules:
 - `<model_name>` must be a single path segment (no `/`, `\`, `.`, `..`, or NUL).
 - Symlinks escaping the repository are rejected (`O_NOFOLLOW`).
-- During `RepositoryModelLoad`, the host copies the model (and sibling external weights) into host-private memory/storage before closing the guest FD. Modifying or deleting files afterward does not affect an active session; call `load_model` again for safe hot reload (in-flight requests finish on the previous session).
+- During `RepositoryModelLoad`, the host copies the model (and any sibling external weights) into host-private memory or staging storage before closing the container's file descriptor. Modifying or deleting files afterward does not affect an active session; call `load_model` again for a safe hot reload (in-flight requests finish on the previous session).
 
 ## Quickstart (Python `tritonclient[grpc]`)
 
@@ -107,7 +107,7 @@ finally:
 ```
 
 Shared memory caveats:
-- Once registered, the host seals `/dev/shm/<key>` with `F_SEAL_SHRINK`; calling `ftruncate` to shrink it returns `EPERM` (protects the host against `SIGBUS`).
+- Once a region is registered, the host seals `/dev/shm/<key>` with `F_SEAL_SHRINK` to protect against `SIGBUS`; calling `ftruncate` to shrink it returns `EPERM`.
 - `byte_size` must be `> 0`, and output spans must not overlap any input or other output span on the same backing `/dev/shm/<key>` (even across aliased region names).
 
 ### 3. Bidirectional Streaming (`ModelStreamInfer`)
@@ -129,7 +129,7 @@ Frames execute in FIFO order on the stream. Per-frame errors are returned in `Mo
 
 ## Host Backends & Selection
 
-Host execution is powered by ONNX Runtime (`libonnxruntime.so`) with automatic accelerator routing:
+Host inference runs on ONNX Runtime (`libonnxruntime.so`) and selects the execution backend in the following priority order:
 
 1. Explicit `RepositoryModelLoadRequest.parameters["backend"]` (or `"provider"`), if passed.
 2. `config.pbtxt` `parameters { key: "backend" value: { string_value: "<value>" } }`.
@@ -146,7 +146,7 @@ platform: "onnxruntime_onnx"
 instance_group [{ count: 1 kind: KIND_CPU }]
 ```
 
-Extra `RepositoryModelLoadRequest.parameters` keys are forwarded as EP options. For example, on MediaTek NeuroPilot, `NEURON_FLAG_USE_FP16="1"` enables FP16 offload for FP32 models (default `0` natively offloads INT8/UINT8/QDQ and FP16 models).
+Additional keys in `RepositoryModelLoadRequest.parameters` are forwarded as execution provider (EP) options. For example, on MediaTek NeuroPilot, passing `NEURON_FLAG_USE_FP16="1"` allows FP32 models to run in FP16 on the NPU (the default `0` runs INT8/UINT8/QDQ and FP16 models natively).
 
 ## Protocol Surface & Limits
 
@@ -154,4 +154,4 @@ Extra `RepositoryModelLoadRequest.parameters` keys are forwarded as EP options. 
 - **Unsupported RPCs / features** (return gRPC `UNIMPLEMENTED`): `ModelStatistics`, `CudaSharedMemory*`, `TraceSetting`, `LogSettings`, HTTP/REST endpoints, and typed `InferTensorContents` fields (always send binary `raw_input_contents` or system shared memory; `tritonclient.grpc` does this by default).
 - **Supported tensor dtypes**: `BOOL`, `UINT8`, `UINT16`, `UINT32`, `UINT64`, `INT8`, `INT16`, `INT32`, `INT64`, `FP16`, `BF16`, `FP32`, `FP64` (no `BYTES`/string tensors).
 - **Max gRPC message size**: `128 MiB` (use `/dev/shm` for larger payloads).
-- **Checkpoint / restore & subcontainers**: Containers with `dev.asl.inference=true` cannot be checkpointed/restored and cannot share a network namespace as `--network container:<id>` subcontainers.
+- **Checkpoint / restore & subcontainers**: Containers with `dev.asl.inference=true` do not support checkpoint/restore and cannot run as `--network container:<id>` subcontainers.
