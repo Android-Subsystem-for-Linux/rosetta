@@ -31,6 +31,7 @@ const MAX_NOTE_BYTES: u64 = 1024 * 1024;
 const MAX_PHDR_TABLE_BYTES: u64 = 1024 * 1024;
 const POSIX_FILE_TYPE_MASK: u32 = 0o170_000;
 const POSIX_FILE_TYPE_SYMLINK: u32 = 0o120_000;
+const ZIP_READ_BUF_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Error, uniffi::Error)]
 pub enum ZipInspectError {
@@ -68,7 +69,8 @@ pub struct NativeApkErofsLocation {
 pub fn scan_apk_erofs_entries(apk_path: String) -> Result<Vec<String>, ZipInspectError> {
     validate_path(&apk_path, "APK path")?;
     let file = open_regular_file(&apk_path)?;
-    let archive = ZipArchive::new(file).map_err(|err| map_zip_err(&apk_path, err))?;
+    let archive = ZipArchive::new(io::BufReader::with_capacity(ZIP_READ_BUF_BYTES, file))
+        .map_err(|err| map_zip_err(&apk_path, err))?;
     let min_len = EROFS_ENTRY_PREFIX.len() + EROFS_ENTRY_SUFFIX.len() + 1;
     let mut entries = Vec::new();
     for name_res in archive.file_names() {
@@ -106,7 +108,8 @@ pub fn locate_apk_erofs_payload(
         .len();
 
     let (entry_data_offset, entry_lfh_offset, entry_size, entry_crc32, inner_file) = {
-        let mut archive = ZipArchive::new(file).map_err(|err| map_zip_err(&apk_path, err))?;
+        let mut archive = ZipArchive::new(io::BufReader::with_capacity(ZIP_READ_BUF_BYTES, file))
+            .map_err(|err| map_zip_err(&apk_path, err))?;
         let entry =
             archive
                 .get_raw_by_raw_name(entry_name.as_bytes())
@@ -154,7 +157,13 @@ pub fn locate_apk_erofs_payload(
         let lfh_offset = entry.header_start();
         let crc32 = entry.crc32();
         drop(entry);
-        (data_offset, lfh_offset, size, crc32, archive.into_inner())
+        (
+            data_offset,
+            lfh_offset,
+            size,
+            crc32,
+            archive.into_inner().into_inner(),
+        )
     };
 
     let payload = parse_erofs_elf_note(&inner_file, entry_data_offset, entry_size)?;
@@ -184,12 +193,18 @@ pub fn locate_elf_erofs_payload(
 }
 
 /// Scans `zip_path`'s Central Directory via `zip::ZipArchive`, enforcing `max_entries` and
-/// rejecting any POSIX symlink entry (`S_IFLNK`).
+/// rejecting duplicate entry names or any POSIX symlink entry (`S_IFLNK`).
 #[uniffi::export]
 pub fn verify_zip_no_symlinks(zip_path: String, max_entries: u32) -> Result<(), ZipInspectError> {
     validate_path(&zip_path, "ZIP path")?;
     let file = open_regular_file(&zip_path)?;
-    let mut archive = ZipArchive::new(file).map_err(|err| map_zip_err(&zip_path, err))?;
+    let archive = ZipArchive::new(io::BufReader::with_capacity(ZIP_READ_BUF_BYTES, file))
+        .map_err(|err| map_zip_err(&zip_path, err))?;
+    if archive.has_duplicate_names() {
+        return Err(ZipInspectError::InvalidArchive {
+            detail: format!("archive contains duplicate entry names: {zip_path}"),
+        });
+    }
     let count = archive.len();
     if count > max_entries as usize {
         return Err(ZipInspectError::InvalidArchive {
@@ -198,7 +213,7 @@ pub fn verify_zip_no_symlinks(zip_path: String, max_entries: u32) -> Result<(), 
     }
     for index in 0..count {
         let entry = archive
-            .by_index_raw(index)
+            .by_index_data(index)
             .map_err(|err| map_zip_err(&zip_path, err))?;
         let is_posix_symlink = entry
             .unix_mode()
@@ -703,5 +718,65 @@ mod tests {
         let err = verify_zip_no_symlinks(sym_file.path().to_string_lossy().into_owned(), 16)
             .expect_err("symlink must be rejected");
         assert!(matches!(err, ZipInspectError::ForbiddenSymlink { entry } if entry == "link.so"));
+    }
+
+    fn replace_all_bytes(haystack: &mut [u8], needle: &[u8], replacement: &[u8]) {
+        assert_eq!(needle.len(), replacement.len());
+        let mut i = 0;
+        while i + needle.len() <= haystack.len() {
+            if &haystack[i..i + needle.len()] == needle {
+                haystack[i..i + needle.len()].copy_from_slice(replacement);
+                i += needle.len();
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn verify_zip_no_symlinks_rejects_duplicate_names_and_scans_central_directory_only() {
+        let regular = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Stored)
+            .unix_permissions(0o100_644);
+
+        // Entry 0 is a symlink shadowed by Entry 1 (regular file) with the exact same name.
+        let mut dup_writer = ZipWriter::new(Cursor::new(Vec::new()));
+        dup_writer
+            .add_symlink(
+                "dup_a.so",
+                "/etc/passwd",
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+            )
+            .expect("add symlink");
+        dup_writer
+            .start_file("dup_b.so", regular)
+            .expect("start regular shadowing entry");
+        dup_writer.write_all(b"\x7fELF").expect("write regular");
+        let mut dup_bytes = dup_writer.finish().expect("finish dup zip").into_inner();
+        replace_all_bytes(&mut dup_bytes, b"dup_b.so", b"dup_a.so");
+        let dup_file = write_temp(&dup_bytes);
+        let err = verify_zip_no_symlinks(dup_file.path().to_string_lossy().into_owned(), 16)
+            .expect_err("duplicate entry shadowing symlink must be rejected");
+        assert!(matches!(err, ZipInspectError::InvalidArchive { .. }));
+
+        // Duplicate regular entries cannot bypass max_entries via deduplicated IndexMap length.
+        let mut dup_regular = write_zip(&[
+            ("same_1.so", b"one", regular),
+            ("same_2.so", b"two", regular),
+        ]);
+        replace_all_bytes(&mut dup_regular, b"same_2.so", b"same_1.so");
+        let dup_regular_file = write_temp(&dup_regular);
+        let err = verify_zip_no_symlinks(dup_regular_file.path().to_string_lossy().into_owned(), 1)
+            .expect_err("duplicate entries must be rejected even when unique count <= max_entries");
+        assert!(matches!(err, ZipInspectError::InvalidArchive { .. }));
+
+        // Corrupting the LFH signature proves verification reads Central Directory only
+        // (`by_index_data`), without seeking to Local File Headers (`by_index_raw`).
+        let mut cd_only = write_zip(&[("driver.so", b"\x7fELF", regular)]);
+        let lfh = cd_only.windows(4).position(|w| w == b"PK\x03\x04").unwrap();
+        cd_only[lfh..lfh + 4].copy_from_slice(b"\x00\x00\x00\x00");
+        let cd_only_file = write_temp(&cd_only);
+        verify_zip_no_symlinks(cd_only_file.path().to_string_lossy().into_owned(), 16)
+            .expect("central-directory-only scan should not read local file headers");
     }
 }
