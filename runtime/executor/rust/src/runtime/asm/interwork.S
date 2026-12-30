@@ -262,15 +262,24 @@ b.cs shim_bridge_call_slow
 cmp x29, x17
 b.hi shim_bridge_call_slow
 sub x29, x29, #1
-eor x29, x29, x30
-lsr x29, x29, #12
-cbnz x29, shim_bridge_call_slow
+eor x17, x29, x30
+lsr x17, x17, #12
+cbnz x17, 9f
 lsr x17, x30, #12
 ldr x17, [x16, x17, lsl #3]
 cbz x17, 10f
 tbz x17, #1, shim_bridge_call_slow
 bic x17, x17, #0xfff
 add x30, x30, x17
+b 10f
+9:
+// 16 KiB 跨 4 KiB 边界：首尾两子页均为 Uniform（PTE == 0）时直走主窗口热路径，否则交 Rust 慢路径。
+lsr x29, x29, #12
+ldr x29, [x16, x29, lsl #3]
+cbnz x29, shim_bridge_call_slow
+lsr x17, x30, #12
+ldr x17, [x16, x17, lsl #3]
+cbnz x17, shim_bridge_call_slow
 10:
 add x30, x27, x30
 ldr x16, [x28, #{flags}]
@@ -298,9 +307,9 @@ ldr x17, [x28, #{window_size}]
 cmp x30, x17
 b.hi shim_bridge_call_slow
 sub x30, x30, #1
-eor x30, x30, x16
-lsr x30, x30, #12
-cbnz x30, shim_bridge_call_slow
+eor x17, x30, x16
+lsr x17, x17, #12
+cbnz x17, 11f
 ldr x17, [x28, #{page_table}]
 lsr x30, x16, #12
 ldr x30, [x17, x30, lsl #3]
@@ -308,6 +317,15 @@ cbz x30, 12f
 tbz x30, #1, shim_bridge_call_slow
 bic x30, x30, #0xfff
 add x16, x16, x30
+b 12f
+11:
+ldr x17, [x28, #{page_table}]
+lsr x30, x30, #12
+ldr x30, [x17, x30, lsl #3]
+cbnz x30, shim_bridge_call_slow
+lsr x30, x16, #12
+ldr x30, [x17, x30, lsl #3]
+cbnz x30, shim_bridge_call_slow
 12:
 add x16, x27, x16
 stp x4, x5, [x16, #{registers_gpr}+32]
@@ -371,11 +389,22 @@ add x23, x23, #1
 mov x24, #{breakpoint_1}
 b shim_interwork_leave_breakpoint
 
-// guarded 故障或 DIT 回退：保持 x64 现场，经 shim_leave 交给 Rust 冷路径处理。
+// guarded 故障、16 KiB M2 跨页或 DIT 回退：有执行视图与桥接缓存时交 Rust Gate::bridge_call，
+// 否则保留原始单字节 INT3 断点语义。
 .global shim_bridge_call_slow
 .hidden shim_bridge_call_slow
 shim_bridge_call_slow:
 shim_interwork_bridge_call_dit:
+ldr x16, [x28, #{call}]
+cbz x16, 77f
+ldr x16, [x28, #{cache}]
+cbz x16, 77f
+str x23, [x28, #{pc}]
+mov x16, #{execution_bridge_call}
+str x16, [x28, #{exit}]
+ldr x16, [x28, #{entry}]
+br x16
+77:
 add x16, x23, #1
 str x16, [x28, #{pc}]
 mov x16, #{breakpoint_1}

@@ -264,6 +264,13 @@ impl State {
             context.complete_x64_direct_syscall(a64_nr, sp_rec, resume_pc, &self.control)?;
             return Ok(X64Stop::Done);
         }
+        if stop == Stop::Boundary(ExitKind::ExecutionBridgeCall)
+            && context.frame().isa() == Isa::X64
+        {
+            return Ok(self
+                .handle_x64_bridge_call(context)?
+                .map_or(X64Stop::Done, X64Stop::Continue));
+        }
         if stop == Stop::Boundary(ExitKind::ExecutionCallbackReturn)
             && context.frame().isa() == Isa::X64
         {
@@ -410,7 +417,7 @@ impl State {
     }
 
     /// Some 表示仅完成 ISA 切换并返回原 token；None 表示 Context 已完成。
-    fn complete_fault<'a, 'q>(
+    pub(super) fn complete_fault<'a, 'q>(
         &'q self,
         mut context: Context<'a, 'q>,
         fault: Fault,

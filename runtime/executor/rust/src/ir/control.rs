@@ -79,6 +79,8 @@ pub enum ExitKind {
     ExecutionEnterPacked,
     /// x64 转移目标位于 `native_code_bitmap` 置位页；目标 A64 PC 位于 `Frame.pc`。
     ExecutionNativeTarget,
+    /// x64 单字节 `INT3` 直接调用桥接冷路径（16 KiB 跨页 / M2 Mixed / 缺页 / DIT）；`Frame.pc` 为 `INT3` PC。
+    ExecutionBridgeCall,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -120,6 +122,7 @@ impl ExitKind {
             }
             Self::ExecutionEnterPacked => (30, 0),
             Self::ExecutionNativeTarget => (31, 0),
+            Self::ExecutionBridgeCall => (32, 0),
             Self::CacheSync => (8, 0),
         };
         kind | ((length as u64) << 8) | (register << 16)
@@ -179,6 +182,7 @@ impl ExitKind {
             }
             30 => Self::ExecutionEnterPacked,
             31 => Self::ExecutionNativeTarget,
+            32 => Self::ExecutionBridgeCall,
             _ => return Err(InvalidExit),
         };
         let length = (value >> 8) as u8;
@@ -211,7 +215,10 @@ impl ExitKind {
                     | Self::ExecutionCall
                     | Self::ExecutionEnterPacked
             ) && length != 4)
-            || (kind == Self::ExecutionCallbackReturn && length != 1)
+            || (matches!(
+                kind,
+                Self::ExecutionCallbackReturn | Self::ExecutionBridgeCall
+            ) && length != 1)
             || (kind == Self::ExecutionNativeTarget && length != 0)
         {
             return Err(InvalidExit);

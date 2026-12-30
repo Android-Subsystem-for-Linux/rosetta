@@ -123,6 +123,7 @@ execution_call = const ExitKind::ExecutionCall.encode(4),
 execution_callback_return = const ExitKind::ExecutionCallbackReturn.encode(1),
 execution_enter_packed = const ExitKind::ExecutionEnterPacked.encode(4),
 execution_native_target = const ExitKind::ExecutionNativeTarget.encode(0),
+execution_bridge_call = const ExitKind::ExecutionBridgeCall.encode(1),
 exit_syscall = const ExecutionExit::Syscall as u64,
 exit_breakpoint = const ExecutionExit::Breakpoint as u64,
 exit_returned = const ExecutionExit::Returned as u64,
@@ -137,6 +138,7 @@ const _: () = assert!(
     core::mem::offset_of!(ExecutionBridgeRecord, gpr) + 56
         == core::mem::offset_of!(ExecutionBridgeRecord, call)
 );
+const _: () = assert!(core::mem::offset_of!(ExecutionBridgeRecord, call) == 96);
 const _: () = assert!(core::mem::size_of::<ExecutionStateView>() == 40);
 const _: () = assert!(core::mem::offset_of!(ExecutionStateView, doorbell) == 32);
 const _: () = assert!(core::mem::size_of::<ExecutionRegisters>() <= 4096);

@@ -1,5 +1,6 @@
 //! 执行映像入口的冷路径 ISA 切换（缺页/`Writebacks`/`DIT`/罕见延迟标志/直通 syscall
 //! 预写与恢复）。热路径全部由 `interwork.S` 在同一原生调用内完成，不经 Rust。
+mod bridge;
 mod memory;
 
 pub(in crate::runtime) use memory::AccessFault;

@@ -116,6 +116,56 @@ impl State {
         Ok(None)
     }
 
+    /// x64 单字节 `INT3` 桥接调用冷路径：经 `Gate::bridge_call` 解析 `bridge_cache` 并切入
+    /// A64 目标，自动恢复 16 KiB 未驻留别名槽/监视页写故障；未命中缓存时推进 `RIP += 1`
+    /// 按 `ExecutionExit::Breakpoint` 交付，真实访存故障经 `complete_fault` 交由 Sentry 缺页重试。
+    pub(super) fn handle_x64_bridge_call<'a, 'q>(
+        &'q self,
+        mut context: Context<'a, 'q>,
+    ) -> io::Result<Option<Context<'a, 'q>>> {
+        let mut retries = 0u32;
+        loop {
+            self.prepare_gate_frame(context.frame_mut());
+            // SAFETY: Hosted 仅在已安装信号处置的执行线程上处理出口；窗口与 PTE 表随 State 存活。
+            match unsafe { Gate::bridge_call(context.frame_mut()) } {
+                Ok(true) => return Ok(Some(context)),
+                Ok(false) => {
+                    let frame = context.frame_mut();
+                    frame.pc = frame.pc.wrapping_add(1);
+                    return self.execution_exit(
+                        context,
+                        ExecutionEvent {
+                            exit: ExecutionExit::Breakpoint,
+                            detail: 0,
+                        },
+                        None,
+                    );
+                }
+                Err(error) => {
+                    let Some(access) = Self::access(&error) else {
+                        return Err(error);
+                    };
+                    if retries >= 8 {
+                        let fault = self.execution_access_fault(access)?;
+                        return self.complete_fault(context, fault);
+                    }
+                    retries += 1;
+                    match self.resolve_gate_fault(access)? {
+                        GateRetry::Retry => continue,
+                        GateRetry::NeedsEviction => {
+                            context.drop_permit();
+                            self.evict_alias_pool_suspended()?;
+                            // 退还执行许可淘汰后立即交回 `run.rs` 主循环，由 `ensure_permit`
+                            // 重新获取许可并检查停止状态后再重入 `INT3` 重试，绝不无许可访存。
+                            return Ok(Some(context));
+                        }
+                        GateRetry::Fault(fault) => return self.complete_fault(context, fault),
+                    }
+                }
+            }
+        }
+    }
+
     /// 命中直通白名单且本线程未置 `DISABLE_DIRECT_SYSCALL` 时返回目标 A64 系统调用号。
     pub(super) fn direct_syscall_target(&self, frame: &Frame) -> Option<u16> {
         use asl_abi_shim::{
