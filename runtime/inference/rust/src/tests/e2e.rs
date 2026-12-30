@@ -3,13 +3,14 @@
 use std::{
     collections::HashMap,
     io::{Read, Seek, SeekFrom},
-    sync::Arc,
+    sync::{Arc, Barrier, atomic::Ordering},
     time::Duration,
 };
 
 use super::{
-    FakeSentryShm, MockEngine, ShortTempDir, connect_grpc_uds, decode_f32s, encode_f32s,
-    new_client_rt, probe_h2_uds_authority, shm_params, write_mock_model,
+    ConcurrencyTracker, FakeSentryShm, MockEngine, OutputPathStats, ShortTempDir, connect_grpc_uds,
+    decode_f32s, encode_f32s, new_client_rt, probe_h2_uds_authority, shm_params,
+    shm_params_with_offset, write_mock_model, write_model_config,
 };
 use crate::{
     proto::inference::{
@@ -33,10 +34,8 @@ fn duplicate_bind_container_preserves_live_dbus_and_grpc_sockets() {
     let dbus = tmp.path().join("d.sock");
     write_mock_model(&models, "demo", "1", 2.0);
 
-    let server = InferenceServer::start(Arc::new(MockEngine {
-        delay: Duration::ZERO,
-    }))
-    .expect("start server");
+    let server = InferenceServer::start(Arc::new(MockEngine::with_delay(Duration::ZERO)))
+        .expect("start server");
 
     // Cold start binds once via surviving-dir scan, then again via onSingletonReady.
     server
@@ -100,10 +99,8 @@ fn dual_container_isolation_and_metadata_rpcs() {
     write_mock_model(&models_a, "demo", "1", 2.0);
     write_mock_model(&models_b, "demo", "1", 10.0);
 
-    let server = InferenceServer::start(Arc::new(MockEngine {
-        delay: Duration::ZERO,
-    }))
-    .expect("start server");
+    let server = InferenceServer::start(Arc::new(MockEngine::with_delay(Duration::ZERO)))
+        .expect("start server");
     assert!(server.is_idle());
     server
         .bind_container(
@@ -282,10 +279,9 @@ fn shm_bidirectional_dbus_overlap_and_hot_reload() {
     let dbus = tmp.path().join("d.sock");
     write_mock_model(&models, "demo", "1", 2.0);
 
-    let server = InferenceServer::start(Arc::new(MockEngine {
-        delay: Duration::from_millis(25),
-    }))
-    .expect("start server");
+    let server =
+        InferenceServer::start(Arc::new(MockEngine::with_delay(Duration::from_millis(25))))
+            .expect("start server");
     server
         .bind_container(
             "cccc3333cccc3333".to_owned(),
@@ -481,10 +477,8 @@ fn grpc_uds_percent_encoded_authority_accepted_and_invalid_rejected() {
     let staging = dir.path().join("staging");
     std::fs::create_dir_all(&models).unwrap();
 
-    let server = InferenceServer::start(Arc::new(MockEngine {
-        delay: Duration::ZERO,
-    }))
-    .expect("start server");
+    let server = InferenceServer::start(Arc::new(MockEngine::with_delay(Duration::ZERO)))
+        .expect("start server");
     server
         .bind_container(
             "c_auth".to_owned(),
@@ -522,6 +516,344 @@ fn grpc_uds_percent_encoded_authority_accepted_and_invalid_rejected() {
                 "expected RST_STREAM for malformed authority {bad_auth:?}"
             );
         }
+    });
+    server.shutdown();
+}
+
+#[test]
+fn shm_output_zero_copy_dynamic_unaligned_and_mixed_raw_paths() {
+    let tmp = ShortTempDir::new("shmpaths");
+    let models = tmp.path().join("m");
+    let staging = tmp.path().join("st");
+    let sock = tmp.path().join("g.sock");
+    let dbus = tmp.path().join("d.sock");
+
+    // Static multi-output model (for aligned zero-copy, unaligned fallback, and mixed shm+raw).
+    write_mock_model(&models, "static_multi", "1", 2.0);
+    write_model_config(
+        &models,
+        "static_multi",
+        r#"
+        name: "static_multi"
+        input [{ name: "input" data_type: TYPE_FP32 dims: [1, 4] }]
+        output [
+            { name: "output" data_type: TYPE_FP32 dims: [1, 4] },
+            { name: "aux" data_type: TYPE_FP32 dims: [1, 4] }
+        ]
+        "#,
+    );
+
+    // Dynamic-shape output model (must take single-copy direct fallback).
+    write_mock_model(&models, "dynamic_model", "1", 4.0);
+    write_model_config(
+        &models,
+        "dynamic_model",
+        r#"
+        name: "dynamic_model"
+        input [{ name: "input" data_type: TYPE_FP32 dims: [-1, 4] }]
+        output [{ name: "output" data_type: TYPE_FP32 dims: [-1, 4] }]
+        "#,
+    );
+
+    let stats = Arc::new(OutputPathStats::default());
+    let server = InferenceServer::start(Arc::new(MockEngine {
+        delay: Duration::ZERO,
+        output_stats: Some(Arc::clone(&stats)),
+        concurrency: None,
+    }))
+    .expect("start server");
+    server
+        .bind_container(
+            "eeee6666eeee6666".to_owned(),
+            sock.clone(),
+            dbus.clone(),
+            models,
+            staging,
+        )
+        .expect("bind");
+
+    new_client_rt().block_on(async {
+        let sentry = FakeSentryShm::new();
+        let _conn = sentry.connect_and_attach(&dbus).await;
+        let _in4 = sentry.insert_memfd("in4", &encode_f32s(&[1.0, 2.0, 3.0, 4.0]));
+        let _in8 = sentry.insert_memfd(
+            "in8",
+            &encode_f32s(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]),
+        );
+        let mut out_buf_file = sentry.insert_memfd("out_buf", &[0xEEu8; 64]);
+
+        let mut client = connect_grpc_uds(sock).await;
+        for name in ["static_multi", "dynamic_model"] {
+            client
+                .repository_model_load(RepositoryModelLoadRequest {
+                    model_name: name.to_owned(),
+                    ..Default::default()
+                })
+                .await
+                .expect("load model");
+        }
+        for (reg, key, sz) in [
+            ("in4", "/in4", 16),
+            ("in8", "/in8", 32),
+            ("out", "/out_buf", 64),
+        ] {
+            client
+                .system_shared_memory_register(SystemSharedMemoryRegisterRequest {
+                    name: reg.to_owned(),
+                    key: key.to_owned(),
+                    offset: 0,
+                    byte_size: sz,
+                })
+                .await
+                .expect("register shm");
+        }
+
+        // 1. Static aligned shm output -> zero-copy path; second output -> raw gRPC output.
+        let mixed_resp = client
+            .model_infer(ModelInferRequest {
+                model_name: "static_multi".to_owned(),
+                inputs: vec![InferInputTensor {
+                    name: "input".to_owned(),
+                    datatype: "FP32".to_owned(),
+                    shape: vec![1, 4],
+                    parameters: shm_params("in4", 16),
+                    contents: None,
+                }],
+                outputs: vec![
+                    InferRequestedOutputTensor {
+                        name: "output".to_owned(),
+                        parameters: shm_params_with_offset("out", 0, 16),
+                    },
+                    InferRequestedOutputTensor {
+                        name: "aux".to_owned(),
+                        parameters: HashMap::new(),
+                    },
+                ],
+                ..Default::default()
+            })
+            .await
+            .expect("mixed shm+raw infer")
+            .into_inner();
+        assert_eq!(stats.zero_copy_writes.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.direct_copy_writes.load(Ordering::Relaxed), 0);
+        assert_eq!(stats.raw_writes.load(Ordering::Relaxed), 1);
+        assert_eq!(mixed_resp.raw_output_contents.len(), 2);
+        assert!(mixed_resp.raw_output_contents[0].is_empty());
+        assert_eq!(
+            decode_f32s(&mixed_resp.raw_output_contents[1]),
+            vec![3.0, 6.0, 9.0, 12.0]
+        );
+        let mut raw = [0u8; 64];
+        out_buf_file.seek(SeekFrom::Start(0)).unwrap();
+        out_buf_file.read_exact(&mut raw).unwrap();
+        assert_eq!(decode_f32s(&raw[..16]), vec![2.0, 4.0, 6.0, 8.0]);
+
+        // 2. Static FP32 output at unaligned offset (2 % 4 != 0) -> single-copy fallback path.
+        let unaligned_resp = client
+            .model_infer(ModelInferRequest {
+                model_name: "static_multi".to_owned(),
+                inputs: vec![InferInputTensor {
+                    name: "input".to_owned(),
+                    datatype: "FP32".to_owned(),
+                    shape: vec![1, 4],
+                    parameters: shm_params("in4", 16),
+                    contents: None,
+                }],
+                outputs: vec![InferRequestedOutputTensor {
+                    name: "output".to_owned(),
+                    parameters: shm_params_with_offset("out", 18, 16),
+                }],
+                ..Default::default()
+            })
+            .await
+            .expect("unaligned shm infer")
+            .into_inner();
+        assert!(unaligned_resp.raw_output_contents.is_empty());
+        assert_eq!(stats.zero_copy_writes.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.direct_copy_writes.load(Ordering::Relaxed), 1);
+        out_buf_file.seek(SeekFrom::Start(0)).unwrap();
+        out_buf_file.read_exact(&mut raw).unwrap();
+        assert_eq!(&raw[16..18], &[0xEE, 0xEE]);
+        assert_eq!(decode_f32s(&raw[18..34]), vec![2.0, 4.0, 6.0, 8.0]);
+
+        // 3. Dynamic-shape model at aligned offset -> single-copy fallback path, [2, 4] = 32 B.
+        let dyn_resp = client
+            .model_infer(ModelInferRequest {
+                model_name: "dynamic_model".to_owned(),
+                inputs: vec![InferInputTensor {
+                    name: "input".to_owned(),
+                    datatype: "FP32".to_owned(),
+                    shape: vec![2, 4],
+                    parameters: shm_params("in8", 32),
+                    contents: None,
+                }],
+                outputs: vec![InferRequestedOutputTensor {
+                    name: "output".to_owned(),
+                    parameters: shm_params_with_offset("out", 32, 32),
+                }],
+                ..Default::default()
+            })
+            .await
+            .expect("dynamic shm infer")
+            .into_inner();
+        assert!(dyn_resp.raw_output_contents.is_empty());
+        assert_eq!(dyn_resp.outputs[0].shape, vec![2, 4]);
+        assert_eq!(stats.direct_copy_writes.load(Ordering::Relaxed), 2);
+        out_buf_file.seek(SeekFrom::Start(0)).unwrap();
+        out_buf_file.read_exact(&mut raw).unwrap();
+        assert_eq!(
+            decode_f32s(&raw[32..64]),
+            vec![4.0, 8.0, 12.0, 16.0, 20.0, 24.0, 28.0, 32.0]
+        );
+
+        // 4. Dynamic output exceeding shared_memory_byte_size fails without mutating shm.
+        let overflow_err = client
+            .model_infer(ModelInferRequest {
+                model_name: "dynamic_model".to_owned(),
+                inputs: vec![InferInputTensor {
+                    name: "input".to_owned(),
+                    datatype: "FP32".to_owned(),
+                    shape: vec![2, 4],
+                    parameters: shm_params("in8", 32),
+                    contents: None,
+                }],
+                outputs: vec![InferRequestedOutputTensor {
+                    name: "output".to_owned(),
+                    parameters: shm_params_with_offset("out", 0, 16),
+                }],
+                ..Default::default()
+            })
+            .await
+            .expect_err("dynamic shm overflow rejected");
+        assert_eq!(overflow_err.code(), tonic::Code::InvalidArgument);
+        out_buf_file.seek(SeekFrom::Start(0)).unwrap();
+        out_buf_file.read_exact(&mut raw).unwrap();
+        assert_eq!(decode_f32s(&raw[..16]), vec![2.0, 4.0, 6.0, 8.0]);
+
+        // 5. Duplicate requested output names are rejected upfront.
+        let dup_err = client
+            .model_infer(ModelInferRequest {
+                model_name: "static_multi".to_owned(),
+                inputs: vec![InferInputTensor {
+                    name: "input".to_owned(),
+                    datatype: "FP32".to_owned(),
+                    shape: vec![1, 4],
+                    parameters: shm_params("in4", 16),
+                    contents: None,
+                }],
+                outputs: vec![
+                    InferRequestedOutputTensor {
+                        name: "output".to_owned(),
+                        parameters: HashMap::new(),
+                    },
+                    InferRequestedOutputTensor {
+                        name: "output".to_owned(),
+                        parameters: HashMap::new(),
+                    },
+                ],
+                ..Default::default()
+            })
+            .await
+            .expect_err("duplicate requested output rejected");
+        assert_eq!(dup_err.code(), tonic::Code::InvalidArgument);
+    });
+    server.shutdown();
+}
+
+#[test]
+fn instance_group_count_enables_parallel_inference() {
+    let tmp = ShortTempDir::new("poolpar");
+    let models = tmp.path().join("m");
+    let staging = tmp.path().join("st");
+    let sock = tmp.path().join("g.sock");
+    let dbus = tmp.path().join("d.sock");
+
+    write_mock_model(&models, "parallel3", "1", 3.0);
+    write_model_config(
+        &models,
+        "parallel3",
+        r#"
+        name: "parallel3"
+        input [{ name: "input" data_type: TYPE_FP32 dims: [1, 4] }]
+        output [{ name: "output" data_type: TYPE_FP32 dims: [1, 4] }]
+        instance_group [{ count: 3 kind: KIND_CPU }]
+        "#,
+    );
+
+    let tracker = ConcurrencyTracker::new(Some(Arc::new(Barrier::new(3))));
+    let server = InferenceServer::start(Arc::new(MockEngine {
+        delay: Duration::ZERO,
+        output_stats: None,
+        concurrency: Some(Arc::clone(&tracker)),
+    }))
+    .expect("start server");
+    server
+        .bind_container(
+            "ffff7777ffff7777".to_owned(),
+            sock.clone(),
+            dbus,
+            models,
+            staging,
+        )
+        .expect("bind");
+
+    new_client_rt().block_on(async {
+        let mut client = connect_grpc_uds(sock).await;
+        client
+            .repository_model_load(RepositoryModelLoadRequest {
+                model_name: "parallel3".to_owned(),
+                ..Default::default()
+            })
+            .await
+            .expect("load parallel3");
+
+        // All 3 concurrent RPCs must enter the 3-way barrier simultaneously, proving
+        // `instance_group.count = 3` executes across 3 independent pooled sessions in parallel.
+        let mut tasks = Vec::new();
+        for i in 1..=3 {
+            let mut c = client.clone();
+            let base = i as f32;
+            tasks.push(tokio::spawn(async move {
+                c.model_infer(ModelInferRequest {
+                    model_name: "parallel3".to_owned(),
+                    id: format!("p{i}"),
+                    inputs: vec![InferInputTensor {
+                        name: "input".to_owned(),
+                        datatype: "FP32".to_owned(),
+                        shape: vec![1, 4],
+                        ..Default::default()
+                    }],
+                    outputs: vec![InferRequestedOutputTensor {
+                        name: "output".to_owned(),
+                        ..Default::default()
+                    }],
+                    raw_input_contents: vec![encode_f32s(&[
+                        base,
+                        base + 1.0,
+                        base + 2.0,
+                        base + 3.0,
+                    ])],
+                    ..Default::default()
+                })
+                .await
+                .expect("parallel infer")
+                .into_inner()
+            }));
+        }
+        for (i, task) in tasks.into_iter().enumerate() {
+            let resp = task.await.unwrap();
+            let base = (i + 1) as f32;
+            assert_eq!(
+                decode_f32s(&resp.raw_output_contents[0]),
+                vec![
+                    base * 3.0,
+                    (base + 1.0) * 3.0,
+                    (base + 2.0) * 3.0,
+                    (base + 3.0) * 3.0
+                ]
+            );
+        }
+        assert_eq!(tracker.peak.load(Ordering::Acquire), 3);
     });
     server.shutdown();
 }

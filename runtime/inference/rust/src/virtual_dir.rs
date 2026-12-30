@@ -689,7 +689,6 @@ fn extract_entry_to_memfd(
     ))
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
 fn create_memfd_file(name: &str, expected_size: u64, cloexec: bool) -> Result<File, (i32, String)> {
     use rustix::fs::{MemfdFlags, memfd_create};
 
@@ -711,7 +710,6 @@ fn create_memfd_file(name: &str, expected_size: u64, cloexec: bool) -> Result<Fi
     Ok(file)
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
 fn seal_memfd_readonly(file: &File, name: &str) -> Result<(), (i32, String)> {
     use rustix::fs::{SealFlags, fcntl_add_seals};
 
@@ -720,39 +718,4 @@ fn seal_memfd_readonly(file: &File, name: &str) -> Result<(), (i32, String)> {
         SealFlags::SEAL | SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE,
     )
     .map_err(|err| (err.raw_os_error(), format!("F_ADD_SEALS({name}): {err}")))
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn create_memfd_file(name: &str, expected_size: u64, cloexec: bool) -> Result<File, (i32, String)> {
-    use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
-
-    static HOST_SEQ: AtomicU64 = AtomicU64::new(1);
-    let seq = HOST_SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("asl-vdir-{}-{seq}-{name}", std::process::id()));
-    let mut opts = OpenOptions::new();
-    opts.create_new(true).read(true).write(true);
-    if cloexec {
-        opts.custom_flags(libc::O_CLOEXEC);
-    }
-    let file = opts.open(&path).map_err(|err| {
-        (
-            err.raw_os_error().unwrap_or(libc::EIO),
-            format!("create host temp file {}: {err}", path.display()),
-        )
-    })?;
-    let _ = std::fs::remove_file(&path);
-    if expected_size > 0 {
-        file.set_len(expected_size).map_err(|err| {
-            (
-                err.raw_os_error().unwrap_or(libc::EIO),
-                format!("set_len host temp file: {err}"),
-            )
-        })?;
-    }
-    Ok(file)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn seal_memfd_readonly(_file: &File, _name: &str) -> Result<(), (i32, String)> {
-    Ok(())
 }

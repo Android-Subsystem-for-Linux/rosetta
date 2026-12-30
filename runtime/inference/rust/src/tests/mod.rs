@@ -12,8 +12,8 @@ use std::{
     os::fd::OwnedFd,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        Arc, Barrier, Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -25,19 +25,22 @@ use asl_dbus_contracts::{
 };
 use asl_foundation::sync::MutexUnpoisonExt;
 use hyper_util::rt::TokioIo;
+use rustix::fs::{MemfdFlags, memfd_create};
 use tokio::net::UnixStream;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
 use crate::{
     backend::{
-        EngineError, InferInput, InferOutput, InferenceEngine, InputData, LoadOptions, LoadedModel,
+        EngineError, InferInput, InferOutput, InferOutputRequest, InferenceEngine, InputData,
+        LoadOptions, LoadedModel, OutputData, OutputPlan, SessionPool, plan_requested_outputs,
+        resolve_instance_count,
     },
     proto::{
         TensorDType, TensorMeta, infer_model_config,
         inference::{
-            InferParameter, ModelConfig, grpc_inference_service_client::GrpcInferenceServiceClient,
-            infer_parameter,
+            DataType, InferParameter, ModelConfig,
+            grpc_inference_service_client::GrpcInferenceServiceClient, infer_parameter,
         },
     },
     repo::{StagedModel, StagedModelPayload},
@@ -45,7 +48,7 @@ use crate::{
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Short temp directory under `/tmp` to stay well under macOS 104 B / Android 108 B `sun_path`.
+/// Short temp directory under `/tmp` to stay well under Unix `sun_path` limits.
 pub(super) struct ShortTempDir(PathBuf);
 
 impl ShortTempDir {
@@ -68,8 +71,58 @@ impl Drop for ShortTempDir {
     }
 }
 
+#[derive(Default)]
+pub(super) struct OutputPathStats {
+    pub(super) zero_copy_writes: AtomicUsize,
+    pub(super) direct_copy_writes: AtomicUsize,
+    pub(super) raw_writes: AtomicUsize,
+}
+
+pub(super) struct ConcurrencyTracker {
+    pub(super) active: AtomicUsize,
+    pub(super) peak: AtomicUsize,
+    pub(super) barrier: Option<Arc<Barrier>>,
+}
+
+impl ConcurrencyTracker {
+    pub(super) fn new(barrier: Option<Arc<Barrier>>) -> Arc<Self> {
+        Arc::new(Self {
+            active: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            barrier,
+        })
+    }
+
+    fn enter(self: &Arc<Self>) -> ActiveConcurrencyGuard {
+        let now = self.active.fetch_add(1, Ordering::AcqRel) + 1;
+        let mut prev = self.peak.load(Ordering::Acquire);
+        while now > prev {
+            match self
+                .peak
+                .compare_exchange_weak(prev, now, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => break,
+                Err(actual) => prev = actual,
+            }
+        }
+        ActiveConcurrencyGuard {
+            tracker: Arc::clone(self),
+        }
+    }
+}
+
+struct ActiveConcurrencyGuard {
+    tracker: Arc<ConcurrencyTracker>,
+}
+
+impl Drop for ActiveConcurrencyGuard {
+    fn drop(&mut self) {
+        self.tracker.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Deterministic mock model multiplying FP32 inputs by `scale` (encoded as 4-byte LE float inside
-/// the dummy `model.onnx` file), with optional delay for concurrency / hot-reload tests.
+/// the dummy `model.onnx` file), backed by [`SessionPool`] and [`plan_requested_outputs`].
 pub(super) struct ScaleModel {
     name: String,
     version: String,
@@ -78,6 +131,9 @@ pub(super) struct ScaleModel {
     inputs: Vec<TensorMeta>,
     outputs: Vec<TensorMeta>,
     config: ModelConfig,
+    sessions: SessionPool<usize>,
+    output_stats: Option<Arc<OutputPathStats>>,
+    concurrency: Option<Arc<ConcurrencyTracker>>,
 }
 
 impl LoadedModel for ScaleModel {
@@ -108,14 +164,26 @@ impl LoadedModel for ScaleModel {
     fn run(
         &self,
         inputs: &[InferInput<'_>],
-        requested_outputs: &[String],
+        requested_outputs: &[InferOutputRequest<'_>],
     ) -> Result<Vec<InferOutput>, EngineError> {
-        if !self.delay.is_zero() {
-            std::thread::sleep(self.delay);
-        }
         let inp = inputs
             .first()
             .ok_or_else(|| EngineError::InvalidArgument("missing input".to_owned()))?;
+        // SAFETY: `infer.rs` validated disjoint shm spans before calling `run`.
+        let planned =
+            unsafe { plan_requested_outputs(&self.name, &self.outputs, requested_outputs) }?;
+
+        let _lease = self.sessions.checkout();
+        let _active = self.concurrency.as_ref().map(ConcurrencyTracker::enter);
+        if let Some(tracker) = &self.concurrency
+            && let Some(barrier) = &tracker.barrier
+        {
+            barrier.wait();
+        }
+        if !self.delay.is_zero() {
+            std::thread::sleep(self.delay);
+        }
+
         let raw_copy: Vec<u8> = match inp.data {
             InputData::Raw(slice) => slice.to_vec(),
             InputData::Shm { ptr, len } => {
@@ -129,18 +197,80 @@ impl LoadedModel for ScaleModel {
                 buf
             }
         };
-        let mut out_bytes = Vec::with_capacity(raw_copy.len());
-        for &chunk in raw_copy.as_chunks::<4>().0 {
-            let val = f32::from_le_bytes(chunk);
-            out_bytes.extend_from_slice(&(val * self.scale).to_le_bytes());
+
+        let mut prepared: Vec<Vec<u8>> = Vec::with_capacity(planned.len());
+        for (idx, item) in planned.iter().enumerate() {
+            let factor = self.scale + idx as f32;
+            let mut out_bytes = Vec::with_capacity(raw_copy.len());
+            for &chunk in raw_copy.as_chunks::<4>().0 {
+                let val = f32::from_le_bytes(chunk);
+                out_bytes.extend_from_slice(&(val * factor).to_le_bytes());
+            }
+            if let OutputPlan::ShmDirectCopy { byte_size, .. } = item.plan
+                && out_bytes.len() > byte_size
+            {
+                return Err(EngineError::InvalidArgument(format!(
+                    "output {:?} produced {} bytes exceeding shared_memory_byte_size {byte_size}",
+                    item.name,
+                    out_bytes.len()
+                )));
+            }
+            prepared.push(out_bytes);
         }
-        let mut results = Vec::with_capacity(requested_outputs.len());
-        for out_name in requested_outputs {
+
+        let mut results = Vec::with_capacity(planned.len());
+        for (item, out_bytes) in planned.into_iter().zip(prepared) {
+            let data = match item.plan {
+                OutputPlan::ShmZeroCopy {
+                    ptr,
+                    expected_bytes,
+                    ..
+                } => {
+                    if out_bytes.len() != expected_bytes {
+                        return Err(EngineError::InvalidArgument(format!(
+                            "output {:?} byte size {} != expected static size {expected_bytes}",
+                            item.name,
+                            out_bytes.len()
+                        )));
+                    }
+                    // SAFETY: `ptr` is validated in-bounds, aligned, and disjoint inside `MmapRaw`.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(out_bytes.as_ptr(), ptr, out_bytes.len());
+                    }
+                    if let Some(stats) = &self.output_stats {
+                        stats.zero_copy_writes.fetch_add(1, Ordering::Relaxed);
+                    }
+                    OutputData::ShmWritten {
+                        byte_len: out_bytes.len(),
+                    }
+                }
+                OutputPlan::ShmDirectCopy {
+                    region,
+                    offset,
+                    byte_size: _,
+                } => {
+                    // SAFETY: Disjointness and capacity were validated above.
+                    unsafe { region.write_disjoint(offset, &out_bytes) }
+                        .map_err(|err| EngineError::InvalidArgument(err.to_string()))?;
+                    if let Some(stats) = &self.output_stats {
+                        stats.direct_copy_writes.fetch_add(1, Ordering::Relaxed);
+                    }
+                    OutputData::ShmWritten {
+                        byte_len: out_bytes.len(),
+                    }
+                }
+                OutputPlan::Raw => {
+                    if let Some(stats) = &self.output_stats {
+                        stats.raw_writes.fetch_add(1, Ordering::Relaxed);
+                    }
+                    OutputData::Raw(out_bytes)
+                }
+            };
             results.push(InferOutput {
-                name: out_name.clone(),
+                name: item.name.to_owned(),
                 dtype: TensorDType::Fp32,
                 shape: inp.shape.to_vec(),
-                bytes: out_bytes.clone(),
+                data,
             });
         }
         Ok(results)
@@ -149,6 +279,36 @@ impl LoadedModel for ScaleModel {
 
 pub(super) struct MockEngine {
     pub(super) delay: Duration,
+    pub(super) output_stats: Option<Arc<OutputPathStats>>,
+    pub(super) concurrency: Option<Arc<ConcurrencyTracker>>,
+}
+
+impl MockEngine {
+    pub(super) fn with_delay(delay: Duration) -> Self {
+        Self {
+            delay,
+            output_stats: None,
+            concurrency: None,
+        }
+    }
+}
+
+fn dtype_from_model_config(raw: i32) -> TensorDType {
+    match DataType::try_from(raw).unwrap_or(DataType::TypeFp32) {
+        DataType::TypeBool => TensorDType::Bool,
+        DataType::TypeUint8 => TensorDType::Uint8,
+        DataType::TypeUint16 => TensorDType::Uint16,
+        DataType::TypeUint32 => TensorDType::Uint32,
+        DataType::TypeUint64 => TensorDType::Uint64,
+        DataType::TypeInt8 => TensorDType::Int8,
+        DataType::TypeInt16 => TensorDType::Int16,
+        DataType::TypeInt32 => TensorDType::Int32,
+        DataType::TypeInt64 => TensorDType::Int64,
+        DataType::TypeFp16 => TensorDType::Fp16,
+        DataType::TypeBf16 => TensorDType::Bf16,
+        DataType::TypeFp64 => TensorDType::Fp64,
+        _ => TensorDType::Fp32,
+    }
 }
 
 impl InferenceEngine for MockEngine {
@@ -157,6 +317,7 @@ impl InferenceEngine for MockEngine {
         staged: StagedModel,
         _options: &LoadOptions,
     ) -> Result<Arc<dyn LoadedModel>, EngineError> {
+        let instance_count = resolve_instance_count(staged.config.as_ref())?;
         let bytes = match &staged.payload {
             StagedModelPayload::InMemory(b) => b.clone(),
             StagedModelPayload::StagedDir { model_file, .. } => fs::read(model_file)
@@ -166,16 +327,48 @@ impl InferenceEngine for MockEngine {
             return Err(EngineError::Runtime("mock model too short".to_owned()));
         }
         let scale = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        let inputs = vec![TensorMeta {
-            name: "input".to_owned(),
-            dtype: TensorDType::Fp32,
-            shape: vec![1, 4],
-        }];
-        let outputs = vec![TensorMeta {
-            name: "output".to_owned(),
-            dtype: TensorDType::Fp32,
-            shape: vec![1, 4],
-        }];
+        let inputs = staged
+            .config
+            .as_ref()
+            .filter(|c| !c.input.is_empty())
+            .map(|c| {
+                c.input
+                    .iter()
+                    .map(|i| TensorMeta {
+                        name: i.name.clone(),
+                        dtype: dtype_from_model_config(i.data_type),
+                        shape: i.dims.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_else(|| {
+                vec![TensorMeta {
+                    name: "input".to_owned(),
+                    dtype: TensorDType::Fp32,
+                    shape: vec![1, 4],
+                }]
+            });
+        let outputs = staged
+            .config
+            .as_ref()
+            .filter(|c| !c.output.is_empty())
+            .map(|c| {
+                c.output
+                    .iter()
+                    .map(|o| TensorMeta {
+                        name: o.name.clone(),
+                        dtype: dtype_from_model_config(o.data_type),
+                        shape: o.dims.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_else(|| {
+                vec![TensorMeta {
+                    name: "output".to_owned(),
+                    dtype: TensorDType::Fp32,
+                    shape: vec![1, 4],
+                }]
+            });
         let config = staged
             .config
             .unwrap_or_else(|| infer_model_config(&staged.name, &inputs, &outputs));
@@ -187,6 +380,9 @@ impl InferenceEngine for MockEngine {
             inputs,
             outputs,
             config,
+            sessions: SessionPool::new((0..instance_count).collect()),
+            output_stats: self.output_stats.clone(),
+            concurrency: self.concurrency.clone(),
         }))
     }
 
@@ -208,7 +404,7 @@ pub(super) fn decode_f32s(bytes: &[u8]) -> Vec<f32> {
 
 pub(super) fn new_client_rt() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(4)
         .enable_all()
         .build()
         .expect("client runtime")
@@ -227,6 +423,12 @@ pub(super) fn write_mock_model(
     file
 }
 
+pub(super) fn write_model_config(models_dir: &Path, name: &str, pbtxt: &str) {
+    let dir = models_dir.join(name);
+    fs::create_dir_all(&dir).expect("mkdir model root");
+    fs::write(dir.join("config.pbtxt"), pbtxt).expect("write config.pbtxt");
+}
+
 pub(super) fn shm_params(name: &str, bytes: i64) -> HashMap<String, InferParameter> {
     let mut m = HashMap::new();
     m.insert(
@@ -241,6 +443,21 @@ pub(super) fn shm_params(name: &str, bytes: i64) -> HashMap<String, InferParamet
         "shared_memory_byte_size".to_owned(),
         InferParameter {
             parameter_choice: Some(infer_parameter::ParameterChoice::Int64Param(bytes)),
+        },
+    );
+    m
+}
+
+pub(super) fn shm_params_with_offset(
+    name: &str,
+    offset: i64,
+    bytes: i64,
+) -> HashMap<String, InferParameter> {
+    let mut m = shm_params(name, bytes);
+    m.insert(
+        "shared_memory_offset".to_owned(),
+        InferParameter {
+            parameter_choice: Some(infer_parameter::ParameterChoice::Int64Param(offset)),
         },
     );
     m
@@ -337,29 +554,11 @@ impl ShmService for FakeSentryShm {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(super) fn create_test_shm_file(name: &str, len: usize) -> File {
-    use rustix::fs::{MemfdFlags, memfd_create};
     let fd =
         memfd_create(name, MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING).expect("memfd_create");
     let file = File::from(fd);
     file.set_len(len as u64).expect("ftruncate memfd");
-    file
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-pub(super) fn create_test_shm_file(name: &str, len: usize) -> File {
-    let id = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = PathBuf::from(format!("/tmp/asli-shm-{}-{name}-{id}", std::process::id()));
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .read(true)
-        .write(true)
-        .open(&path)
-        .expect("create temp shm backing file");
-    let _ = fs::remove_file(&path);
-    file.set_len(len as u64).expect("set_len temp shm file");
     file
 }
 

@@ -6,10 +6,14 @@ use half::{bf16, f16};
 use ort::{
     memory::MemoryInfo,
     session::SessionInputValue,
-    value::{Shape, TensorRefMut},
+    value::{DynTensorValueType, DynValue, DynValueRefMut, Shape, TensorRefMut, ValueType},
 };
 
-use crate::{backend::EngineError, proto::TensorDType};
+use crate::{
+    backend::EngineError,
+    proto::{TensorDType, checked_tensor_byte_size},
+    shm::ShmRegion,
+};
 
 /// Backing byte buffer for one inference input tensor.
 pub enum InputData<'a> {
@@ -41,13 +45,42 @@ pub struct InferInput<'a> {
     pub data: InputData<'a>,
 }
 
+/// Destination for one requested inference output tensor.
+pub enum OutputTarget<'a> {
+    /// Collect output tensor bytes into `OutputData::Raw` for `raw_output_contents`.
+    Raw,
+    /// Write output directly into a validated disjoint span of a shrink-sealed `MmapRaw`
+    /// shared memory region kept alive by `Arc<ShmRegion>` across `run`.
+    Shm {
+        region: &'a ShmRegion,
+        offset: u64,
+        byte_size: usize,
+    },
+}
+
+/// Requested output tensor passed into [`crate::backend::LoadedModel::run`].
+pub struct InferOutputRequest<'a> {
+    pub name: &'a str,
+    pub target: OutputTarget<'a>,
+}
+
+/// Output tensor storage produced by [`crate::backend::LoadedModel::run`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutputData {
+    /// Owned bytes to return in `ModelInferResponse.raw_output_contents`.
+    Raw(Vec<u8>),
+    /// Output bytes were written directly into the requested `/dev/shm` span (either zero-copy
+    /// via `IoBinding::bind_output` or single-copy direct write on dynamic/unaligned fallback).
+    ShmWritten { byte_len: usize },
+}
+
 /// Output tensor produced by [`crate::backend::LoadedModel::run`].
 #[derive(Clone, Debug)]
 pub struct InferOutput {
     pub name: String,
     pub dtype: TensorDType,
     pub shape: Vec<i64>,
-    pub bytes: Vec<u8>,
+    pub data: OutputData,
 }
 
 /// Zero-copy pointer view when input bytes meet element alignment and cannot violate Rust
@@ -130,7 +163,7 @@ pub(crate) fn build_input_value<'a>(
             // SAFETY: `aligned` (and any underlying `Arc<ShmRegion>`) lives for `'a`, its byte
             // length matches `shape * size_of::<$ty>()` (validated before calling `run`), its
             // pointer is aligned to `align_of::<$ty>()`, and ONNX Runtime only reads input tensor
-            // buffers during `Session::run`.
+            // buffers during `Session::run` / `Session::run_binding`.
             let tensor = unsafe { TensorRefMut::<$ty>::from_raw(mem_info, ptr, ort_shape) }
                 .map_err(|err| EngineError::Runtime(format!("create input tensor: {err}")))?;
             Ok(SessionInputValue::from(tensor))
@@ -154,10 +187,87 @@ pub(crate) fn build_input_value<'a>(
     }
 }
 
-pub(crate) fn extract_output_value(
+/// Wraps a caller-owned, element-aligned, disjoint writable buffer as an ORT `DynValueRefMut`
+/// suitable for [`ort::session::IoBinding::bind_output`].
+///
+/// # Safety
+/// - `ptr` must be valid for writes of `checked_tensor_byte_size(dtype, shape)` bytes and aligned
+///   to `dtype.elem_align()`.
+/// - The underlying backing mapping (e.g., shrink-sealed `MmapRaw` kept alive by `Arc<ShmRegion>`)
+///   must outlive both the returned value and any `IoBinding` it is bound into.
+/// - No other input or output in the same inference run may overlap this memory range.
+pub(crate) unsafe fn build_output_value<'a>(
+    dtype: TensorDType,
+    shape: &[i64],
+    ptr: *mut u8,
+) -> Result<DynValueRefMut<'a>, EngineError> {
+    let ort_shape = Shape::from(shape);
+    let mem_info = MemoryInfo::default();
+    let raw_ptr = ptr.cast::<c_void>();
+
+    macro_rules! make_tensor {
+        ($ty:ty) => {{
+            // SAFETY: Preconditions documented above are upheld by the caller.
+            let tensor = unsafe { TensorRefMut::<$ty>::from_raw(mem_info, raw_ptr, ort_shape) }
+                .map_err(|err| EngineError::Runtime(format!("create output tensor: {err}")))?;
+            Ok(tensor.into_dyn())
+        }};
+    }
+
+    match dtype {
+        TensorDType::Bool => make_tensor!(bool),
+        TensorDType::Uint8 => make_tensor!(u8),
+        TensorDType::Uint16 => make_tensor!(u16),
+        TensorDType::Uint32 => make_tensor!(u32),
+        TensorDType::Uint64 => make_tensor!(u64),
+        TensorDType::Int8 => make_tensor!(i8),
+        TensorDType::Int16 => make_tensor!(i16),
+        TensorDType::Int32 => make_tensor!(i32),
+        TensorDType::Int64 => make_tensor!(i64),
+        TensorDType::Fp16 => make_tensor!(f16),
+        TensorDType::Bf16 => make_tensor!(bf16),
+        TensorDType::Fp32 => make_tensor!(f32),
+        TensorDType::Fp64 => make_tensor!(f64),
+    }
+}
+
+/// Inspects an output tensor's `(dtype, shape, byte_len)` purely from ORT metadata without
+/// dereferencing or forming Rust references over its data buffer.
+pub(crate) fn extract_output_tensor_meta(
     name: &str,
-    val: &ort::value::DynValue,
-) -> Result<InferOutput, EngineError> {
+    val: &DynValue,
+) -> Result<(TensorDType, Vec<i64>, usize), EngineError> {
+    match val.dtype() {
+        ValueType::Tensor { ty, shape, .. } => {
+            let dtype = TensorDType::from_ort(*ty).ok_or_else(|| {
+                EngineError::Runtime(format!("unsupported output dtype {ty:?} on {name:?}"))
+            })?;
+            let shape_vec: Vec<i64> = shape.iter().copied().collect();
+            let byte_len = checked_tensor_byte_size(dtype, &shape_vec).map_err(|err| {
+                EngineError::Runtime(format!("invalid output shape on {name:?}: {err}"))
+            })?;
+            Ok((dtype, shape_vec, byte_len))
+        }
+        _ => Err(EngineError::Runtime(format!(
+            "output tensor {name:?} is not a dense tensor"
+        ))),
+    }
+}
+
+/// Returns the raw data pointer backing an ORT output tensor without constructing a Rust slice.
+pub(crate) fn output_tensor_data_ptr(name: &str, val: &DynValue) -> Result<*const u8, EngineError> {
+    let tensor_ref = val
+        .view()
+        .downcast::<DynTensorValueType>()
+        .map_err(|err| EngineError::Runtime(format!("output tensor {name:?} downcast: {err}")))?;
+    Ok(tensor_ref.data_ptr().cast::<u8>())
+}
+
+fn with_output_raw_bytes<R>(
+    name: &str,
+    val: &DynValue,
+    f: impl FnOnce(TensorDType, Vec<i64>, &[u8]) -> Result<R, EngineError>,
+) -> Result<R, EngineError> {
     let ty = val.dtype().tensor_type().ok_or_else(|| {
         EngineError::Runtime(format!("output tensor {name:?} is not a dense tensor"))
     })?;
@@ -165,7 +275,7 @@ pub(crate) fn extract_output_value(
         EngineError::Runtime(format!("unsupported output dtype {ty:?} on {name:?}"))
     })?;
 
-    macro_rules! extract_bytes {
+    macro_rules! visit_bytes {
         ($rust_ty:ty) => {{
             let (shape, slice) = val
                 .try_extract_tensor::<$rust_ty>()
@@ -173,30 +283,73 @@ pub(crate) fn extract_output_value(
             let shape_vec: Vec<i64> = shape.iter().copied().collect();
             let byte_len = std::mem::size_of_val(slice);
             // SAFETY: `$rust_ty` is a packed primitive / f16 / bf16 / bool value with no padding
-            // bytes, and `slice` is valid for `byte_len` contiguous initialized bytes.
+            // bytes, and `slice` is valid for `byte_len` contiguous initialized bytes in ORT's
+            // private host-CPU output buffer.
             let raw = unsafe { std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), byte_len) };
-            Ok(InferOutput {
-                name: name.to_owned(),
-                dtype,
-                shape: shape_vec,
-                bytes: raw.to_vec(),
-            })
+            f(dtype, shape_vec, raw)
         }};
     }
 
     match dtype {
-        TensorDType::Bool => extract_bytes!(bool),
-        TensorDType::Uint8 => extract_bytes!(u8),
-        TensorDType::Uint16 => extract_bytes!(u16),
-        TensorDType::Uint32 => extract_bytes!(u32),
-        TensorDType::Uint64 => extract_bytes!(u64),
-        TensorDType::Int8 => extract_bytes!(i8),
-        TensorDType::Int16 => extract_bytes!(i16),
-        TensorDType::Int32 => extract_bytes!(i32),
-        TensorDType::Int64 => extract_bytes!(i64),
-        TensorDType::Fp16 => extract_bytes!(f16),
-        TensorDType::Bf16 => extract_bytes!(bf16),
-        TensorDType::Fp32 => extract_bytes!(f32),
-        TensorDType::Fp64 => extract_bytes!(f64),
+        TensorDType::Bool => visit_bytes!(bool),
+        TensorDType::Uint8 => visit_bytes!(u8),
+        TensorDType::Uint16 => visit_bytes!(u16),
+        TensorDType::Uint32 => visit_bytes!(u32),
+        TensorDType::Uint64 => visit_bytes!(u64),
+        TensorDType::Int8 => visit_bytes!(i8),
+        TensorDType::Int16 => visit_bytes!(i16),
+        TensorDType::Int32 => visit_bytes!(i32),
+        TensorDType::Int64 => visit_bytes!(i64),
+        TensorDType::Fp16 => visit_bytes!(f16),
+        TensorDType::Bf16 => visit_bytes!(bf16),
+        TensorDType::Fp32 => visit_bytes!(f32),
+        TensorDType::Fp64 => visit_bytes!(f64),
     }
+}
+
+pub(crate) fn extract_output_value(name: &str, val: &DynValue) -> Result<InferOutput, EngineError> {
+    with_output_raw_bytes(name, val, |dtype, shape, raw| {
+        Ok(InferOutput {
+            name: name.to_owned(),
+            dtype,
+            shape,
+            data: OutputData::Raw(raw.to_vec()),
+        })
+    })
+}
+
+/// Copies an ORT-allocated CPU output tensor directly into a validated disjoint `/dev/shm` span
+/// in a single copy without allocating an intermediate `Vec<u8>`.
+///
+/// # Safety
+/// Caller must guarantee that `[offset, offset + byte_size)` in `region` does not overlap any
+/// other input or output span on the same backing shm object, and that `val` is backed by ORT's
+/// private CPU buffer (not aliasing `region`).
+pub(crate) unsafe fn write_output_value_to_shm(
+    name: &str,
+    val: &DynValue,
+    region: &ShmRegion,
+    offset: u64,
+    byte_size: usize,
+) -> Result<InferOutput, EngineError> {
+    with_output_raw_bytes(name, val, |dtype, shape, raw| {
+        if raw.len() > byte_size {
+            return Err(EngineError::InvalidArgument(format!(
+                "output {name:?} produced {} bytes exceeding shared_memory_byte_size {byte_size}",
+                raw.len()
+            )));
+        }
+        // SAFETY: Caller verified non-overlapping shm span and `raw` resides in ORT's private
+        // CPU output allocation.
+        unsafe { region.write_disjoint(offset, raw) }
+            .map_err(|err| EngineError::InvalidArgument(err.to_string()))?;
+        Ok(InferOutput {
+            name: name.to_owned(),
+            dtype,
+            shape,
+            data: OutputData::ShmWritten {
+                byte_len: raw.len(),
+            },
+        })
+    })
 }

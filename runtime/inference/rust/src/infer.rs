@@ -16,7 +16,7 @@ use crate::{
         },
     },
     shm::{ShmRegion, validate_no_shm_overlap},
-    tensor::{InferInput, InputData},
+    tensor::{InferInput, InferOutputRequest, InputData, OutputData, OutputTarget},
 };
 
 struct ShmParamSpec {
@@ -65,7 +65,6 @@ pub(crate) async fn handle_model_infer(
         .collect();
     validate_no_shm_overlap(&span_refs).map_err(map_shm_error)?;
 
-    let requested_names: Vec<String> = resolved_outputs.iter().map(|o| o.name.clone()).collect();
     let model_for_run = Arc::clone(&model);
     let outputs = tokio::task::spawn_blocking(move || -> Result<Vec<InferOutput>, Status> {
         let mut input_views = Vec::with_capacity(resolved_inputs.len());
@@ -91,14 +90,31 @@ pub(crate) async fn handle_model_infer(
                 data,
             });
         }
+
+        let mut output_reqs = Vec::with_capacity(resolved_outputs.len());
+        for out in &resolved_outputs {
+            let target = match &out.shm {
+                Some((region, offset, byte_size)) => OutputTarget::Shm {
+                    region: region.as_ref(),
+                    offset: *offset,
+                    byte_size: *byte_size,
+                },
+                None => OutputTarget::Raw,
+            };
+            output_reqs.push(InferOutputRequest {
+                name: &out.name,
+                target,
+            });
+        }
+
         model_for_run
-            .run(&input_views, &requested_names)
+            .run(&input_views, &output_reqs)
             .map_err(map_engine_error)
     })
     .await
     .map_err(|err| Status::internal(format!("inference worker panicked: {err}")))??;
 
-    let (resp_outputs, raw_output_contents) = write_infer_outputs(resolved_outputs, outputs)?;
+    let (resp_outputs, raw_output_contents) = build_infer_response_outputs(outputs);
 
     Ok(ModelInferResponse {
         model_name: model.name().to_owned(),
@@ -248,6 +264,15 @@ fn resolve_outputs(
     }
 
     for out_req in req_outputs {
+        if resolved_outputs
+            .iter()
+            .any(|existing| existing.name == out_req.name)
+        {
+            return Err(Status::invalid_argument(format!(
+                "duplicate requested output {:?}",
+                out_req.name
+            )));
+        }
         let shm_target = match parse_shm_params(&out_req.parameters)? {
             Some(spec) => {
                 let region = shm_map.get(&spec.region_name).cloned().ok_or_else(|| {
@@ -277,25 +302,12 @@ fn resolve_outputs(
     Ok(resolved_outputs)
 }
 
-fn write_infer_outputs(
-    resolved_outputs: Vec<ResolvedOutputTarget>,
+fn build_infer_response_outputs(
     outputs: Vec<InferOutput>,
-) -> Result<(Vec<InferOutputTensor>, Vec<Vec<u8>>), Status> {
-    // Validate every shm output capacity before mutating any shared memory region.
-    for (target, out) in resolved_outputs.iter().zip(&outputs) {
-        if let Some((_, _, byte_size)) = &target.shm
-            && out.bytes.len() > *byte_size
-        {
-            return Err(Status::invalid_argument(format!(
-                "output {:?} produced {} bytes exceeding shared_memory_byte_size {}",
-                target.name,
-                out.bytes.len(),
-                byte_size
-            )));
-        }
-    }
-
-    let any_raw_output = resolved_outputs.iter().any(|target| target.shm.is_none());
+) -> (Vec<InferOutputTensor>, Vec<Vec<u8>>) {
+    let any_raw_output = outputs
+        .iter()
+        .any(|out| matches!(out.data, OutputData::Raw(_)));
     let mut resp_outputs = Vec::with_capacity(outputs.len());
     let mut raw_output_contents = if any_raw_output {
         Vec::with_capacity(outputs.len())
@@ -303,7 +315,7 @@ fn write_infer_outputs(
         Vec::new()
     };
 
-    for (target, out) in resolved_outputs.into_iter().zip(outputs) {
+    for out in outputs {
         resp_outputs.push(InferOutputTensor {
             name: out.name,
             datatype: out.dtype.as_kserve_name().to_owned(),
@@ -311,26 +323,18 @@ fn write_infer_outputs(
             parameters: HashMap::new(),
             contents: None,
         });
-        match target.shm {
-            Some((region, offset, _)) => {
-                // SAFETY: `validate_no_shm_overlap` verified this output span does not overlap
-                // any other input or output span on the same backing `/dev/shm/<key>`, capacity
-                // was validated above, and `region` is held alive by `Arc`.
-                unsafe {
-                    region
-                        .write_disjoint(offset, &out.bytes)
-                        .map_err(map_shm_error)?;
-                }
+        match out.data {
+            OutputData::Raw(bytes) => {
+                raw_output_contents.push(bytes);
+            }
+            OutputData::ShmWritten { .. } => {
                 if any_raw_output {
                     raw_output_contents.push(Vec::new());
                 }
             }
-            None => {
-                raw_output_contents.push(out.bytes);
-            }
         }
     }
-    Ok((resp_outputs, raw_output_contents))
+    (resp_outputs, raw_output_contents)
 }
 
 fn parse_shm_params(

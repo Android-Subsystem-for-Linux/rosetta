@@ -28,7 +28,7 @@ mod android_ffi {
         collections::HashMap,
         os::fd::{FromRawFd, OwnedFd},
         path::PathBuf,
-        sync::{Arc, Once},
+        sync::Arc,
     };
 
     use crate::{
@@ -40,16 +40,12 @@ mod android_ffi {
         },
     };
 
-    static LOGGER_INIT: Once = Once::new();
-
     fn init_logger() {
-        LOGGER_INIT.call_once(|| {
-            android_logger::init_once(
-                android_logger::Config::default()
-                    .with_max_level(log::LevelFilter::Info)
-                    .with_tag("AslInference"),
-            );
-        });
+        android_logger::init_once(
+            android_logger::Config::default()
+                .with_max_level(log::LevelFilter::Info)
+                .with_tag("AslInference"),
+        );
     }
 
     #[derive(Debug, thiserror::Error, uniffi::Error)]

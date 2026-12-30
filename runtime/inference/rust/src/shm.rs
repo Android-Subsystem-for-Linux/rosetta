@@ -173,6 +173,21 @@ impl ShmRegion {
         Ok(unsafe { self.mmap.as_ptr().add(start) })
     }
 
+    /// Returns a validated raw writable pointer for `[rel_offset, rel_offset + len)` without
+    /// constructing `&[u8]` or `&mut [u8]` references over shared memory.
+    ///
+    /// # Safety
+    /// Callers must guarantee that no other concurrent writer or input reader in the same
+    /// request overlaps `[rel_offset, rel_offset + len)` on the same backing shm object, and
+    /// that `self` outlives all writes performed through the returned pointer.
+    pub unsafe fn mut_ptr_at(&self, rel_offset: u64, len: usize) -> Result<*mut u8, ShmError> {
+        let (start, _) = self.checked_range(rel_offset, len)?;
+        // SAFETY: `checked_range` verified `start <= start + len <= self.mmap.len()`, `self.mmap`
+        // is a writable `MAP_SHARED` `MmapRaw` backed by a shrink-sealed `memfd`, and
+        // `as_mut_ptr()` preserves mutable provenance without aliasing references.
+        Ok(unsafe { self.mmap.as_mut_ptr().add(start) })
+    }
+
     /// Copies `[rel_offset, rel_offset + len)` out of the shared mapping into a private buffer.
     #[cfg(test)]
     pub fn read_copy(&self, rel_offset: u64, len: usize) -> Result<Vec<u8>, ShmError> {
@@ -231,7 +246,6 @@ impl ShmRegion {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
 fn ensure_shrink_seal(fd: &OwnedFd) -> Result<(), ShmError> {
     use rustix::fs::{SealFlags, fcntl_add_seals, fcntl_get_seals};
 
@@ -249,11 +263,6 @@ fn ensure_shrink_seal(fd: &OwnedFd) -> Result<(), ShmError> {
     fcntl_add_seals(fd, SealFlags::SHRINK).map_err(|err| {
         ShmError::FailedPrecondition(format!("F_ADD_SEALS(F_SEAL_SHRINK) failed: {err}"))
     })
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn ensure_shrink_seal(_fd: &OwnedFd) -> Result<(), ShmError> {
-    Ok(())
 }
 
 /// Validates that no two spans in the same `region` overlap when at least one is an output.

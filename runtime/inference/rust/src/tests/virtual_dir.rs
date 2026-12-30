@@ -281,17 +281,14 @@ fn open_streams_single_entry_from_offset_slice_with_long25_and_seals_memfd() {
                 file.read_to_end(&mut restored).expect("read memfd");
                 assert_eq!(restored, *exp);
 
-                #[cfg(any(target_os = "linux", target_os = "android"))]
-                {
-                    let write_err = file
-                        .write(b"x")
-                        .expect_err("sealed memfd must reject write");
-                    assert_eq!(write_err.raw_os_error(), Some(libc::EPERM));
-                    let trunc_err = file
-                        .set_len(0)
-                        .expect_err("sealed memfd must reject ftruncate");
-                    assert_eq!(trunc_err.raw_os_error(), Some(libc::EPERM));
-                }
+                let write_err = file
+                    .write(b"x")
+                    .expect_err("sealed memfd must reject write");
+                assert_eq!(write_err.raw_os_error(), Some(libc::EPERM));
+                let trunc_err = file
+                    .set_len(0)
+                    .expect_err("sealed memfd must reject ftruncate");
+                assert_eq!(trunc_err.raw_os_error(), Some(libc::EPERM));
 
                 // Re-seek and verify read still works after failed write attempts.
                 file.seek(SeekFrom::Start(0)).unwrap();

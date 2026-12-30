@@ -1,27 +1,34 @@
-//! Unit tests for shm validation, pbtxt config parsing, backend routing, and repo security.
+//! Unit tests for shm validation, pbtxt config parsing, backend routing, output binding
+//! planning, session pooling, and repo security.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     os::unix::fs::symlink,
+    sync::{
+        Arc, Barrier,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-use super::create_test_shm_file;
-use super::{ShortTempDir, write_mock_model};
-#[cfg(any(target_os = "linux", target_os = "android"))]
-use crate::shm::ShmRegion;
 use prost::Message;
 
+use super::{ShortTempDir, create_test_shm_file, write_mock_model};
 use crate::{
-    backend::{ExternalEpSpec, LoadOptions, resolve_backend_preference},
+    backend::{
+        ANDROID_M_PURGE, ANDROID_M_PURGE_ALL, EngineError, ExternalEpSpec, InferOutputRequest,
+        LoadOptions, MAX_SESSION_INSTANCES, OutputPlan, OutputTarget, SessionPool,
+        plan_requested_outputs, preferred_android_mallopt_purge_param, resolve_backend_preference,
+        resolve_instance_count,
+    },
     ep_cache::{
         compute_ep_context_key, format_ep_device_options, merge_ep_options, minimal_probe_onnx,
         onnx_probe_proto,
     },
-    proto::parse_model_config_pbtxt,
+    proto::{TensorDType, TensorMeta, parse_model_config_pbtxt},
     repo::{RepoError, StagedModelPayload, stage_model_from_repo},
-    shm::{normalize_shm_key, validate_no_shm_overlap},
+    shm::{ShmRegion, normalize_shm_key, validate_no_shm_overlap},
 };
 
 #[test]
@@ -91,6 +98,263 @@ fn pbtxt_config_parses_and_routes_backend_preference() {
 }
 
 #[test]
+fn instance_group_count_parsing_and_validation() {
+    assert_eq!(resolve_instance_count(None).unwrap(), 1);
+
+    let default_cfg = parse_model_config_pbtxt(r#"name: "m""#).unwrap();
+    assert_eq!(resolve_instance_count(Some(&default_cfg)).unwrap(), 1);
+
+    let omitted_count_cfg =
+        parse_model_config_pbtxt(r#"name: "m" instance_group [{ kind: KIND_CPU }]"#).unwrap();
+    assert_eq!(resolve_instance_count(Some(&omitted_count_cfg)).unwrap(), 1);
+
+    let multi_cfg = parse_model_config_pbtxt(
+        r#"name: "m" instance_group [{ count: 2 kind: KIND_CPU }, { count: 3 kind: KIND_AUTO }]"#,
+    )
+    .unwrap();
+    assert_eq!(resolve_instance_count(Some(&multi_cfg)).unwrap(), 5);
+
+    let neg_cfg =
+        parse_model_config_pbtxt(r#"name: "m" instance_group [{ count: -1 kind: KIND_CPU }]"#)
+            .unwrap();
+    assert!(matches!(
+        resolve_instance_count(Some(&neg_cfg)),
+        Err(EngineError::InvalidArgument(_))
+    ));
+
+    let too_many_cfg = parse_model_config_pbtxt(&format!(
+        r#"name: "m" instance_group [{{ count: {} kind: KIND_CPU }}]"#,
+        MAX_SESSION_INSTANCES + 1
+    ))
+    .unwrap();
+    assert!(matches!(
+        resolve_instance_count(Some(&too_many_cfg)),
+        Err(EngineError::InvalidArgument(_))
+    ));
+}
+
+#[test]
+fn session_pool_concurrency_and_panic_safety() {
+    // count == 1 serializes concurrent callers cleanly.
+    let single = Arc::new(SessionPool::new(vec![10usize]));
+    assert_eq!(single.capacity(), 1);
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let mut serial_handles = Vec::new();
+    for _ in 0..2 {
+        let pool = Arc::clone(&single);
+        let active = Arc::clone(&active);
+        let peak = Arc::clone(&peak);
+        serial_handles.push(std::thread::spawn(move || {
+            let lease = pool.checkout();
+            assert_eq!(*lease, 10);
+            let now = active.fetch_add(1, Ordering::AcqRel) + 1;
+            peak.fetch_max(now, Ordering::AcqRel);
+            std::thread::sleep(Duration::from_millis(15));
+            active.fetch_sub(1, Ordering::AcqRel);
+        }));
+    }
+    for h in serial_handles {
+        h.join().unwrap();
+    }
+    assert_eq!(peak.load(Ordering::Acquire), 1);
+
+    // count == 3 runs 3 concurrent borrowers past a 3-way barrier simultaneously, while a 4th
+    // borrower waits and acquires a returned session once the barrier releases.
+    let multi = Arc::new(SessionPool::new(vec![1usize, 2, 3]));
+    assert_eq!(multi.capacity(), 3);
+    let barrier = Arc::new(Barrier::new(3));
+    let mut handles = Vec::new();
+    for _ in 0..3 {
+        let pool = Arc::clone(&multi);
+        let barrier = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            let lease = pool.checkout();
+            let id = *lease;
+            barrier.wait();
+            id
+        }));
+    }
+    let seen: HashSet<usize> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(seen, HashSet::from([1usize, 2, 3]));
+
+    // A panic while holding a lease must still return the instance to the pool.
+    let pool_for_panic = Arc::clone(&single);
+    let panic_res = std::thread::spawn(move || {
+        let mut lease = pool_for_panic.checkout();
+        *lease = 42;
+        panic!("simulated inference failure");
+    })
+    .join();
+    assert!(panic_res.is_err());
+    assert_eq!(*single.checkout(), 42);
+}
+
+#[test]
+fn shm_output_plan_classifies_static_dynamic_unaligned_and_errors() {
+    let file = create_test_shm_file("plan_test", 64);
+    let region = ShmRegion::from_memfd(
+        "out".to_owned(),
+        "/plan_test".to_owned(),
+        file.into(),
+        0,
+        64,
+    )
+    .expect("register shm");
+
+    let outputs = vec![
+        TensorMeta {
+            name: "static_fp32".to_owned(),
+            dtype: TensorDType::Fp32,
+            shape: vec![1, 4],
+        },
+        TensorMeta {
+            name: "dynamic_fp32".to_owned(),
+            dtype: TensorDType::Fp32,
+            shape: vec![-1, 4],
+        },
+        TensorMeta {
+            name: "empty_fp32".to_owned(),
+            dtype: TensorDType::Fp32,
+            shape: vec![1, 0],
+        },
+    ];
+
+    // Static aligned shm -> ZeroCopy; unaligned offset (2 % 4 != 0) -> DirectCopy;
+    // dynamic shape -> DirectCopy; zero-dim static -> DirectCopy; raw -> Raw.
+    let reqs = vec![
+        InferOutputRequest {
+            name: "static_fp32",
+            target: OutputTarget::Shm {
+                region: &region,
+                offset: 4,
+                byte_size: 20,
+            },
+        },
+        InferOutputRequest {
+            name: "dynamic_fp32",
+            target: OutputTarget::Shm {
+                region: &region,
+                offset: 24,
+                byte_size: 16,
+            },
+        },
+        InferOutputRequest {
+            name: "empty_fp32",
+            target: OutputTarget::Shm {
+                region: &region,
+                offset: 40,
+                byte_size: 8,
+            },
+        },
+    ];
+    // SAFETY: Each request uses a disjoint offset range within `region`.
+    let planned = unsafe { plan_requested_outputs("m", &outputs, &reqs) }.expect("plan outputs");
+    // SAFETY: Single-threaded test with no concurrent access to `region`; pointer is only
+    // compared for address equality, never dereferenced.
+    let expected_ptr = unsafe { region.mut_ptr_at(4, 16) }.unwrap();
+    assert!(matches!(
+        planned[0].plan,
+        OutputPlan::ShmZeroCopy {
+            offset: 4,
+            byte_size: 20,
+            ptr,
+            expected_bytes: 16,
+            ..
+        } if ptr == expected_ptr
+    ));
+    assert!(matches!(
+        planned[1].plan,
+        OutputPlan::ShmDirectCopy {
+            offset: 24,
+            byte_size: 16,
+            ..
+        }
+    ));
+    assert!(matches!(
+        planned[2].plan,
+        OutputPlan::ShmDirectCopy {
+            offset: 40,
+            byte_size: 8,
+            ..
+        }
+    ));
+
+    // Unaligned static FP32 offset falls back to DirectCopy.
+    let unaligned_req = [InferOutputRequest {
+        name: "static_fp32",
+        target: OutputTarget::Shm {
+            region: &region,
+            offset: 2,
+            byte_size: 16,
+        },
+    }];
+    // SAFETY: Single output target in a single-threaded test; `region` outlives `unaligned_plan`.
+    let unaligned_plan =
+        unsafe { plan_requested_outputs("m", &outputs, &unaligned_req) }.expect("unaligned plan");
+    assert!(matches!(
+        unaligned_plan[0].plan,
+        OutputPlan::ShmDirectCopy {
+            offset: 2,
+            byte_size: 16,
+            ..
+        }
+    ));
+
+    // Static output exceeding shm capacity is rejected upfront.
+    let too_small_req = [InferOutputRequest {
+        name: "static_fp32",
+        target: OutputTarget::Shm {
+            region: &region,
+            offset: 0,
+            byte_size: 8,
+        },
+    }];
+    // SAFETY: Single output target in a single-threaded test; `region` outlives the plan result.
+    let too_small_res = unsafe { plan_requested_outputs("m", &outputs, &too_small_req) };
+    assert!(matches!(
+        too_small_res,
+        Err(EngineError::InvalidArgument(_))
+    ));
+
+    // Duplicate and unknown outputs are rejected.
+    let dup_req = [
+        InferOutputRequest {
+            name: "static_fp32",
+            target: OutputTarget::Raw,
+        },
+        InferOutputRequest {
+            name: "static_fp32",
+            target: OutputTarget::Raw,
+        },
+    ];
+    // SAFETY: No shared memory targets are included in `dup_req`.
+    let dup_res = unsafe { plan_requested_outputs("m", &outputs, &dup_req) };
+    assert!(matches!(dup_res, Err(EngineError::InvalidArgument(_))));
+    let unknown_req = [InferOutputRequest {
+        name: "no_such_output",
+        target: OutputTarget::Raw,
+    }];
+    // SAFETY: No shared memory targets are included in `unknown_req`.
+    let unknown_res = unsafe { plan_requested_outputs("m", &outputs, &unknown_req) };
+    assert!(matches!(unknown_res, Err(EngineError::InvalidArgument(_))));
+}
+
+#[test]
+fn android_mallopt_purge_param_selects_m_purge_all_on_api_34_plus() {
+    assert_eq!(preferred_android_mallopt_purge_param(29), ANDROID_M_PURGE);
+    assert_eq!(preferred_android_mallopt_purge_param(33), ANDROID_M_PURGE);
+    assert_eq!(
+        preferred_android_mallopt_purge_param(34),
+        ANDROID_M_PURGE_ALL
+    );
+    assert_eq!(
+        preferred_android_mallopt_purge_param(36),
+        ANDROID_M_PURGE_ALL
+    );
+}
+
+#[test]
 fn repo_rejects_traversal_and_symlinks_and_isolates_from_ftruncate() {
     let tmp = ShortTempDir::new("repo");
     let models = tmp.path().join("models");
@@ -126,7 +390,6 @@ fn repo_rejects_traversal_and_symlinks_and_isolates_from_ftruncate() {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn shm_region_applies_shrink_seal_blocking_ftruncate() {
     let file = create_test_shm_file("seal_test", 4096);

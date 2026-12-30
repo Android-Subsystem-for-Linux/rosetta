@@ -20,6 +20,12 @@ _ANDROID_ARM64 = [
     "@platforms//cpu:aarch64",
 ]
 
+_LINUX_OR_ANDROID = select({
+    "@platforms//os:linux": [],
+    "@platforms//os:android": ["@platforms//cpu:aarch64"],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
 cargo_build_script(
     name = "inference_build_script",
     srcs = ["build.rs"],
@@ -89,6 +95,7 @@ rust_shared_library(
     target_compatible_with = _ANDROID_ARM64,
     deps = _COMMON_DEPS + [
         "@crates//:android_logger",
+        "@crates//:ndk-sys",
         "@crates//:uniffi",
     ],
 )
@@ -120,6 +127,7 @@ rust_library(
     crate_name = "asl_inference",
     edition = "2024",
     proc_macro_deps = _COMMON_PROC_MACRO_DEPS,
+    target_compatible_with = _LINUX_OR_ANDROID,
     deps = _COMMON_DEPS,
 )
 
@@ -131,6 +139,7 @@ rust_test(
         "ZSTD_CLI": "$(rootpath @zstd//:zstd_cli)",
     },
     proc_macro_deps = _COMMON_PROC_MACRO_DEPS,
+    target_compatible_with = ["@platforms//os:linux"],
     deps = _COMMON_DEPS + [
         "@crates//:hyper-util",
         "@crates//:tower",
@@ -139,6 +148,7 @@ rust_test(
 
 rust_clippy_test(
     name = "inference_clippy_host_test",
+    target_compatible_with = ["@platforms//os:linux"],
     targets = [
         ":asl_inference_host",
         ":inference_host_test",

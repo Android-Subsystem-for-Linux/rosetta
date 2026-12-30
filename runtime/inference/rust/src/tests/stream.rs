@@ -49,10 +49,8 @@ fn model_stream_infer_multi_frame_and_error_recovery() {
     let dbus = tmp.path().join("d.sock");
     write_mock_model(&models, "demo", "1", 2.0);
 
-    let server = InferenceServer::start(Arc::new(MockEngine {
-        delay: Duration::ZERO,
-    }))
-    .expect("start server");
+    let server = InferenceServer::start(Arc::new(MockEngine::with_delay(Duration::ZERO)))
+        .expect("start server");
     server
         .bind_container(
             "dddd4444dddd4444".to_owned(),
@@ -154,10 +152,8 @@ fn model_stream_infer_zero_copy_shm() {
     let dbus = tmp.path().join("d.sock");
     write_mock_model(&models, "demo", "1", 2.0);
 
-    let server = InferenceServer::start(Arc::new(MockEngine {
-        delay: Duration::ZERO,
-    }))
-    .expect("start server");
+    let server = InferenceServer::start(Arc::new(MockEngine::with_delay(Duration::ZERO)))
+        .expect("start server");
     server
         .bind_container(
             "dddd4444dddd5555".to_owned(),
@@ -245,10 +241,8 @@ fn model_stream_infer_empty_and_cancelled_streams_exit_cleanly() {
     let dbus = tmp.path().join("d.sock");
     write_mock_model(&models, "demo", "1", 3.0);
 
-    let server = InferenceServer::start(Arc::new(MockEngine {
-        delay: Duration::ZERO,
-    }))
-    .expect("start server");
+    let server = InferenceServer::start(Arc::new(MockEngine::with_delay(Duration::ZERO)))
+        .expect("start server");
     server
         .bind_container(
             "eeee5555eeee5555".to_owned(),
