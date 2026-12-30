@@ -1,10 +1,10 @@
-"""High-level Kotlin Android library macro unifying AIDL, KSP2, Hilt ASM transform, exports_manifest, Lint, and ktlint."""
+"""High-level Kotlin Android library macro unifying AIDL, KSP2, Hilt ASM transform, exports_manifest, and Lint."""
 
 load("@rules_android//android:rules.bzl", "android_library")
 load("@rules_java//java:defs.bzl", "java_import")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load(":aidl.bzl", "aidl_srcjar")
-load(":android_lint.bzl", "android_lint_test", "ktlint_test")
+load(":android_lint.bzl", "android_lint_test")
 load(":fgs_manifest.bzl", "encode_service_fgs_tags")
 load(":hilt.bzl", "hilt_transform")
 load(":kotlin_analysis.bzl", "kotlin_analysis_target")
@@ -30,13 +30,12 @@ def kt_android_module(
         enable_parcelize = False,
         enable_serialization = False,
         enable_lint = True,
-        enable_ktlint = True,
         lint_test_srcs = [],
         lint_config = None,
         lint_disabled_issues = [],
         service_fgs_types = {},
         visibility = None):
-    """Defines an Android Kotlin module with full KSP2, Hilt, AIDL, manifest export, Lint, and ktlint support."""
+    """Defines an Android Kotlin module with full KSP2, Hilt, AIDL, manifest export, and Lint support."""
     native.filegroup(
         name = "_single_kt_android_module_guard",
         srcs = [],
@@ -181,8 +180,17 @@ def kt_android_module(
             name = name + "_kotlin_analysis",
             targets = [":" + analysis_target],
         )
-    if enable_ktlint and kt_srcs:
-        ktlint_test(
-            name = name + "_ktlint_test",
-            srcs = kt_srcs,
+    all_kt_srcs = native.glob(
+        [
+            "src/main/kotlin/**/*.kt",
+            "src/test/kotlin/**/*.kt",
+            "src/androidTest/kotlin/**/*.kt",
+        ],
+        allow_empty = True,
+    )
+    if all_kt_srcs:
+        native.filegroup(
+            name = "kt_srcs",
+            srcs = all_kt_srcs,
+            visibility = ["//bazel/lint:__pkg__"],
         )

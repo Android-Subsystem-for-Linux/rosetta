@@ -1,5 +1,4 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
-load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 _COMMON_DEPS = [
     "//contracts/abi/go/netring",
@@ -101,10 +100,4 @@ go_test(
         "@io_bazel_rules_go//go/platform:linux": _TEST_DEPS,
         "//conditions:default": [],
     }),
-)
-
-golangci_lint_test(
-    name = "golangci_lint_test",
-    config = "//:.golangci.yml",
-    targets = [":gateway"],
 )

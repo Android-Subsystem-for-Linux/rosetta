@@ -1,6 +1,5 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("//bazel/rules:gobind.bzl", "gobind_native_library")
-load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -193,15 +192,4 @@ gobind_native_library(
         "github.com/moby/moby/v2/dockerversion.BuildTime": "{STABLE_MOBY_BUILD_TIME}",
     },
     deps = [":engine"],
-)
-
-golangci_lint_test(
-    name = "golangci_lint_test",
-    config = "//:.golangci.yml",
-    gotags = _ENGINE_TAGS,
-    targets = [
-        ":engine",
-        "//runtime/engine/go/internal/layer",
-        "//runtime/engine/go/internal/network",
-    ],
 )

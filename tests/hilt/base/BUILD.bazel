@@ -1,5 +1,4 @@
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
-load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 load("//bazel/rules:ksp2.bzl", "ksp2_generate")
 
@@ -60,9 +59,10 @@ kt_android_library(
     deps = _COMMON_DEPS,
 )
 
-ktlint_test(
-    name = "ktlint_test",
+filegroup(
+    name = "kt_srcs",
     srcs = _BASE_SRCS,
+    visibility = ["//bazel/lint:__pkg__"],
 )
 
 kotlin_analysis_target(

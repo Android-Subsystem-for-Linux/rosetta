@@ -1,5 +1,4 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
-load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 go_library(
     name = "middleware",
@@ -18,7 +17,10 @@ go_library(
         "traversal.go",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware",
-    visibility = ["//app/webui/go:__subpackages__"],
+    visibility = [
+        "//app/webui/go:__subpackages__",
+        "//bazel/lint:__pkg__",
+    ],
     deps = [
         "//app/webui/go/internal/common",
         "//app/webui/go/internal/config",
@@ -67,10 +69,4 @@ go_test(
         "@com_github_labstack_echo_v5//:echo",
         "@org_golang_x_time//rate",
     ],
-)
-
-golangci_lint_test(
-    name = "golangci_lint_test",
-    config = "//:.golangci.yml",
-    targets = [":middleware"],
 )

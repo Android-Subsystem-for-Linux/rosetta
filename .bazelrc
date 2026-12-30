@@ -77,6 +77,7 @@ build:rbe --extra_execution_platforms=//bazel/platforms:rbe_linux_x86_64
 build:rbe --platforms=//bazel/platforms:rbe_linux_x86_64
 build:rbe --//bazel/platforms:bazel_config=rbe
 build:rbe --experimental_remote_mark_tool_inputs
+build:rbe --@io_bazel_rules_go//go/config:export_stdlib=True
 build:rbe --@rules_android//tools/jdk:core_for_system_modules_jar=@android_sdk_linux_x86_64//:core-for-system-modules-jar
 
 # Cross-build host-runnable tools (`//tests/device`, `//devtools/python/cli:devtools`)

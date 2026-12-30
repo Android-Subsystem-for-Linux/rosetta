@@ -1,6 +1,5 @@
 load("@rules_java//java:defs.bzl", "java_binary", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
-load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:gobind.bzl", "gobind_jvm_test_bindings")
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
@@ -81,12 +80,13 @@ java_binary(
     ],
 )
 
-ktlint_test(
-    name = "ktlint_test",
+filegroup(
+    name = "kt_srcs",
     srcs = [
         "src/test/kotlin/buildtools/gobind/tests/GobindBenchmark.kt",
         "src/test/kotlin/buildtools/gobind/tests/GobindJnaIntegrationTest.kt",
     ],
+    visibility = ["//bazel/lint:__pkg__"],
 )
 
 kotlin_analysis_target(

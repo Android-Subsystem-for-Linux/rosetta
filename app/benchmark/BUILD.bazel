@@ -1,6 +1,6 @@
 load("@rules_android//android:rules.bzl", "android_binary")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
-load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
+load("//bazel/rules:android_lint.bzl", "android_lint_test")
 load("//bazel/rules:apk_pack.bzl", "pack_apk")
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK", "ANDROID_TARGET_SDK")
@@ -70,9 +70,10 @@ android_lint_test(
     deps = [":benchmark_lib"] + _DEPS,
 )
 
-ktlint_test(
-    name = "benchmark_ktlint_test",
+filegroup(
+    name = "kt_srcs",
     srcs = _SRCS,
+    visibility = ["//bazel/lint:__pkg__"],
 )
 
 kotlin_analysis_target(

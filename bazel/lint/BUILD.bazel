@@ -1,5 +1,6 @@
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("@workspace_starlark//:kotlin_analysis_targets.bzl", "KOTLIN_ANALYSIS_TARGETS")
+load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 load("//bazel/rules:kotlin_inspect.bzl", "kotlin_inspect_shards")
 load("//bazel/rules:kotlin_unused_symbols.bzl", "kotlin_unused_symbols_test")
@@ -218,10 +219,82 @@ buildifier_test(
 )
 
 golangci_lint_test(
-    name = "go_tools_lint_test",
+    name = "go_android_default_lint_test",
+    config = "//:.golangci.yml",
+    targets = [
+        "//app/webui/go:webui",
+        "//app/webui/go/internal/bootstrap",
+        "//app/webui/go/internal/database",
+        "//app/webui/go/internal/middleware",
+        "//app/webui/go/internal/system/children/host",
+        "//app/webui/go/pkg/francis",
+        "//app/webui/go/pkg/httpx",
+        "//app/webui/go/pkg/paths",
+        "//app/webui/go/pkg/sqlite",
+        "//contracts/abi/go/hosted",
+        "//contracts/abi/go/netring",
+        "//framework/container/go/mountspec",
+        "//framework/decorfs",
+        "//framework/decorfs/internal/statx",
+        "//framework/foundation/go/logcat",
+        "//framework/foundation/go/logcat/stdioinit",
+        "//framework/foundation/go/proctitle",
+        "//framework/gobind/go:gobindrt",
+        "//framework/netstack/gateway",
+        "//framework/netstack/netring",
+        "//runtime/sentry/go/assets",
+        "//runtime/sentry/go/pkg/hosted/bytestream",
+        "//runtime/sentry/go/pkg/hosted/files",
+        "//runtime/sentry/go/pkg/hosted/host",
+        "//runtime/sentry/go/pkg/hosted/proxy",
+        "//runtime/sentry/go/pkg/roles/sentry",
+        "//runtime/sentry/go/pkg/sentry/boot",
+        "//runtime/sentry/go/pkg/sentry/boot/boottest",
+        "//runtime/sentry/go/pkg/sentry/extensions/binfmt",
+        "//runtime/sentry/go/pkg/sentry/extensions/bluetooth",
+        "//runtime/sentry/go/pkg/sentry/extensions/internal/hostdev",
+        "//runtime/sentry/go/pkg/sentry/extensions/internal/hostdev/dbusmock",
+        "//runtime/sentry/go/pkg/sentry/extensions/ntsync",
+        "//runtime/sentry/go/pkg/sentry/extensions/usb",
+        "//runtime/sentry/go/pkg/sentry/extensions/v4l2",
+        "//runtime/sentry/go/pkg/sentry/extensions/vinput",
+        "//runtime/sentry/go/pkg/sentry/extensions/virtgpu",
+        "//runtime/sentry/go/pkg/sentry/extensions/vtpm",
+        "//runtime/sentry/go/pkg/sentry/extensions/xta64",
+        "//runtime/sentry/go/pkg/sentry/fsimpl/decorfs",
+        "//runtime/sentry/go/pkg/sentry/fsimpl/hostfonts",
+        "//runtime/sentry/go/pkg/sentry/platform/asl",
+        "//tests/guest-erofs:guest_erofs_mount_test",
+        "//tests/hosted/hosted-tests/cmd:hosted_probe_lib",
+        "//tests/hosted/queue-tests/cmd:queue_probe",
+        "//tests/hosted/queue-tests/overlay:asl_queue_probe",
+        "//tests/hosted/syscall-tests/cmd:syscall_probe",
+        "//tests/hosted/syscall-tests/overlay:asl_syscall_probe",
+    ],
+)
+
+golangci_lint_test(
+    name = "go_android_engine_lint_test",
+    config = "//:.golangci.yml",
+    gotags = [
+        "exclude_graphdriver_btrfs",
+        "exclude_graphdriver_fuseoverlayfs",
+        "exclude_graphdriver_overlay2",
+        "exclude_graphdriver_zfs",
+    ],
+    targets = [
+        "//runtime/engine/go:engine",
+        "//runtime/engine/go/internal/layer",
+        "//runtime/engine/go/internal/network",
+    ],
+)
+
+golangci_lint_test(
+    name = "go_host_tools_lint_test",
     config = "//:.golangci.yml",
     host = True,
     targets = [
+        "//framework/gobind/go:gobindrt",
         "//tests/devtools:devtools_integration_test",
         "//tools/erofs-packer:erofs-packer",
         "//tools/gobind/go:extract",
@@ -229,6 +302,107 @@ golangci_lint_test(
         "//tools/golangci-driver:golangci-driver",
         "//tools/hosted-abi:hosted-abi",
         "//tools/stateify:stateify",
+    ] + select({
+        "@platforms//os:linux": [
+            "//framework/decorfs",
+            "//framework/decorfs/internal/statx",
+            "//tests/interop:interop_test",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+ktlint_test(
+    name = "ktlint_framework_test",
+    srcs = [
+        "//contracts/parcel/graphics:kt_srcs",
+        "//contracts/parcel/hosted:kt_srcs",
+        "//contracts/parcel/process:kt_srcs",
+        "//framework/binder/annotations:kt_srcs",
+        "//framework/binder/discovery:kt_srcs",
+        "//framework/binder/ksp:kt_srcs",
+        "//framework/binder/runtime:kt_srcs",
+        "//framework/container/kotlin/control:kt_srcs",
+        "//framework/container/kotlin/driver:kt_srcs",
+        "//framework/foundation/kotlin/core:kt_srcs",
+        "//framework/foundation/kotlin/io:kt_srcs",
+        "//framework/foundation/kotlin/net:kt_srcs",
+        "//framework/foundation/kotlin/uds:kt_srcs",
+        "//framework/gobind/kotlin:kt_srcs",
+        "//framework/grpcjsb/kotlin:kt_srcs",
+        "//framework/hilt:kt_srcs",
+        "//framework/process/api:kt_srcs",
+        "//framework/process/runtime:kt_srcs",
+        "//framework/startup/annotations:kt_srcs",
+        "//framework/startup/core:kt_srcs",
+        "//framework/startup/hilt:kt_srcs",
+        "//framework/startup/ksp:kt_srcs",
+    ],
+)
+
+ktlint_test(
+    name = "ktlint_runtime_test",
+    srcs = [
+        "//runtime/audio/kotlin:kt_srcs",
+        "//runtime/bluetooth/kotlin:kt_srcs",
+        "//runtime/camera/kotlin:kt_srcs",
+        "//runtime/codec/kotlin:kt_srcs",
+        "//runtime/engine/kotlin/api:kt_srcs",
+        "//runtime/engine/kotlin/core:kt_srcs",
+        "//runtime/executor/kotlin:kt_srcs",
+        "//runtime/graphics/kotlin/api:kt_srcs",
+        "//runtime/graphics/kotlin/client:kt_srcs",
+        "//runtime/graphics/kotlin/server:kt_srcs",
+        "//runtime/inference/kotlin/api:kt_srcs",
+        "//runtime/inference/kotlin/core:kt_srcs",
+        "//runtime/inference/kotlin/neuropilot:kt_srcs",
+        "//runtime/inference/kotlin/qnn:kt_srcs",
+        "//runtime/sentry/kotlin:kt_srcs",
+        "//runtime/tpm/kotlin:kt_srcs",
+    ],
+)
+
+ktlint_test(
+    name = "ktlint_app_test",
+    srcs = [
+        "//app/base:kt_srcs",
+        "//app/benchmark:kt_srcs",
+        "//app/devtools:kt_srcs",
+        "//app/graphics:kt_srcs",
+        "//app/webui/kotlin:kt_srcs",
+    ],
+)
+
+ktlint_test(
+    name = "ktlint_devtools_tests_test",
+    srcs = [
+        "//devtools/kotlin:kt_srcs",
+        "//tests/gobind/kotlin:kt_srcs",
+        "//tests/hilt:kt_srcs",
+        "//tests/hilt/base:kt_srcs",
+        "//tests/hilt/split:kt_srcs",
+        "//tests/split-smoke/base:kt_srcs",
+        "//tests/split-smoke/split:kt_srcs",
+    ],
+)
+
+ktlint_test(
+    name = "ktlint_tools_test",
+    srcs = [
+        "//tools/apk-packer/aab:kt_srcs",
+        "//tools/apk-packer/apk:kt_srcs",
+        "//tools/apk-packer/feature-split:kt_srcs",
+        "//tools/apk-packer/zip-support:kt_srcs",
+        "//tools/bridge-common:kt_srcs",
+        "//tools/gobind/kotlin:kt_srcs",
+        "//tools/hilt-bridge:kt_srcs",
+        "//tools/ksp2-bridge:kt_srcs",
+        "//tools/lint-bridge/android-lint:kt_srcs",
+        "//tools/lint-bridge/checks:kt_srcs",
+        "//tools/lint-bridge/mockable-jar:kt_srcs",
+        "//tools/lint-bridge/qodana:kt_srcs",
+        "//tools/lint-bridge/unused-symbols:kt_srcs",
+        "//tools/splash-portraits:kt_srcs",
     ],
 )
 

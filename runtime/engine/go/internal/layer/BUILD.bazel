@@ -20,7 +20,10 @@ go_library(
         "@platforms//os:android": ["@platforms//cpu:aarch64"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    visibility = ["//runtime/engine/go:__subpackages__"],
+    visibility = [
+        "//bazel/lint:__pkg__",
+        "//runtime/engine/go:__subpackages__",
+    ],
     deps = [
         "//framework/decorfs",
         "@com_github_containerd_errdefs//:errdefs",

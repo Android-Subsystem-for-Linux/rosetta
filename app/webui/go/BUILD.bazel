@@ -1,6 +1,5 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("//bazel/rules:gobind.bzl", "gobind_native_library")
-load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -69,10 +68,4 @@ go_test(
         "@com_github_erofs_go_erofs//:go-erofs",
         "@com_github_labstack_echo_v5//:echo",
     ],
-)
-
-golangci_lint_test(
-    name = "golangci_lint_test",
-    config = "//:.golangci.yml",
-    targets = [":webui"],
 )

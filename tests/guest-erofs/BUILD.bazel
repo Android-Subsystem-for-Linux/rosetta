@@ -1,5 +1,4 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_test")
-load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 load("//bazel/rules:qemu_test.bzl", "qemu_aarch64_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -56,10 +55,4 @@ qemu_aarch64_test(
     src = ":guest_erofs_mount_test",
     test_args = ["-test.run=^TestRuntimeResourceMounts$"],
     use_gnu_sysroot = True,
-)
-
-golangci_lint_test(
-    name = "golangci_lint_test",
-    config = "//:.golangci.yml",
-    targets = [":guest_erofs_mount_test"],
 )

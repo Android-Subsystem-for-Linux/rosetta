@@ -1,5 +1,4 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
-load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 go_library(
     name = "host",
@@ -9,7 +8,10 @@ go_library(
         "temperature.go",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/system/children/host",
-    visibility = ["//app/webui/go:__subpackages__"],
+    visibility = [
+        "//app/webui/go:__subpackages__",
+        "//bazel/lint:__pkg__",
+    ],
     deps = [
         "//app/webui/go/internal/settings",
         "//app/webui/go/pkg/paths",
@@ -31,10 +33,4 @@ go_test(
     srcs = ["helpers_test.go"],
     embed = [":host"],
     deps = ["@com_github_go_openapi_testify_v2//require"],
-)
-
-golangci_lint_test(
-    name = "golangci_lint_test",
-    config = "//:.golangci.yml",
-    targets = [":host"],
 )

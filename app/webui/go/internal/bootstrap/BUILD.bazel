@@ -1,5 +1,4 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
-load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 go_library(
     name = "bootstrap",
@@ -10,7 +9,10 @@ go_library(
         "server_bootstrap.go",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/bootstrap",
-    visibility = ["//app/webui/go:__subpackages__"],
+    visibility = [
+        "//app/webui/go:__subpackages__",
+        "//bazel/lint:__pkg__",
+    ],
     deps = [
         "//app/webui/go/api",
         "//app/webui/go/api/ws",
@@ -104,10 +106,4 @@ go_test(
         "@org_uber_go_fx//:fx",
         "@org_uber_go_fx//fxtest",
     ],
-)
-
-golangci_lint_test(
-    name = "golangci_lint_test",
-    config = "//:.golangci.yml",
-    targets = [":bootstrap"],
 )

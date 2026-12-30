@@ -1,7 +1,7 @@
 load("@rules_android//android:rules.bzl", "aar_import", "android_library")
 load("@rules_java//java:defs.bzl", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
-load("//bazel/rules:android_lint.bzl", "android_lint_test", "ktlint_test")
+load("//bazel/rules:android_lint.bzl", "android_lint_test")
 load("//bazel/rules:hilt.bzl", "hilt_aggregate", "hilt_compile_components", "hilt_transform")
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 load("//bazel/rules:ksp2.bzl", "ksp2_generate", "ksp2_kt_android_library")
@@ -364,9 +364,10 @@ java_test(
     runtime_deps = [":app_unit_tests_lib"],
 )
 
-ktlint_test(
-    name = "app_ktlint_test",
+filegroup(
+    name = "kt_srcs",
     srcs = _MAIN_SRCS + _UNIT_TEST_SRCS + _ANDROID_TEST_SRCS,
+    visibility = ["//bazel/lint:__pkg__"],
 )
 
 kotlin_analysis_target(

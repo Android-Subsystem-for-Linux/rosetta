@@ -1,5 +1,4 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
-load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 go_library(
     name = "francis",
@@ -33,10 +32,4 @@ go_test(
         "@com_github_italypaleale_francis//actor",
         "@com_github_italypaleale_francis//components",
     ],
-)
-
-golangci_lint_test(
-    name = "golangci_lint_test",
-    config = "//:.golangci.yml",
-    targets = [":francis"],
 )

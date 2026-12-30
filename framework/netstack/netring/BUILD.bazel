@@ -1,5 +1,4 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
-load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 go_library(
     name = "netring",
@@ -42,10 +41,4 @@ go_test(
         "@dev_gvisor_gvisor//pkg/tcpip/transport/udp",
         "@org_golang_x_sys//unix",
     ],
-)
-
-golangci_lint_test(
-    name = "golangci_lint_test",
-    config = "//:.golangci.yml",
-    targets = [":netring"],
 )

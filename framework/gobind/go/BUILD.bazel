@@ -1,5 +1,4 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
-load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 filegroup(
     name = "cpp_srcs",
@@ -30,17 +29,4 @@ go_test(
     name = "gobindrt_test",
     srcs = ["rt_test.go"],
     embed = [":gobindrt"],
-)
-
-golangci_lint_test(
-    name = "golangci_lint_test",
-    config = "//:.golangci.yml",
-    targets = [":gobindrt"],
-)
-
-golangci_lint_test(
-    name = "golangci_lint_host_test",
-    config = "//:.golangci.yml",
-    host = True,
-    targets = [":gobindrt"],
 )

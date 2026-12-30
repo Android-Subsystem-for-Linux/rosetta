@@ -1,5 +1,4 @@
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
-load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
@@ -9,9 +8,10 @@ kt_jvm_library(
     srcs = glob(["src/main/kotlin/**/*.kt"]),
 )
 
-ktlint_test(
-    name = "ktlint_test",
+filegroup(
+    name = "kt_srcs",
     srcs = glob(["src/main/kotlin/**/*.kt"]),
+    visibility = ["//bazel/lint:__pkg__"],
 )
 
 kotlin_analysis_target(

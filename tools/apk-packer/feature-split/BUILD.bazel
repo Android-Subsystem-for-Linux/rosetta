@@ -1,6 +1,5 @@
 load("@rules_java//java:defs.bzl", "java_binary", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
-load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
@@ -49,14 +48,15 @@ java_test(
     runtime_deps = [":feature_split_packer_test_lib"],
 )
 
-ktlint_test(
-    name = "ktlint_test",
+filegroup(
+    name = "kt_srcs",
     srcs = [
         "src/main/kotlin/buildtools/apk/FeatureSplitPackerMain.kt",
         "src/main/kotlin/buildtools/apk/FeatureSplitResources.kt",
         "src/main/kotlin/buildtools/apk/FeatureSplitResourcesMain.kt",
         "src/test/kotlin/buildtools/apk/FeatureSplitPackerTest.kt",
     ],
+    visibility = ["//bazel/lint:__pkg__"],
 )
 
 kotlin_analysis_target(

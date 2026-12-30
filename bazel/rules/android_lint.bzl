@@ -145,6 +145,9 @@ android_lint_test = rule(
 )
 
 def _ktlint_test_impl(ctx):
+    files = sorted({f.short_path: f for f in ctx.files.srcs}.values(), key = lambda f: f.short_path)
+    if not files:
+        fail("ktlint_test %s has no Kotlin source files" % ctx.label)
     runner = ctx.actions.declare_file(ctx.attr.name + "_runner.sh")
     lines = [
         "#!/usr/bin/env bash",
@@ -154,13 +157,13 @@ def _ktlint_test_impl(ctx):
             ctx.files._editorconfig[0].short_path,
         ),
     ]
-    for f in ctx.files.srcs:
+    for f in files:
         lines.append('  "%s" \\' % f.short_path)
     lines[-1] = lines[-1].rstrip(" \\")
 
     ctx.actions.write(runner, "\n".join(lines) + "\n", is_executable = True)
     runfiles = ctx.runfiles(
-        files = ctx.files.srcs + ctx.files._editorconfig,
+        files = files + ctx.files._editorconfig,
     ).merge(ctx.attr._ktlint[DefaultInfo].default_runfiles)
     return [DefaultInfo(executable = runner, runfiles = runfiles)]
 

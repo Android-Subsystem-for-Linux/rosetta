@@ -16,7 +16,10 @@ go_library(
         "@platforms//os:android",
         "@platforms//cpu:aarch64",
     ],
-    visibility = ["//runtime/engine/go:__subpackages__"],
+    visibility = [
+        "//bazel/lint:__pkg__",
+        "//runtime/engine/go:__subpackages__",
+    ],
     deps = [
         "//contracts/abi/go/netring",
         "//contracts/proto:hosted_go",

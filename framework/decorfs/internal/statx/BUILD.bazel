@@ -15,7 +15,10 @@ go_library(
         "@platforms//os:android": ["@platforms//cpu:aarch64"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    visibility = ["//framework/decorfs:__pkg__"],
+    visibility = [
+        "//bazel/lint:__pkg__",
+        "//framework/decorfs:__pkg__",
+    ],
     deps = ["@org_golang_x_sys//unix"],
 )
 

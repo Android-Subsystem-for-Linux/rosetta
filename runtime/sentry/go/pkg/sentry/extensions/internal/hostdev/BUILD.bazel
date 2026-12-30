@@ -44,7 +44,10 @@ go_library(
         "@platforms//os:android": ["@platforms//cpu:aarch64"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    visibility = ["//runtime/sentry/go:__subpackages__"],
+    visibility = [
+        "//bazel/lint:__pkg__",
+        "//runtime/sentry/go:__subpackages__",
+    ],
     deps = [
         "@com_github_godbus_dbus_v5//:dbus",
         "@dev_gvisor_gvisor//pkg/abi/linux",

@@ -1,6 +1,5 @@
 load("@rules_java//java:defs.bzl", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
-load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
 load("//bazel/rules:uniffi.bzl", "uniffi_android_library")
@@ -70,11 +69,6 @@ java_test(
     name = "external_display_policy_test",
     test_class = "com.github.asl.sys.graphics.client.ExternalDisplayPolicyTest",
     runtime_deps = [":unit_tests_lib"],
-)
-
-ktlint_test(
-    name = "test_ktlint_test",
-    srcs = glob(["src/test/kotlin/**/*.kt"]),
 )
 
 kotlin_analysis_target(

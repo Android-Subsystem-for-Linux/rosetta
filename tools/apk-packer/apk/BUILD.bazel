@@ -1,6 +1,5 @@
 load("@rules_java//java:defs.bzl", "java_binary")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
-load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
@@ -21,9 +20,10 @@ java_binary(
     runtime_deps = [":apk_packer_lib"],
 )
 
-ktlint_test(
-    name = "ktlint_test",
+filegroup(
+    name = "kt_srcs",
     srcs = ["src/main/kotlin/buildtools/apk/ApkPackerMain.kt"],
+    visibility = ["//bazel/lint:__pkg__"],
 )
 
 kotlin_analysis_target(

@@ -1,5 +1,4 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
-load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 load("//bazel/rules:qemu_test.bzl", "qemu_aarch64_test")
 
 go_library(
@@ -25,10 +24,4 @@ qemu_aarch64_test(
     size = "small",
     src = ":hosted_test",
     platform = "//bazel/platforms:linux_arm64_gnu",
-)
-
-golangci_lint_test(
-    name = "golangci_lint_test",
-    config = "//:.golangci.yml",
-    targets = [":hosted"],
 )
