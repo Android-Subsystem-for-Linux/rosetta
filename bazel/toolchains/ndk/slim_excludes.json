@@ -64,7 +64,6 @@
     "llvm-link*",
     "llvm-mca*",
     "llvm-modextract*",
-    "llvm-rc*",
     "llvm-size*",
     "llvm-strings*",
     "llvm-symbolizer*",

@@ -1,0 +1,4 @@
+LIBRARY testdll.dll
+EXPORTS
+    seen_thread_attach DATA
+    seen_thread_detach DATA

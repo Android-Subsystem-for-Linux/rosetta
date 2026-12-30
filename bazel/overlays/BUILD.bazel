@@ -29,6 +29,7 @@ exports_files([
     "vkmark.BUILD.bazel",
     "wayland.BUILD.bazel",
     "wayland_protocols.BUILD.bazel",
+    "wine_src.BUILD.bazel",
 ])
 
 filegroup(

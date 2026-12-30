@@ -326,6 +326,40 @@ deb_packages.members(
         "libtinfo6-6.6+20260608-2-amd64.deb": _DEBIAN_2026 + "/n/ncurses/libtinfo6_6.6%2B20260608-2_amd64.deb",
     },
 )
+
+# Architecture-independent MinGW-w64 14 CRT startup objects and Win32/NT import libraries
+# for cross-compiling Windows x64/x86 test executables with NDK LLVM.
+deb_packages.members(
+    name = "mingw_w64_crt",
+    members = {
+        "mingw-w64-i686-dev-14.0.0-1.deb!usr/i686-w64-mingw32/lib/crt2.o": "x86/crt2.o",
+        "mingw-w64-i686-dev-14.0.0-1.deb!usr/i686-w64-mingw32/lib/crtbegin.o": "x86/crtbegin.o",
+        "mingw-w64-i686-dev-14.0.0-1.deb!usr/i686-w64-mingw32/lib/crtend.o": "x86/crtend.o",
+        "mingw-w64-i686-dev-14.0.0-1.deb!usr/i686-w64-mingw32/lib/libadvapi32.a": "x86/libadvapi32.a",
+        "mingw-w64-i686-dev-14.0.0-1.deb!usr/i686-w64-mingw32/lib/libkernel32.a": "x86/libkernel32.a",
+        "mingw-w64-i686-dev-14.0.0-1.deb!usr/i686-w64-mingw32/lib/libmingw32.a": "x86/libmingw32.a",
+        "mingw-w64-i686-dev-14.0.0-1.deb!usr/i686-w64-mingw32/lib/libmingwex.a": "x86/libmingwex.a",
+        "mingw-w64-i686-dev-14.0.0-1.deb!usr/i686-w64-mingw32/lib/libmsvcrt.a": "x86/libmsvcrt.a",
+        "mingw-w64-i686-dev-14.0.0-1.deb!usr/i686-w64-mingw32/lib/libntdll.a": "x86/libntdll.a",
+        "mingw-w64-i686-dev-14.0.0-1.deb!usr/i686-w64-mingw32/lib/libuser32.a": "x86/libuser32.a",
+        "mingw-w64-i686-dev-14.0.0-1.deb!usr/share/doc/mingw-w64-i686-dev/copyright": "licenses/mingw-w64-i686-dev",
+        "mingw-w64-x86-64-dev-14.0.0-1.deb!usr/share/doc/mingw-w64-x86-64-dev/copyright": "licenses/mingw-w64-x86-64-dev",
+        "mingw-w64-x86-64-dev-14.0.0-1.deb!usr/x86_64-w64-mingw32/lib/crt2.o": "x64/crt2.o",
+        "mingw-w64-x86-64-dev-14.0.0-1.deb!usr/x86_64-w64-mingw32/lib/crtbegin.o": "x64/crtbegin.o",
+        "mingw-w64-x86-64-dev-14.0.0-1.deb!usr/x86_64-w64-mingw32/lib/crtend.o": "x64/crtend.o",
+        "mingw-w64-x86-64-dev-14.0.0-1.deb!usr/x86_64-w64-mingw32/lib/libadvapi32.a": "x64/libadvapi32.a",
+        "mingw-w64-x86-64-dev-14.0.0-1.deb!usr/x86_64-w64-mingw32/lib/libkernel32.a": "x64/libkernel32.a",
+        "mingw-w64-x86-64-dev-14.0.0-1.deb!usr/x86_64-w64-mingw32/lib/libmingw32.a": "x64/libmingw32.a",
+        "mingw-w64-x86-64-dev-14.0.0-1.deb!usr/x86_64-w64-mingw32/lib/libmingwex.a": "x64/libmingwex.a",
+        "mingw-w64-x86-64-dev-14.0.0-1.deb!usr/x86_64-w64-mingw32/lib/libmsvcrt.a": "x64/libmsvcrt.a",
+        "mingw-w64-x86-64-dev-14.0.0-1.deb!usr/x86_64-w64-mingw32/lib/libntdll.a": "x64/libntdll.a",
+        "mingw-w64-x86-64-dev-14.0.0-1.deb!usr/x86_64-w64-mingw32/lib/libuser32.a": "x64/libuser32.a",
+    },
+    urls = {
+        "mingw-w64-i686-dev-14.0.0-1.deb": _DEBIAN_2026 + "/m/mingw-w64/mingw-w64-i686-dev_14.0.0-1_all.deb",
+        "mingw-w64-x86-64-dev-14.0.0-1.deb": _DEBIAN_2026 + "/m/mingw-w64/mingw-w64-x86-64-dev_14.0.0-1_all.deb",
+    },
+)
 use_repo(
     deb_packages,
     "bench_net_bins",
@@ -335,6 +369,7 @@ use_repo(
     "linux_arm64_gnu_sysroot",
     "linux_arm64_musl_sysroot",
     "linux_x86_64_gnu_sysroot",
+    "mingw_w64_crt",
     "qemu_user_linux_x86_64",
     "upstream_rootfs_arm64",
     "upstream_rootfs_x86_64",

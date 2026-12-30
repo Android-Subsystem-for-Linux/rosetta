@@ -942,6 +942,8 @@
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/i/iperf3/libiperf0_3.20-2.1_arm64.deb": "6e4d054866f99e71095b79dea199b2ca58db0bfc8dab36280e7502245961b916",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/l/lksctp-tools/libsctp1_1.0.21%2Bdfsg-2_arm64.deb": "00d97532edb88c0aee0a45be3b26d14f1c71bbd69cdae8ef33ce97ae6d49c647",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/libz/libzstd/libzstd1_1.5.7%2Bdfsg-4_arm64.deb": "e99e6e244d6c80f1c8e96cb68bb04bffc6848b12e3dcc5a35f6a775e4332e936",
+      "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/m/mingw-w64/mingw-w64-i686-dev_14.0.0-1_all.deb": "f00b36ea9716fce3ea566c616fb3a0dc96a39ea290567505e25ad1c4cac0fedb",
+      "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/m/mingw-w64/mingw-w64-x86-64-dev_14.0.0-1_all.deb": "2802e3b2cc08c4732c1aae490457df5e8f2468ccb66d7974c8b4a76ea59ae449",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/m/musl/musl-dev_1.2.6-1_arm64.deb": "899296d0ec8fe7ce838ab3d56f63734fee79d9c86e134cb730400d33387f4437",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/m/musl/musl_1.2.6-1_arm64.deb": "979b5000df1c8e35a6048eaedbadf1e57b7eb231b9ed395690ec46e19283e1eb",
       "https://snapshot.debian.org/archive/debian/20260929T000000Z/pool/main/n/ncurses/libtinfo6_6.6%2B20260608-2_amd64.deb": "14682d1f6e35df22df0fe1eb2c09418aff0e29e2ea5a7bc0aa1bcd37192ba5a7",
@@ -952,6 +954,7 @@
     },
     "//bazel/rules:remote_deps.bzl%remote_deps": {
       "https://developer.huawei.com/images/download/general/HarmonyOS-Sans.zip": "fb02c86e358cd9aad8d4dfa957ee502381e7ee2e94499a9133add4324b6ce69a",
+      "https://dl.winehq.org/wine/source/11.x/wine-11.16.tar.xz": "c66e2090343dcd727f7f7fd2f87ee0bfb0b118790c1d745ab7b8a4c3a4197f2f",
       "https://download.jetbrains.com/qodana/2026.3/qodana-QDJVMC-263.8789.51-aarch64.sit": "b3f27f803d4ba0d6f7e8b89a3794ea9247ffa8f632f59eaf61e281f5a173d613",
       "https://download.jetbrains.com/qodana/2026.3/qodana-QDJVMC-263.8789.51-aarch64.tar.gz": "81aae7c8ae772582b1e4fc8970b901dea1485ea912bea99ff456abfd7b6c77d3",
       "https://download.jetbrains.com/qodana/2026.3/qodana-QDJVMC-263.8789.51-aarch64.win.zip": "a7a3b9ca3ca76e08d0cdbfce1c6efb5a08a1871a6c64facc30ddcaaf861f778d",

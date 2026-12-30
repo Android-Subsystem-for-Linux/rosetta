@@ -116,7 +116,7 @@ def test_parse_wine_selftest_json() -> None:
         '"emulator_x64_verified":true,"emulator_x86_verified":true,'
         '"smoke_x64":true,"smoke_x86":true,"mono_x64":{"status":"pass"},'
         '"mono_x86":{"status":"pass"},"probes_x64":[],"probes_x86":[],'
-        '"failed_checks":[]}\n'
+        '"winetest_x64":[],"winetest_x86":[],"failed_checks":[]}\n'
     )
     parsed = parse_wine_selftest_json(sample)
     assert parsed["wine_version"] == "wine-11.16"

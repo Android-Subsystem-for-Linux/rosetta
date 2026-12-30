@@ -32,6 +32,40 @@ def _sample_summary(*, dxvk_profile: str = "3", failed_checks: list[str] | None 
         "mono_x86": {"status": "pass", "clr": "v4", "seh_ok": True, "gc_ok": True, "sync_ok": True},
         "probes_x64": [],
         "probes_x86": [],
+        "winetest_x64": [
+            {
+                "module": "exception",
+                "status": "pass",
+                "exit_code": 0,
+                "timed_out": False,
+                "summary_found": True,
+                "executed": 1000,
+                "todo": 2,
+                "flaky": 0,
+                "failures": 0,
+                "skipped": 1,
+                "known_skips": ["AVX is not supported."],
+                "other_skips": [],
+                "failure_lines": [],
+            }
+        ],
+        "winetest_x86": [
+            {
+                "module": "exception",
+                "status": "pass",
+                "exit_code": 0,
+                "timed_out": False,
+                "summary_found": True,
+                "executed": 800,
+                "todo": 1,
+                "flaky": 0,
+                "failures": 0,
+                "skipped": 1,
+                "known_skips": ["Exception 0 broken on Wow64"],
+                "other_skips": [],
+                "failure_lines": [],
+            }
+        ],
         "failed_checks": [] if failed_checks is None else failed_checks,
     }
     return "selftest noise\n" + json.dumps(payload) + "\n"
@@ -68,6 +102,7 @@ class _FakeDocker:
         self.created_image = ""
         self.created_cmd: list[str] = []
         self.put_dst = ""
+        self.put_tar = b""
         self.removed_cid = ""
 
     def __enter__(self) -> _FakeDocker:
@@ -97,8 +132,9 @@ class _FakeDocker:
         self.created_env = list(env) if env else []
         return "cid-wine"
 
-    def put_archive(self, _cid: str, dst_dir: str, _tar_bytes: bytes) -> None:
+    def put_archive(self, _cid: str, dst_dir: str, tar_bytes: bytes) -> None:
         self.put_dst = dst_dir
+        self.put_tar = tar_bytes
 
     def start_container(self, _cid: str) -> None:
         return None
@@ -134,9 +170,12 @@ def _stage_exes(tmp_path: Path) -> dict[str, str]:
         "smoke_x86.exe",
         "wine_stack_probe_x64.exe",
         "wine_stack_probe_x86.exe",
+        "ntdll_test_x64.exe",
+        "ntdll_test_x86.exe",
+        "winetest_known.json",
     ):
         p = tmp_path / name
-        p.write_bytes(b"MZ")
+        p.write_bytes(b"MZ" if name.endswith(".exe") else b"{}")
         out[name] = str(p)
     return out
 
@@ -250,6 +289,9 @@ def test_run_wine_dxvk3_and_vulkan_driver_uses_adb_without_workspace(
     assert "ASL_WINE_VKD3D=on" in fake_docker.created_env
     assert "ASL_WINE_SKIP_GRAPHICS=1" not in fake_docker.created_env
     assert fake_docker.put_dst == "/opt/asl-wine/tests"
+    assert b"ntdll_test_x64.exe" in fake_docker.put_tar
+    assert b"ntdll_test_x86.exe" in fake_docker.put_tar
+    assert b"winetest_known.json" in fake_docker.put_tar
     assert fake_docker.removed_cid == "cid-wine"
 
     summary = json.loads(Path(ctx.report, "summary.json").read_text(encoding="utf-8"))

@@ -107,6 +107,96 @@ WINEDEBUG=-all wine "${TEST_DIR}/wine_stack_probe_x86.exe" >"${probe_x86_out}" 2
 WINEDEBUG=-all wine "${TEST_DIR}/mono_smoke_x64.exe" >"${mono_x64_out}" 2>/tmp/mono_x64.err || add_fail "mono_x64"
 WINEDEBUG=-all wine "${TEST_DIR}/mono_smoke_x86.exe" >"${mono_x86_out}" 2>/tmp/mono_x86.err || add_fail "mono_x86"
 
+# Upstream Wine 11.16 ntdll_test core modules (x64 & x86).
+WT_KNOWN="${TEST_DIR}/winetest_known.json"
+winetest_x64="[]"
+winetest_x86="[]"
+winetest_errfiles=""
+
+parse_winetest_module() {
+    mod="$1"
+    rc="$2"
+    out_file="$3"
+    jq -Rsc \
+        --arg mod "${mod}" \
+        --argjson rc "${rc}" \
+        --slurpfile known "${WT_KNOWN}" \
+        '
+        (split("\n") | map(sub("\r$"; ""))) as $lines |
+        ("^[0-9a-fA-F]+:" + $mod + ":[^ ]* (?<executed>[0-9]+) tests executed \\((?<todo>[0-9]+) marked as todo, (?<flaky>[0-9]+) as flaky, (?<failures>[0-9]+) failures?\\), (?<skipped>[0-9]+) skipped\\.$") as $re |
+        ([$lines[] | capture($re)?] | if length > 0 then .[-1] else null end) as $sum |
+        ($known[0].known_skip_patterns[$mod] // []) as $skip_pats |
+        ([$lines[] | select(test("Tests skipped: ")) | sub("^.*Tests skipped: "; "")] | unique) as $all_skips |
+        ([$all_skips[] | select(. as $s | any($skip_pats[]; . as $p | $s | test($p)))]) as $known_skips |
+        ([$all_skips[] | select(. as $s | any($skip_pats[]; . as $p | $s | test($p)) | not)]) as $other_skips |
+        ([$lines[] | select(test("Test failed:|Test succeeded inside todo block:|unhandled exception|Fatal:"))][:20]) as $fail_lines |
+        ($sum != null) as $sum_ok |
+        (if $sum_ok then ($sum.executed | tonumber) else 0 end) as $executed |
+        (if $sum_ok then ($sum.todo | tonumber) else 0 end) as $todo |
+        (if $sum_ok then ($sum.flaky | tonumber) else 0 end) as $flaky |
+        (if $sum_ok then ($sum.failures | tonumber) else 0 end) as $failures |
+        (if $sum_ok then ($sum.skipped | tonumber) else 0 end) as $skipped |
+        (($rc == 0) and $sum_ok and ($executed > 0) and ($failures == 0)) as $ok |
+        {
+            module: $mod,
+            status: (if $ok then "pass" else "fail" end),
+            exit_code: $rc,
+            timed_out: ($rc == 124),
+            summary_found: $sum_ok,
+            executed: $executed,
+            todo: $todo,
+            flaky: $flaky,
+            failures: $failures,
+            skipped: $skipped,
+            known_skips: $known_skips,
+            other_skips: $other_skips,
+            failure_lines: $fail_lines
+        }
+        ' <"${out_file}"
+}
+
+run_winetest_arch() {
+    arch="$1"
+    exe="${TEST_DIR}/ntdll_test_${arch}.exe"
+    winetest_arch_results="[]"
+    if [ ! -f "${WT_KNOWN}" ]; then
+        add_fail "winetest_${arch}_known_missing"
+        return
+    fi
+    if [ ! -f "${exe}" ]; then
+        add_fail "winetest_${arch}_missing"
+        return
+    fi
+    wt_timeout="$(jq -r '.timeout_sec' "${WT_KNOWN}")"
+    for mod in $(jq -r '.modules[]' "${WT_KNOWN}"); do
+        wt_out="/tmp/winetest_${arch}_${mod}.out"
+        wt_err="/tmp/winetest_${arch}_${mod}.err"
+        winetest_errfiles="${winetest_errfiles} ${wt_err}"
+        set +e
+        timeout "${wt_timeout}" env WINEDEBUG=-all WINETEST_PLATFORM=wine WINETEST_DEBUG=1 \
+            wine "${exe}" "${mod}" >"${wt_out}" 2>"${wt_err}"
+        rc=$?
+        set -e
+        item="$(parse_winetest_module "${mod}" "${rc}" "${wt_out}")"
+        if [ "$(printf '%s' "${item}" | jq -r '.status')" != "pass" ]; then
+            add_fail "winetest_${arch}_${mod}"
+        fi
+        winetest_arch_results="$(printf '%s' "${winetest_arch_results}" | jq -c --argjson item "${item}" '. + [$item]')"
+        # Emit concise summary + any failure excerpt to stderr for diagnostics.
+        printf '=== winetest (%s) ntdll:%s rc=%d ===\n' "${arch}" "${mod}" "${rc}" >&2
+        tr -d '\r' <"${wt_out}" | grep -E "tests executed|Test failed:|Test succeeded inside todo block:|unhandled exception|Fatal:|Tests skipped:" | head -n 40 >&2 || true
+    done
+}
+
+if [ ! -f "${WT_KNOWN}" ]; then
+    add_fail "winetest_known_missing"
+else
+    run_winetest_arch x64
+    winetest_x64="${winetest_arch_results}"
+    run_winetest_arch x86
+    winetest_x86="${winetest_arch_results}"
+fi
+
 extract_json_array() {
     src="$1"
     label="$2"
@@ -146,7 +236,7 @@ wine_version="$(wine --version 2>/dev/null | head -n 1 || echo "")"
 
 # Emit diagnostic logs to stderr so stdout ends cleanly with one summary JSON line.
 cat "${smoke_x64_out}" "${smoke_x86_out}" "${probe_x64_out}" "${probe_x86_out}" "${mono_x64_out}" "${mono_x86_out}" >&2 || true
-for errfile in /tmp/probe_x64.err /tmp/probe_x86.err /tmp/mono_x64.err /tmp/mono_x86.err; do
+for errfile in /tmp/probe_x64.err /tmp/probe_x86.err /tmp/mono_x64.err /tmp/mono_x86.err ${winetest_errfiles}; do
     if [ -s "${errfile}" ]; then
         echo "--- ${errfile} ---" >&2
         tail -n 40 "${errfile}" >&2 || true
@@ -168,6 +258,8 @@ jq -nc \
     --argjson mono_x86 "${mono_x86}" \
     --argjson probes_x64 "${probes_x64}" \
     --argjson probes_x86 "${probes_x86}" \
+    --argjson winetest_x64 "${winetest_x64}" \
+    --argjson winetest_x86 "${winetest_x86}" \
     --argjson failed_checks "${failed_list}" \
     '{
         wine_version:$wine_version,
@@ -184,6 +276,8 @@ jq -nc \
         mono_x86:$mono_x86,
         probes_x64:$probes_x64,
         probes_x86:$probes_x86,
+        winetest_x64:$winetest_x64,
+        winetest_x86:$winetest_x86,
         failed_checks:$failed_checks
     }'
 

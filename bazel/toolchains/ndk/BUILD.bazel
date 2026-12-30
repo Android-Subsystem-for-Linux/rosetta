@@ -34,6 +34,7 @@ toolchain_type(name = "tools_toolchain_type")
         "llvm_nm",
         "llvm_objcopy",
         "llvm_objdump",
+        "llvm_rc",
         "llvm_readelf",
         "llvm_readobj",
         "llvm_strip",

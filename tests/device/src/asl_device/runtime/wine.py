@@ -20,6 +20,9 @@ _TARGET_SMOKE_X64 = "//guest/xta64/wine:smoke_x64"
 _TARGET_SMOKE_X86 = "//guest/xta64/wine:smoke_x86"
 _TARGET_PROBE_X64 = "//tests/wine:wine_stack_probe_x64"
 _TARGET_PROBE_X86 = "//tests/wine:wine_stack_probe_x86"
+_TARGET_NTDLL_TEST_X64 = "//tests/wine:ntdll_test_x64"
+_TARGET_NTDLL_TEST_X86 = "//tests/wine:ntdll_test_x86"
+_TARGET_WINETEST_KNOWN = "//tests/wine:winetest_known.json"
 _GUEST_TEST_DIR = "/opt/asl-wine/tests"
 _BUILTIN_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _CUSTOM_ID_HEX_RE = re.compile(r"[0-9a-f]{16}")
@@ -38,6 +41,8 @@ _REQUIRED_SUMMARY_KEYS = (
     "mono_x86",
     "probes_x64",
     "probes_x86",
+    "winetest_x64",
+    "winetest_x86",
     "failed_checks",
 )
 
@@ -74,6 +79,9 @@ def parse_wine_selftest_json(stdout: str) -> dict[str, Any]:
             raise ValueError(f"wine selftest JSON missing required keys: {', '.join(missing)}")
         if not isinstance(parsed["failed_checks"], list):
             raise ValueError("wine selftest JSON field 'failed_checks' must be a list")
+        for key in ("winetest_x64", "winetest_x86"):
+            if not isinstance(parsed[key], list):
+                raise ValueError(f"wine selftest JSON field {key!r} must be a list")
         return parsed
     raise ValueError(f"wine selftest produced no summary JSON line; stdout=\n{stdout}")
 
@@ -112,19 +120,45 @@ def _format_summary_table(summary: dict[str, Any]) -> str:
                 elif "ready_state" in item:
                     extra = f" ready_state={item['ready_state']} xul={item.get('xul_loaded')}"
                 lines.append(f"Probe ({arch}) {item.get('check')}: {item.get('status')}{extra}")
+        winetests = summary.get(f"winetest_{arch}")
+        if isinstance(winetests, list):
+            for item in winetests:
+                if not isinstance(item, dict):
+                    continue
+                extra = (
+                    f" executed={item.get('executed')} todo={item.get('todo')} "
+                    f"flaky={item.get('flaky')} failures={item.get('failures')} "
+                    f"skipped={item.get('skipped')}"
+                )
+                if item.get("timed_out"):
+                    extra += " TIMEOUT"
+                lines.append(
+                    f"Winetest ({arch}) ntdll:{item.get('module')}: {item.get('status')}{extra}"
+                )
     if summary["failed_checks"]:
         lines.append(f"Failed checks: {', '.join(str(x) for x in summary['failed_checks'])}")
     return "\n".join(lines)
 
 
 def _build_guest_exes(ctx: DeviceContext) -> dict[str, str]:
-    targets = (_TARGET_SMOKE_X64, _TARGET_SMOKE_X86, _TARGET_PROBE_X64, _TARGET_PROBE_X86)
+    targets = (
+        _TARGET_SMOKE_X64,
+        _TARGET_SMOKE_X86,
+        _TARGET_PROBE_X64,
+        _TARGET_PROBE_X86,
+        _TARGET_NTDLL_TEST_X64,
+        _TARGET_NTDLL_TEST_X86,
+        _TARGET_WINETEST_KNOWN,
+    )
     outputs, _ = bazel_build_outputs(ctx, "", *targets)
     return {
         "smoke_x64.exe": first_target_output(outputs, _TARGET_SMOKE_X64),
         "smoke_x86.exe": first_target_output(outputs, _TARGET_SMOKE_X86),
         "wine_stack_probe_x64.exe": first_target_output(outputs, _TARGET_PROBE_X64),
         "wine_stack_probe_x86.exe": first_target_output(outputs, _TARGET_PROBE_X86),
+        "ntdll_test_x64.exe": first_target_output(outputs, _TARGET_NTDLL_TEST_X64),
+        "ntdll_test_x86.exe": first_target_output(outputs, _TARGET_NTDLL_TEST_X86),
+        "winetest_known.json": first_target_output(outputs, _TARGET_WINETEST_KNOWN),
     }
 
 
@@ -186,7 +220,8 @@ def run_wine(
 
             def _add_exes(builder: TarArchiveBuilder) -> None:
                 for name, path in sorted(exes.items()):
-                    builder.add_file(name, path, mode=0o755)
+                    mode = 0o755 if name.endswith(".exe") else 0o644
+                    builder.add_file(name, path, mode=mode)
 
             tar_bytes = build_tar_bytes(0, 0, _add_exes)
             docker.put_archive(cid, _GUEST_TEST_DIR, tar_bytes)

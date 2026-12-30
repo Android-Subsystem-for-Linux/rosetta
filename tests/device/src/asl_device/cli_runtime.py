@@ -146,7 +146,7 @@ def register_runtime_commands(group: click.Group) -> None:
     register_command(
         group,
         "wine",
-        "Run the native ARM64 Wine 11 container E2E suite (smoke, Mono, Gecko, Vulkan/DXVK/VKD3D).",
+        "Run the native ARM64 Wine 11 container E2E suite (smoke, Mono, Gecko, Vulkan/DXVK/VKD3D, ntdll winetest).",
         run_wine,
         [
             opt(
@@ -184,8 +184,8 @@ def register_runtime_commands(group: click.Group) -> None:
                 "--timeout",
                 "timeout_sec",
                 type=DURATION,
-                default="5m",
-                help="Container execution deadline (e.g. 5m, 600s).",
+                default="10m",
+                help="Container execution deadline (e.g. 10m, 600s).",
             ),
         ],
         require_serial=True,

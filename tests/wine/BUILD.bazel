@@ -1,6 +1,9 @@
-load("//bazel/rules:pe.bzl", "pe_c_exe", "pe_import_lib")
+load("@rules_python//python:defs.bzl", "py_test")
+load("//bazel/rules:pe.bzl", "pe_c_dll", "pe_c_exe", "pe_import_lib", "pe_mingw_exe", "pe_rc")
 
 package(default_visibility = ["//visibility:public"])
+
+exports_files(["winetest_known.json"])
 
 _PROBE_SRCS = [
     "probe_common.c",
@@ -17,6 +20,11 @@ _PROBE_HDRS = [
 filegroup(
     name = "cpp_srcs",
     srcs = _PROBE_SRCS + _PROBE_HDRS,
+)
+
+filegroup(
+    name = "py_srcs",
+    srcs = ["ntdll_test_pe_audit_test.py"],
 )
 
 pe_import_lib(
@@ -52,4 +60,182 @@ pe_c_exe(
     import_libs = [":kernel32_probe_x86_lib"],
     machine = "X86",
     target_triple = "i386-pc-windows-msvc",
+)
+
+# Upstream Wine 11.16 ntdll_test executables (exception, thread, virtual, wow64)
+# cross-compiled declaratively on RBE with NDK LLVM + pinned MinGW-w64 CRT libs.
+_WINE_TEST_COPTS = [
+    "-D__WINESRC__",
+    "-D__WINE_PE_BUILD",
+    "-D_MSVCR_VER=0",
+    "-fno-builtin",
+    "-mlong-double-64",
+    "-fshort-wchar",
+    "-Wno-pragma-pack",
+    "-Wno-unused-function",
+    "-Wno-format",
+]
+
+_WINE_SYSTEM_INCLUDE_ANCHORS = [
+    "@wine_src//:include/msvcrt/corecrt.h",
+    "@wine_src//:include/windef.h",
+]
+
+genrule(
+    name = "ntdll_testlist_c",
+    outs = ["ntdll_testlist.c"],
+    cmd = "\n".join([
+        "cat > $@ <<'EOF'",
+        "#define WIN32_LEAN_AND_MEAN",
+        "#include <windows.h>",
+        "#define STANDALONE",
+        "#include \"wine/test.h\"",
+        "extern void func_exception(void);",
+        "extern void func_thread(void);",
+        "extern void func_virtual(void);",
+        "extern void func_wow64(void);",
+        "const struct test winetest_testlist[] = {",
+        "    {\"exception\", func_exception},",
+        "    {\"thread\", func_thread},",
+        "    {\"virtual\", func_virtual},",
+        "    {\"wow64\", func_wow64},",
+        "    {0, 0},",
+        "};",
+        "EOF",
+    ]),
+)
+
+pe_c_dll(
+    name = "ntdll_testdll_x64",
+    srcs = ["@wine_src//:ntdll_testdll_srcs"],
+    out = "testdll_x64/testdll.dll",
+    hdrs = ["@wine_src//:headers"],
+    copts = _WINE_TEST_COPTS,
+    def_file = "testdll.def",
+    entry = "DllMain",
+    machine = "X64",
+    system_include_anchors = _WINE_SYSTEM_INCLUDE_ANCHORS,
+    target_triple = "x86_64-pc-windows-gnu",
+)
+
+pe_c_dll(
+    name = "ntdll_testdll_x86",
+    srcs = ["@wine_src//:ntdll_testdll_srcs"],
+    out = "testdll_x86/testdll.dll",
+    hdrs = ["@wine_src//:headers"],
+    copts = _WINE_TEST_COPTS,
+    def_file = "testdll.def",
+    entry = "DllMain@12",
+    machine = "X86",
+    system_include_anchors = _WINE_SYSTEM_INCLUDE_ANCHORS,
+    target_triple = "i686-pc-windows-gnu",
+)
+
+pe_rc(
+    name = "ntdll_testdll_x64_res",
+    src = "testdll.rc",
+    out = "ntdll_testdll_x64.res",
+    data = [":ntdll_testdll_x64"],
+)
+
+pe_rc(
+    name = "ntdll_testdll_x86_res",
+    src = "testdll.rc",
+    out = "ntdll_testdll_x86.res",
+    data = [":ntdll_testdll_x86"],
+)
+
+pe_mingw_exe(
+    name = "ntdll_test_x64",
+    srcs = [
+        ":ntdll_testlist_c",
+        "@wine_src//:ntdll_core_test_srcs",
+        "@wine_src//:winecrt0_test_srcs",
+    ],
+    out = "ntdll_test_x64.exe",
+    hdrs = ["@wine_src//:headers"],
+    as_hdrs = ["@wine_src//:compiler_rt_headers"],
+    as_include_anchors = ["@wine_src//:libs/compiler-rt/lib/builtins/assembly.h"],
+    as_srcs = ["@wine_src//:chkstk_x64_srcs"],
+    copts = _WINE_TEST_COPTS,
+    crt_begin_objs = [
+        "@mingw_w64_crt//:x64/crt2.o",
+        "@mingw_w64_crt//:x64/crtbegin.o",
+    ],
+    crt_end_objs = ["@mingw_w64_crt//:x64/crtend.o"],
+    libs = [
+        "@mingw_w64_crt//:x64/libmingw32.a",
+        "@mingw_w64_crt//:x64/libmingwex.a",
+        "@mingw_w64_crt//:x64/libntdll.a",
+        "@mingw_w64_crt//:x64/libkernel32.a",
+        "@mingw_w64_crt//:x64/libuser32.a",
+        "@mingw_w64_crt//:x64/libadvapi32.a",
+        "@mingw_w64_crt//:x64/libmsvcrt.a",
+    ],
+    machine = "X64",
+    res_files = [":ntdll_testdll_x64_res"],
+    system_include_anchors = _WINE_SYSTEM_INCLUDE_ANCHORS,
+    target_triple = "x86_64-pc-windows-gnu",
+)
+
+pe_mingw_exe(
+    name = "ntdll_test_x86",
+    srcs = [
+        ":ntdll_testlist_c",
+        "@wine_src//:ntdll_core_test_srcs",
+        "@wine_src//:winecrt0_test_srcs",
+    ],
+    out = "ntdll_test_x86.exe",
+    hdrs = ["@wine_src//:headers"],
+    as_hdrs = ["@wine_src//:compiler_rt_headers"],
+    as_include_anchors = ["@wine_src//:libs/compiler-rt/lib/builtins/assembly.h"],
+    as_srcs = ["@wine_src//:chkstk_x86_srcs"],
+    copts = _WINE_TEST_COPTS,
+    crt_begin_objs = [
+        "@mingw_w64_crt//:x86/crt2.o",
+        "@mingw_w64_crt//:x86/crtbegin.o",
+    ],
+    crt_end_objs = ["@mingw_w64_crt//:x86/crtend.o"],
+    libs = [
+        "@mingw_w64_crt//:x86/libmingw32.a",
+        "@mingw_w64_crt//:x86/libmingwex.a",
+        "@mingw_w64_crt//:x86/libntdll.a",
+        "@mingw_w64_crt//:x86/libkernel32.a",
+        "@mingw_w64_crt//:x86/libuser32.a",
+        "@mingw_w64_crt//:x86/libadvapi32.a",
+        "@mingw_w64_crt//:x86/libmsvcrt.a",
+    ],
+    machine = "X86",
+    res_files = [":ntdll_testdll_x86_res"],
+    system_include_anchors = _WINE_SYSTEM_INCLUDE_ANCHORS,
+    target_triple = "i686-pc-windows-gnu",
+)
+
+py_test(
+    name = "ntdll_test_pe_audit_test",
+    size = "small",
+    srcs = ["ntdll_test_pe_audit_test.py"],
+    args = [
+        "--readobj",
+        "$(rootpath //bazel/toolchains/ndk:llvm_readobj)",
+        "--x64",
+        "$(rootpath :ntdll_test_x64)",
+        "--x86",
+        "$(rootpath :ntdll_test_x86)",
+        "--testdll-x64",
+        "$(rootpath :ntdll_testdll_x64)",
+        "--testdll-x86",
+        "$(rootpath :ntdll_testdll_x86)",
+        "--known",
+        "$(rootpath :winetest_known.json)",
+    ],
+    data = [
+        ":ntdll_test_x64",
+        ":ntdll_test_x86",
+        ":ntdll_testdll_x64",
+        ":ntdll_testdll_x86",
+        ":winetest_known.json",
+        "//bazel/toolchains/ndk:llvm_readobj",
+        "//bazel/toolchains/ndk:llvm_runtime_libs",
+    ],
 )

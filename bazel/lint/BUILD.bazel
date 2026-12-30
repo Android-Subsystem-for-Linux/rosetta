@@ -485,6 +485,7 @@ _PY_SCRIPT_TARGETS = [
     "//guest/xta64/linux:py_srcs",
     "//tests/bench/gpu/gfxbench:py_srcs",
     "//tests/inference:py_script_srcs",
+    "//tests/wine:py_srcs",
 ]
 
 _PY_LINT_TARGETS = _PY_SCRIPT_TARGETS + [

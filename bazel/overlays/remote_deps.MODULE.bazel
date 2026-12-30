@@ -23,6 +23,12 @@ remote_deps.archive(
     url = "https://github.com/ptitSeb/box64/archive/refs/tags/v0.4.4.tar.gz",
 )
 remote_deps.archive(
+    name = "wine_src",
+    build_file = "//bazel/overlays:wine_src.BUILD.bazel",
+    strip_prefix = "wine-11.16",
+    url = "https://dl.winehq.org/wine/source/11.x/wine-11.16.tar.xz",
+)
+remote_deps.archive(
     name = "liblinkernsbypass",
     build_file = "//bindings/adrenotools:linkernsbypass.BUILD.bazel",
     strip_prefix = "liblinkernsbypass-aa3975893d83ef1bc84c321ec60c65fbf1287887",
@@ -488,6 +494,7 @@ use_repo(
     "vkmark",
     "wayland",
     "wayland_protocols",
+    "wine_src",
     "zstd",
 )
 

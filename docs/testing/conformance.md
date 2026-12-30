@@ -116,7 +116,7 @@ Wine PE 仿真 DLL 的设计与导出契约见 [Wine 兼容层](../subsystems/ex
 | 1. 构建期 `pe_audit` | `bazel build //guest/xta64/wine:asl.xtajit{64,}.dll` | 审计 ARM64EC CHPE v2 的 `LoadConfig` / `RedirectionMetadata`、20/23 项 `.def` 导出表，以及只导入 `ntdll.dll` / `wow64.dll` |
 | 2. 设备 `/dev/xta64` 探针 | `bazel run --config=local //tests/device -- wine-probe --serial <序列号>` | 用静态 A64 客体程序直连 `/dev/xta64`，验证 ARM64EC / WoW64 的 packed、doorbell 与 SMC 快速路径 |
 | 3. 最小冒烟 PE | `bazel build //guest/xta64/wine:smoke_{x64,x86}` | 交叉编译最小的 x64 / x86 Windows PE，用于原生 ARM64 Wine 10/11 容器冒烟 |
-| 4. 参考 Wine 11 容器 E2E | `docker --context asl build -t rosetta-wine:latest tests/images/compat/wine` 后运行 `//tests/device -- wine --serial <序列号>` | 在 Hangover 11.16 + Mono + Gecko + DXVK + VKD3D-Proton 容器里跑 `asl-wine-selftest`，依次核对 `asl.xtajit{64,}.dll` 加载、`/dev/ntsync`、Mono、Gecko、`winevulkan`、DXVK（D3D9/D3D11）和 VKD3D-Proton（Vulkan ≥ 1.3），详见 [tests/images/compat/wine/README.md](../../tests/images/compat/wine/README.md) |
+| 4. 参考 Wine 11 容器 E2E | `docker --context asl build -t rosetta-wine:latest tests/images/compat/wine` 后运行 `//tests/device -- wine --serial <序列号>` | 在 Hangover 11.16 + Mono + Gecko + DXVK + VKD3D-Proton 容器里跑 `asl-wine-selftest`，依次核对 `asl.xtajit{64,}.dll` 加载、`/dev/ntsync`、Mono、Gecko、`winevulkan`、DXVK（D3D9/D3D11）、VKD3D-Proton（Vulkan ≥ 1.3），以及由 Bazel 声明式交叉编译的上游 Wine 11.16 `ntdll_test_{x64,x86}.exe`（`ntdll:exception`、`ntdll:thread`、`ntdll:wow64`、`ntdll:virtual`，零未知失败），详见 [tests/images/compat/wine/README.md](../../tests/images/compat/wine/README.md) |
 
 底层 `/dev/xta64` 和 Hosted 隔离探针（`execution`、`floating`、`box64-suite`，不替代 APK 验收）见 [tests/hosted](../../tests/hosted/README.md)。
 

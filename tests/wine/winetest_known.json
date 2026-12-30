@@ -1,0 +1,45 @@
+{
+  "wine_version": "11.16",
+  "modules": [
+    "exception",
+    "thread",
+    "wow64",
+    "virtual"
+  ],
+  "timeout_sec": 120,
+  "known_skip_patterns": {
+    "exception": [
+      "AVX is not supported\\.",
+      "avx512 is not available",
+      "Extended context is not supported\\.",
+      "XState legacy FP is not supported\\.",
+      "Exception [0-9]+ broken on Wow64",
+      "child process not mapped at same address",
+      "debug registers broken",
+      "RtlWow64GetCpuAreaInfo not supported",
+      "Unsupported stack layout, skipping exact layout test\\."
+    ],
+    "thread": [
+      "Skipping process suspend test broken under ARM64 WOW64\\."
+    ],
+    "wow64": [
+      "xtaji64\\.dll not loaded",
+      "xtajit\\.dll not loaded",
+      "arm64ec shared info not found",
+      "cross process list not supported",
+      "RtlWow64GetCpuAreaInfo not supported",
+      "RtlWow64GetSharedInfoProcess not supported",
+      "NtSetLdtEntries not supported",
+      "RtlOpenCrossProcessEmulatorWorkConnection not supported"
+    ],
+    "virtual": [
+      "skipping test on ARM64EC",
+      "XState features are not available\\.",
+      "MemExtendedParameterImageMachine not supported"
+    ]
+  },
+  "known_failures": {
+    "x64": {},
+    "x86": {}
+  }
+}

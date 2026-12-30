@@ -205,6 +205,7 @@ filegroup(name = "llvm_ar", srcs = ["prebuilt/bin/llvm-ar{exe}"])
 filegroup(name = "llvm_dlltool", srcs = ["prebuilt/bin/llvm-dlltool{exe}"])
 filegroup(name = "llvm_objcopy", srcs = ["prebuilt/bin/llvm-objcopy{exe}"])
 filegroup(name = "llvm_objdump", srcs = ["prebuilt/bin/llvm-objdump{exe}"])
+filegroup(name = "llvm_rc", srcs = ["prebuilt/bin/llvm-rc{exe}"])
 filegroup(name = "llvm_readelf", srcs = ["prebuilt/bin/llvm-readelf{exe}"])
 filegroup(name = "llvm_readobj", srcs = ["prebuilt/bin/llvm-readobj{exe}"])
 filegroup(name = "llvm_nm", srcs = ["prebuilt/bin/llvm-nm{exe}"])
@@ -299,6 +300,7 @@ ndk_tools_toolchain(
     llvm_nm = ":llvm_nm",
     llvm_objcopy = ":llvm_objcopy",
     llvm_objdump = ":llvm_objdump",
+    llvm_rc = ":llvm_rc",
     llvm_readelf = ":llvm_readelf",
     llvm_readobj = ":llvm_readobj",
     llvm_runtime_libs = ":llvm_runtime_libs",

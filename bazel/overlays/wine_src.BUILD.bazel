@@ -1,0 +1,67 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "COPYING.LIB",
+    "LICENSE",
+    "dlls/ntdll/tests/exception.c",
+    "dlls/ntdll/tests/testdll.c",
+    "dlls/ntdll/tests/testdll.spec",
+    "dlls/ntdll/tests/thread.c",
+    "dlls/ntdll/tests/virtual.c",
+    "dlls/ntdll/tests/wow64.c",
+    "include/msvcrt/corecrt.h",
+    "include/windef.h",
+    "libs/compiler-rt/lib/builtins/assembly.h",
+])
+
+filegroup(
+    name = "headers",
+    srcs = glob(
+        ["include/**"],
+        allow_empty = False,
+    ),
+)
+
+filegroup(
+    name = "compiler_rt_headers",
+    srcs = ["libs/compiler-rt/lib/builtins/assembly.h"],
+)
+
+filegroup(
+    name = "ntdll_core_test_srcs",
+    srcs = [
+        "dlls/ntdll/tests/exception.c",
+        "dlls/ntdll/tests/thread.c",
+        "dlls/ntdll/tests/virtual.c",
+        "dlls/ntdll/tests/wow64.c",
+    ],
+)
+
+filegroup(
+    name = "ntdll_testdll_srcs",
+    srcs = ["dlls/ntdll/tests/testdll.c"],
+)
+
+filegroup(
+    name = "winecrt0_test_srcs",
+    srcs = [
+        "libs/winecrt0/crt_fltused.c",
+        "libs/winecrt0/debug.c",
+    ],
+)
+
+filegroup(
+    name = "chkstk_x64_srcs",
+    srcs = [
+        "libs/compiler-rt/lib/builtins/x86_64/chkstk.S",
+        "libs/compiler-rt/lib/builtins/x86_64/chkstk2.S",
+    ],
+)
+
+filegroup(
+    name = "chkstk_x86_srcs",
+    srcs = [
+        "libs/compiler-rt/lib/builtins/i386/chkstk.S",
+        "libs/compiler-rt/lib/builtins/i386/chkstk2.S",
+    ],
+)
