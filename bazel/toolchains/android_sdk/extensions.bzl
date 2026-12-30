@@ -72,21 +72,6 @@ java_import(
     jars = ["platforms/android-{api}/core-for-system-modules.jar"],
 )
 
-java_import(
-    name = "org_apache_http_legacy",
-    jars = ["platforms/android-{api}/optional/org.apache.http.legacy.jar"],
-)
-
-java_import(
-    name = "legacy_test",
-    jars = [
-        "platforms/android-{api}/optional/android.test.base.jar",
-        "platforms/android-{api}/optional/android.test.mock.jar",
-        "platforms/android-{api}/optional/android.test.runner.jar",
-    ],
-    neverlink = 1,
-)
-
 java_binary(
     name = "apksigner",
     main_class = "com.android.apksigner.ApkSignerTool",

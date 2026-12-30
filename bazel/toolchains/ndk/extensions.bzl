@@ -47,7 +47,18 @@ def _find_linux_libclang(prebuilt):
                 return "prebuilt/{}/{}".format(subdir, n)
     fail("Android NDK missing libclang shared library under {}".format(prebuilt))
 
-def _build_ndk_glob_excludes(slim_excludes, min_sdk):
+def _unused_android_api_excludes(prebuilt, min_sdk):
+    min_sdk_str = str(min_sdk)
+    arm64_lib_dir = prebuilt.get_child("sysroot/usr/lib/aarch64-linux-android")
+    if not arm64_lib_dir.exists:
+        return []
+    return [
+        "prebuilt/sysroot/usr/lib/aarch64-linux-android/" + entry.basename + "/**"
+        for entry in sorted(arm64_lib_dir.readdir(), key = lambda p: p.basename)
+        if entry.is_dir and entry.basename.isdigit() and entry.basename != min_sdk_str
+    ]
+
+def _build_ndk_glob_excludes(slim_excludes, prebuilt, min_sdk):
     cross_triple_excludes = [
         "prebuilt/lib/" + triple + "/**"
         for triple in slim_excludes["cross_triples"]
@@ -71,11 +82,7 @@ def _build_ndk_glob_excludes(slim_excludes, min_sdk):
     unused_sysroot_excludes = [
         "prebuilt/sysroot/usr/lib/" + arch_dir + "/**"
         for arch_dir in slim_excludes["sysroot_arch_dirs"]
-    ] + [
-        "prebuilt/sysroot/usr/lib/aarch64-linux-android/" + str(api) + "/**"
-        for api in range(21, 40)
-        if api != min_sdk
-    ]
+    ] + _unused_android_api_excludes(prebuilt, min_sdk)
     unused_llvm_tool_excludes = (
         ["prebuilt/" + d + "/**" for d in slim_excludes["top_level_dirs"]] +
         ["prebuilt/sysroot/**"] +
@@ -156,6 +163,7 @@ def _render_common_ndk_build(
         exe,
         libclang_rel,
         is_windows_bzl,
+        prebuilt,
         prebuilt_abs,
         config_bzl,
         tools_bzl,
@@ -164,7 +172,7 @@ def _render_common_ndk_build(
         linux_arm64_gnu_sysroot,
         linux_arm64_musl_sysroot,
         linux_x86_64_gnu_sysroot):
-    excludes = _build_ndk_glob_excludes(slim_excludes, min_sdk)
+    excludes = _build_ndk_glob_excludes(slim_excludes, prebuilt, min_sdk)
     linux_toolchains = "\n\n".join([
         _render_sysroot_cc_toolchain(mode, sysroot, is_windows_bzl, prebuilt_abs)
         for mode, sysroot in (
@@ -370,6 +378,7 @@ def _ndk_tools_repo_impl(rctx):
         exe = exe,
         libclang_rel = libclang_rel,
         is_windows_bzl = "True" if is_windows else "False",
+        prebuilt = prebuilt,
         prebuilt_abs = str(prebuilt).replace("\\", "/"),
         config_bzl = str(rctx.attr._config_bzl),
         tools_bzl = str(rctx.attr._tools_bzl),
@@ -446,6 +455,7 @@ def _ndk_linux_x86_64_repo_impl(rctx):
             exe = "",
             libclang_rel = libclang_rel,
             is_windows_bzl = "False",
+            prebuilt = prebuilt,
             prebuilt_abs = "",
             config_bzl = str(rctx.attr._config_bzl),
             tools_bzl = str(rctx.attr._tools_bzl),

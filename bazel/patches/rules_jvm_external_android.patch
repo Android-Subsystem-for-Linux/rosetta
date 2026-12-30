@@ -1,14 +1,18 @@
 diff -ruN a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/data/build.gradle.hbs b/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/data/build.gradle.hbs
 --- a/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/data/build.gradle.hbs
 +++ b/private/tools/java/com/github/bazelbuild/rules_jvm_external/resolver/gradle/data/build.gradle.hbs
-@@ -51,6 +51,63 @@
+@@ -51,6 +51,67 @@
  {{~/each}}
  }
  
-+def isAndroidRepo = configurations.implementation.dependencies.any { dep ->
-+    (dep.group != null && (dep.group.startsWith("androidx.compose") || dep.group == "androidx.core" || dep.group == "androidx.activity")) ||
-+    (dep.group == "com.google.dagger" && dep.name == "hilt-android")
++def explicitAndroidProp = findProperty("rje.android") ?: System.getenv("RJE_ANDROID")
++def hasAarArtifact = configurations.implementation.dependencies.any { dep ->
++    dep instanceof org.gradle.api.artifacts.ModuleDependency &&
++        dep.artifacts.any { it.extension == "aar" || it.type == "aar" }
 +}
++def isAndroidRepo = explicitAndroidProp != null
++    ? explicitAndroidProp.toString().toBoolean()
++    : hasAarArtifact
 +
 +if (isAndroidRepo) {
 +    def kotlinPlatformAttr = org.gradle.api.attributes.Attribute.of("org.jetbrains.kotlin.platform.type", String)

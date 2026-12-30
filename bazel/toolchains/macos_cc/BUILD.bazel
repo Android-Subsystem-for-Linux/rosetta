@@ -1,0 +1,21 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "extensions.bzl",
+    "macos_cc_toolchain_config.bzl",
+])
+
+# Local macOS host C/C++ toolchain resolved dynamically via xcrun (never selected on RBE).
+toolchain(
+    name = "toolchain_local_macos_cc",
+    exec_compatible_with = [
+        "@platforms//os:macos",
+        "//bazel/platforms:local",
+    ],
+    target_compatible_with = [
+        "@platforms//os:macos",
+        "//bazel/platforms:host",
+    ],
+    toolchain = "@macos_cc//:cc_toolchain",
+    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+)

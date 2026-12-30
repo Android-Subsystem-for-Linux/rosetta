@@ -15,13 +15,6 @@ module(
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "rules_cc", version = "0.2.31")
-single_version_override(
-    module_name = "rules_cc",
-    patch_strip = 1,
-    patches = ["//bazel/patches:rules_cc_legacy_macos.patch"],
-    version = "0.2.31",
-)
-
 bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_python", version = "2.5.2")
 
@@ -91,9 +84,13 @@ use_repo(python, "python_3_14_aarch64-unknown-linux-gnu")
 ndk_tools = use_extension("//bazel/toolchains/ndk:extensions.bzl", "ndk_tools")
 use_repo(ndk_tools, "ndk_tools", "ndk_tools_linux_x86_64")
 
+macos_cc = use_extension("//bazel/toolchains/macos_cc:extensions.bzl", "macos_cc")
+use_repo(macos_cc, "macos_cc")
+
 register_toolchains(
     "//bazel/toolchains:toolchain_python_exec_tools",
     "//bazel/toolchains/rbe:toolchain_cc_linux_x86_64",
+    "//bazel/toolchains/macos_cc:toolchain_local_macos_cc",
     "//bazel/toolchains/ndk:toolchain_rbe_ndk_tools",
     "//bazel/toolchains/ndk:toolchain_rbe_android_arm64_api29",
     "//bazel/toolchains/ndk:toolchain_rbe_linux_arm64_gnu",
