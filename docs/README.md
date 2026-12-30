@@ -1,6 +1,6 @@
 # Rosetta 文档中心
 
-**Rosetta（Android Subsystem for Linux，ASL）在普通现代 Android 应用内运行未修改的 `arm64`、`x86`、`x86_64` Linux 容器、硬件加速桌面与原生 ARM64 Wine 载荷，无需 Root、KVM 或 ADB。** 全仓共 **63 篇**六层工程文档（外加看板娘视觉规范附录与 `docs/todo/` 两份待办上下文），遵循“单一事实源、其余页面链接引用”原则；陌生缩写可随时查[术语表](guide/glossary.md)。
+**Rosetta（Android Subsystem for Linux，ASL）在普通现代 Android 应用里运行未修改的 `arm64`、`x86`、`x86_64` Linux 容器、硬件加速桌面和原生 ARM64 Wine 程序，无需 Root、KVM 或 ADB。** 全仓共 **63 篇**六层工程文档（外加看板娘视觉规范附录和 `docs/todo/` 两份待办上下文），遵循“同一事实只在最权威的一处维护，其余页面链接引用”的原则；遇到陌生缩写可随时查阅[术语表](guide/glossary.md)。
 
 ```mermaid
 flowchart LR
@@ -76,14 +76,14 @@ flowchart LR
 | [容器引擎](subsystems/engine/overview.md) | 常驻 `dockerd` + embedded `containerd` + BuildKit、`dev.asl.*` 内部装配与扁平 L2 网桥 |
 | [decorfs 概览与语义](subsystems/decorfs/overview.md) | 宿主 VFS 虚拟所有权、DAC 临时权限适配、硬链接模拟（l2s）与使用限制 |
 | [decorfs 内部实现](subsystems/decorfs/internals.md) | `AFS2`/`AFM2` v3（32-bit CRC32C）256 桶、`l2s.intent` 崩溃恢复、Scrub 与 `Exclusive` 缓存 |
-| [shim 执行端概览](subsystems/execution/overview.md) | Rust DBT 总体结构：A64 / x86 / x64 三前端、共享 IR、纯 Rust Helper 与能力边界 |
+| [shim 执行端概览](subsystems/execution/overview.md) | 用 Rust 编写的动态二进制翻译器（DBT）总体结构：A64 / x86 / x64 三前端、共享 IR、用 Rust 实现的辅助例程（Helper）与能力边界 |
 | [4 KiB / 16 KiB 双宿主页与子页虚拟化](subsystems/execution/subpage-virtualization.md) | **权威三层双页设计**：gVisor 相位对齐、Executor 624 MiB PTE/`AliasPool` 与 DBT Soft-MMU |
 | [代码生成](subsystems/execution/codegen.md) | 寄存器契约、基址影子、直接模式访存、系统指令、控制流区域与目标 CPU 特性 |
 | [故障与中断恢复](subsystems/execution/recovery.md) | 精确架构状态恢复、Helper 跳板、x86/x64 延迟标志、部分进度指令与信号处理 |
 | [Hosted 执行](subsystems/execution/hosted.md) | 线程生命周期、`RunControl` 无锁许可、映射编辑暂停与关闭回收 |
 | [缓存与代码一致性](subsystems/execution/cache-and-coherence.md) | 源码取码、64 MiB L1 Arena、`SHC3` L2 持久缓存、两级跳转表与自修改代码一致性 |
-| [x86 / x86_64 兼容层](subsystems/execution/x64-compat.md) | `/dev/xta64` 平台中立接口、纯汇编 `interwork`、Box64/Box32 ELF 装载与库包装 |
-| [原生 ARM64 Wine 仿真器](subsystems/execution/wine-compat.md) | 无 CRT 薄 PE DLL（`asl.xtajit{64,}.dll`）、ARM64EC/WoW64 热路径与 `pe_audit` |
+| [x86 / x86_64 兼容层](subsystems/execution/x64-compat.md) | `/dev/xta64` 平台中立接口、汇编互调桥（`interwork`）、Box64/Box32 ELF 装载与库包装 |
+| [原生 ARM64 Wine 仿真器](subsystems/execution/wine-compat.md) | 不依赖 CRT 的轻量 PE DLL（`asl.xtajit{64,}.dll`）、ARM64EC/WoW64 热路径与 `pe_audit` |
 | [x86 / x64 前端指令语义](subsystems/execution/x64-frontend.md) | 控制流与标志融合、32/64 位整数与串指令、内存序与原子访存、SSE/x87 与 SIMD 降级 |
 
 #### C. 图形显示、媒体、外设与加速推理（`graphics/` · `media/` · `devices/` · `inference/`）
@@ -98,7 +98,7 @@ flowchart LR
 | [硬件视频编解码](subsystems/media/codec.md) | 单例 `CodecService`、`/dev/video32` 硬解、`/dev/video33` 硬编、VA-API 与**权威 `AhbPool` 协议** |
 | [摄像头子系统](subsystems/media/camera.md) | 单例 `CameraService`、CameraX `/dev/video0..N`、确定性 CPU/AHB 选路与多路扇出 |
 | [虚拟蓝牙](subsystems/devices/bluetooth.md) | 单例 `BluetoothService`、公开 Android SDK + BlueZ LGPL 与 `AF_BLUETOOTH` 多协议支持 |
-| [USB 原始设备直通](subsystems/devices/usb.md) | Sentry 内置 `UsbHostSession`、零中转 `usbdevfs` FD 交付与动态 sysfs/udev/uevent |
+| [USB 原始设备直通](subsystems/devices/usb.md) | Sentry 内置 `UsbHostSession`、直接透传（不中转）的 `usbdevfs` FD 交付与动态 sysfs/udev/uevent |
 | [虚拟 TPM 2.0](subsystems/devices/tpm.md) | 每容器 `TpmService`、`libtpms`、AndroidKeyStore TEE 静态加密与热快照 |
 | [宿主加速推理](subsystems/inference/overview.md) | 单例 `InferenceService`、KServe v2 gRPC、ORT `IoBinding` 零拷贝、`SessionPool` 与 NPU SPI |
 
@@ -129,7 +129,7 @@ flowchart LR
 
 ### 6. 真机验收与性能结果（`results/`）
 
-仅保留注明设备、产物变体、源码提交与方法的现行实测与覆盖缺口；原始样本存于被忽略的 `tests/build/reports/`。
+本目录只保留写明了测试设备、构建变体、源码提交与测试方法的现行实测数据和覆盖缺口；原始样本保存在被 Git 忽略的 `tests/build/reports/`。
 
 | 文档 | 一句话职责 |
 |---|---|
@@ -145,7 +145,7 @@ flowchart LR
 ### 附录与待办
 
 - [Rosetta 看板娘与视觉设定](assets/mascot.md)：对外旗舰 App 视觉形象、色板与构建/文档素材归属边界。
-- [剩余真机验证盲区（`docs/todo/`）](todo/media-and-platform-gaps.md)：尚待在对应真机补测并回填 `docs/results/` 的 5 项验证盲区（全部完成后删除）。
-- [潜在可封装 Android 子系统清单（`docs/todo/`）](todo/android-subsystems.md)：面向未 Root 普通 App UID 的 10 专题独立实现 Unit、权限/风险与推荐落地优先级。
+- [剩余真机验证盲区（`docs/todo/`）](todo/media-and-platform-gaps.md)：尚待在对应真机上补测并回填到 `docs/results/` 的 5 项验证盲区（全部补齐后删除）。
+- [潜在可封装 Android 子系统清单（`docs/todo/`）](todo/android-subsystems.md)：面向未 Root 普通 App UID 的 10 个专题独立实现 Unit、权限/风险与推荐落地优先级。
 
 > 仓库协作规约与提交标准见 [AGENTS.md](../AGENTS.md)。

@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [能力标签字典](labels.md) · [进阶 CLI 与 OCI](cli-and-oci.md) · [排查问题](troubleshooting.md) · [术语表](glossary.md)
 
-**本页带你用最短路径在 Android 手机上安装 Rosetta，并通过手机 App 或宿主机 `docker` CLI 运行 Linux 容器与原生桌面。** 完整 `dev.asl.*` 标签参考见[能力标签字典](labels.md)，脱离 Docker 直接使用 `devtools runsc` 与 OCI bundle 见[进阶 CLI 与 OCI](cli-and-oci.md)。
+**本页带你用最短路径在 Android 手机上安装 Rosetta，然后直接在手机 App 里或从电脑用标准 `docker` CLI 运行 Linux 容器与原生桌面。** 完整的 `dev.asl.*` 标签参考见[能力标签字典](labels.md)；如果想脱离 Docker 直接使用 `devtools runsc` 与 OCI bundle，见[进阶 CLI 与 OCI](cli-and-oci.md)。
 
 ```mermaid
 flowchart LR
@@ -19,7 +19,7 @@ flowchart LR
 | 项目 | 要求 |
 |---|---|
 | Android 设备 | arm64、Android 10（API 29）及以上，开箱支持 4 KiB 与 16 KiB 内核（已测范围见[验收结果](../results/acceptance.md)） |
-| 手机端独立使用 | **零 Root、零 KVM、免 ADB、免开发者模式「停用子进程限制」** |
+| 手机端独立使用 | **无需 Root、无需 KVM、免 ADB、也不用开开发者模式「停用子进程限制」** |
 | 宿主机（可选） | macOS / Linux / Windows（x86_64 或 arm64）+ `adb`；自行从源码编译见[构建指南](../development/building.md#环境) |
 
 ### 从源码一键安装（开发者路径）
@@ -35,24 +35,24 @@ bazel run --config=local //tests/device -- install --serial "$DEVICE_SERIAL"
 adb -s "$DEVICE_SERIAL" shell am start -n com.github.asl.rosetta/.MainShellActivity
 ```
 
-> 覆盖安装会重启应用并终止现有容器；首次安装后请打开一次 App 主界面以建立前台服务条件。
+> 覆盖安装会重启应用并停掉正在运行的容器；首次安装后请先打开一次 App 主界面，完成前台服务初始化。
 
 ---
 
 ## 2. 在手机 App 中使用
 
-打开 Rosetta 后，App 并行启动内置 Docker Engine 与独立 `:webui` 宿主原生管理界面并自动免密登录：
+打开 Rosetta 后，App 会并行启动内置 Docker Engine 与独立的 `:webui` 本地管理界面，并自动免密登录：
 
 - 在「镜像」拉取 ARM64 / x86_64 镜像，在「容器」创建、启停、查看日志与打开交互终端；
-- 在容器面板可直接切换显示、音频、硬件编解码与摄像头开关（底层对应[能力标签字典](labels.md)中的 `dev.asl.*` 标签）；开启显示后点击「打开显示器」进入全屏虚拟显示器；
-- 首次停留 3 秒后如有未授运行期权限会弹出只读状态总览，拒绝任一权限不影响普通容器运行，随时可在「设置 → 应用与模块」调整应用权限与查看已安装分包；
+- 在容器面板可直接开关显示、音频、硬件编解码和摄像头（底层对应[能力标签字典](labels.md)中的 `dev.asl.*` 标签）；开启显示后点「打开显示器」就能进入全屏虚拟显示器；
+- 首次在首页停留满 3 秒后，如果还有未授予的运行期权限，会弹出只读状态总览；拒绝其中任何权限都不影响普通容器运行，之后可随时在「设置 → 应用与模块」调整权限或查看已安装分包；
 - 点击底部状态栏「引擎」可进入「设置 → 容器引擎」配置 `daemon.json` 镜像源与诊断仓库连通性，在「设置 → 图形与驱动」管理全局 Vulkan 驱动。
 
 ---
 
 ## 3. 可选：从电脑用标准 Docker CLI 操控手机
 
-全量单包或 `split_devtools` 内置跨平台单文件 **Fat APE**（同一文件兼容 macOS / Linux / Windows 与 x86_64 / aarch64），无需在电脑编译即可直接提取：
+全量单体包或 `split_devtools` 内置了跨平台单文件 **Fat APE** 工具（同一文件兼容 macOS / Linux / Windows 以及 x86_64 / aarch64），不用在电脑上编译，直接从手机提取即可：
 
 ```sh
 adb -s "$DEVICE_SERIAL" shell -T content read \
@@ -66,7 +66,7 @@ chmod +x devtools.new && ./devtools.new runsc --version && mv devtools.new devto
 保持隧道运行，另开终端即可通过 `asl` context 使用原版 `docker` 与 `docker compose`：
 
 ```sh
-# 1. 运行原生 ARM64 与单层转译的 x86_64 容器
+# 1. 运行原生 ARM64 容器，以及经单层翻译运行的 x86_64 容器
 docker --context asl run --rm alpine uname -m
 docker --context asl run --rm --platform linux/amd64 alpine uname -m
 
@@ -84,4 +84,4 @@ print(c.is_server_live(), c.get_server_metadata(as_json=True))
 "'
 ```
 
-下一步：按需组合硬件外设见[能力标签字典](labels.md)，脱离 Docker 直接运行 OCI rootfs 或 Wine 载荷见[进阶 CLI 与 OCI](cli-and-oci.md)，遇到异常见[排查问题](troubleshooting.md)。
+下一步：按需组合硬件外设见[能力标签字典](labels.md)，脱离 Docker 直接运行 OCI rootfs 或 Wine 程序见[进阶 CLI 与 OCI](cli-and-oci.md)，遇到异常见[排查问题](troubleshooting.md)。

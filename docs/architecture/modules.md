@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [总体架构](overview.md) · [构建指南](../development/building.md) · [质量检查](../development/quality.md) · [术语表](../guide/glossary.md)
 
-**App 是框架的调用方；核心运行时与执行端提供通用机制，不依赖 App 的业务代码或资源。** 全仓采用“**12 顶层分类（Level 0）→ 内聚模块（Level 1）→ 标准语言目录（Level 2）**”的三级治理规范，单向无环依赖方向由 Bazel `visibility` 与 `//bazel/lint:repo_layout_test` 强制守护。
+**App 负责调用框架；核心运行时与执行端只提供通用机制，不反向依赖 App 的业务代码或资源。** 全仓采用“**12 个顶层分类（Level 0）→ 内聚模块（Level 1）→ 标准语言目录（Level 2）**”的三级结构，单向无环的依赖方向由 Bazel `visibility` 和 `//bazel/lint:repo_layout_test` 自动强制校验。
 
 ```mermaid
 flowchart TB
@@ -17,7 +17,7 @@ flowchart TB
     App & DevTools & Runtime & Guest & Framework & Bindings --> Contracts["contracts/ · 唯一跨语言契约源（Proto · AIDL · Parcel · D-Bus · ABI）"]
 ```
 
-工程基础设施 `bazel/`、`tools/`、`tests/`、`3rdparty/` 与 `docs/` 与产品层隔离：`tools/` 仅在构建期运行，`tests/` 不进产品，`docs/` 禁止含构建文件或被构建目标引用。
+工程基础设施目录 `bazel/`、`tools/`、`tests/`、`3rdparty/` 和 `docs/` 与产品代码隔离：`tools/` 只在构建期运行，`tests/` 不打进产品包，`docs/` 禁止放构建文件，也不允许被任何构建目标引用。
 
 ---
 
@@ -46,10 +46,14 @@ flowchart TB
 
 ### 2. 模块内语言目录与归属规则（Level 1 → Level 2）
 
-- **模块命名**：Level 1 使用 `kebab-case` 按真实能力域命名；不设无边界杂物目录。
-- **多语言分目录、单语言不套壳**：含 ≥ 2 种语言时在 Level 2 使用完整小写标准语言名（`kotlin`、`rust`、`go`、`python`、`cpp`、`c`、`js`、`ts`，可选 `assets`）；单语言模块直接在模块根组织源码（1–2 个薄 FFI 胶水文件归属主语言目录）。
-- **Kotlin 源根与全语言单目录单模块铁律**：全仓非 `.kts` 的 `.kt` 文件均须位于 `src/{main,test,androidTest}/kotlin/` 下。`kt_android_module` 内置固定名哨兵 `_single_kt_android_module_guard` 并在宏内固定 `srcs = glob(["src/main/kotlin/**/*.kt"])`，同目录写第 2 个在 Bazel loading phase 立即失败；`//bazel/lint:repo_layout_test` 以零例外 AST 门禁（附结构化 `[CODE]` 错误码）强制约束全仓单目录单模块（**M1** 单包至多 1 个 `kt_android_*`（含 `testonly`）与至多 1 个带 `srcs` 非 `testonly` JVM/Android 模块，禁对 `src/main/kotlin` 用 `exclude`；**M2** 容器/叶模块分离，禁同目录同时含 `src/main/kotlin/` 与子包，禁父 `BUILD` 越界直引独立子目录源码；**M3** Gradle 9 IDE Sync 扁平逻辑路径唯一性校验：`BazelIdeSync.toGradlePath` 保留 `:app:base`，其余库模块统一映射为单层扁平路径并显式绑定 `projectDir`，全局无碰撞；**M4** Rust 单包唯一 `crate_name`、Go 单包手写 `go_library ≤ 1` 且禁越界引子目录 `.go`、Python 单包 `py_library ≤ 1`）。
-- **归属准入**：跨进程/跨语言 Schema → `contracts/`；外部第三方 C/C++ 库 → `bindings/`；≥ 2 域复用的自研通用机制 → `framework/`；宿主角色与同域客户端 → `runtime/<domain>/`；客体载荷 → `guest/<domain>/`；产品壳/UI/品牌素材 → `app/`；构建/测试工具 → `tools/` 或 `tests/`。
+- **模块命名**：Level 1 使用 `kebab-case`，按真实能力域命名，不设无边界的杂物目录。
+- **多语言分目录、单语言不套壳**：模块包含 2 种及以上语言时，在 Level 2 按完整小写语言名分目录（`kotlin`、`rust`、`go`、`python`、`cpp`、`c`、`js`、`ts`，可选 `assets`）；只有 1 种语言的模块直接在模块根目录放源码，不必多套一层语言目录（1–2 个薄 FFI 胶水文件归在主语言目录即可）。
+- **Kotlin 源根与全语言「单目录单模块」铁律**：全仓所有非 `.kts` 的 `.kt` 文件都必须放在 `src/{main,test,androidTest}/kotlin/` 下。`kt_android_module` 宏内置了固定名称的哨兵目标 `_single_kt_android_module_guard`，并在宏内固定 `srcs = glob(["src/main/kotlin/**/*.kt"])`；如果同一目录下写了第 2 个模块，Bazel loading 阶段会立刻报错。同时，`//bazel/lint:repo_layout_test` 会用零例外的 AST 门禁（附结构化 `[CODE]` 错误码）检查以下四条规则：
+  - **M1（Kotlin/JVM 单包上限）**：单个包里最多只能有 1 个 `kt_android_*` 目标（含 `testonly`），以及最多 1 个带 `srcs` 的非 `testonly` JVM/Android 模块，禁止对 `src/main/kotlin` 使用 `exclude`。
+  - **M2（容器目录与叶模块分离）**：同一目录不能既有 `src/main/kotlin/` 又有子包；父目录 `BUILD` 也不得越界直接引用独立子目录的源码。
+  - **M3（Gradle 9 IDE Sync 扁平路径唯一性）**：`BazelIdeSync.toGradlePath` 只保留 `:app:base`，其余库模块统一映射为单层扁平路径并显式绑定 `projectDir`，保证全局无冲突。
+  - **M4（Rust / Go / Python 单包约束）**：Rust 单包内 `crate_name` 唯一；Go 单包手写 `go_library` 最多 1 个且禁止越界引用子目录 `.go`；Python 单包 `py_library` 最多 1 个。
+- **新增代码归属规则**：跨进程/跨语言契约 → `contracts/`；外部第三方 C/C++ 库 → `bindings/`；2 个及以上领域复用的自研通用机制 → `framework/`；宿主角色及同域客户端 → `runtime/<domain>/`；容器内组件 → `guest/<domain>/`；产品壳、UI 与品牌素材 → `app/`；构建或测试工具 → `tools/` 或 `tests/`。
 
 ---
 
@@ -61,7 +65,7 @@ flowchart TB
 |---|---|---|
 | `app/` | Bazel | 顶层分发打包与审计中心：14 模块 AAB、13 Split APK、单体 APK 与权限/FGS 清单聚合，见[构建指南](../development/building.md) |
 | `app/base/` | Kotlin | `base.apk` 产品壳（零可选扩展代码依赖）：`MainShellActivity`、`MainFragment`、常驻 WebView、同源 gRPC 宿主与统一权限弹窗，见[App 与启动架构](app-ui.md) |
-| `app/webui/` | Go、Kotlin、TS | 宿主原生管理界面（BSD-3-Clause 上游 Arcane）：独立 `:webui` `LifecycleService`（非 `EmployeeService`）、`gobind` `libasl.webui.so` 与压缩至 `assets/webui/` 的 SvelteKit 前端，见 [app/webui/AGENTS.md](../../app/webui/AGENTS.md) |
+| `app/webui/` | Go、Kotlin、TS | 宿主原生管理界面（上游为 BSD-3-Clause 协议的 Arcane）：独立的 `:webui` `LifecycleService`（不属于 `EmployeeService`）、经 `gobind` 封装的 `libasl.webui.so`，以及压缩打包进 `assets/webui/` 的 SvelteKit 前端，见 [app/webui/AGENTS.md](../../app/webui/AGENTS.md) |
 | `app/devtools/` · `app/graphics/` | Kotlin | 分属 `split_devtools`（`DevToolsFragmentContributor`）与 `split_graphics`（`DisplayActivityOverride`、`DisplayShellActivity`、转场与 HUD，资源 ID `0x81`）的 UI 桥接分包 |
 | `app/fonts/` · `app/artwork/` · `app/benchmark/` | Bazel / PNG / Kotlin | 16 KiB `libasl.erofs.fonts.so` 共享字体、启动页构建期原图（[看板娘设定](../assets/mascot.md)）与 Macrobenchmark Profile 采集 |
 | `devtools/python/{common,cli}/` · `devtools/kotlin/` | Python、Kotlin | 宿主跨平台 Fat APE `assets/host/devtools` 与 `:supervisor` `DevToolsProvider`（归属 `split_devtools`，资源 ID `0x80`，零 `runtime/` 依赖） |
@@ -84,16 +88,16 @@ flowchart TB
 
 | 目录 | 语言 | 核心职责与边界 |
 |---|---|---|
-| `runtime/sentry/` · `runtime/executor/` · `runtime/engine/` | Go、Kotlin、Rust | 容器内核与内置 USB（`libasl.sentry.so`）、DBT 执行端 `shim`（`libasl.executor.so`）与容器引擎（`libasl.engine.so`、`kotlin/api` 纯接口与 `kotlin/core`） |
-| `runtime/{graphics,audio,codec,camera,bluetooth,tpm,inference}/` | Kotlin、Rust（+C++） | 7 个可选扩展运行时域（`graphics/kotlin/` 含平级 `api`/`server`/`client`，3 个 Vulkan 驱动分包为 `hasCode="false"` 纯原生分包；`inference/kotlin/` 含平级 `api`/`core` 及 `qnn`/`neuropilot` 厂商分包），域间零依赖 |
+| `runtime/sentry/` · `runtime/executor/` · `runtime/engine/` | Go、Kotlin、Rust | 容器内核与内置 USB（`libasl.sentry.so`）、动态二进制翻译执行端 `shim`（`libasl.executor.so`）与容器引擎（`libasl.engine.so`，Kotlin 侧拆为纯接口 `kotlin/api` 和实现 `kotlin/core`） |
+| `runtime/{graphics,audio,codec,camera,bluetooth,tpm,inference}/` | Kotlin、Rust（+C++） | 7 个可选扩展运行时域，域间双向零依赖。其中 `graphics/kotlin/` 拆为平级的 `api`/`server`/`client`，3 个 Vulkan 驱动分包为 `hasCode="false"` 纯原生分包；`inference/kotlin/` 拆为平级的 `api`/`core`，外加 `qnn`/`neuropilot` 厂商分包 |
 | `guest/` | Rust、C/C++、Assets | 7 项 ARM64 客体载荷（`audio`/`codec`/`glibc`/`graphics`/`inference`/`init`/`xta64`），打入 `libasl.erofs.{core,features.*}.so` 与 Wine PE DLL |
 | `bazel/` · `tools/` · `tests/` · `3rdparty/` | Starlark、多语言 | 通用构建规则与门禁、20 个离线工具、15 个测试与真机编排套件（[测试索引](../testing/overview.md)）及 8 个只读 fork 子模块（[Fork 补丁](../development/forks.md)） |
 
 运行时加载与调度遵守三条约束：
 
-- **Go 单运行时约束**：受 Go `c-shared` 限制，单进程终生只承载一个 Go 运行时；`libasl.{engine,sentry,webui}.so` 分属独立进程，共享唯一 `//framework/gobind/kotlin`。
-- **原生库懒加载**：Go/Rust 原生库在对应角色首次初始化时惰性加载。
-- **Kotlin 线程池约束**：生产后台调度收口至 `QueuedWork` 与 `Dispatchers.IO`，Android Lint `ForbiddenImport` 禁私建 `HandlerThread`/线程池。
+- **Go 单运行时约束**：受 Go `c-shared` 构建模式限制，同一个进程生命周期内只能承载一个 Go 运行时。因此 `libasl.engine.so`、`libasl.sentry.so` 和 `libasl.webui.so` 分别跑在独立进程中，共用唯一的 `//framework/gobind/kotlin`。
+- **原生库懒加载**：Go 和 Rust 原生库不在应用启动时一次性加载，而是在对应角色首次初始化时按需加载。
+- **Kotlin 线程池约束**：生产代码的后台调度统一收口到 `QueuedWork` 和 `Dispatchers.IO`，并通过 Android Lint 的 `ForbiddenImport` 规则禁止私自新建 `HandlerThread` 或线程池。
 
 ---
 
@@ -104,13 +108,13 @@ flowchart TB
 | 层级 | 模块范围 | 职责 |
 |---|---|---|
 | **通用框架与契约** | `framework/{foundation,container,binder,hilt,process,startup}`、`contracts/parcel/*` | Android 基础原语、容器 SPI、协程 Binder、跨 Split Hilt 与 Supervisor/Employee 底座 |
-| **服务扩展点** | `EmployeeService` / `ManagedSessionService` / `EmployeeFactory` / `EmployeeLaunchPolicy` | 业务服务继承零参 `EmployeeService` 并以 `@AutoService(EmployeeFactory::class)` 注册，由 Hilt 注入出生上下文 |
+| **服务扩展点** | `EmployeeService` / `ManagedSessionService` / `EmployeeFactory` / `EmployeeLaunchPolicy` | 业务服务继承无参 `EmployeeService`，并用 `@AutoService(EmployeeFactory::class)` 注册，由 Hilt 自动注入启动上下文 |
 | **子系统服务** | `runtime/*/kotlin`（10 域）与 `runtime/graphics/kotlin/client` | 仅依赖 `framework/process/api` 与 `framework/container/kotlin`，承载角色实现 |
-| **持久化记录** | `framework/process/runtime`（`EmployeeStore` / `SupervisorDatabase` / `EmployeeSlotHandoff`） | 仅由 `:supervisor` 读写公共出生快照与槽位交接，业务服务零 Room 依赖 |
+| **持久化记录** | `framework/process/runtime`（`EmployeeStore` / `SupervisorDatabase` / `EmployeeSlotHandoff`） | 只由 `:supervisor` 读写公共的启动（出生）快照与槽位交接状态，业务服务本身零 Room 依赖 |
 
 ### Go 单根 Monorepo（仓库根 `go.mod`）
 
-全仓 Go 包归属单根 `go.mod`（importpath 与仓库路径 1:1 映射；仅 `tools/stateify/go.mod` 独立隔离）：
+全仓 Go 代码统一归属仓库根目录的单一 `go.mod`（importpath 与仓库目录路径 1:1 对应；只有 `tools/stateify/go.mod` 独立隔离）：
 
 | 路径 | 内容 |
 |---|---|
@@ -130,4 +134,4 @@ flowchart TB
     Manifest --> SCF["SplitComponentFactory · EmployeeServiceOverride.instantiate"]
 ```
 
-Bazel 规则 `//bazel/rules:process_manifest.bzl` 在构建期确定性生成 512 个非导出虚拟 `<service>` 清单声明与零反射常量对象 `EmployeeSlotManifest`。统一 512 槽位由全部服务类型共用、不预启动进程，运行期由 `SplitComponentFactory` + `EmployeeServiceOverride` 拦截并直接实例化目标 `EmployeeService` 子类，详见[服务、进程树与管理链](../subsystems/process/architecture.md)。
+Bazel 规则 `//bazel/rules:process_manifest.bzl` 在构建期确定性生成 512 个非导出虚拟 `<service>` 清单声明，以及零反射常量对象 `EmployeeSlotManifest`。这 512 个槽位由所有服务类型共用、平时不预启动进程；运行期由 `SplitComponentFactory` 配合 `EmployeeServiceOverride` 拦截并直接实例化目标 `EmployeeService` 子类，详见[服务、进程树与管理链](../subsystems/process/architecture.md)。

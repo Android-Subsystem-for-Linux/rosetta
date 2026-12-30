@@ -12,18 +12,18 @@
   <a href="README.md">English</a> &nbsp;·&nbsp; <strong>简体中文</strong>
 </p>
 
-**在普通现代 Android 应用（`minSdk 29`、`targetSdk 37`）内运行未修改的 `arm64`、`x86`、`x86_64` Linux 容器、完整硬件加速 Wayland 桌面与原生 ARM64 Wine 载荷 —— 零 Root、零 KVM、免 ADB、免开发者模式「停用子进程限制」，彻底免疫 Android 幻影进程杀手。**
+**在普通现代 Android 应用（`minSdk 29`、`targetSdk 37`）里直接运行未修改的 `arm64`、`x86`、`x86_64` Linux 容器、完整硬件加速的 Wayland 桌面和原生 ARM64 Wine 程序——无需 Root、无需 KVM、手机端免 ADB，也不用开开发者模式「停用子进程限制」，彻底避开 Android 幻影进程杀手。**
 
 [工作原理](#工作原理) · [快速上手](#快速上手) · [核心能力](#核心能力) · [能力与基准](#能力与真机基准) · [已知边界](#已知边界) · [方案对比](docs/architecture/comparison.md) · [看板娘](docs/assets/mascot.md) · [完整文档](docs/README.md)
 
-[![Rosetta 系统架构：SupervisorService 编排核心执行进程树（engine、sentry、executor）经 platform/asl 共享内存协作，并按需拉起硬件虚拟化动态分包](docs/assets/architecture-zh.svg)](docs/assets/architecture-zh.svg)
+[![Rosetta 系统架构：SupervisorService 编排核心执行进程树（engine、sentry、executor），通过 platform/asl 共享内存协作，并按需拉起硬件虚拟化动态分包](docs/assets/architecture-zh.svg)](docs/assets/architecture-zh.svg)
 
 ## 工作原理
 
-- **DBT + AMS Service 进程池（免幻影进程查杀）**：Android 10+ 禁止可写目录 `execve()`，Android 12+ 查杀超 32 个无托管子进程。Rosetta 将全部工作端运行在 512 槽位 AMS 托管 `Service` 进程池（`:employee0..511`）中，由单层 Rust DBT（`shim`，64 MiB 稀疏 L1 Arena + `SHC3` 持久缓存）在内存内直接将 `arm64`、Linux `x86`/`x86_64`（Box64/Box32）与原生 ARM64 Wine 10/11（ARM64EC/WoW64 PE DLL）翻译为 A64，零宿主 `execve()`。
-- **用户态 Linux 内核（`Sentry`）与存储（`decorfs`）**：每容器运行独立 gVisor `Sentry`，集成同进程 `decorfs`（`AFS2`/`AFM2` v3 256 桶 + `Exclusive` VFS 缓存）、内置 `/dev/ntsync`、零中转 `usbdevfs` 与 APK 内直映 16 KiB 无压缩 EROFS。16 KiB 内核设备上由三层[子页虚拟化](docs/subsystems/execution/subpage-virtualization.md)透明兼容标准 4 KiB Linux 与 Wine 程序。
-- **10 类 SPI 角色与 14 模块动态分包**：单一 `:supervisor` 编排 `engine`（`dockerd` + embedded `containerd` + BuildKit + 扁平 L2 网桥）、`sentry`、`executor` 与 7 项按需硬件扩展分包（含 3 个纯原生 Vulkan 驱动分包与 2 个厂商 NPU 分包）及 `split_devtools`；独立 `:webui` 进程经随机回环端口与 256-bit `rosetta_gate` Cookie 为内置 WebView 提供管理面板。
-- **选型对比与安全边界**：与其他 4 类方案详细对比见[方案对比](docs/architecture/comparison.md)，边界见[已知边界](#已知边界)与[总体架构 — 已知限制](docs/architecture/overview.md#已知限制)。全部 Employee 共用普通应用 UID（仅 `a64-exec-*` 装轻量 seccomp），**请仅运行可信镜像**（见[安全模型](docs/architecture/security.md)）。
+- **进程池 + 内存内动态翻译（避开 W^X 与幻影进程杀手）**：Android 10+ 禁止从应用可写目录调用 `execve()`，Android 12+ 会杀掉超过 32 个的无托管后台子进程（幻影进程杀手）。为此，Rosetta 把所有工作进程放进 512 槽位的系统托管 `Service` 进程池（`:employee0..511`），全程不调用宿主 `execve()`。容器内的指令由用 Rust 编写的单层动态二进制翻译器 `shim`（DBT，配备 64 MiB 稀疏 L1 Arena 与 `SHC3` 持久缓存）在内存中直接翻译为 A64 机器码，统一覆盖 `arm64`、Linux `x86`/`x86_64`（借助 Box64/Box32）和原生 ARM64 Wine 10/11（ARM64EC/WoW64 PE DLL）。
+- **用户态 Linux 内核（`Sentry`）与存储（`decorfs`）**：每个容器都运行独立的 gVisor `Sentry` 用户态内核，同进程内置 `decorfs` 存储层（`AFS2`/`AFM2` v3 256 桶元数据 + `Exclusive` VFS 缓存）、`/dev/ntsync`、直接透传且不中转的 `usbdevfs`，以及直接从 APK 映射的 16 KiB 无压缩 EROFS 只读镜像。在 16 KiB 页大小的 Android 内核设备上，三层[子页虚拟化](docs/subsystems/execution/subpage-virtualization.md)让标准 4 KiB Linux 与 Wine 程序无需修改就能正常运行。
+- **10 类 SPI 角色与 14 模块动态分包**：唯一的 `:supervisor` 进程统一编排 `engine`（内置 `dockerd` + 嵌入式 `containerd` + BuildKit + 扁平 L2 网桥）、`sentry`、`executor`，以及 7 个按需加载的硬件扩展分包（含 3 个纯原生 Vulkan 驱动分包和 2 个厂商 NPU 分包）与 `split_devtools`。管理面板由独立的 `:webui` 进程提供，仅监听本地随机端口并通过 256-bit `rosetta_gate` Cookie 供 App 内置 WebView 访问。
+- **选型对比与安全边界**：与其他 4 类方案的详细对比见[方案对比](docs/architecture/comparison.md)，功能边界见[已知边界](#已知边界)和[总体架构 — 已知限制](docs/architecture/overview.md#已知限制)。所有 Employee 进程共用普通应用 UID，只对 `a64-exec-*` 执行线程安装了轻量 seccomp 规则，**请只运行可信镜像**（详见[安全模型](docs/architecture/security.md)）。
 
 ## 快速上手
 
@@ -36,7 +36,7 @@ bazel run --config=local //tests/device -- install --serial "$DEVICE_SERIAL"
 
 打开手机 **Rosetta** 即可拉取镜像、运行容器、切换硬件扩展并打开全屏虚拟显示器——**手机端独立使用免 ADB、免开发者选项**。
 
-*可选*：从已安装 APK 直接提取跨平台 **Cosmopolitan Fat APE**（macOS / Linux / Windows，x86_64 + aarch64），在电脑端用原版 `docker --context asl` 操控手机：
+*可选*：直接从已安装的 APK 中提取跨平台 **Cosmopolitan Fat APE** 工具（同一文件支持 macOS / Linux / Windows，x86_64 + aarch64），就可以在电脑上用原版 `docker --context asl` 操控手机：
 
 ```sh
 adb -s "$DEVICE_SERIAL" shell -T content read \
@@ -60,13 +60,13 @@ docker --context asl run -d --name rosetta-desktop rosetta-phosh:trixie
 <td width="50%" valign="top">
 <a href="docs/assets/showcase/docker-remote.webp"><img src="docs/assets/showcase/docker-remote.webp" alt="宿主机 Docker CLI 与 Compose 远程操控手机容器及内置 WebUI 面板"></a>
 <h3>Docker Engine 与宿主机 CLI</h3>
-手机端内嵌 <code>dockerd</code>、<code>containerd</code>、BuildKit 与扁平 L2 虚拟网桥并自带宿主原生 WebUI（<code>:webui</code>）；电脑端经单一跨平台 Fat APE 即可用原版 <code>docker --context asl</code> 与 Compose 操控手机。
+手机端内置 <code>dockerd</code>、<code>containerd</code>、BuildKit 和扁平 L2 虚拟网桥，并自带本地管理界面（<code>:webui</code>）；电脑端只要提取一个跨平台 Fat APE 工具，就能直接用原版 <code>docker --context asl</code> 和 Compose 操控手机。
 <p><a href="docs/subsystems/engine/overview.md">容器引擎</a> · <a href="docs/architecture/app-ui.md">App 与 WebUI</a> · <a href="docs/subsystems/devtools/overview.md">DevTools CLI</a></p>
 </td>
 <td width="50%" valign="top">
-<a href="docs/assets/showcase/multi-isa.webp"><img src="docs/assets/showcase/multi-isa.webp" alt="单层 Rust DBT shim 实测 ARM64 SciMark2 96.2%、CoreMark 92.2% 原生速度，x86_64 CoreMark 快过原版 Box64 1.34 倍"></a>
-<h3>单层多架构 Rust 动态翻译</h3>
-自研 Rust JIT（<code>shim</code>）将 <code>arm64</code> ELF、Linux <code>x86</code>/<code>x86_64</code>（Box64/Box32）与原生 ARM64 Wine 10/11（ARM64EC / WoW64）单层直译为 A64，零双重翻译并配备 <code>SHC3</code> L2 持久代码缓存。
+<a href="docs/assets/showcase/multi-isa.webp"><img src="docs/assets/showcase/multi-isa.webp" alt="用 Rust 编写的单层动态二进制翻译器 shim 实测 ARM64 SciMark2 达原生 96.2%、CoreMark 达原生 92.2%，x86_64 CoreMark 比原版 Box64 快 1.34 倍"></a>
+<h3>用 Rust 编写的单层动态二进制翻译器</h3>
+用 Rust 自研的即时编译器（JIT，<code>shim</code>）把 <code>arm64</code> ELF、Linux <code>x86</code>/<code>x86_64</code>（Box64/Box32）和原生 ARM64 Wine 10/11（ARM64EC / WoW64）单层直接翻译为 A64 机器码，避免双重翻译损耗，并配有 <code>SHC3</code> L2 持久代码缓存。
 <p><a href="docs/subsystems/execution/overview.md">shim 执行端</a> · <a href="docs/subsystems/execution/x64-compat.md">x86 / x64 兼容层</a> · <a href="docs/subsystems/execution/wine-compat.md">Wine 仿真器</a></p>
 </td>
 </tr>
@@ -74,13 +74,13 @@ docker --context asl run -d --name rosetta-desktop rosetta-phosh:trixie
 <td valign="top">
 <a href="docs/assets/showcase/desktop-gpu.webp"><img src="docs/assets/showcase/desktop-gpu.webp" alt="独占虚拟 DRM/KMS 与 Tier 1 HWC 直扫运行三大原生桌面及 99% 原生 GPU 基准"></a>
 <h3>原生 Linux 桌面与 99% 原生 GPU</h3>
-独占虚拟 DRM/KMS（<code>/dev/dri/card0</code>）、<code>evdev</code> 与 Tier 1 HWC 直扫运行未修改 Phosh、Plasma Mobile 与 GNOME 48.7；提供 Vulkan 1.1–1.4、GLES 3.2、MobileGlues GL 4.0、Mesa Zink GL 4.6、外接 <code>Presentation</code> + OLED 伴侣及内置/自定义 Vulkan 驱动注入（Turnip / PanVK / RADV）。
+通过独占虚拟 DRM/KMS（<code>/dev/dri/card0</code>）、<code>evdev</code> 输入和 Tier 1 HWC 硬件直扫，直接运行未修改的 Phosh、Plasma Mobile 和 GNOME 48.7 桌面。支持 Vulkan 1.1–1.4、GLES 3.2、MobileGlues GL 4.0、Mesa Zink GL 4.6、外接屏 <code>Presentation</code> + OLED 伴侣触控板，以及内置或自定义 Vulkan 驱动注入（Turnip / PanVK / RADV）。
 <p><a href="docs/subsystems/graphics/architecture.md">图形架构</a> · <a href="docs/subsystems/graphics/input-and-external.md">输入与外接屏</a> · <a href="docs/subsystems/graphics/desktop-integration.md">桌面集成</a> · <a href="docs/subsystems/graphics/rendering.md">渲染栈</a></p>
 </td>
 <td valign="top">
 <a href="docs/assets/showcase/hardware-io.webp"><img src="docs/assets/showcase/hardware-io.webp" alt="基于公开 Android SDK 实现的零 Root USB、蓝牙、vTPM 2.0、硬编解码、摄像头与音频虚拟化"></a>
 <h3>零 Root 全栈硬件虚拟化</h3>
-全部外设严格基于公开 Android API 实现 —— 零 Root、零 Shizuku、零 <code>@hide</code>。提供零中转 <code>usbdevfs</code> USB 直通、BlueZ LGPL <code>AF_BLUETOOTH</code>、TEE 加密 vTPM 2.0、171 FPS V4L2/VA-API 硬解、CameraX <code>/dev/video*</code> 与 AAudio MMAP 音频。
+所有外设完全基于公开 Android API 实现——不需 Root、不需 Shizuku，也不用私有 <code>@hide</code> 接口。提供直接透传、不中转的 <code>usbdevfs</code> USB 设备、BlueZ LGPL <code>AF_BLUETOOTH</code>、TEE 加密 vTPM 2.0、171 FPS V4L2/VA-API 硬解、CameraX <code>/dev/video*</code> 以及 AAudio MMAP 低延迟音频。
 <p><a href="docs/subsystems/devices/usb.md">USB</a> · <a href="docs/subsystems/devices/bluetooth.md">蓝牙</a> · <a href="docs/subsystems/devices/tpm.md">vTPM 2.0</a> · <a href="docs/subsystems/media/codec.md">编解码</a> · <a href="docs/subsystems/media/camera.md">摄像头</a> · <a href="docs/subsystems/media/audio.md">音频</a></p>
 </td>
 </tr>
@@ -88,13 +88,13 @@ docker --context asl run -d --name rosetta-desktop rosetta-phosh:trixie
 <td valign="top">
 <a href="docs/assets/showcase/npu-inference.webp"><img src="docs/assets/showcase/npu-inference.webp" alt="KServe v2 与 NVIDIA Triton gRPC 宿主 NPU 加速推理，支持 ONNX Runtime、高通 QNN、联发科 NeuroPilot 与 /dev/shm 零拷贝"></a>
 <h3>宿主 NPU 与 KServe v2 加速推理</h3>
-容器内直接用原版 Triton 客户端连接 <code>/mnt/asl/run/inference/grpc.sock</code>，直调宿主 ONNX Runtime、NNAPI、高通 QNN（Hexagon HTP）与联发科 NeuroPilot，并经 <code>/dev/shm</code> 实现防 <code>SIGBUS</code> 零拷贝张量传输。
+容器内可直接用原版 NVIDIA Triton 客户端连接 <code>/mnt/asl/run/inference/grpc.sock</code>，调用宿主 ONNX Runtime、NNAPI、高通 QNN（Hexagon HTP）和联发科 NeuroPilot，并通过 <code>/dev/shm</code> 实现防 <code>SIGBUS</code> 的零拷贝张量传输。
 <p><a href="docs/subsystems/inference/overview.md">宿主加速推理</a> · <a href="LICENSE-EXCEPTION">AGPL §7 厂商库例外</a></p>
 </td>
 <td valign="top">
 <a href="docs/assets/showcase/conformance-net.webp"><img src="docs/assets/showcase/conformance-net.webp" alt="255/259 gVisor ARM64 系统调用、34/34 Box64 官方套件、13.59 Gbps 宿主网络与 581 ns decorfs stat"></a>
 <h3>Linux ABI 验收、高速网络与 <code>decorfs</code></h3>
-通过 255/259 项 gVisor 上游 ARM64 系统调用目标（14,231 测试体）与 34/34 项 Box64 官方套件。实测 13.59 Gbps 宿主 TCP、7.12 Gbps NAT、3.95 Gbps 零重传 L2 网桥，以及 581 ns 缓存 POSIX <code>stat</code>。
+通过 255/259 项 gVisor 上游 ARM64 系统调用测试目标（共 14,231 个用例）与 34/34 项 Box64 官方套件。实测 13.59 Gbps 宿主 TCP、7.12 Gbps NAT、3.95 Gbps 零重传 L2 网桥，以及 581 ns 缓存 POSIX <code>stat</code>。
 <p><a href="docs/results/acceptance.md">验收结果</a> · <a href="docs/subsystems/kernel/network.md">容器网络</a> · <a href="docs/subsystems/decorfs/overview.md">decorfs</a></p>
 </td>
 </tr>
@@ -102,23 +102,23 @@ docker --context asl run -d --name rosetta-desktop rosetta-phosh:trixie
 
 ### 更多工作流
 
-- **原生 ARM64 Wine 10/11** — 在 `/mnt/asl/opt/xta64/wine/` 内置无 CRT 薄 PE 仿真 DLL（`asl.xtajit64.dll` ARM64EC 与 `asl.xtajit.dll` WoW64）并配合 `/dev/ntsync`，在单一 `shim` 上直接运行 Windows x86/x64 载荷，见 [Wine 仿真器](docs/subsystems/execution/wine-compat.md)。
-- **热 Checkpoint 与 Restore** — 支持保存运行中容器（含 `--leave-running` 与 TEE 加密 vTPM 2.0 状态）并在新 Sentry 中恢复，见 [Checkpoint 与 Restore](docs/subsystems/kernel/checkpoint.md)。
-- **脱离 Docker 直接运行 OCI（`devtools runsc`）** — 直接驱动自备 rootfs，见 [`devtools runsc` 与 OCI](docs/guide/cli-and-oci.md)。
-- **宿主生态投影** — 按标签绑定容器出口网络（`dev.asl.network.bind`）、只读共享系统字体（`dev.asl.fonts`）与原子热更新 Android CA 根证书（`dev.asl.ca-certs`）。
+- **原生 ARM64 Wine 10/11** — 在 `/mnt/asl/opt/xta64/wine/` 内置不依赖 CRT 的轻量 PE 仿真 DLL（`asl.xtajit64.dll` ARM64EC 与 `asl.xtajit.dll` WoW64），配合 `/dev/ntsync` 在单一 `shim` 上直接运行 Windows x86/x64 程序，见 [Wine 仿真器](docs/subsystems/execution/wine-compat.md)。
+- **运行中快照与恢复（Checkpoint / Restore）** — 可以保存正在运行的容器状态（支持 `--leave-running` 不停机快照，以及 TEE 加密的 vTPM 2.0 状态），并在新的 Sentry 进程中恢复，见 [Checkpoint 与 Restore](docs/subsystems/kernel/checkpoint.md)。
+- **脱离 Docker 直接运行 OCI（`devtools runsc`）** — 直接驱动自备的 rootfs 目录，见 [`devtools runsc` 与 OCI](docs/guide/cli-and-oci.md)。
+- **宿主系统集成** — 按标签指定容器出口网络（`dev.asl.network.bind`）、只读共享系统字体（`dev.asl.fonts`）以及自动热更新 Android CA 根证书（`dev.asl.ca-certs`）。
 
 ## 能力与真机基准
 
-所有宿主硬件扩展默认关闭，通过标准 OCI 标签（`dev.asl.*`）按需开启，完整取值与前提见[权威 `dev.asl.*` 标签字典](docs/guide/labels.md)：
+所有宿主硬件扩展默认关闭，需要时通过标准 OCI 标签（`dev.asl.*`）开启，完整取值与前提条件见[权威 `dev.asl.*` 标签字典](docs/guide/labels.md)：
 
 | 分类 | 标签（`dev.asl.*`） | 容器内暴露能力 |
 | :--- | :--- | :--- |
 | **显示与 GPU** | `graphics`、`graphics.vulkan-driver` | 独占 DRM/KMS（`/dev/dri/card0`）、`/dev/input/event0..6`、Vulkan 1.1–1.4（含 Turnip / PanVK / RADV）、GLES 3.2、GL 4.0/4.6、外接 `Presentation` 与 OLED 触控板/手写板 |
 | **音频、编解码与摄像头** | `audio`、`codec`、`camera` | PulseAudio（`asl_output`/`asl_input`）、V4L2/VA-API `/dev/video32..33`、CameraX `/dev/video0..N`（CPU/AHB 零拷贝） |
-| **硬件外设** | `bluetooth`、`usb`、`tpm`、`tpm.name` | BlueZ LGPL `AF_BLUETOOTH`（`hci0`）、零中转 `/dev/bus/usb/*`、TEE 加密 vTPM 2.0（`/dev/tpm{0,rm0}`） |
+| **硬件外设** | `bluetooth`、`usb`、`tpm`、`tpm.name` | BlueZ LGPL `AF_BLUETOOTH`（`hci0`）、直接透传（不中转）的 `/dev/bus/usb/*`、TEE 加密 vTPM 2.0（`/dev/tpm{0,rm0}`） |
 | **NPU 与宿主集成** | `inference`、`fonts`、`ca-certs`、`network.bind`、`allow-suid` | KServe v2 / Triton gRPC + `/dev/shm` 零拷贝（ORT / NNAPI / QNN HTP / NeuroPilot）、系统/宿主字体、热更新 CA 根证书、多网络路由与免密 `sudo` |
 
-核心实测采自 **Redmi 22101317C（Snapdragon 4 Gen 1 / Adreno 619，Android 14）** `release` 产物（计算采自双核 Cortex-A78 独立 Hosted 路径；GPU/桌面/网络采自 `rosetta-release.apk`；音频采自 Honor YAL-AL10 `release`；视频硬解采自 Qualcomm Venus `debug`）：
+核心实测数据采自 **Redmi 22101317C（Snapdragon 4 Gen 1 / Adreno 619，Android 14）** 的 `release` 产物：计算基准使用双核 Cortex-A78 独立 Hosted 路径；GPU、桌面与网络使用 `rosetta-release.apk`；音频测自 Honor YAL-AL10（`release`）；视频硬解测自 Qualcomm Venus（`debug`）。
 
 ### 计算与多架构二进制翻译（`shim`）
 
@@ -144,13 +144,14 @@ docker --context asl run -d --name rosetta-desktop rosetta-phosh:trixie
 
 ## 已知边界
 
-- **同 UID 安全模型** — 全部 Employee 共用应用 UID；仅 `a64-exec-*` 线程安装轻量 seccomp 拒绝表，请仅运行可信镜像，见[安全模型](docs/architecture/security.md)。
-- **内核与 Checkpoint 范围** — 客体虚拟地址窗口上限 **312 GiB**（不支持 64 KiB 宿主页内核，关闭 `io_uring`/`nftables`，不做 TTY 降级）；开启非 TPM 硬件扩展、`--network host` 或多容器沙箱时不支持 checkpoint。
+- **同 UID 安全模型** — 所有 Employee 进程共用普通应用 UID，只对 `a64-exec-*` 执行线程安装了轻量 seccomp 拒绝表，请只运行可信镜像，详见[安全模型](docs/architecture/security.md)。
+- **内核与地址空间限制** — 容器内虚拟地址窗口上限为 **312 GiB**；不支持 64 KiB 页大小的宿主内核，关闭了 `io_uring` 和 `nftables`，宿主拒绝的终端 ioctl 会直接报错，不做静默降级。
+- **快照（Checkpoint）支持范围** — 只支持普通容器，以及只开了 vTPM 的容器；如果开启了显卡、音频、摄像头、蓝牙、USB、推理等其他硬件扩展，或者使用了 `--network host`、多容器共享沙箱，就不支持快照。
 - **完整限制清单** — 详见[总体架构 — 已知限制](docs/architecture/overview.md#已知限制)。
 
 ## 从源码构建与许可证
 
-全仓采用单一 **Bazel 9（Bzlmod + BuildBuddy RBE）** 构建全部 7 种语言；用 **Android Studio** 直接打开仓库根目录即可经薄 Gradle IDE 桥接壳（`settings.gradle.kts` + `tools/gradle-bridge/`）同步并委托 Bazel 出包：
+全仓统一用 **Bazel 9（Bzlmod + BuildBuddy RBE）** 构建全部 7 种语言；也可以用 **Android Studio** 直接打开仓库根目录，通过轻量 Gradle IDE 桥接壳（`settings.gradle.kts` + `tools/gradle-bridge/`）同步代码并委托 Bazel 出包：
 
 ```sh
 # 构建单体 APK、模块化 Split APK 与 14 模块 Android App Bundle (.aab)

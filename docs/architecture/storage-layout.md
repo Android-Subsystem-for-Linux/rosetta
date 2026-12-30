@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [总体架构](overview.md) · [decorfs](../subsystems/decorfs/overview.md) · [安全模型](security.md) · [术语表](../guide/glossary.md)
 
-**`<dataDir>`（`/data/user/0/com.github.asl.rosetta`）按单一所有权划分子目录：每个存储区仅由唯一组件定义格式并读写，无跨库事务或跨版本迁移。** Android 自动备份排除了绑定本机实例与硬件密钥的 `databases/`、`decorfs/`、`engine/`、`run/`、`tpm/`、`files/webui/` 与 `files/webui-secrets.enc`，升级采用卸载重装、从空数据开始。
+**`<dataDir>`（`/data/user/0/com.github.asl.rosetta`）按「单一所有权」划分子目录：每个存储区只由唯一组件定义格式并读写，不存在跨库事务或跨版本迁移。** Android 自动备份已排除绑定本机实例与硬件密钥的 `databases/`、`decorfs/`、`engine/`、`run/`、`tpm/`、`files/webui/` 和 `files/webui-secrets.enc`；应用升级采用卸载重装、从空数据开始。
 
 ```text
 <dataDir>/
@@ -39,17 +39,17 @@
 
 | 存储区 | 唯一所有者 | 并发、持久化与清理契约 | 专题文档 |
 |---|---|---|---|
-| `databases/supervisor.db` | `:supervisor`（Room + `libsqliteJni.so`） | WAL、`synchronous=NORMAL`、busy timeout 5 s；仅存出生快照与槽位占用 | 下节 |
-| `code_cache/shim/` | executor 缓存线程（Rust `shim`） | `SHC3` 跨进程无锁 `MAP_SHARED` 哈希表 + 目录 `flock` 追加 Zstd 包；升级时系统自动清空 | [持久缓存](../subsystems/execution/cache-and-coherence.md#持久缓存的文件) |
+| `databases/supervisor.db` | `:supervisor`（Room + `libsqliteJni.so`） | WAL 模式、`synchronous=NORMAL`、busy timeout 5 s；只存进程启动（出生）快照和槽位占用状态 | 下节 |
+| `code_cache/shim/` | executor 缓存线程（用 Rust 编写的 `shim`） | `SHC3` 跨进程无锁 `MAP_SHARED` 哈希表 + 目录 `flock` 追加 Zstd 包；升级时系统自动清空 | [持久缓存](../subsystems/execution/cache-and-coherence.md#持久缓存的文件) |
 | `code_cache/inference/` | `InferenceService` | `staging/` 加载完即删；`ep_context/` 原子重命名缓存并按版本自动淘汰 | [加速推理](../subsystems/inference/overview.md) |
-| `cache/asset-fd/` | `AssetSlices`（`framework/foundation`） | 直映 16 KiB 对齐 `libasl.erofs.*.so` 时为空并自动清扫；仅回退路径按指纹原子落盘 | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
-| `no_backup/employee-slots/` | `EmployeeSlotHandoff` | `:supervisor` 原子 `rename` 写入，`:employeeN` 实例化单次读取；死亡先验 ID 删除，`recover()` 清孤儿 | [服务与进程树](../subsystems/process/architecture.md) |
+| `cache/asset-fd/` | `AssetSlices`（`framework/foundation`） | 当 `libasl.erofs.*.so` 满足 16 KiB 对齐可直接映射时，此目录保持为空并自动清扫；只有走回退路径时才按指纹原子落盘 | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |
+| `no_backup/employee-slots/` | `EmployeeSlotHandoff` | `:supervisor` 通过原子 `rename` 写入，`:employeeN` 实例化时只读一次；进程死亡先核对 ID 再删除，`recover()` 负责清扫孤儿文件 | [服务与进程树](../subsystems/process/architecture.md) |
 | `decorfs/` | `framework/decorfs`（Sentry / Engine） | `AFS2`/`AFM2` v3（32-bit CRC32C）共享 `mmap` + `attrEpoch` + 256 桶 `flock` + `l2s.intent` 与两级 Scrub | [decorfs 内部](../subsystems/decorfs/internals.md) |
-| `engine/` | `EngineService` | 上游 boltdb + decorfs 解层清理；`run/ca-certificates.crt` 启动期写入一次 `0600` 快照 | [容器引擎](../subsystems/engine/overview.md#进程目录与配置) |
+| `engine/` | `EngineService` | 上游 boltdb 与 decorfs 的各镜像层解包与清理；`run/ca-certificates.crt` 启动时写入一次 `0600` 快照 | [容器引擎](../subsystems/engine/overview.md#进程目录与配置) |
 | `run/{audio,bluetooth,codec,camera}/` | 对应共享单例服务 | 全局单一监听端点，多容器复用；`audio/pulse/` 保留目录 inode | 各子系统文档 |
-| `run/{graphics,inference,tpm}/<hex16>/` | `EngineService` 建目录、对应服务监听 | `SHA-256(containerId)` 前 16 位防 `sun_path` 溢出；容器停止即移除（保留 `inference/models/<hex16>/` 至 `docker rm`） | 各子系统文档 |
-| `tpm/{c,n}/<hex32>/` | `TpmService` | AndroidKeyStore AES-256-GCM 同目录原子写回；`c/` 随 `docker rm` 销毁、`n/` 跨容器持久保留 | [虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
-| `files/webui-secrets.enc` · `files/webui/` | `:webui`（`libsqliteJni.so`） | `KeyStoreEnvelope` 加密（零明文临时文件）；SQLite WAL；`.pending-restore/` 启动前两阶段恢复 | [App 与启动架构](app-ui.md) |
+| `run/{graphics,inference,tpm}/<hex16>/` | `EngineService` 建目录、对应服务监听 | 用 `SHA-256(containerId)` 前 16 位作目录名，防止超过 Unix socket `sun_path` 长度上限；容器停止立刻移除（`inference/models/<hex16>/` 保留到 `docker rm`） | 各子系统文档 |
+| `tpm/{c,n}/<hex32>/` | `TpmService` | 用 AndroidKeyStore AES-256-GCM 加密并在同目录原子写回；`c/` 随 `docker rm` 销毁、`n/` 跨容器持久保留 | [虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
+| `files/webui-secrets.enc` · `files/webui/` | `:webui`（`libsqliteJni.so`） | `KeyStoreEnvelope` 加密（全程不落明文临时文件）；SQLite 走 WAL 模式；`.pending-restore/` 用于启动前两阶段恢复 | [App 与启动架构](app-ui.md) |
 | `files/projects/` · `files/datastore/` | App 主进程 | Compose 项目绑定目录；Preferences DataStore 原子写回 | [App 与启动架构](app-ui.md) |
 
 ---
@@ -64,16 +64,16 @@ flowchart TB
     D --> F["短事务：释放组件槽占用"]
 ```
 
-Employee 出生记录与父进程、名字在同一挂起短事务中提交；事务外执行 Binder/I/O/等待且不反向取管理器锁。高频 executor 借还仅改 Sentry 内存，不写 Room。FD、Binder、地址窗口与原生指针不入库。
+Employee 的启动（出生）记录、父进程与名字在同一个挂起短事务中提交；事务外再执行 Binder 通信、I/O 和等待，且不反向去抢管理器锁。高频的 `executor` 借用与归还只修改 Sentry 内存，不写 Room 数据库。文件描述符（FD）、Binder 句柄、地址窗口和原生指针一律不入库。
 
 | 字段 | 契约 |
 |---|---|
 | `employee_id`、`employee_type` | 实例与角色标识；类型源自 `EmployeeFactory` SPI 注册 |
-| `arguments_json` | `KSerializer` 保存的不可变启动参数（Sentry 含 OCI 原文与 `bundlePath`，供 `state` 快照使用） |
-| `parent`、`name` | 创建者 ID（顶层为空）；全表唯一 Employee 名字（顶层与具名子进程共用），见[进程树](../subsystems/process/architecture.md#进程树) |
-| `component` | 512 槽位唯一约束；原实例 Binder 确认死亡后才释放 |
-| `state`、`instance_token`、`pid`/`uid`、`exit_code` | 生命周期与退出码诊断字段；不能替代原 Binder 死亡确认 |
-| `supervisor_state.boot_count` | 限定同一次设备启动内的认养，设备重启后同事务清空 `employees` 表，见[设备重启](../subsystems/process/lifecycle.md#错误engine-重启与设备重启) |
+| `arguments_json` | 用 `KSerializer` 保存的不可变启动参数（Sentry 中包含 OCI 原文与 `bundlePath`，供 `state` 快照使用） |
+| `parent`、`name` | 创建者 ID（顶层服务为空）；全表唯一的 Employee 名字（顶层服务与具名子进程共用），见[进程树](../subsystems/process/architecture.md#进程树) |
+| `component` | 512 槽位唯一约束；必须等原实例 Binder 确认死亡后才释放 |
+| `state`、`instance_token`、`pid`/`uid`、`exit_code` | 记录生命周期与退出码，方便排错；不能拿这些字段代替原 Binder 的死亡确认 |
+| `supervisor_state.boot_count` | 只允许接管（认养）同一次设备开机内的存活进程；设备重启后会在同一事务中清空 `employees` 表，见[设备重启](../subsystems/process/lifecycle.md#错误engine-重启与设备重启) |
 
 ---
 
@@ -83,6 +83,6 @@ Employee 出生记录与父进程、名字在同一挂起短事务中提交；�
 |---|---|
 | `docker stop` | 停止 Sentry、executor、`graphics`、`tpm` 并移除 `run/{graphics,tpm,inference}/<hex16>/`；保留 `run/inference/models/<hex16>/` 与 vTPM 持久状态 |
 | `docker rm` | 额外销毁匿名 `tpm/c/<hex32>/`（含 KeyStore 别名）与 `run/inference/models/<hex16>/`；保留具名 `tpm/n/<hex32>/`、`decorfs/` 与 `code_cache/shim/` |
-| 删除文件名字 | 属性跟随真实 inode，已有 FD/mmap/硬链接继续有效；新 inode 复用同 ID 时 decorfs 重置旧槽 |
-| executor 退出 | 已追加的完整 `SHC3` 翻译包保留供跨进程复用；未写完尾部不入索引 |
-| 进程崩溃或掉电 | `supervisor.db` 按 WAL 恢复、`code_cache/shim/` 丢失尾部按未命中处理；decorfs 启动跑 `Quick Scrub` 并定期全量 `Host.Scrub` |
+| 删除文件名字 | 属性跟着真实 inode 走，已经打开的 FD、mmap 映射和硬链接继续有效；如果新 inode 复用了旧 ID，decorfs 会自动重置旧槽位 |
+| executor 退出 | 已经完整追加写入的 `SHC3` 翻译包会保留，供跨进程复用；没写完的尾部不加入索引 |
+| 进程崩溃或掉电 | `supervisor.db` 按 SQLite WAL 自动恢复，`code_cache/shim/` 丢失未写完的尾部时当作缓存未命中处理；decorfs 启动时会先跑 `Quick Scrub`，并定期执行全量 `Host.Scrub` |

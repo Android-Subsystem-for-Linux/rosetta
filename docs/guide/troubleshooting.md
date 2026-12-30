@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [运行指南](running.md) · [已知限制](../architecture/overview.md#已知限制) · [术语表](glossary.md)
 
-**先定位失败阶段，再查看对应域日志；保留完整命令、退出码与 stderr，无退出结果不可判作成功。**
+**排查时先确定失败发生在哪个阶段，再看对应模块的日志；务必保留完整命令、退出码和 stderr，没有明确返回退出码时不能当作成功。**
 
 ```mermaid
 flowchart TD
@@ -23,14 +23,14 @@ flowchart TD
 
 | 现象 | 检查与处理 |
 |---|---|
-| 多设备时连错目标或报未知选项 | 在二级命令前传 `--device <序列号>`（优先于 `ANDROID_SERIAL`）；用 `devtools --help` 核对参数顺序 |
-| CLI 等待前台服务或被系统拒绝 | 先正常打开一次 App 主界面；部分 ROM 限制冷后台启动 FGS |
-| 报 `FeatureNotInstalledException` | 缺少对应 Split（`graphics`/`audio`/`codec`/`camera`/`bluetooth`/`tpm`/`inference*`/`devtools`）；改装单包或用 `--splits --features=...` 补装 |
+| 多设备时连错目标或报未知选项 | 在二级子命令前加上 `--device <序列号>`（优先级高于 `ANDROID_SERIAL`）；参数顺序不确定的话，用 `devtools --help` 核对 |
+| CLI 等待前台服务或被系统拒绝 | 先正常打开一次 App 主界面；部分手机系统（ROM）限制应用在冷后台直接启动前台服务（FGS） |
+| 报 `FeatureNotInstalledException` | 缺少对应的动态分包（`graphics`/`audio`/`codec`/`camera`/`bluetooth`/`tpm`/`inference*`/`devtools`）；可改安装单体包，或用 `--splits --features=...` 补装所需分包 |
 | 安装 APK 后容器消失 | 包管理器覆盖安装会重启应用；部署前先停止容器 |
-| 命令中途断线 | 首次业务 `Start` 发送后不自动重放，先用 `list`/`state` 核对状态，见[DevTools 协议](../subsystems/devtools/protocol.md) |
-| 启动页超时（45 s）或弹错误卡 | 展开错误卡复制原始异常，排查 `engine`/`:webui` 启动、随机回环端口与 `rosetta_gate` 鉴权及 `/data` 剩余空间 |
+| 命令中途断线 | 首次业务 `Start` 发出去后不会自动重试，避免重复启动容器；请先用 `list` 或 `state` 核对当前状态，见[DevTools 协议](../subsystems/devtools/protocol.md) |
+| 启动页超时（45 s）或弹错误卡 | 展开错误卡复制原始异常信息，重点排查 `engine`/`:webui` 启动、本地随机端口与 `rosetta_gate` 鉴权以及 `/data` 剩余空间 |
 | 镜像拉取失败或 `docker --context asl` 断连 | 点底部状态栏「引擎」进入「设置 → 容器引擎」查 `daemon.json` 镜像源与联网/VPN 规则；重启宿主机 `devtools docker` 重建转发 |
-| 切回 App 后 WebView 短暂模糊或重载 | Android 后台回收了渲染进程，App 自动模糊铺底恢复；失败时点重试即可，不影响后台容器 |
+| 切回 App 后 WebView 短暂模糊或重载 | Android 在后台回收了渲染进程，App 会自动用模糊底图平滑重建；恢复失败时点重试即可，后台容器不受影响 |
 
 ---
 
@@ -39,12 +39,12 @@ flowchart TD
 | 现象 | 检查与处理 |
 |---|---|
 | 容器列表无「打开显示器」入口 | 容器须带 `--label dev.asl.graphics=true`（且已装 `split_graphics`） |
-| 进入显示页黑屏 | 宿主不内置 Wayland 合成器；确认容器内已启动 DRM/KMS 桌面或合成器（如 `asl-desktop-session`） |
-| 特定设备 HWC Overlay 异常 | 执行 `adb shell setprop debug.asl.presenter egl` 切 Tier 2 GLES 合成对照，清空属性恢复默认 |
-| `ASL_GL_BACKEND=zink` 或自定义驱动拒绝启动 | Zink 要求硬件 Vulkan ≥ 1.1 且满足必需特性，自定义驱动路径无效或未实际加载直接报错不回退，见[客体渲染栈](../subsystems/graphics/rendering.md) |
-| 缺少 `/dev/video32` / `/dev/video33` 或无头 VA-API 不可用 | 确认 `dev.asl.codec=true` 且宿主具备硬件编解码器（拒绝软件回退）；无头模式无 DRM 节点，请直用 V4L2 M2M，见[硬件编解码](../subsystems/media/codec.md) |
-| 无 `/dev/video0..N` 或 `STREAMON` 报 `-EACCES` | 确认 `dev.asl.camera=true`、已授 `CAMERA` 权限且满足 Android 11+ `camera` FGS 前台条件；`HW_AHB` 活跃流禁止 `mmap()`（需 CPU 读像素请用 `MMAP` 或非 `NV12`） |
-| 播放无声、被中断或录音报 `Access denied` | 确认 `dev.asl.audio=true` 与 `PULSE_SERVER`；检查音频焦点冲突；录音需 `RECORD_AUDIO` 权限且满足 `microphone` FGS 条件 |
+| 进入显示页黑屏 | 宿主本身不内置 Wayland 合成器；请确认容器内已启动 DRM/KMS 桌面或合成器（例如 `asl-desktop-session`） |
+| 特定设备 HWC Overlay 异常 | 执行 `adb shell setprop debug.asl.presenter egl` 临时切到 Tier 2 GLES 合成做对照，清空属性恢复默认 |
+| `ASL_GL_BACKEND=zink` 或自定义驱动拒绝启动 | Zink 要求手机硬件 Vulkan ≥ 1.1 且满足必需特性；自定义驱动路径无效或未实际加载成功时会直接报错、不退回默认驱动，见[客体渲染栈](../subsystems/graphics/rendering.md) |
+| 缺少 `/dev/video32` / `/dev/video33` 或无头 VA-API 不可用 | 确认已设 `dev.asl.codec=true` 且手机具备对应硬件编解码器（不会退回软件编解码）；无头模式没有 DRM 节点，请直接使用 V4L2 M2M，见[硬件编解码](../subsystems/media/codec.md) |
+| 无 `/dev/video0..N` 或 `STREAMON` 报 `-EACCES` | 确认已设 `dev.asl.camera=true`、已授予 `CAMERA` 权限，且满足 Android 11+ 的 `camera` 前台服务条件；`HW_AHB` 活跃流不允许 `mmap()`（要在 CPU 侧读像素请用 `MMAP` 模式或非 `NV12` 格式） |
+| 播放无声、被中断或录音报 `Access denied` | 确认已设 `dev.asl.audio=true` 且 `PULSE_SERVER` 正常；被中断请检查系统音频焦点冲突；录音需要 `RECORD_AUDIO` 权限且满足 `microphone` 前台服务条件 |
 
 ---
 
@@ -52,13 +52,13 @@ flowchart TD
 
 | 现象 | 检查与处理 |
 |---|---|
-| 蓝牙 `EAFNOSUPPORT` / `EOPNOTSUPP` | 确认 `dev.asl.bluetooth=true`（不支持子容器）、系统蓝牙已开且已授权；原始 HCI 与 A2DP/HFP 不支持，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
-| USB 不可见或打开报 `EACCES`/`EBUSY` | 确认 `dev.asl.usb=true`（不支持子容器）并在手机屏确认逐设备授权弹窗；内核占用接口的解绑受 OEM SELinux 约束，见[USB 直通](../subsystems/devices/usb.md) |
-| 无法 `checkpoint` | 启用除 `tpm` 外的硬件扩展、`--network host` 或多容器沙箱均不支持，见[Checkpoint 限制](../subsystems/kernel/checkpoint.md#契约与限制) |
-| 推理缺包、未走 NPU 或模型加载拒符链 | 需装 `split_inference` 及对应厂商分包（无对应硬件自动回退 NNAPI/CPU）；`/mnt/inference/models` 强制 `O_NOFOLLOW` 拒绝符号链接，见[宿主加速推理](../subsystems/inference/overview.md) |
-| `dev.asl.ca-certs` 下个别工具报证书错或 `docker pull` 未生效 | `apt`/`requests`/GnuTLS `git` 须显式指向 `/mnt/asl/run/ssl/ca-certificates.crt`；宿主新增 CA 后运行中容器热更新，但引擎拉取镜像需重启应用刷新 |
-| 找不到程序/解释器或 x86/x64 缺库 | `root.path` 为 Android 路径，确认程序与依赖完整；未包装的 x86/x64 库放进 rootfs 并按需设 `BOX64_LD_LIBRARY_PATH` |
-| root 属主仍报权限拒、缓存消失、TTY 报错或退后台变慢 | guest UID 0 非 Android root；持久数据勿放 `cache/`；TTY 不降级；退后台调度组由 `top-app` 降级属 Android 正常策略，见[调度组](../subsystems/process/architecture.md#调度组) |
+| 蓝牙 `EAFNOSUPPORT` / `EOPNOTSUPP` | 确认已设 `dev.asl.bluetooth=true`（共享网络子容器不支持）、手机蓝牙已打开且已授蓝牙权限；不支持原始 HCI 与 A2DP/HFP，见[虚拟蓝牙](../subsystems/devices/bluetooth.md) |
+| USB 不可见或打开报 `EACCES`/`EBUSY` | 确认已设 `dev.asl.usb=true`（共享网络子容器不支持），并在手机屏幕上确认逐设备授权弹窗；内核占用接口的解绑受 OEM SELinux 策略限制，见[USB 直通](../subsystems/devices/usb.md) |
+| 无法 `checkpoint` | 容器快照（checkpoint）只支持普通容器和只开了 `tpm` 的容器；如果开启了显卡、音频、摄像头、蓝牙、USB 等其他硬件扩展，或者使用了 `--network host`、多容器共享沙箱，都不支持快照，见[Checkpoint 限制](../subsystems/kernel/checkpoint.md#契约与限制) |
+| 推理缺包、未走 NPU 或模型加载拒绝符号链接 | 需要安装 `split_inference` 及对应厂商分包（没有对应 NPU 硬件时会自动退回 NNAPI 或 CPU）；`/mnt/inference/models` 强制开启 `O_NOFOLLOW`、拒绝符号链接，见[宿主加速推理](../subsystems/inference/overview.md) |
+| `dev.asl.ca-certs` 下个别工具报证书错或 `docker pull` 未生效 | `apt`、`requests` 和 GnuTLS 版 `git` 需要显式指向 `/mnt/asl/run/ssl/ca-certificates.crt`；手机新增 CA 后运行中容器会自动热更新，但容器引擎拉取镜像要重启应用后才生效 |
+| 找不到程序/解释器或 x86/x64 缺库 | `root.path` 填的是 Android 设备路径，请确认程序与依赖库都已放到位；未被 Box64 包装的 x86/x64 私有库放进 rootfs 并按需设置 `BOX64_LD_LIBRARY_PATH` |
+| root 属主仍报权限拒、缓存消失、TTY 报错或退后台变慢 | 容器内的 `uid 0` 并不是 Android 宿主 root；持久化数据不要放进 `cache/` 目录；宿主拒绝的 TTY ioctl 会直接报错不做降级；退后台后调度组从 `top-app` 降级属于 Android 正常策略，见[调度组](../subsystems/process/architecture.md#调度组) |
 
 ---
 
