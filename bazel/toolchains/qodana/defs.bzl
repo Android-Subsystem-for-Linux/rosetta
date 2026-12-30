@@ -10,20 +10,18 @@ QodanaToolchainInfo = provider(
     fields = {
         "home": "TreeArtifact Directory containing the unpacked Qodana distribution, or None when preinstalled in the RBE image.",
         "preinstalled_home": "Absolute preinstalled Qodana directory inside the RBE image when home is None.",
-        "container_image": "Optional RBE container image URI from //bazel/platforms:rbe_qodana_image.",
     },
 )
 
 def _qodana_toolchain_impl(ctx):
-    rbe_image = ctx.attr._rbe_qodana_image[BuildSettingInfo].value.strip()
-    if ctx.attr.is_linux_amd64 and rbe_image:
+    if ctx.attr.preinstalled:
+        rbe_image = ctx.attr._rbe_qodana_image[BuildSettingInfo].value.strip()
         preinstalled_home = rbe_image if rbe_image.startswith("/") else _PREINSTALLED_QODANA_HOME
         return [
             platform_common.ToolchainInfo(
                 qodana = QodanaToolchainInfo(
                     home = None,
                     preinstalled_home = preinstalled_home,
-                    container_image = "" if rbe_image.startswith("/") else rbe_image,
                 ),
             ),
         ]
@@ -42,7 +40,6 @@ def _qodana_toolchain_impl(ctx):
             qodana = QodanaToolchainInfo(
                 home = out_dir,
                 preinstalled_home = "",
-                container_image = "",
             ),
         ),
     ]
@@ -50,8 +47,8 @@ def _qodana_toolchain_impl(ctx):
 _qodana_toolchain = rule(
     implementation = _qodana_toolchain_impl,
     attrs = {
-        "archive": attr.label(mandatory = True, allow_single_file = True),
-        "is_linux_amd64": attr.bool(default = False),
+        "archive": attr.label(allow_single_file = True),
+        "preinstalled": attr.bool(default = False),
         "_extractor": attr.label(
             default = Label("//bazel/toolchains/qodana:extract_qodana"),
             executable = True,
@@ -64,18 +61,46 @@ _qodana_toolchain = rule(
 )
 
 def qodana_toolchains(name, repo_prefix):
-    """Declares a toolchain_type and 6-platform execution toolchains for Qodana."""
+    """Declares a toolchain_type plus RBE (extracted & preinstalled) and 6-platform local Qodana toolchains."""
     native.toolchain_type(name = name)
+    _qodana_toolchain(
+        name = "toolchain_impl_rbe_linux_amd64_preinstalled",
+        preinstalled = True,
+    )
+    native.toolchain(
+        name = "toolchain_rbe_linux_amd64_preinstalled",
+        exec_compatible_with = PREBUILT_EXEC_PLATFORMS["linux_amd64"] + [
+            "//bazel/platforms:rbe",
+            "//bazel/platforms:qodana_preinstalled",
+        ],
+        toolchain = ":toolchain_impl_rbe_linux_amd64_preinstalled",
+        toolchain_type = ":" + name,
+    )
+    _qodana_toolchain(
+        name = "toolchain_impl_rbe_linux_amd64",
+        archive = "@{}_linux_amd64//file".format(repo_prefix),
+        preinstalled = False,
+    )
+    native.toolchain(
+        name = "toolchain_rbe_linux_amd64",
+        exec_compatible_with = PREBUILT_EXEC_PLATFORMS["linux_amd64"] + [
+            "//bazel/platforms:rbe",
+            "//bazel/platforms:qodana_extracted",
+        ],
+        target_settings = ["//bazel/platforms:rbe_qodana_image_unset"],
+        toolchain = ":toolchain_impl_rbe_linux_amd64",
+        toolchain_type = ":" + name,
+    )
     for key, constraints in PREBUILT_EXEC_PLATFORMS.items():
         impl_name = "toolchain_impl_" + key
         _qodana_toolchain(
             name = impl_name,
             archive = "@{}_{}//file".format(repo_prefix, key),
-            is_linux_amd64 = (key == "linux_amd64"),
+            preinstalled = False,
         )
         native.toolchain(
             name = "toolchain_" + key,
-            exec_compatible_with = constraints,
+            exec_compatible_with = constraints + ["//bazel/platforms:local"],
             toolchain = ":" + impl_name,
             toolchain_type = ":" + name,
         )

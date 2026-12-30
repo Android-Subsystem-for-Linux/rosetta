@@ -53,13 +53,14 @@ internal object IdeSigningHelper {
         bazel: String,
         target: String,
         extension: String,
+        variantName: String,
         logger: Logger,
     ): Path {
         val env = BazelBootstrap.buildEnv(workspaceDir, ndkVersion)
         val lockFile = File(workspaceDir, ".ide/bazel-build.lock").apply { parentFile.mkdirs() }
         return RandomAccessFile(lockFile, "rw").use { raf ->
             raf.channel.lock().use {
-                invokeBazelBuild(workspaceDir, env, bazel, target, extension, logger)
+                invokeBazelBuild(workspaceDir, env, bazel, target, extension, variantName, logger)
             }
         }
     }
@@ -171,12 +172,20 @@ internal object IdeSigningHelper {
             ?: project.findProperty(key)?.toString()
             ?: ""
 
+    internal fun buildArgsForVariant(variantName: String, target: String): List<String> =
+        if (variantName.equals("release", ignoreCase = true)) {
+            listOf("--stamp", target)
+        } else {
+            listOf(target)
+        }
+
     private fun invokeBazelBuild(
         workspaceDir: File,
         env: Map<String, String>,
         bazel: String,
         target: String,
         extension: String,
+        variantName: String,
         logger: Logger,
     ): Path {
         val execRootStr = BazelExec.runCapture(
@@ -185,13 +194,14 @@ internal object IdeSigningHelper {
             listOf(bazel, "info", "execution_root"),
         ).trim()
         val execRoot = Path.of(execRootStr)
-        logger.lifecycle("Building artifact via Bazel: $bazel build $target")
+        val buildArgs = buildArgsForVariant(variantName, target)
+        logger.lifecycle("Building artifact via Bazel: $bazel build ${buildArgs.joinToString(" ")}")
         val files = BazelExec.runBazelBuildWithBep(
             workspaceDir = workspaceDir,
             env = env,
             bazelExe = bazel,
             bepPrefix = "bazel-artifact-bep-",
-            buildArgs = listOf(target),
+            buildArgs = buildArgs,
             execRoot = execRoot,
             suffix = extension,
             failureLabel = "Bazel build for $target",

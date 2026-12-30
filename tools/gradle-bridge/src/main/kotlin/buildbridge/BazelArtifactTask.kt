@@ -73,6 +73,7 @@ abstract class BazelArtifactTask : DefaultTask() {
             bazel = bazelExecutable.get(),
             target = bazelTarget.get(),
             extension = extension,
+            variantName = variantName.get(),
             logger = logger,
         )
 

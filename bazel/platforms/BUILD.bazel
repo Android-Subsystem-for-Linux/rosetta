@@ -2,17 +2,42 @@ load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files([
+    "rbe_qodana/Dockerfile",
+])
+
 string_flag(
     name = "bazel_config",
     build_setting_default = "",
 )
 
-# Optional prebuilt RBE container image containing Qodana JVM Community under /opt/qodana
-# (built from //bazel/platforms/rbe_qodana/Dockerfile). Empty by default so RBE uses the
-# cached ExtractQodana TreeArtifact out of the box.
+# Optional preinstalled RBE Qodana mode switch (e.g. "/opt/qodana" or any non-empty marker).
+# When non-empty on --config=rbe, Qodana inspection tests require an execution platform carrying
+# //bazel/platforms:qodana_preinstalled (with container-image in exec_properties) and skip the
+# ExtractQodana TreeArtifact action; local builds ignore this flag and always extract locally.
 string_flag(
     name = "rbe_qodana_image",
     build_setting_default = "",
+)
+
+config_setting(
+    name = "rbe_qodana_image_unset",
+    flag_values = {":rbe_qodana_image": ""},
+)
+
+constraint_setting(
+    name = "qodana_runtime",
+    default_constraint_value = ":qodana_extracted",
+)
+
+constraint_value(
+    name = "qodana_extracted",
+    constraint_setting = ":qodana_runtime",
+)
+
+constraint_value(
+    name = "qodana_preinstalled",
+    constraint_setting = ":qodana_runtime",
 )
 
 config_setting(

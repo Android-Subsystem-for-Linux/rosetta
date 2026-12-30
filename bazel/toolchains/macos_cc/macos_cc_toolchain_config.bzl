@@ -55,6 +55,8 @@ def _macos_cc_toolchain_config_impl(ctx):
                             flags = [
                                 "-isysroot",
                                 sdk_path,
+                                # Align with .bazelrc --macos_minimum_os=11.0 and rules_go cgo -macos 11.0.
+                                "-mmacosx-version-min=11.0",
                                 "-no-canonical-prefixes",
                             ],
                         ),
@@ -77,6 +79,7 @@ def _macos_cc_toolchain_config_impl(ctx):
                             flags = [
                                 "-isysroot",
                                 sdk_path,
+                                "-mmacosx-version-min=11.0",
                                 "-no-canonical-prefixes",
                                 "-headerpad_max_install_names",
                                 "-lc++",

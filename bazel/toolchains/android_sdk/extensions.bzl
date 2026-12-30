@@ -18,7 +18,6 @@ load(
     "//bazel/toolchains:android_versions.bzl",
     "ANDROID_BUILD_TOOLS_VERSION",
     "ANDROID_COMPILE_SDK_FULL",
-    "ANDROID_NDK_VERSION",
 )
 
 def _render_sdk_build(repo_name, api_level, build_tools_version):
@@ -249,8 +248,6 @@ def _linux_rbe_android_sdk_impl(rctx):
 
     python = find_host_python_for_extract(
         rctx,
-        ws_root,
-        ANDROID_NDK_VERSION,
         "Linux x86_64 Android SDK for RBE",
     )
     script = rctx.path(rctx.attr._extract_script)

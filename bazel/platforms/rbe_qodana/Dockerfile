@@ -5,10 +5,12 @@
 #   docker push <registry>/rbe-qodana:263.8789.51
 #
 # Activating on RBE (skips the ~1.5 GB ExtractQodana TreeArtifact action & staging;
-# pair with a custom RBE platform whose exec_properties sets container-image to the published image):
+# declare a platform inheriting //bazel/platforms:rbe_linux_x86_64 with
+# constraint_values = ["//bazel/platforms:qodana_preinstalled"] and
+# exec_properties = {"container-image": "docker://<registry>/rbe-qodana@sha256:<digest>"}):
 #   bazel test --config=rbe \
-#     --extra_execution_platforms=//your/platform:rbe_qodana_linux_x86_64 \
-#     --//bazel/platforms:rbe_qodana_image=docker://<registry>/rbe-qodana@sha256:<digest> \
+#     --extra_execution_platforms=//bazel/platforms:rbe_linux_x86_64,//your/platform:rbe_qodana_linux_x86_64 \
+#     --//bazel/platforms:rbe_qodana_image=/opt/qodana \
 #     //bazel/lint:kotlin_inspect_framework_test \
 #     //bazel/lint:kotlin_inspect_runtime_test \
 #     //bazel/lint:kotlin_inspect_app_test \

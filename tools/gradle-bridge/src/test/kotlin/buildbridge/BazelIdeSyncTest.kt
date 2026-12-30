@@ -190,4 +190,24 @@ class BazelIdeSyncTest {
         assertEquals(":runtime-graphics-drivers-turnip", turnip.gradlePath)
         assertEquals(listOf(":runtime-graphics-api"), turnip.projectDeps)
     }
+
+    @Test
+    fun buildArgsForVariantStampsReleaseBuildsOnly() {
+        assertEquals(
+            listOf("--stamp", "//app:rosetta_release"),
+            IdeSigningHelper.buildArgsForVariant("release", "//app:rosetta_release"),
+        )
+        assertEquals(
+            listOf("--stamp", "//app:rosetta_release_aab"),
+            IdeSigningHelper.buildArgsForVariant("release", "//app:rosetta_release_aab"),
+        )
+        assertEquals(
+            listOf("//app:rosetta_debug"),
+            IdeSigningHelper.buildArgsForVariant("debug", "//app:rosetta_debug"),
+        )
+        assertEquals(
+            listOf("//app:rosetta_android_test"),
+            IdeSigningHelper.buildArgsForVariant("debugAndroidTest", "//app:rosetta_android_test"),
+        )
+    }
 }

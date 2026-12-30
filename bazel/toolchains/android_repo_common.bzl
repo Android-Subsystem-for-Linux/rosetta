@@ -53,22 +53,12 @@ def try_resolve_ndk_dir(rctx, sdk_dir, ndk_version):
             return str(cand)
     return ""
 
-def find_host_python_for_extract(rctx, ws_root, ndk_version, purpose):
+def find_host_python_for_extract(rctx, purpose):
+    """Locates host python3/python on PATH without touching Android SDK/NDK env or local.properties."""
     py = rctx.which("python3") or rctx.which("python")
     if py:
         return str(py)
-    sdk_dir = resolve_sdk_dir(rctx, ws_root)
-    local_ndk = try_resolve_ndk_dir(rctx, sdk_dir, ndk_version)
-    if local_ndk:
-        prebuilt_parent = rctx.path(local_ndk).realpath.get_child("toolchains/llvm/prebuilt")
-        if prebuilt_parent.exists:
-            rel = "python3/python.exe" if rctx.os.name.startswith("windows") else "python3/bin/python3"
-            for e in prebuilt_parent.readdir():
-                if e.is_dir:
-                    cand = e.get_child(rel)
-                    if cand.exists:
-                        return str(cand)
-    fail("python3 is required to extract {}".format(purpose))
+    fail("python3 is required on PATH to extract {}".format(purpose))
 
 def _extract_xml_tag(block, tag_prefix, end_tag):
     start = block.find(tag_prefix)

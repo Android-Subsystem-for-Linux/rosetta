@@ -406,8 +406,6 @@ def _ndk_linux_x86_64_repo_impl(rctx):
     )
     python = find_host_python_for_extract(
         rctx,
-        ws_root,
-        rctx.attr.ndk_version,
         "the Linux x86_64 Android NDK archive for RBE",
     )
     script = rctx.path(rctx.attr._extract_script)

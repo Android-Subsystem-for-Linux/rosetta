@@ -1,10 +1,9 @@
 """Whole-repository cross-platform Kotlin Qodana inspection test rule."""
 
-load("@rules_java//java:defs.bzl", "java_test")
 load("//bazel/toolchains:android_versions.bzl", "KOTLIN_JVM_TARGET", "KOTLIN_LANGUAGE_VERSION")
 load(":kotlin_analysis.bzl", "KotlinAnalysisInputsInfo")
 
-def _kotlin_inspect_manifest_impl(ctx):
+def _kotlin_inspect_test_impl(ctx):
     qodana_tc = ctx.toolchains["//bazel/toolchains/qodana:toolchain_type"].qodana
     modules = []
     direct_files = [ctx.file.config]
@@ -39,7 +38,7 @@ def _kotlin_inspect_manifest_impl(ctx):
             "pluginOptions": plugin_options,
         })
 
-    manifest = ctx.actions.declare_file(ctx.label.name + ".json")
+    manifest = ctx.actions.declare_file(ctx.label.name + "_manifest.json")
     ctx.actions.write(
         manifest,
         json.encode_indent(
@@ -54,22 +53,46 @@ def _kotlin_inspect_manifest_impl(ctx):
         ) + "\n",
     )
 
-    runfiles = ctx.runfiles(
-        files = direct_files + [manifest],
-        transitive_files = depset(transitive = transitive_sets),
+    runner = ctx.actions.declare_file(ctx.label.name + "_runner.sh")
+    ctx.actions.write(
+        runner,
+        "\n".join([
+            "#!/usr/bin/env bash",
+            "set -euo pipefail",
+            'export JAVA_RUNFILES="${JAVA_RUNFILES:-${RUNFILES_DIR:-${TEST_SRCDIR}}}"',
+            'exec "%s" --manifest "%s"' % (
+                ctx.executable._qodana_bridge.short_path,
+                manifest.short_path,
+            ),
+            "",
+        ]),
+        is_executable = True,
     )
+
+    runfiles = ctx.runfiles(
+        files = direct_files + [manifest, ctx.executable._qodana_bridge],
+        transitive_files = depset(transitive = transitive_sets),
+    ).merge(ctx.attr._qodana_bridge[DefaultInfo].default_runfiles)
+
     return [
         DefaultInfo(
-            files = depset([manifest]),
+            executable = runner,
+            files = depset([runner, manifest]),
             runfiles = runfiles,
         ),
     ]
 
-_kotlin_inspect_manifest = rule(
-    implementation = _kotlin_inspect_manifest_impl,
+_kotlin_inspect_test = rule(
+    implementation = _kotlin_inspect_test_impl,
+    test = True,
     attrs = {
         "analysis_targets": attr.label_list(mandatory = True, providers = [KotlinAnalysisInputsInfo]),
         "config": attr.label(default = Label("//bazel/lint:qodana.yaml"), allow_single_file = True),
+        "_qodana_bridge": attr.label(
+            default = Label("//tools/lint-bridge/qodana:qodana_bridge"),
+            executable = True,
+            cfg = "exec",
+        ),
     },
     toolchains = [
         "//bazel/toolchains/qodana:toolchain_type",
@@ -77,24 +100,11 @@ _kotlin_inspect_manifest = rule(
 )
 
 def kotlin_inspect_test(name, analysis_targets, config = "//bazel/lint:qodana.yaml", size = "large", **kwargs):
-    manifest_name = name + "_manifest"
-    _kotlin_inspect_manifest(
-        name = manifest_name,
-        testonly = True,
+    _kotlin_inspect_test(
+        name = name,
         analysis_targets = analysis_targets,
         config = config,
-    )
-    java_test(
-        name = name,
-        args = [
-            "--manifest",
-            "$(rootpath :" + manifest_name + ")",
-        ],
-        data = [":" + manifest_name],
-        main_class = "buildtools.lint.QodanaBridgeMain",
         size = size,
-        use_testrunner = False,
-        runtime_deps = ["//tools/lint-bridge/qodana:qodana_bridge_lib"],
         **kwargs,
     )
 
