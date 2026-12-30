@@ -56,6 +56,10 @@ BANNED_CARGO_PACKAGES = (
 )
 
 
+def _fmt_violation(code: str, subject: str, detail: str) -> str:
+    return f"[{code}] {subject}: {detail}"
+
+
 def _norm_py_name(name: str) -> str:
     return name.lower().replace("_", "-").replace(".", "-")
 
@@ -146,7 +150,13 @@ def _check_pure_python_closure(
         seen.add(cur)
         pkgs = by_name.get(cur)
         if not pkgs:
-            errors.append(f"{lock_path}: dependency '{cur}' missing from lockfile")
+            errors.append(
+                _fmt_violation(
+                    "DEP_MISSING_FROM_UV_LOCK",
+                    str(lock_path),
+                    f"dependency '{cur}' missing from lockfile",
+                )
+            )
             continue
         for pkg in pkgs:
             if not _is_local_source(pkg.get("source")):
@@ -162,7 +172,11 @@ def _check_pure_python_closure(
                     ver = pkg.get("version")
                     label = f"{cur}=={ver}" if ver else cur
                     errors.append(
-                        f"{lock_path}: pure-python closure package '{label}' has no py3-none-any.whl"
+                        _fmt_violation(
+                            "DEP_NON_PURE_PYTHON_WHEEL",
+                            label,
+                            f"{lock_path}: pure-python closure package has no py3-none-any.whl",
+                        )
                     )
             for nxt in _extract_dep_names(pkg.get("dependencies")):
                 if nxt not in seen:
@@ -188,17 +202,32 @@ def check_uv_lock(
         by_name.setdefault(norm, []).append(pkg)
         if norm in BANNED_DUPLICATE_PYTHON_PACKAGES:
             errors.append(
-                f"{lock_path}: contains duplicate protobuf/buf toolchain package '{raw_name}'"
+                _fmt_violation(
+                    "DEP_BANNED_PYTHON_PKG",
+                    raw_name,
+                    f"{lock_path}: contains duplicate protobuf/buf toolchain package",
+                )
             )
         elif norm in DISALLOWED_POLICY_PYTHON_PACKAGES:
             errors.append(
-                f"{lock_path}: contains disallowed Python gRPC package '{raw_name}' (policy: use pure-Python grpclib)"
+                _fmt_violation(
+                    "DEP_DISALLOWED_PYTHON_PKG",
+                    raw_name,
+                    f"{lock_path}: contains disallowed Python gRPC package "
+                    "(policy: use pure-Python grpclib)",
+                )
             )
         if _is_local_source(pkg.get("source")):
             local_pkgs.append(pkg)
 
     if not local_pkgs:
-        errors.append(f"{lock_path}: missing virtual/editable workspace packages")
+        errors.append(
+            _fmt_violation(
+                "DEP_MISSING_LOCAL_UV_PKG",
+                str(lock_path),
+                "missing virtual/editable workspace packages",
+            )
+        )
         return
 
     if pure_python_members or pure_python_dev_groups:
@@ -220,7 +249,13 @@ def check_cargo_lock(lock_path: pathlib.Path, errors: list[str]) -> None:
         name = str(pkg.get("name", ""))
         for banned, reason in BANNED_CARGO_PACKAGES:
             if name == banned:
-                errors.append(f"{lock_path}: must not contain '{banned}' ({reason})")
+                errors.append(
+                    _fmt_violation(
+                        "DEP_BANNED_CARGO_PKG",
+                        banned,
+                        f"{lock_path}: must not contain '{banned}' ({reason})",
+                    )
+                )
 
 
 def str_arg(call: ast.Call, pos: int, kw: str) -> str | None:
@@ -404,9 +439,12 @@ def check_maven_overlap(
         right = build_tools_map[ga]
         if not _maven_variants_compatible(left, right):
             errors.append(
-                f"Maven version drift for {ga}: "
-                f"{android_lock_path.name}={sorted({v for v, _ in left})} vs "
-                f"{build_tools_lock_path.name}={sorted({v for v, _ in right})}"
+                _fmt_violation(
+                    "DEP_MAVEN_VERSION_DRIFT",
+                    ga,
+                    f"{android_lock_path.name}={sorted({v for v, _ in left})} vs "
+                    f"{build_tools_lock_path.name}={sorted({v for v, _ in right})}",
+                )
             )
 
 
@@ -450,7 +488,11 @@ def check_pnpm_esbuild_sync(
         return
     if len(expected) > 1:
         errors.append(
-            f"multiple esbuild_version values declared across MODULE files: {sorted(expected)}"
+            _fmt_violation(
+                "DEP_MULTIPLE_ESBUILD_VERSIONS",
+                "esbuild",
+                f"multiple esbuild_version values declared across MODULE files: {sorted(expected)}",
+            )
         )
         return
     expected_ver = next(iter(expected))
@@ -463,6 +505,10 @@ def check_pnpm_esbuild_sync(
     drifted = [ver for ver in found if ver != expected_ver]
     if drifted:
         errors.append(
-            f"{pnpm_lock_path}: esbuild version(s) {drifted} drift from "
-            f"MODULE.bazel esbuild_version={expected_ver!r}"
+            _fmt_violation(
+                "DEP_PNPM_ESBUILD_DRIFT",
+                str(pnpm_lock_path),
+                f"esbuild version(s) {drifted} drift from "
+                f"MODULE.bazel esbuild_version={expected_ver!r}",
+            )
         )

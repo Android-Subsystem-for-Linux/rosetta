@@ -12,8 +12,40 @@ from pathlib import Path
 
 from bazel.lint import android_versions_sync, dep_policy, repo_layout_test
 
+_VIOLATION_RE = re.compile(r"^\[([A-Z0-9_]+)\]\s+(.+?):\s+(.*)$")
+
+
+def _parse_violations(errors: list[str]) -> list[tuple[str, str, str]]:
+    parsed: list[tuple[str, str, str]] = []
+    for err in errors:
+        m = _VIOLATION_RE.match(err)
+        if m is None:
+            raise AssertionError(
+                f"Unstructured lint error (expected '[CODE] subject: detail'): {err!r}"
+            )
+        parsed.append((m.group(1), m.group(2), m.group(3)))
+    return parsed
+
 
 class LintScriptsTest(unittest.TestCase):
+    def _assert_violation(
+        self,
+        errors: list[str],
+        code: str,
+        subject: str,
+        *detail_tokens: str,
+    ) -> None:
+        violations = _parse_violations(errors)
+        matched = [
+            v
+            for v in violations
+            if v[0] == code and v[1] == subject and all(tok in v[2] for tok in detail_tokens)
+        ]
+        self.assertTrue(
+            matched,
+            f"Expected violation ({code!r}, {subject!r}, tokens={detail_tokens!r}); got {violations}",
+        )
+
     def test_repo_layout_checks_claude_symlink_targets(self) -> None:
         rules = {
             "docs_dir": "docs",
@@ -58,10 +90,9 @@ class LintScriptsTest(unittest.TestCase):
                 errors,
             )
 
-        self.assertTrue(any("bad/CLAUDE.md" in e for e in errors), errors)
-        self.assertTrue(any("dangling/CLAUDE.md" in e and "dangling" in e for e in errors), errors)
-        self.assertFalse(any("mod/CLAUDE.md" in e for e in errors), errors)
-        self.assertFalse(any("'CLAUDE.md'" in e for e in errors), errors)
+        self.assertEqual(len(errors), 2, errors)
+        self._assert_violation(errors, "AGENTS_WRONG_SYMLINK_TARGET", "bad/CLAUDE.md")
+        self._assert_violation(errors, "AGENTS_DANGLING_SYMLINK", "dangling/CLAUDE.md")
 
     def test_no_duplicate_deps_checks_all_versions_in_uv_lock_and_rejects_negative_pos(
         self,
@@ -94,10 +125,8 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
                 pure_python_members=frozenset({"devtools-cli"}),
                 pure_python_dev_groups=frozenset({"test"}),
             )
-        self.assertTrue(
-            any("multiver==1.0.0" in e and "py3-none-any.whl" in e for e in errors),
-            errors,
-        )
+        self.assertEqual(len(errors), 1, errors)
+        self._assert_violation(errors, "DEP_NON_PURE_PYTHON_WHEEL", "multiver==1.0.0")
 
         # 2. _str_arg must never index backwards into call.args when pos == -1.
         expr = ast.parse('foo("positional_last")', mode="eval").body
@@ -135,7 +164,7 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
             android_versions_sync.check_android_versions_sync(
                 root / "MODULE.bazel", root / "versions.bzl", errors
             )
-        self.assertTrue(any("grpc_java URL" in e and "GRPC_VERSION" in e for e in errors), errors)
+        self.assertTrue(any("grpc_java" in e and "GRPC_VERSION" in e for e in errors), errors)
         self.assertTrue(any("net.java.dev.jna:jna" in e for e in errors), errors)
         self.assertFalse(any("ktlint_cli_all" in e for e in errors), errors)
 
@@ -164,8 +193,7 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
             errors,
         )
         self.assertEqual(len(errors), 1, errors)
-        self.assertIn("app/base/", errors[0])
-        self.assertIn("'src/'", errors[0])
+        self._assert_violation(errors, "LAYOUT_MIXED_SRC_AND_LANG_DIR", "app/base/")
 
     def test_repo_layout_forbids_sibling_module_deps(self) -> None:
         rules = {
@@ -190,16 +218,17 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
             repo_layout_test._check_starlark_dag_and_docs_refs(rules, manifest, repo_dir, errors)
 
         self.assertEqual(len(errors), 2, errors)
-        self.assertTrue(
-            any("runtime/sentry/" in e and "//runtime/executor/kotlin" in e for e in errors),
+        self._assert_violation(
             errors,
+            "DAG_FORBIDDEN_SIBLING_DEP",
+            "runtime/sentry/kotlin/BUILD.bazel",
+            "//runtime/executor/kotlin",
         )
-        self.assertTrue(
-            any(
-                "devtools/kotlin/BUILD.bazel" in e and "//runtime/sentry/kotlin" in e
-                for e in errors
-            ),
+        self._assert_violation(
             errors,
+            "DAG_FORBIDDEN_CATEGORY_DEP",
+            "devtools/kotlin/BUILD.bazel",
+            "//runtime/sentry/kotlin",
         )
 
     def test_go_generated_filters_and_banned_modules(self) -> None:
@@ -254,7 +283,9 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
             errors: list[str] = []
             dep_policy.check_maven_overlap(android_lock, tools_lock, errors)
         self.assertEqual(len(errors), 1, errors)
-        self.assertIn("com.google.protobuf:protobuf-java", errors[0])
+        self._assert_violation(
+            errors, "DEP_MAVEN_VERSION_DRIFT", "com.google.protobuf:protobuf-java"
+        )
 
     def test_check_pnpm_esbuild_sync_detects_version_drift(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -278,7 +309,7 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
             dep_policy.check_pnpm_esbuild_sync(mod_files, bad_lock, bad_errors)
         self.assertEqual(ok_errors, [])
         self.assertEqual(len(bad_errors), 1, bad_errors)
-        self.assertIn("0.27.9", bad_errors[0])
+        self._assert_violation(bad_errors, "DEP_PNPM_ESBUILD_DRIFT", str(bad_lock), "0.27.9")
 
     @staticmethod
     def _run_module_boundaries(
@@ -344,23 +375,26 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
                 ),
             },
         )
-        self.assertTrue(
-            any("pkg/a/BUILD.bazel" in e and "non-testonly JVM/Android" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M1_DUPLICATE_JVM_ANDROID", "pkg/a/BUILD.bazel", "kt_jvm_library:extra_jvm"
         )
-        self.assertTrue(
-            any("pkg/b/BUILD.bazel" in e and "must not pass 'srcs ='" in e for e in bad_errors),
+        self._assert_violation(
             bad_errors,
+            "M1_KT_ANDROID_MODULE_EXPLICIT_SRCS",
+            "pkg/b/BUILD.bazel",
+            "kt_android_module:mod_b",
         )
-        self.assertTrue(
-            any(
-                "pkg/c/BUILD.bazel" in e and "kt_android_library:base_impl" in e for e in bad_errors
-            ),
+        self._assert_violation(
             bad_errors,
+            "M1_DUPLICATE_KT_ANDROID",
+            "pkg/c/BUILD.bazel",
+            "kt_android_library:base_impl",
         )
-        self.assertTrue(
-            any("pkg/d/BUILD.bazel" in e and "exclude" in e for e in bad_errors),
+        self._assert_violation(
             bad_errors,
+            "M1_MAIN_KOTLIN_GLOB_EXCLUDE",
+            "pkg/d/BUILD.bazel",
+            "kt_jvm_library:sliced",
         )
 
     def test_m2_container_leaf_separation_and_cross_subdir_srcs(self) -> None:
@@ -414,40 +448,50 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
                 ),
             },
         )
-        self.assertTrue(
-            any("tools/mix" in e and "child Bazel package" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M2_MIXED_SRC_AND_CHILD_PKG", "tools/mix", "tools/mix/child"
         )
-        self.assertTrue(
-            any("build_tools/gen.rs" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M2_CROSS_SUBDIR_SRC", "tests/gpu/BUILD.bazel", "build_tools/gen.rs"
         )
-        self.assertTrue(
-            any("vkmark/stub.c" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M2_CROSS_SUBDIR_SRC", "tests/gpu/BUILD.bazel", "vkmark/stub.c"
         )
-        self.assertTrue(
-            any("gfxbench/pack.py" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M2_CROSS_SUBDIR_SRC", "tests/gpu/BUILD.bazel", "gfxbench/pack.py"
         )
 
     def test_m3_gradle_ide_sync_parity(self) -> None:
-        # Allowed: flat kotlin/<child> layout with existing parents; manual/no-ide targets ignored.
+        self.assertEqual(repo_layout_test.to_gradle_path("app/base"), ":app:base")
+        self.assertEqual(
+            repo_layout_test.to_gradle_path("framework/foundation/kotlin/core"),
+            ":framework-foundation-core",
+        )
+        self.assertEqual(
+            repo_layout_test.to_gradle_path("runtime/graphics/kotlin/drivers/turnip"),
+            ":runtime-graphics-drivers-turnip",
+        )
+
+        # Allowed: arbitrarily nested kotlin/ subpackages without intermediate directories,
+        # plus manual/no-ide targets ignored.
         ok_errors = self._run_module_boundaries(
             {
+                "app",
+                "app/base",
                 "runtime",
                 "runtime/graphics",
                 "runtime/graphics/kotlin",
                 "runtime/graphics/kotlin/api",
-                "runtime/graphics/kotlin/turnip",
                 "runtime/graphics/kotlin/drivers",
+                "runtime/graphics/kotlin/drivers/turnip",
                 "runtime/graphics/kotlin/drivers/ignored",
             },
             {
+                "app/base": 'kt_android_module(name = "base", custom_package = "com.example.app")\n',
                 "runtime/graphics/kotlin/api": (
                     'kt_android_module(name = "api", custom_package = "com.example.api")\n'
                 ),
-                "runtime/graphics/kotlin/turnip": (
+                "runtime/graphics/kotlin/drivers/turnip": (
                     'kt_android_module(name = "turnip", custom_package = "com.example.turnip")\n'
                 ),
                 "runtime/graphics/kotlin/drivers/ignored": (
@@ -458,38 +502,31 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
         )
         self.assertEqual(ok_errors, [])
 
-        # Rejected: missing intermediate parent dir, depth after kotlin/ > 1, and duplicate Gradle path.
+        # Rejected: duplicate flat Gradle path (kotlin-stripping collision and hyphen/slash collision).
         bad_errors = self._run_module_boundaries(
             {
-                "runtime",
-                "runtime/graphics",
-                "runtime/graphics/kotlin",
-                "runtime/graphics/kotlin/drivers",
-                "runtime/graphics/kotlin/drivers/turnip",
                 "dup",
                 "dup/bar",
                 "dup/kotlin",
                 "dup/kotlin/bar",
+                "flat",
+                "flat/a-b",
+                "flat/a",
+                "flat/a/b",
             },
             {
-                "runtime/graphics/kotlin/drivers/turnip": (
-                    'kt_android_module(name = "turnip", custom_package = "com.example.turnip")\n'
-                ),
                 "dup/bar": 'kt_jvm_library(name = "bar1", srcs = ["src/main/kotlin/A.kt"])\n',
                 "dup/kotlin/bar": 'kt_jvm_library(name = "bar2", srcs = ["src/main/kotlin/B.kt"])\n',
+                "flat/a-b": 'kt_jvm_library(name = "ab1", srcs = ["src/main/kotlin/A.kt"])\n',
+                "flat/a/b": 'kt_jvm_library(name = "ab2", srcs = ["src/main/kotlin/B.kt"])\n',
             },
         )
-        self.assertTrue(
-            any("runtime/graphics/drivers" in e for e in bad_errors),
-            bad_errors,
+        self.assertEqual(len(bad_errors), 2, bad_errors)
+        self._assert_violation(
+            bad_errors, "M3_DUPLICATE_GRADLE_PATH", ":dup-bar", "dup/bar", "dup/kotlin/bar"
         )
-        self.assertTrue(
-            any("depth after 'kotlin/' is 2" in e for e in bad_errors),
-            bad_errors,
-        )
-        self.assertTrue(
-            any("duplicate Gradle path ':dup:bar'" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M3_DUPLICATE_GRADLE_PATH", ":flat-a-b", "flat/a-b", "flat/a/b"
         )
 
     def test_m4_rust_go_python_single_module_per_dir(self) -> None:
@@ -536,25 +573,18 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
                 ),
             },
         )
-        self.assertTrue(
-            any("rust_bad/BUILD.bazel" in e and "crate_name" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M4_MULTIPLE_RUST_CRATES", "rust_bad/BUILD.bazel", "core", "other"
         )
-        self.assertTrue(
-            any("go_bad/BUILD.bazel" in e and "non-generated go_library" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M4_MULTIPLE_GO_LIBRARIES", "go_bad/BUILD.bazel", "lib_a", "lib_b"
         )
-        self.assertTrue(
-            any("overlay/cases.go" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M4_GO_SUBDIR_SRC", "go_sub/BUILD.bazel", "overlay/cases.go"
         )
-        self.assertTrue(
-            any("src/main.go" in e for e in bad_errors),
-            bad_errors,
-        )
-        self.assertTrue(
-            any("py_bad/BUILD.bazel" in e and "py_library" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(bad_errors, "M4_GO_SUBDIR_SRC", "go_sub/BUILD.bazel", "src/main.go")
+        self._assert_violation(
+            bad_errors, "M4_MULTIPLE_PY_LIBRARIES", "py_bad/BUILD.bazel", "lib_one", "lib_two"
         )
 
     def test_module_boundaries_bypass_hardening_regressions(self) -> None:
@@ -583,7 +613,7 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
         # 2) broad glob exclude ("src/main/**/*.kt", "**/*.kt") & ListComp filtering src/main/kotlin
         # 3) load(...) rule aliasing & loop-instantiated modules + dynamic Rust crate_names
         # 4) select(_VAR) dict variable indirection hiding cross-subdir srcs
-        # 5) M3 IDE macro parity (gobind_android_library / jvm_proto_library under kotlin/a/b)
+        # 5) M3 IDE macro parity (gobind_android_library collision on flat Gradle path)
         # 6) test rules (go_test, rust_test, cc_test, py_test) & android_binary cross-subdir srcs
         #    plus rust_proc_macro conflicting crate_name
         bad_errors = self._run_module_boundaries(
@@ -596,9 +626,9 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
                 "r3_rust_dyn",
                 "r4_sel",
                 "r5",
+                "r5/sub",
                 "r5/kotlin",
-                "r5/kotlin/deep",
-                "r5/kotlin/deep/mod",
+                "r5/kotlin/sub",
                 "r6_tests",
                 "r6_macro",
             },
@@ -634,7 +664,8 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
                     'cc_binary(name = "vk", srcs = select(_SEL))\n'
                     'go_library(name = "g", srcs = select(_GO_SEL))\n'
                 ),
-                "r5/kotlin/deep/mod": ('gobind_android_library(name = "g", ir = ":ir")\n'),
+                "r5/sub": 'kt_jvm_library(name = "s", srcs = ["src/main/kotlin/S.kt"])\n',
+                "r5/kotlin/sub": 'gobind_android_library(name = "g", ir = ":ir")\n',
                 "r6_tests": (
                     'go_test(name = "gt", srcs = ["sub/x_test.go"])\n'
                     'rust_test(name = "rt", srcs = ["build_tools/t.rs"])\n'
@@ -648,87 +679,64 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
                 ),
             },
         )
-        self.assertTrue(
-            any(
-                "r1_and/BUILD.bazel" in e and "android_library:extra_java" in e for e in bad_errors
-            ),
+        self._assert_violation(
             bad_errors,
+            "M1_DUPLICATE_JVM_ANDROID",
+            "r1_and/BUILD.bazel",
+            "android_library:extra_java",
         )
-        self.assertTrue(
-            any(
-                "r2_broad/BUILD.bazel" in e and "broad" in e and "exclude" in e for e in bad_errors
-            ),
+        self._assert_violation(
             bad_errors,
+            "M1_MAIN_KOTLIN_GLOB_EXCLUDE",
+            "r2_broad/BUILD.bazel",
+            "kt_jvm_library:broad",
         )
-        self.assertTrue(
-            any("r2_broad/BUILD.bazel" in e and "star" in e and "exclude" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M1_MAIN_KOTLIN_GLOB_EXCLUDE", "r2_broad/BUILD.bazel", "kt_jvm_test:star"
         )
-        self.assertTrue(
-            any(
-                "r2_comp/BUILD.bazel" in e and "filtered list comprehension" in e
-                for e in bad_errors
-            ),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M1_MAIN_KOTLIN_FILTERED_COMP", "r2_comp/BUILD.bazel", "kt_jvm_library:lc"
         )
-        self.assertTrue(
-            any("r3_alias/BUILD.bazel" in e and "kt_android_library:a" in e for e in bad_errors),
+        self._assert_violation(
             bad_errors,
+            "M1_DUPLICATE_KT_ANDROID",
+            "r3_alias/BUILD.bazel",
+            "kt_android_library:a",
         )
-        self.assertTrue(
-            any(
-                "r3_loop/BUILD.bazel" in e and "py_library" in e and "loop" in e for e in bad_errors
-            ),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M4_LOOP_INSTANTIATION", "r3_loop/BUILD.bazel", "py_library"
         )
-        self.assertTrue(
-            any(
-                "r3_loop/BUILD.bazel" in e and "kt_android_module" in e and "loop" in e
-                for e in bad_errors
-            ),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M1_LOOP_INSTANTIATION", "r3_loop/BUILD.bazel", "kt_android_module"
         )
-        self.assertTrue(
-            any("r3_rust_dyn/BUILD.bazel" in e and "crate_name" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(bad_errors, "M4_MULTIPLE_RUST_CRATES", "r3_rust_dyn/BUILD.bazel")
+        self._assert_violation(
+            bad_errors, "M2_CROSS_SUBDIR_SRC", "r4_sel/BUILD.bazel", "vkmark/stub.c"
         )
-        self.assertTrue(
-            any("r4_sel/BUILD.bazel" in e and "vkmark/stub.c" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(bad_errors, "M4_GO_SUBDIR_SRC", "r4_sel/BUILD.bazel", "overlay/a.go")
+        self._assert_violation(
+            bad_errors, "M3_DUPLICATE_GRADLE_PATH", ":r5-sub", "r5/sub", "r5/kotlin/sub"
         )
-        self.assertTrue(
-            any("r4_sel/BUILD.bazel" in e and "overlay/a.go" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M4_GO_SUBDIR_SRC", "r6_tests/BUILD.bazel", "sub/x_test.go"
         )
-        self.assertTrue(
-            any(
-                "r5/kotlin/deep/mod" in e and "depth after 'kotlin/' is 2" in e for e in bad_errors
-            ),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M2_CROSS_SUBDIR_SRC", "r6_tests/BUILD.bazel", "build_tools/t.rs"
         )
-        self.assertTrue(
-            any("r6_tests/BUILD.bazel" in e and "sub/x_test.go" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M2_CROSS_SUBDIR_SRC", "r6_tests/BUILD.bazel", "vkmark/t.cc"
         )
-        self.assertTrue(
-            any("r6_tests/BUILD.bazel" in e and "build_tools/t.rs" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M2_CROSS_SUBDIR_SRC", "r6_tests/BUILD.bazel", "gfxbench/t.py"
         )
-        self.assertTrue(
-            any("r6_tests/BUILD.bazel" in e and "vkmark/t.cc" in e for e in bad_errors),
-            bad_errors,
+        self._assert_violation(
+            bad_errors, "M2_CROSS_SUBDIR_SRC", "r6_tests/BUILD.bazel", "extra/App.java"
         )
-        self.assertTrue(
-            any("r6_tests/BUILD.bazel" in e and "gfxbench/t.py" in e for e in bad_errors),
+        self._assert_violation(
             bad_errors,
-        )
-        self.assertTrue(
-            any("r6_tests/BUILD.bazel" in e and "extra/App.java" in e for e in bad_errors),
-            bad_errors,
-        )
-        self.assertTrue(
-            any("r6_macro/BUILD.bazel" in e and "rust_proc_macro:derive" in e for e in bad_errors),
-            bad_errors,
+            "M4_MULTIPLE_RUST_CRATES",
+            "r6_macro/BUILD.bazel",
+            "rust_proc_macro:derive",
         )
 
 

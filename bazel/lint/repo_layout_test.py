@@ -157,6 +157,10 @@ def _load_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _fmt_violation(code: str, subject: str, detail: str) -> str:
+    return f"[{code}] {subject}: {detail}"
+
+
 def _check_top_and_lang_dirs(
     rules: dict[str, Any],
     top_dirs: list[str],
@@ -165,7 +169,11 @@ def _check_top_and_lang_dirs(
 ) -> None:
     allowed_top = set(rules["allowed_top_dirs"])
     errors.extend(
-        f"disallowed top-level directory '{d}/' (allowed: {sorted(allowed_top)})"
+        _fmt_violation(
+            "LAYOUT_DISALLOWED_TOP_DIR",
+            f"{d}/",
+            f"disallowed top-level directory (allowed: {sorted(allowed_top)})",
+        )
         for d in top_dirs
         if d not in allowed_top
     )
@@ -185,25 +193,40 @@ def _check_top_and_lang_dirs(
             module_children.setdefault(f"{parts[0]}/{parts[1]}", set()).add(parts[2])
         if cat in req_l1 and len(parts) == 2 and parts[1] not in canonical:
             errors.append(
-                f"directory '{d}/' must use a canonical language name ({sorted(canonical)})"
+                _fmt_violation(
+                    "LAYOUT_NON_CANONICAL_LANG_DIR",
+                    f"{d}/",
+                    f"must use a canonical language name ({sorted(canonical)})",
+                )
             )
         if cat in req_l2 and len(parts) == 3 and parts[2] not in canonical:
             errors.append(
-                f"directory '{d}/' must use a canonical language name ({sorted(canonical)})"
+                _fmt_violation(
+                    "LAYOUT_NON_CANONICAL_LANG_DIR",
+                    f"{d}/",
+                    f"must use a canonical language name ({sorted(canonical)})",
+                )
             )
         parent = "/".join(parts[:-1])
         if parent in fixed_children and parts[-1] not in fixed_children[parent]:
             errors.append(
-                f"directory '{d}/' is not allowed under '{parent}/' "
-                f"(allowed: {sorted(fixed_children[parent])})"
+                _fmt_violation(
+                    "LAYOUT_FORBIDDEN_CHILD_DIR",
+                    f"{d}/",
+                    f"not allowed under '{parent}/' (allowed: {sorted(fixed_children[parent])})",
+                )
             )
 
     for mod, children in sorted(module_children.items()):
         lang_dirs = sorted(children & code_langs)
         if "src" in children and lang_dirs:
             errors.append(
-                f"module '{mod}/' mixes 'src/' with language subdirectory(ies) {lang_dirs}; "
-                "use canonical language subdirectories or separate single-language modules"
+                _fmt_violation(
+                    "LAYOUT_MIXED_SRC_AND_LANG_DIR",
+                    f"{mod}/",
+                    f"mixes 'src/' with language subdirectory(ies) {lang_dirs}; "
+                    "use canonical language subdirectories or separate single-language modules",
+                )
             )
 
 
@@ -221,7 +244,11 @@ def _check_source_placement(
         p = Path(rel)
         if p.suffix == ".kt" and not _KT_SRC_ROOT_RE.search(rel):
             errors.append(
-                f"Kotlin source '{rel}' must live under src/{{main,test,androidTest}}/kotlin/"
+                _fmt_violation(
+                    "LAYOUT_KOTLIN_SRC_ROOT",
+                    rel,
+                    "Kotlin source must live under src/{main,test,androidTest}/kotlin/",
+                )
             )
 
         parts = rel.split("/")
@@ -231,7 +258,11 @@ def _check_source_placement(
                 if idx < len(parts) - 1 and parts[idx] in forbidden_exts:
                     if p.suffix in forbidden_exts[parts[idx]]:
                         errors.append(
-                            f"cross-language file '{rel}' is forbidden inside '{parts[idx]}/'"
+                            _fmt_violation(
+                                "LAYOUT_CROSS_LANG_FILE",
+                                rel,
+                                f"cross-language file is forbidden inside '{parts[idx]}/'",
+                            )
                         )
                     break
 
@@ -250,7 +281,9 @@ def _check_docs_and_agents(
         if rel.startswith(docs_prefix):
             name = Path(rel).name
             if name in ("BUILD", "BUILD.bazel") or name.endswith(".bzl"):
-                errors.append(f"docs tree must not contain Bazel build files: '{rel}'")
+                errors.append(
+                    _fmt_violation("DOCS_BAZEL_FILE", rel, "docs tree must not contain Bazel files")
+                )
 
     # 1. Verify AGENTS.md <-> CLAUDE.md bijection and root AGENTS.md index bijection.
     agents_name: str = rules["agents_filename"]
@@ -263,24 +296,42 @@ def _check_docs_and_agents(
     for af in agents_files:
         sibling = str(Path(af).parent / symlink_name) if "/" in af else symlink_name
         if sibling not in file_set:
-            errors.append(f"'{af}' is missing sibling symlink '{sibling}'")
+            errors.append(
+                _fmt_violation("AGENTS_MISSING_SYMLINK", af, f"missing sibling symlink '{sibling}'")
+            )
     for sf in symlink_files:
         sibling = str(Path(sf).parent / agents_name) if "/" in sf else agents_name
         if sibling not in file_set:
-            errors.append(f"'{sf}' has no matching '{sibling}'")
+            errors.append(_fmt_violation("AGENTS_ORPHAN_SYMLINK", sf, f"no matching '{sibling}'"))
         if sf not in symlink_targets:
-            errors.append(f"'{sf}' is missing symlink target metadata")
+            errors.append(
+                _fmt_violation("AGENTS_MISSING_SYMLINK_META", sf, "missing symlink target metadata")
+            )
         else:
             target = symlink_targets[sf]
             if not target:
-                errors.append(f"'{sf}' is a dangling symlink (expected '{agents_name}')")
+                errors.append(
+                    _fmt_violation(
+                        "AGENTS_DANGLING_SYMLINK",
+                        sf,
+                        f"dangling symlink (expected '{agents_name}')",
+                    )
+                )
             elif target != sibling:
-                errors.append(f"'{sf}' must be a symlink pointing to '{sibling}', got '{target}'")
+                errors.append(
+                    _fmt_violation(
+                        "AGENTS_WRONG_SYMLINK_TARGET",
+                        sf,
+                        f"must point to '{sibling}', got '{target}'",
+                    )
+                )
 
     rel_to_staged = {rel: extra_repo_dir / staged for staged, rel in extra_manifest.items()}
     root_agents_path = rel_to_staged.get(agents_name)
     if root_agents_path is None:
-        errors.append(f"root '{agents_name}' was not staged in extra_manifest")
+        errors.append(
+            _fmt_violation("AGENTS_MISSING_ROOT", agents_name, "not staged in extra_manifest")
+        )
     else:
         indexed_agents: set[str] = set()
         for line in root_agents_path.read_text(encoding="utf-8").splitlines():
@@ -292,11 +343,19 @@ def _check_docs_and_agents(
                     indexed_agents.add(clean)
         actual_sub_agents = {f for f in agents_files if f != agents_name}
         errors.extend(
-            f"'{missing}' is missing from root {agents_name} module rules table"
+            _fmt_violation(
+                "AGENTS_UNINDEXED_MODULE",
+                missing,
+                f"missing from root {agents_name} module rules table",
+            )
             for missing in sorted(actual_sub_agents - indexed_agents)
         )
         errors.extend(
-            f"root {agents_name} indexes non-existent module rules file '{stale}'"
+            _fmt_violation(
+                "AGENTS_STALE_INDEX_ENTRY",
+                stale,
+                f"indexed by root {agents_name} but does not exist",
+            )
             for stale in sorted(indexed_agents - actual_sub_agents)
         )
 
@@ -309,21 +368,33 @@ def _check_docs_and_agents(
     for doc_rel in subsystems_docs:
         staged_path = rel_to_staged.get(doc_rel)
         if staged_path is None:
-            errors.append(f"subsystem doc '{doc_rel}' missing from extra_manifest")
+            errors.append(
+                _fmt_violation("DOCS_MISSING_MANIFEST", doc_rel, "missing from extra_manifest")
+            )
             continue
         lines = staged_path.read_text(encoding="utf-8").splitlines()
         header_line = next((ln for ln in lines[:12] if marker in ln), None)
         if header_line is None:
-            errors.append(f"subsystem doc '{doc_rel}' is missing a '{marker}' header")
+            errors.append(
+                _fmt_violation("DOCS_MISSING_CODE_HEADER", doc_rel, f"missing '{marker}' header")
+            )
             continue
         code_paths = _BACKTICK_RE.findall(header_line.split(marker, 1)[1])
         if not code_paths:
-            errors.append(f"subsystem doc '{doc_rel}' '{marker}' lists no code paths")
+            errors.append(
+                _fmt_violation("DOCS_EMPTY_CODE_HEADER", doc_rel, f"'{marker}' lists no code paths")
+            )
             continue
         for cp in code_paths:
             norm = cp.rstrip("/")
             if norm not in all_dirs and norm not in file_set:
-                errors.append(f"subsystem doc '{doc_rel}' references non-existent code path '{cp}'")
+                errors.append(
+                    _fmt_violation(
+                        "DOCS_INVALID_CODE_PATH",
+                        doc_rel,
+                        f"references non-existent code path '{cp}'",
+                    )
+                )
 
 
 class _StarlarkLabelExtractor(ast.NodeVisitor):
@@ -419,7 +490,11 @@ def _check_starlark_dag_and_docs_refs(
 
         # Check all string literals for forbidden //docs references.
         errors.extend(
-            f"Starlark file '{rel}' must not reference docs target '{node.value}'"
+            _fmt_violation(
+                "DOCS_STARLARK_REF",
+                rel,
+                f"must not reference docs target '{node.value}'",
+            )
             for node in ast.walk(tree)
             if isinstance(node, ast.Constant)
             and isinstance(node.value, str)
@@ -438,7 +513,11 @@ def _check_starlark_dag_and_docs_refs(
             dst_cat = dst_parts[0]
             if dst_cat in forbidden_cat.get(src_cat, set()):
                 errors.append(
-                    f"DAG violation: '{rel}' ({src_cat}/) must not depend on '{raw}' ({dst_cat}/)"
+                    _fmt_violation(
+                        "DAG_FORBIDDEN_CATEGORY_DEP",
+                        rel,
+                        f"({src_cat}/) must not depend on '{raw}' ({dst_cat}/)",
+                    )
                 )
             if (
                 src_cat in forbid_sibling_cats
@@ -448,8 +527,12 @@ def _check_starlark_dag_and_docs_refs(
                 and src_parts[1] != dst_parts[1]
             ):
                 errors.append(
-                    f"DAG violation: '{rel}' ({src_cat}/{src_parts[1]}/) must not depend on "
-                    f"sibling '{raw}' ({dst_cat}/{dst_parts[1]}/)"
+                    _fmt_violation(
+                        "DAG_FORBIDDEN_SIBLING_DEP",
+                        rel,
+                        f"({src_cat}/{src_parts[1]}/) must not depend on "
+                        f"sibling '{raw}' ({dst_cat}/{dst_parts[1]}/)",
+                    )
                 )
 
     return bazel_packages, pkg_targets, dynamic_target_pkgs
@@ -805,16 +888,23 @@ def _check_pkg_m1_kotlin_jvm(
 
         if fn == "kt_android_module" and srcs_node is not None:
             errors.append(
-                f"M1 violation in '{rel}': kt_android_module({name}) must not pass 'srcs =' "
-                "(srcs are locked to src/main/kotlin/**/*.kt)"
+                _fmt_violation(
+                    "M1_KT_ANDROID_MODULE_EXPLICIT_SRCS",
+                    rel,
+                    f"kt_android_module:{name} must not pass 'srcs =' "
+                    "(srcs are locked to src/main/kotlin/**/*.kt)",
+                )
             )
 
         if fn in _KT_ANDROID_MODULE_RULES:
             kt_android_targets.append(f"{fn}:{name}")
             if nc.in_loop:
                 errors.append(
-                    f"M1 violation in '{rel}': {fn}({name}) must not be instantiated inside "
-                    "a loop or comprehension"
+                    _fmt_violation(
+                        "M1_LOOP_INSTANTIATION",
+                        rel,
+                        f"{fn}:{name} must not be instantiated inside a loop or comprehension",
+                    )
                 )
 
         if fn in _JVM_ANDROID_SOURCE_RULES:
@@ -823,14 +913,21 @@ def _check_pkg_m1_kotlin_jvm(
                 jvm_android_non_test_targets.append(f"{fn}:{name}")
                 if nc.in_loop and fn not in _KT_ANDROID_MODULE_RULES:
                     errors.append(
-                        f"M1 violation in '{rel}': non-testonly {fn}({name}) with srcs must not "
-                        "be instantiated inside a loop or comprehension"
+                        _fmt_violation(
+                            "M1_LOOP_INSTANTIATION",
+                            rel,
+                            f"{fn}:{name} (non-testonly with srcs) must not be instantiated "
+                            "inside a loop or comprehension",
+                        )
                     )
 
         if fn in _KT_GLOB_EXCLUDE_RULES:
             errors.extend(
-                f"M1 violation in '{rel}': {fn}({name}) must not use glob(..., exclude=...) "
-                "to slice src/main/kotlin"
+                _fmt_violation(
+                    "M1_MAIN_KOTLIN_GLOB_EXCLUDE",
+                    rel,
+                    f"{fn}:{name} must not use glob(..., exclude=...) to slice src/main/kotlin",
+                )
                 for gc in srcs_info.globs
                 if _glob_excludes_main_kotlin(gc, env)
             )
@@ -838,19 +935,31 @@ def _check_pkg_m1_kotlin_jvm(
                 _glob_covers_main_kotlin(gc, env) for gc in srcs_info.filtered_globs
             ):
                 errors.append(
-                    f"M1 violation in '{rel}': {fn}({name}) must not use a filtered list "
-                    "comprehension to slice src/main/kotlin"
+                    _fmt_violation(
+                        "M1_MAIN_KOTLIN_FILTERED_COMP",
+                        rel,
+                        f"{fn}:{name} must not use a filtered list comprehension to slice "
+                        "src/main/kotlin",
+                    )
                 )
 
     if len(kt_android_targets) > 1:
         errors.append(
-            f"M1 violation in '{rel}': at most 1 kt_android_module/kt_android_library/"
-            f"ksp2_kt_android_library allowed per directory, found {kt_android_targets}"
+            _fmt_violation(
+                "M1_DUPLICATE_KT_ANDROID",
+                rel,
+                "at most 1 kt_android_module/kt_android_library/ksp2_kt_android_library "
+                f"allowed per directory, found {kt_android_targets}",
+            )
         )
     if len(jvm_android_non_test_targets) > 1:
         errors.append(
-            f"M1 violation in '{rel}': at most 1 non-testonly JVM/Android source module "
-            f"allowed per directory, found {jvm_android_non_test_targets}"
+            _fmt_violation(
+                "M1_DUPLICATE_JVM_ANDROID",
+                rel,
+                "at most 1 non-testonly JVM/Android source module allowed per directory, "
+                f"found {jvm_android_non_test_targets}",
+            )
         )
 
 
@@ -883,8 +992,12 @@ def _check_pkg_m2_cross_subdir_srcs(
             top = norm.split("/", 1)[0]
             if top not in _STD_INTERNAL_SRC_ROOTS:
                 errors.append(
-                    f"M2 violation in '{rel}': {fn}({name}) references cross-subdirectory source "
-                    f"'{raw_src}' (allowed internal roots: {sorted(_STD_INTERNAL_SRC_ROOTS)})"
+                    _fmt_violation(
+                        "M2_CROSS_SUBDIR_SRC",
+                        rel,
+                        f"{fn}:{name} references cross-subdirectory source '{raw_src}' "
+                        f"(allowed internal roots: {sorted(_STD_INTERNAL_SRC_ROOTS)})",
+                    )
                 )
 
 
@@ -903,8 +1016,11 @@ def _check_pkg_m4_rust_go_python(
         if fn in _RUST_LIB_RULES:
             if nc.in_loop:
                 errors.append(
-                    f"M4 violation in '{rel}': {fn}({name}) must not be instantiated inside "
-                    "a loop or comprehension"
+                    _fmt_violation(
+                        "M4_LOOP_INSTANTIATION",
+                        rel,
+                        f"{fn}:{name} must not be instantiated inside a loop or comprehension",
+                    )
                 )
             crate_kw = _get_kw(call, "crate_name")
             if crate_kw is not None:
@@ -922,8 +1038,12 @@ def _check_pkg_m4_rust_go_python(
                 go_handwritten_libs.append(name)
                 if nc.in_loop:
                     errors.append(
-                        f"M4 violation in '{rel}': non-generated go_library({name}) must not be "
-                        "instantiated inside a loop or comprehension"
+                        _fmt_violation(
+                            "M4_LOOP_INSTANTIATION",
+                            rel,
+                            f"go_library:{name} (non-generated) must not be instantiated inside "
+                            "a loop or comprehension",
+                        )
                     )
 
         if fn in ("go_library", "go_binary", "go_test"):
@@ -938,32 +1058,51 @@ def _check_pkg_m4_rust_go_python(
                     and not (fn == "go_library" and norm.endswith(".pb.go"))
                 ):
                     errors.append(
-                        f"M4 violation in '{rel}': {fn}({name}) must not reference subdirectory "
-                        f"Go source '{raw_src}'"
+                        _fmt_violation(
+                            "M4_GO_SUBDIR_SRC",
+                            rel,
+                            f"{fn}:{name} must not reference subdirectory Go source '{raw_src}'",
+                        )
                     )
 
         if fn == "py_library":
             py_libs.append(name)
             if nc.in_loop:
                 errors.append(
-                    f"M4 violation in '{rel}': py_library({name}) must not be instantiated "
-                    "inside a loop or comprehension"
+                    _fmt_violation(
+                        "M4_LOOP_INSTANTIATION",
+                        rel,
+                        f"py_library:{name} must not be instantiated inside a loop or "
+                        "comprehension",
+                    )
                 )
 
     if len(rust_crates) > 1:
         summary = ", ".join(f"{crate}={targets}" for crate, targets in sorted(rust_crates.items()))
         errors.append(
-            f"M4 violation in '{rel}': Rust library targets in one directory must share a single "
-            f"crate_name, found {summary}"
+            _fmt_violation(
+                "M4_MULTIPLE_RUST_CRATES",
+                rel,
+                f"Rust library targets in one directory must share a single crate_name, "
+                f"found {summary}",
+            )
         )
     if len(go_handwritten_libs) > 1:
         errors.append(
-            f"M4 violation in '{rel}': at most 1 non-generated go_library allowed per directory, "
-            f"found {go_handwritten_libs}"
+            _fmt_violation(
+                "M4_MULTIPLE_GO_LIBRARIES",
+                rel,
+                f"at most 1 non-generated go_library allowed per directory, "
+                f"found {go_handwritten_libs}",
+            )
         )
     if len(py_libs) > 1:
         errors.append(
-            f"M4 violation in '{rel}': at most 1 py_library allowed per directory, found {py_libs}"
+            _fmt_violation(
+                "M4_MULTIPLE_PY_LIBRARIES",
+                rel,
+                f"at most 1 py_library allowed per directory, found {py_libs}",
+            )
         )
 
 
@@ -984,43 +1123,34 @@ def _is_ide_indexed_pkg(calls: list[_NamedCall], env: dict[str, ast.expr]) -> bo
     return False
 
 
+def to_gradle_path(pkg: str, app_package: str = "app/base") -> str:
+    """Matches BazelIdeSync.toGradlePath: nested `:app:base` for the app, flat single-level otherwise."""
+    segments = [s for s in pkg.split("/") if s and s != "kotlin"]
+    if pkg == app_package:
+        return ":" + ":".join(segments)
+    return ":" + "-".join(segments)
+
+
 def _check_m3_gradle_ide_sync(
     ide_pkgs: list[str],
-    all_dirs: set[str],
     errors: list[str],
 ) -> None:
     seen_gradle_paths: dict[str, str] = {}
     for pkg in sorted(ide_pkgs):
         if not pkg:
             continue
-        parts = pkg.split("/")
-        segments = [s for s in parts if s and s != "kotlin"]
-        gradle_path = ":" + ":".join(segments)
-
+        gradle_path = to_gradle_path(pkg)
         prev = seen_gradle_paths.get(gradle_path)
         if prev is not None:
             errors.append(
-                f"M3 violation: duplicate Gradle path '{gradle_path}' mapped from "
-                f"'{prev}' and '{pkg}'"
+                _fmt_violation(
+                    "M3_DUPLICATE_GRADLE_PATH",
+                    gradle_path,
+                    f"duplicate Gradle path mapped from '{prev}' and '{pkg}'",
+                )
             )
         else:
             seen_gradle_paths[gradle_path] = pkg
-
-        for i in range(1, len(segments)):
-            prefix = "/".join(segments[:i])
-            if prefix not in all_dirs:
-                errors.append(
-                    f"M3 violation in '{pkg}' ({gradle_path}): intermediate Gradle project "
-                    f"directory '{prefix}/' does not exist"
-                )
-
-        if "kotlin" in parts:
-            depth_after = len(parts) - 1 - parts.index("kotlin")
-            if depth_after > 1:
-                errors.append(
-                    f"M3 violation in '{pkg}': directory depth after 'kotlin/' is {depth_after} "
-                    "(max allowed: 1)"
-                )
 
 
 def _check_module_boundaries(
@@ -1039,8 +1169,12 @@ def _check_module_boundaries(
         )
         if children:
             errors.append(
-                f"M2 violation in '{pkg or '.'}': mixes '{kt_src_dir}/' with child Bazel "
-                f"package(s) {children}; separate container and leaf modules"
+                _fmt_violation(
+                    "M2_MIXED_SRC_AND_CHILD_PKG",
+                    pkg or ".",
+                    f"mixes '{kt_src_dir}/' with child Bazel package(s) {children}; "
+                    "separate container and leaf modules",
+                )
             )
 
     ide_pkgs: list[str] = []
@@ -1053,7 +1187,7 @@ def _check_module_boundaries(
         if pkg and _is_ide_indexed_pkg(calls, env):
             ide_pkgs.append(pkg)
 
-    _check_m3_gradle_ide_sync(ide_pkgs, all_dirs, errors)
+    _check_m3_gradle_ide_sync(ide_pkgs, errors)
 
 
 class _PyBazelLabelVisitor(ast.NodeVisitor):
@@ -1114,7 +1248,11 @@ def _check_py_target_refs(
                 exists = pkg_part in bazel_packages
             if not exists:
                 errors.append(
-                    f"stale Bazel target '{label}' in '{py_path_str}': package '//{pkg_part}' does not exist"
+                    _fmt_violation(
+                        "PY_STALE_TARGET_PKG",
+                        py_path_str,
+                        f"stale Bazel target '{label}': package '//{pkg_part}' does not exist",
+                    )
                 )
                 continue
             if (
@@ -1125,8 +1263,12 @@ def _check_py_target_refs(
                 and target_part not in pkg_targets.get(pkg_part, set())
             ):
                 errors.append(
-                    f"stale Bazel target '{label}' in '{py_path_str}': "
-                    f"target ':{target_part}' not declared in '//{pkg_part}'"
+                    _fmt_violation(
+                        "PY_STALE_TARGET",
+                        py_path_str,
+                        f"stale Bazel target '{label}': target ':{target_part}' not declared "
+                        f"in '//{pkg_part}'",
+                    )
                 )
 
 

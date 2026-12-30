@@ -127,7 +127,6 @@ internal object BazelIdeSync {
             gson.fromJson(Files.readString(path, StandardCharsets.UTF_8), TargetInfo::class.java)
         }
         val modules = aggregateModules(targets, ext.appPackage)
-        validateParentDirectories(workspaceDir, modules)
         val mavenRepos = targets.flatMap { it.mavenRepos }.toSortedSet().toList()
         materializeGenerated(execRoot, ideDir.toPath().resolve("generated"), modules)
 
@@ -387,7 +386,7 @@ internal object BazelIdeSync {
 
         return ModuleModel(
             pkg = pkg,
-            gradlePath = toGradlePath(pkg),
+            gradlePath = toGradlePath(pkg, appPackage),
             isApp = isApp,
             isAndroid = isAndroid,
             namespace = selectNamespace(pkg, group),
@@ -403,9 +402,9 @@ internal object BazelIdeSync {
             srcjars = main.srcjars.toList(),
             unitTestSrcjars = unitTest.srcjars.toList(),
             androidTestSrcjars = androidTest.srcjars.toList(),
-            projectDeps = main.projectDeps.map(::toGradlePath),
-            testProjectDeps = unitTest.projectDeps.map(::toGradlePath),
-            androidTestProjectDeps = androidTest.projectDeps.map(::toGradlePath),
+            projectDeps = main.projectDeps.map { toGradlePath(it, appPackage) },
+            testProjectDeps = unitTest.projectDeps.map { toGradlePath(it, appPackage) },
+            androidTestProjectDeps = androidTest.projectDeps.map { toGradlePath(it, appPackage) },
             compileJars = main.jars.toList(),
             unitTestCompileJars = unitTest.jars.toList(),
             androidTestCompileJars = androidTest.jars.toList(),
@@ -520,33 +519,13 @@ internal object BazelIdeSync {
         }
     }
 
-    fun validateParentDirectories(workspaceDir: File, modules: List<ModuleModel>) {
-        val explicitPaths = modules.mapTo(HashSet()) { it.gradlePath }
-        val missing = LinkedHashMap<String, MutableList<String>>()
-        for (mod in modules) {
-            val segments = mod.gradlePath.trimStart(':').split(':').filter { it.isNotEmpty() }
-            for (i in 1 until segments.size) {
-                val parentGradlePath = ":" + segments.subList(0, i).joinToString(":")
-                if (parentGradlePath in explicitPaths) continue
-                val parentRelDir = segments.subList(0, i).joinToString("/")
-                if (!File(workspaceDir, parentRelDir).isDirectory) {
-                    missing.computeIfAbsent(parentRelDir) { mutableListOf() }.add(
-                        "${mod.pkg} (${mod.gradlePath})",
-                    )
-                }
-            }
-        }
-        require(missing.isEmpty()) {
-            val details = missing.entries.joinToString("; ") { (dir, mods) ->
-                "missing intermediate directory '$dir' required by ${mods.joinToString(", ")}"
-            }
-            "Gradle 9 requires existing directories for all intermediate projects: $details"
-        }
-    }
-
-    fun toGradlePath(pkg: String): String {
+    fun toGradlePath(pkg: String, appPackage: String = "app/base"): String {
         val segments = pkg.split('/').filter { it.isNotEmpty() && it != "kotlin" }
-        return ":" + segments.joinToString(":")
+        return if (pkg == appPackage) {
+            ":" + segments.joinToString(":")
+        } else {
+            ":" + segments.joinToString("-")
+        }
     }
 
     private fun packageOfLabel(label: String): String? {

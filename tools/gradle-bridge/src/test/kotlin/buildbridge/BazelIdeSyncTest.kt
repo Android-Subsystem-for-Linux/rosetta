@@ -1,32 +1,35 @@
 package buildbridge
 
-import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
-/** Unit tests for [BazelIdeSync] path mapping, module aggregation, and Gradle 9 directory checks. */
+/** Unit tests for [BazelIdeSync] flat Gradle logical path mapping and module aggregation. */
 class BazelIdeSyncTest {
-    @get:Rule
-    val tempFolder: TemporaryFolder = TemporaryFolder()
-
     @Test
-    fun toGradlePathStripsKotlinSegment() {
+    fun toGradlePathKeepsAppNestedAndFlattensLibraries() {
         assertEquals(":app:base", BazelIdeSync.toGradlePath("app/base"))
-        assertEquals(":runtime:sentry", BazelIdeSync.toGradlePath("runtime/sentry/kotlin"))
+        assertEquals(":app-webui", BazelIdeSync.toGradlePath("app/webui/kotlin"))
         assertEquals(
-            ":runtime:graphics:turnip",
-            BazelIdeSync.toGradlePath("runtime/graphics/kotlin/turnip"),
+            ":framework-foundation-core",
+            BazelIdeSync.toGradlePath("framework/foundation/kotlin/core"),
+        )
+        assertEquals(":runtime-sentry", BazelIdeSync.toGradlePath("runtime/sentry/kotlin"))
+        assertEquals(
+            ":runtime-graphics-server",
+            BazelIdeSync.toGradlePath("runtime/graphics/kotlin/server"),
         )
         assertEquals(
-            ":runtime:inference:api",
+            ":runtime-graphics-drivers-turnip",
+            BazelIdeSync.toGradlePath("runtime/graphics/kotlin/drivers/turnip"),
+        )
+        assertEquals(
+            ":runtime-inference-api",
             BazelIdeSync.toGradlePath("runtime/inference/kotlin/api"),
         )
-        assertEquals(":tools:gradle-bridge", BazelIdeSync.toGradlePath("tools/gradle-bridge"))
+        assertEquals(":tools-gradle-bridge", BazelIdeSync.toGradlePath("tools/gradle-bridge"))
     }
 
     @Test
@@ -51,7 +54,32 @@ class BazelIdeSyncTest {
         val err = assertThrows(IllegalArgumentException::class.java) {
             BazelIdeSync.aggregateModules(targets, appPackage = "app/base")
         }
-        assertTrue(err.message.orEmpty().contains("Duplicate Gradle path :foo:bar"))
+        assertTrue(err.message.orEmpty().contains("Duplicate Gradle path :foo-bar"))
+    }
+
+    @Test
+    fun aggregateModulesRejectsHyphenSlashFlatteningCollision() {
+        val targets = listOf(
+            BazelIdeSync.TargetInfo(
+                label = "//foo/bar-baz:a",
+                pkg = "foo/bar-baz",
+                name = "a",
+                kind = "kt_jvm_library",
+                srcs = listOf("foo/bar-baz/src/main/kotlin/A.kt"),
+            ),
+            BazelIdeSync.TargetInfo(
+                label = "//foo/bar/baz:b",
+                pkg = "foo/bar/baz",
+                name = "b",
+                kind = "kt_jvm_library",
+                srcs = listOf("foo/bar/baz/src/main/kotlin/B.kt"),
+            ),
+        )
+
+        val err = assertThrows(IllegalArgumentException::class.java) {
+            BazelIdeSync.aggregateModules(targets, appPackage = "app/base")
+        }
+        assertTrue(err.message.orEmpty().contains("Duplicate Gradle path :foo-bar-baz"))
     }
 
     @Test
@@ -105,36 +133,35 @@ class BazelIdeSyncTest {
             .associateBy { it.pkg }
 
         val app = requireNotNull(models["app/base"])
+        assertEquals(":app:base", app.gradlePath)
         assertTrue(app.isApp)
         assertTrue(app.isAndroid)
         assertEquals("com.example.app", app.namespace)
-        assertEquals(listOf(":lib:mid"), app.projectDeps)
+        assertEquals(listOf(":lib-mid"), app.projectDeps)
 
         val leaf = requireNotNull(models["lib/android-leaf"])
+        assertEquals(":lib-android-leaf", leaf.gradlePath)
         assertTrue(leaf.isAndroid)
         assertEquals("com.example.leaf", leaf.namespace)
 
         val mid = requireNotNull(models["lib/mid"])
+        assertEquals(":lib-mid", mid.gradlePath)
         assertTrue(
             "Transitive dependency on Android module must propagate isAndroid",
             mid.isAndroid,
         )
         assertEquals("ide.lib.mid", mid.namespace)
-        assertEquals(listOf(":lib:android-leaf"), mid.projectDeps)
+        assertEquals(listOf(":lib-android-leaf"), mid.projectDeps)
 
         val pureJvm = requireNotNull(models["tools/pure-jvm"])
+        assertEquals(":tools-pure-jvm", pureJvm.gradlePath)
         assertFalse(pureJvm.isAndroid)
         assertEquals("ide.tools.pure_jvm", pureJvm.namespace)
     }
 
     @Test
-    fun validateParentDirectoriesAcceptsFlatKotlinModulesAndRejectsMissingIntermediate() {
-        val ws = tempFolder.root
-        File(ws, "runtime/graphics/kotlin/api").mkdirs()
-        File(ws, "runtime/graphics/kotlin/turnip").mkdirs()
-        File(ws, "runtime/graphics/kotlin/drivers/turnip").mkdirs()
-
-        val validModels = BazelIdeSync.aggregateModules(
+    fun aggregateModulesAllowsDeepKotlinNestingWithoutIntermediateProjects() {
+        val models = BazelIdeSync.aggregateModules(
             listOf(
                 BazelIdeSync.TargetInfo(
                     label = "//runtime/graphics/kotlin/api:api",
@@ -145,21 +172,6 @@ class BazelIdeSyncTest {
                     srcs = listOf("runtime/graphics/kotlin/api/src/main/kotlin/Api.kt"),
                 ),
                 BazelIdeSync.TargetInfo(
-                    label = "//runtime/graphics/kotlin/turnip:turnip",
-                    pkg = "runtime/graphics/kotlin/turnip",
-                    name = "turnip",
-                    kind = "kt_android_library",
-                    isAndroid = true,
-                    srcs = listOf("runtime/graphics/kotlin/turnip/src/main/kotlin/Turnip.kt"),
-                ),
-            ),
-            appPackage = "app/base",
-        )
-        BazelIdeSync.validateParentDirectories(ws, validModels)
-
-        val brokenModels = BazelIdeSync.aggregateModules(
-            listOf(
-                BazelIdeSync.TargetInfo(
                     label = "//runtime/graphics/kotlin/drivers/turnip:turnip",
                     pkg = "runtime/graphics/kotlin/drivers/turnip",
                     name = "turnip",
@@ -168,15 +180,14 @@ class BazelIdeSyncTest {
                     srcs = listOf(
                         "runtime/graphics/kotlin/drivers/turnip/src/main/kotlin/Turnip.kt",
                     ),
+                    directDeps = listOf("//runtime/graphics/kotlin/api:api"),
                 ),
             ),
             appPackage = "app/base",
-        )
-        val err = assertThrows(IllegalArgumentException::class.java) {
-            BazelIdeSync.validateParentDirectories(ws, brokenModels)
-        }
-        val msg = err.message.orEmpty()
-        assertTrue(msg, msg.contains("runtime/graphics/drivers"))
-        assertTrue(msg, msg.contains("runtime/graphics/kotlin/drivers/turnip"))
+        ).associateBy { it.pkg }
+
+        val turnip = requireNotNull(models["runtime/graphics/kotlin/drivers/turnip"])
+        assertEquals(":runtime-graphics-drivers-turnip", turnip.gradlePath)
+        assertEquals(listOf(":runtime-graphics-api"), turnip.projectDeps)
     }
 }
