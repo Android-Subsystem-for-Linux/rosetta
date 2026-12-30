@@ -50,6 +50,7 @@ py_library(
     srcs = [
         "android_versions_sync.py",
         "dep_policy.py",
+        "kotlin_analysis_sync_test.py",
         "no_duplicate_deps.py",
         "repo_layout_test.py",
         "run_mypy.py",
@@ -395,6 +396,7 @@ ktlint_test(
         "//tools/apk-packer/zip-support:kt_srcs",
         "//tools/bridge-common:kt_srcs",
         "//tools/gobind/kotlin:kt_srcs",
+        "//tools/gradle-bridge:kt_srcs",
         "//tools/hilt-bridge:kt_srcs",
         "//tools/ksp2-bridge:kt_srcs",
         "//tools/lint-bridge/android-lint:kt_srcs",
@@ -478,6 +480,8 @@ py_test(
     args = [
         "--starlark-manifest",
         "$(rootpath @workspace_starlark//:manifest.json)",
+        "--layout-manifest",
+        "$(rootpath @workspace_starlark//:layout_manifest.json)",
         "--targets-bzl",
         "$(rootpath :kotlin_analysis_targets.bzl)",
         "--lint-build",
@@ -486,6 +490,7 @@ py_test(
     data = [
         ":BUILD.bazel",
         ":kotlin_analysis_targets.bzl",
+        "@workspace_starlark//:layout_manifest.json",
         "@workspace_starlark//:manifest.json",
         "@workspace_starlark//:srcs",
     ],

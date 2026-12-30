@@ -23,11 +23,13 @@ def _call_name_kw(call: ast.Call) -> str | None:
 
 def _collect_expected_targets(
     manifest_path: Path,
-) -> tuple[list[str], set[str]]:
+) -> tuple[list[str], set[str], set[str], list[str]]:
     manifest: dict[str, str] = json.loads(manifest_path.read_text(encoding="utf-8"))
     repo_dir = manifest_path.parent
     analysis_targets: set[str] = set()
     kt_srcs_targets: set[str] = set()
+    build_pkgs: set[str] = set()
+    stray_ktlint_tests: list[str] = []
 
     for staged, rel in manifest.items():
         if rel.startswith("3rdparty/"):
@@ -36,6 +38,7 @@ def _collect_expected_targets(
         if basename not in ("BUILD", "BUILD.bazel"):
             continue
         pkg = rel.rsplit("/", 1)[0] if "/" in rel else ""
+        build_pkgs.add(pkg)
         tree = ast.parse((repo_dir / staged).read_text(encoding="utf-8"), filename=rel)
         for stmt in tree.body:
             if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)):
@@ -54,8 +57,39 @@ def _collect_expected_targets(
                 kt_srcs_targets.add(f"//{pkg}:kt_srcs")
             elif fn == "filegroup" and name == "kt_srcs":
                 kt_srcs_targets.add(f"//{pkg}:kt_srcs")
+            elif fn == "ktlint_test" and pkg != "bazel/lint":
+                stray_ktlint_tests.append(f"//{pkg}:{name}")
 
-    return sorted(analysis_targets), kt_srcs_targets
+    return sorted(analysis_targets), kt_srcs_targets, build_pkgs, sorted(stray_ktlint_tests)
+
+
+def _owning_package(rel_path: str, build_pkgs: set[str]) -> str | None:
+    cur = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
+    while True:
+        if cur in build_pkgs:
+            return cur
+        if not cur:
+            return None
+        cur = cur.rsplit("/", 1)[0] if "/" in cur else ""
+
+
+def _find_uncovered_kt_packages(
+    layout_manifest_path: Path,
+    build_pkgs: set[str],
+    kt_srcs_targets: set[str],
+) -> list[str]:
+    layout = json.loads(layout_manifest_path.read_text(encoding="utf-8"))
+    files = layout.get("files", [])
+    uncovered: set[str] = set()
+    for rel in files:
+        if not isinstance(rel, str) or rel.startswith("3rdparty/") or not rel.endswith(".kt"):
+            continue
+        pkg = _owning_package(rel, build_pkgs)
+        if pkg is None:
+            uncovered.add(rel)
+        elif f"//{pkg}:kt_srcs" not in kt_srcs_targets:
+            uncovered.add(f"//{pkg}")
+    return sorted(uncovered)
 
 
 def _load_checked_in_analysis_targets(bzl_path: Path) -> list[str]:
@@ -90,15 +124,16 @@ def _load_sharded_ktlint_srcs(lint_build_path: Path) -> list[str]:
     return srcs
 
 
-def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--starlark-manifest", type=Path, required=True)
-    parser.add_argument("--targets-bzl", type=Path, required=True)
-    parser.add_argument("--lint-build", type=Path, required=True)
-    args = parser.parse_args(argv)
-
-    expected_analysis, expected_kt_srcs = _collect_expected_targets(args.starlark_manifest)
-    actual_analysis = _load_checked_in_analysis_targets(args.targets_bzl)
+def check_sync(
+    starlark_manifest: Path,
+    targets_bzl: Path,
+    lint_build: Path,
+    layout_manifest: Path | None = None,
+) -> list[str]:
+    expected_analysis, expected_kt_srcs, build_pkgs, stray_ktlint = _collect_expected_targets(
+        starlark_manifest
+    )
+    actual_analysis = _load_checked_in_analysis_targets(targets_bzl)
     errors: list[str] = []
 
     if actual_analysis != sorted(set(actual_analysis)):
@@ -114,7 +149,20 @@ def main(argv: list[str]) -> int:
             "Stale entries in bazel/lint/kotlin_analysis_targets.bzl: " + ", ".join(extra_analysis)
         )
 
-    actual_kt_srcs_list = _load_sharded_ktlint_srcs(args.lint_build)
+    if stray_ktlint:
+        errors.append(
+            "Standalone ktlint_test outside bazel/lint/BUILD.bazel (export :kt_srcs instead): "
+            + ", ".join(stray_ktlint)
+        )
+
+    if layout_manifest is not None:
+        uncovered = _find_uncovered_kt_packages(layout_manifest, build_pkgs, expected_kt_srcs)
+        if uncovered:
+            errors.append(
+                "Kotlin packages with .kt files missing :kt_srcs export: " + ", ".join(uncovered)
+            )
+
+    actual_kt_srcs_list = _load_sharded_ktlint_srcs(lint_build)
     if len(actual_kt_srcs_list) != len(set(actual_kt_srcs_list)):
         errors.append(
             "Duplicate :kt_srcs entries across ktlint_*_test shards in bazel/lint/BUILD.bazel"
@@ -131,6 +179,23 @@ def main(argv: list[str]) -> int:
             + ", ".join(extra_kt)
         )
 
+    return errors
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--starlark-manifest", type=Path, required=True)
+    parser.add_argument("--layout-manifest", type=Path, default=None)
+    parser.add_argument("--targets-bzl", type=Path, required=True)
+    parser.add_argument("--lint-build", type=Path, required=True)
+    args = parser.parse_args(argv)
+
+    errors = check_sync(
+        args.starlark_manifest,
+        args.targets_bzl,
+        args.lint_build,
+        args.layout_manifest,
+    )
     if errors:
         for err in errors:
             print(f"ERROR: {err}", file=sys.stderr)

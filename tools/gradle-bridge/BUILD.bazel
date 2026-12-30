@@ -1,9 +1,8 @@
-load("//bazel/rules:android_lint.bzl", "ktlint_test")
-
-ktlint_test(
-    name = "ktlint_test",
+filegroup(
+    name = "kt_srcs",
     srcs = glob([
         "src/main/kotlin/**/*.kt",
         "src/test/kotlin/**/*.kt",
     ]),
+    visibility = ["//bazel/lint:__pkg__"],
 )

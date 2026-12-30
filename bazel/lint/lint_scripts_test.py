@@ -10,7 +10,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bazel.lint import android_versions_sync, dep_policy, repo_layout_test
+from bazel.lint import (
+    android_versions_sync,
+    dep_policy,
+    kotlin_analysis_sync_test,
+    repo_layout_test,
+)
 
 _VIOLATION_RE = re.compile(r"^\[([A-Z0-9_]+)\]\s+(.+?):\s+(.*)$")
 
@@ -768,6 +773,62 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
             "M4_MULTIPLE_RUST_CRATES",
             "r6_macro/BUILD.bazel",
             "rust_proc_macro:derive",
+        )
+
+    def test_kotlin_analysis_sync_rejects_standalone_ktlint_and_uncovered_kt_pkg(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tool_ok.BUILD.bazel").write_text(
+                'filegroup(name = "kt_srcs", srcs = glob(["src/main/kotlin/**/*.kt"]))\n',
+                encoding="utf-8",
+            )
+            (root / "tool_stray.BUILD.bazel").write_text(
+                'ktlint_test(name = "ktlint_test", srcs = glob(["src/main/kotlin/**/*.kt"]))\n',
+                encoding="utf-8",
+            )
+            (root / "tool_missing.BUILD.bazel").write_text(
+                'kt_jvm_library(name = "lib", srcs = ["src/main/kotlin/Foo.kt"])\n',
+                encoding="utf-8",
+            )
+            manifest = root / "manifest.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "tool_ok.BUILD.bazel": "tools/ok/BUILD.bazel",
+                        "tool_stray.BUILD.bazel": "tools/stray/BUILD.bazel",
+                        "tool_missing.BUILD.bazel": "tools/missing/BUILD.bazel",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            layout = root / "layout_manifest.json"
+            layout.write_text(
+                json.dumps(
+                    {
+                        "files": [
+                            "tools/ok/src/main/kotlin/Ok.kt",
+                            "tools/stray/src/main/kotlin/Stray.kt",
+                            "tools/missing/src/main/kotlin/Foo.kt",
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            targets_bzl = root / "kotlin_analysis_targets.bzl"
+            targets_bzl.write_text("KOTLIN_ANALYSIS_TARGETS = []\n", encoding="utf-8")
+            lint_build = root / "lint.BUILD.bazel"
+            lint_build.write_text(
+                'ktlint_test(name = "ktlint_tools_test", srcs = ["//tools/ok:kt_srcs"])\n',
+                encoding="utf-8",
+            )
+            errors = kotlin_analysis_sync_test.check_sync(manifest, targets_bzl, lint_build, layout)
+        self.assertTrue(
+            any("Standalone ktlint_test" in e and "//tools/stray:ktlint_test" in e for e in errors),
+            errors,
+        )
+        self.assertTrue(
+            any("missing :kt_srcs" in e and "//tools/missing" in e for e in errors),
+            errors,
         )
 
 
