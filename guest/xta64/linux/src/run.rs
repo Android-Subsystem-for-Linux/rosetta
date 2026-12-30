@@ -284,7 +284,19 @@ unsafe fn dispatch(emu: *mut x64emu_s, event: ExecutionEvent) {
         let rip = || ffi::rip(emu) as usize as *mut c_void;
         match event.exit {
             ExecutionExit::Retry | ExecutionExit::Returned | ExecutionExit::NativeTarget => {}
-            ExecutionExit::Syscall => ffi::box64::EmuX64Syscall(emu.cast()),
+            ExecutionExit::Syscall => {
+                // x86_64 rt_sigreturn (15) 仅由 sa_restorer 桩在 Box64 `RunFunctionHandler`
+                // (`quitonlongjmp == 2`) 中调用；Box64 已在 `my_sigactionhandler_oldcode` 恢复现场
+                // 并依赖宿主内核 rt_sigreturn 返回，上游 x64syscall.c 透传宿主 __NR_rt_sigreturn 会崩溃。
+                if !is_32bits
+                    && (*emu).flags.quitonlongjmp() == 2
+                    && ((*emu).regs[ffi::box64::_RAX as usize].q[0] as u32) == 15
+                {
+                    (*emu).quit = 1;
+                } else {
+                    ffi::box64::EmuX64Syscall(emu.cast());
+                }
+            }
             ExecutionExit::Breakpoint => {
                 // R_RIP 已越过 0xCC；64 位 bridge 登记直调缓存，32 位交由 EmuInt3 -> x86Int3 处理。
                 let mut address = ffi::rip(emu);
@@ -345,7 +357,20 @@ unsafe fn interrupt(emu: *mut x64emu_s, detail: u64, is_32bits: bool) {
             ffi::box64::EmitInterruption(emu, vector, ffi::rip(emu) as usize as *mut c_void);
         } else if vector == 0x80 {
             ffi::set_rip(emu, advance(ffi::rip(emu)));
-            ffi::box64::EmuX86Syscall(emu.cast());
+            // 32 位 sigreturn (119) / rt_sigreturn (173) 经 `RunFunctionHandler32` (`quitonlongjmp == 2`)
+            // 调用；上游 `x86syscall_32.c` 注释掉了这两个调用并落入 `-ENOSYS` 而不置 `quit = 1`，
+            // 会越过 `int 0x80` 踩踏后续字节。
+            if is_32bits
+                && (*emu).flags.quitonlongjmp() == 2
+                && matches!(
+                    (*emu).regs[ffi::box64::_RAX as usize].q[0] as u32,
+                    119 | 173
+                )
+            {
+                (*emu).quit = 1;
+            } else {
+                ffi::box64::EmuX86Syscall(emu.cast());
+            }
         } else if vector == 0x03 {
             ffi::set_rip(emu, advance(ffi::rip(emu)));
             ffi::box64::EmitSignal(emu, ffi::box64::X64_SIGTRAP as c_int, ptr::null_mut(), 3);

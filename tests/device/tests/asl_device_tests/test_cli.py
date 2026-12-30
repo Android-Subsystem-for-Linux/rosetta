@@ -27,11 +27,13 @@ _EXPECTED_COMMANDS = {
     "install",
     "instrument",
     "netbench",
+    "nodejs-x64",
     "ntsync",
     "queue",
     "runsc",
     "shim",
     "syscall",
+    "tso-litmus",
     "upstream",
     "upstream-compare",
     "wine",
@@ -83,6 +85,10 @@ def test_cli_validation_fails_fast() -> None:
         ["wine"],
         ["wine", "--serial", "DEV1", "--dxvk", "4"],
         ["wine", "--serial", "DEV1", "--vkd3d", "maybe"],
+        ["nodejs-x64"],
+        ["nodejs-x64", "--serial", "DEV1", "--env", "NO_EQUALS"],
+        ["tso-litmus", "--rounds", "0"],
+        ["tso-litmus", "--env", "NO_EQUALS"],
     )
     for argv in bad_invocations:
         res = runner.invoke(cli, argv, env={"ANDROID_SERIAL": ""})

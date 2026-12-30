@@ -9,6 +9,7 @@ from ..core.bazel import bazel_build_outputs, first_target_output, target_output
 from ..core.context import DeviceContext
 from ..core.stats import copy_file
 from .box64 import (
+    SIGNAL_YMM_PROGRAM,
     box64_suite_specs,
     collect_box64_files,
     index_box64_data,
@@ -52,7 +53,10 @@ def run_x64_inputs(
     copy_file(test01, os.path.join(rootfs, "dynamic"), 0o755)
 
     for probe in outputs.get("//guest/xta64/linux/tests/guest:all_probes", []):
-        copy_file(probe, os.path.join(rootfs, os.path.basename(probe)), 0o755)
+        probe_name = os.path.basename(probe)
+        copy_file(probe, os.path.join(rootfs, probe_name), 0o755)
+        if probe_name == "signal-ymm":
+            data_files[SIGNAL_YMM_PROGRAM] = probe
 
     if official or manifest:
         tests = (
@@ -65,6 +69,8 @@ def run_x64_inputs(
             ]
         )
         staged = collect_box64_files(tests, data_files)
+        if arch in ("64", "all") and SIGNAL_YMM_PROGRAM in data_files:
+            staged[SIGNAL_YMM_PROGRAM] = data_files[SIGNAL_YMM_PROGRAM]
         for rel in sorted(staged):
             copy_file(staged[rel], os.path.join(rootfs, "box64", rel), 0o755)
     print(rootfs)

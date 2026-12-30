@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import click
 
-from .cli_common import DURATION, arg, opt, register_command
+from .cli_common import DURATION, ENV_PAIR, arg, opt, register_command
 from .core.context import DeviceContext
 from .ops.install import (
     SPLIT_FEATURES,
@@ -16,6 +16,7 @@ from .ops.instrument import run_instrument
 from .runtime.gotest import run_go_tests, run_runsc_tests
 from .x64.box64 import run_box64, run_box64_suite
 from .x64.inputs import run_x64_inputs
+from .x64.nodejs import NODEJS_X64_DEFAULT_IMAGES, run_nodejs_x64
 
 
 def register_x64_and_ops_commands(group: click.Group) -> None:
@@ -86,6 +87,49 @@ def register_x64_and_ops_commands(group: click.Group) -> None:
             ),
             opt("--timeout", "timeout_sec", type=DURATION, default="2m", help="Per-test deadline."),
         ],
+    )
+    register_command(
+        group,
+        "nodejs-x64",
+        "Run official dynamic Node.js x64 (linux/amd64) E2E checks (version, compute, Wasm, worker_threads, crypto, https).",
+        run_nodejs_x64,
+        [
+            opt(
+                "--image",
+                "images",
+                multiple=True,
+                help=(
+                    "linux/amd64 Node.js image(s) to verify; repeatable "
+                    f"(default {', '.join(NODEJS_X64_DEFAULT_IMAGES)})."
+                ),
+            ),
+            opt(
+                "--pull",
+                is_flag=True,
+                default=False,
+                help="Pull missing or non-amd64 image(s) for linux/amd64 via the device Docker daemon.",
+            ),
+            opt(
+                "--https-url",
+                default="",
+                help="Optional live https:// URL to verify in addition to self-contained loopback TLS.",
+            ),
+            opt(
+                "--env",
+                "env_vars",
+                type=ENV_PAIR,
+                multiple=True,
+                help="Extra container NAME=VALUE (e.g. BOX64_DYNAREC_STRONGMEM=2); repeatable.",
+            ),
+            opt(
+                "--timeout",
+                "timeout_sec",
+                type=DURATION,
+                default="5m",
+                help="Per-image container deadline (e.g. 5m, 300s).",
+            ),
+        ],
+        require_serial=True,
     )
     register_command(
         group,

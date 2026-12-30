@@ -67,7 +67,14 @@ def test_docker_client_http_endpoints(tmp_path: Path) -> None:
         def do_GET(self) -> None:
             requests_seen.append(("GET", self.path))
             if self.path == "/images/test%3Alatest/json":
-                self._send_json(200, {"Config": {"Labels": {"dev.asl.digest": "abc123"}}})
+                self._send_json(
+                    200,
+                    {
+                        "Id": "sha256:test",
+                        "Architecture": "amd64",
+                        "Config": {"Labels": {"dev.asl.digest": "abc123"}},
+                    },
+                )
             elif self.path == "/images/error%3Alatest/json":
                 self._send_json(500, {"message": "inspect daemon boom"})
             elif self.path == "/images/missing%3Alatest/json":
@@ -87,8 +94,15 @@ def test_docker_client_http_endpoints(tmp_path: Path) -> None:
             if length > 0:
                 self.rfile.read(length)
             if self.path.startswith("/images/create?"):
-                self._send_json(200, {"status": "sha256:new"})
-            elif self.path == "/containers/create":
+                if "bad%3Apull" in self.path:
+                    payload = b'{"status":"Pulling"}\n{"error":"manifest unknown"}\n'
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                else:
+                    self._send_json(200, {"status": "sha256:new"})
+            elif self.path.startswith("/containers/create"):
                 self._send_json(201, {"Id": "cid1"})
             elif self.path == "/containers/cid1/start":
                 self.send_response(204)
@@ -215,8 +229,23 @@ def test_docker_client_http_endpoints(tmp_path: Path) -> None:
                     tar_path=str(tar_file),
                 )
 
-            cid = docker.create_container("test:latest", ["/bin/sh"])
+            cid = docker.create_container("test:latest", ["/bin/sh"], platform="linux/amd64")
             assert cid == "cid1"
+            assert any(
+                m == "POST" and p == "/containers/create?platform=linux%2Famd64"
+                for m, p in requests_seen
+            )
+            info = docker.inspect_image("test:latest")
+            assert info is not None and info["Architecture"] == "amd64"
+            assert docker.inspect_image("missing:latest") is None
+            docker.pull_image("node:20-slim", platform="linux/amd64")
+            assert any(
+                m == "POST"
+                and p == "/images/create?fromImage=node%3A20-slim&platform=linux%2Famd64"
+                for m, p in requests_seen
+            )
+            with pytest.raises(RuntimeError, match="manifest unknown"):
+                docker.pull_image("bad:pull", platform="linux/amd64")
             docker.start_container(cid)
             assert docker.container_ip(cid) == "172.17.0.2"
             out, err = docker.exec_container(cid, ["/bin/echo", "hi"])

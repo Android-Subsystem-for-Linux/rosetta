@@ -86,6 +86,7 @@ fn main() {
         .allowlist_var("_DS")
         .allowlist_var("_FS")
         .allowlist_var("_GS")
+        .allowlist_var("_RAX")
         .allowlist_var("_RBX")
         .allowlist_var("_RSP")
         .allowlist_var("_RBP")

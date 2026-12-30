@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import struct
 import sys
@@ -167,23 +168,51 @@ class DockerClient:
                 raise RuntimeError(f"{op} status={resp.status_code} body={msg}")
             return demux_docker_stream(resp.iter_bytes(), on_stderr_line)
 
-    def image_exists(self, ref: str) -> bool:
-        resp = self._client.get(f"/images/{urllib.parse.quote(ref, safe='')}/json", timeout=15.0)
-        if resp.status_code == 404:
-            return False
-        if resp.status_code != 200:
-            raise RuntimeError(f"inspect image {ref} status={resp.status_code} body={resp.text}")
-        return True
-
-    def image_label(self, ref: str, key: str) -> str | None:
+    def inspect_image(self, ref: str) -> dict[str, Any] | None:
         resp = self._client.get(f"/images/{urllib.parse.quote(ref, safe='')}/json", timeout=15.0)
         if resp.status_code == 404:
             return None
         if resp.status_code != 200:
             raise RuntimeError(f"inspect image {ref} status={resp.status_code} body={resp.text}")
-        labels = resp.json().get("Config", {}).get("Labels") or {}
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise RuntimeError(f"inspect image {ref} returned non-object JSON")
+        return data
+
+    def image_exists(self, ref: str) -> bool:
+        return self.inspect_image(ref) is not None
+
+    def image_label(self, ref: str, key: str) -> str | None:
+        info = self.inspect_image(ref)
+        if info is None:
+            return None
+        labels = info.get("Config", {}).get("Labels") or {}
         val = labels.get(key)
         return str(val) if val is not None else None
+
+    def pull_image(self, ref: str, *, platform: str = "", timeout: float = 600.0) -> None:
+        params: list[tuple[str, str]] = [("fromImage", ref)]
+        if platform:
+            params.append(("platform", platform))
+        with self._client.stream(
+            "POST",
+            f"/images/create?{urllib.parse.urlencode(params)}",
+            timeout=timeout,
+        ) as resp:
+            if resp.status_code != 200:
+                msg = resp.read()[:4096].decode("utf-8", errors="replace")
+                raise RuntimeError(f"pull image {ref} status={resp.status_code} body={msg}")
+            for line in resp.iter_lines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    event = json.loads(stripped)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and (event.get("error") or event.get("errorDetail")):
+                    detail = event.get("error") or event.get("errorDetail")
+                    raise RuntimeError(f"pull image {ref} failed: {detail}")
 
     def import_image_file(
         self,
@@ -262,6 +291,8 @@ class DockerClient:
         cmd: Sequence[str],
         labels: Mapping[str, str] | None = None,
         env: Sequence[str] | None = None,
+        *,
+        platform: str = "",
     ) -> str:
         return self.create_container_with_config(
             {
@@ -270,12 +301,21 @@ class DockerClient:
                 "Env": list(env) if env else None,
                 "Labels": dict(labels) if labels else None,
                 "Tty": False,
-            }
+            },
+            platform=platform,
         )
 
-    def create_container_with_config(self, body: Mapping[str, Any]) -> str:
+    def create_container_with_config(
+        self,
+        body: Mapping[str, Any],
+        *,
+        platform: str = "",
+    ) -> str:
+        path = "/containers/create"
+        if platform:
+            path += f"?{urllib.parse.urlencode([('platform', platform)])}"
         res: dict[str, Any] = self._request_json(
-            "create container", "POST", "/containers/create", body=dict(body), ok_codes=(201,)
+            "create container", "POST", path, body=dict(body), ok_codes=(201,)
         )
         cid = str(res.get("Id", ""))
         if not cid:

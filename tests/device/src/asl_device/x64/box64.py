@@ -14,10 +14,12 @@ from ..core.bazel import bazel_build_outputs, first_target_output, target_output
 from ..core.context import APP_PACKAGE, APP_TARGET, DeviceContext, check_exit_code
 from ..core.native_runner import run_runsc_bundle
 from ..core.rootfs import write_tar_file
-from ..core.stats import OMIT_EMPTY, JsonModel, copy_file, read_json, write_json
+from ..core.stats import OMIT_EMPTY, JsonModel, read_json, write_json
 from ..runtime.hosted import HostedRun, prepare_hosted
 
 BOX64_BASE_ENV: tuple[str, ...] = ("BOX64_LOG=0", "BOX64_NOBANNER=1", "BOX64_DYNACACHE=0")
+SIGNAL_YMM_TARGET = "//guest/xta64/linux/tests/guest:signal-ymm"
+SIGNAL_YMM_PROGRAM = "probes/signal-ymm"
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,19 @@ class Box64Test:
     args: tuple[str, ...]
     reference: str
     env: tuple[str, ...]
+    expected_exit: int = 0
+    expected_stdout: bytes | None = None
+
+
+SIGNAL_YMM_TEST = Box64Test(
+    name="xta64_signal_ymm",
+    program=SIGNAL_YMM_PROGRAM,
+    args=(),
+    reference="",
+    env=(),
+    expected_exit=40,
+    expected_stdout=b"xta64 signal ymm: ok\n",
+)
 
 
 @dataclass
@@ -53,11 +68,32 @@ def read_box64_manifest(path: str) -> list[Box64Test]:
             name=str(item["name"]),
             program=str(item["program"]),
             args=tuple(str(a) for a in (item.get("args") or [])),
-            reference=str(item["reference"]),
+            reference=str(item.get("reference") or ""),
             env=tuple(str(e) for e in (item.get("env") or [])),
+            expected_exit=int(item.get("expected_exit", 0)),
+            expected_stdout=(
+                str(item["expected_stdout"]).encode("utf-8")
+                if "expected_stdout" in item and item["expected_stdout"] is not None
+                else None
+            ),
         )
         for item in raw_tests
     ]
+
+
+def _serialize_box64_test(test: Box64Test) -> dict[str, object]:
+    entry: dict[str, object] = {
+        "name": test.name,
+        "program": test.program,
+        "args": list(test.args),
+        "reference": test.reference,
+        "env": list(test.env),
+    }
+    if test.expected_exit != 0:
+        entry["expected_exit"] = test.expected_exit
+    if test.expected_stdout is not None:
+        entry["expected_stdout"] = test.expected_stdout.decode("utf-8")
+    return entry
 
 
 def index_box64_data(paths: Sequence[str]) -> dict[str, str]:
@@ -111,6 +147,9 @@ def load_box64_suite(
 ) -> tuple[list[str], list[Box64Test], dict[str, str]]:
     specs = box64_suite_specs(arch)
     targets = [target for pair in specs for target in pair]
+    include_signal_ymm = arch in ("64", "all")
+    if include_signal_ymm:
+        targets.append(SIGNAL_YMM_TARGET)
     outputs, _ = bazel_build_outputs(ctx, "", *targets)
     manifest_paths: list[str] = []
     tests: list[Box64Test] = []
@@ -120,7 +159,11 @@ def load_box64_suite(
         manifest_paths.append(manifest_path)
         tests.extend(read_box64_manifest(manifest_path))
         data_paths.extend(target_outputs(outputs, data_target))
-    return manifest_paths, tests, index_box64_data(data_paths)
+    data_files = index_box64_data(data_paths)
+    if include_signal_ymm:
+        data_files[SIGNAL_YMM_PROGRAM] = first_target_output(outputs, SIGNAL_YMM_TARGET)
+        tests.append(SIGNAL_YMM_TEST)
+    return manifest_paths, tests, data_files
 
 
 def box64_environment() -> dict[str, str]:
@@ -143,18 +186,21 @@ def run_box64_tests(
 ) -> None:
     results: list[Box64Result] = []
     for test in tests:
-        ref_path = data_files.get(test.reference)
-        if ref_path is None:
-            raise RuntimeError(
-                f"{test.name}: missing reference {test.reference} in @box64_src//:official_tests_data"
-            )
-        reference = Path(ref_path).read_bytes()
+        if test.expected_stdout is not None:
+            reference = test.expected_stdout
+        else:
+            ref_path = data_files.get(test.reference)
+            if ref_path is None:
+                raise RuntimeError(
+                    f"{test.name}: missing reference {test.reference} in @box64_src//:official_tests_data"
+                )
+            reference = Path(ref_path).read_bytes()
         env = [*BOX64_BASE_ENV, *test.env]
         started = time.monotonic()
         rc, timed_out, stdout = exec_one(test, env)
         elapsed = time.monotonic() - started
         match = stdout == reference
-        ok_run = rc == 0 and not timed_out and match
+        ok_run = rc == test.expected_exit and not timed_out and match
         print(f"{test.name:<28s} exit={rc} ref={str(match).lower()} {elapsed:.2f}s")
         results.append(
             Box64Result(
@@ -289,30 +335,13 @@ def _execute_box64_runsc(
 
 
 def run_box64(ctx: DeviceContext, *, arch: str = "64", list_only: bool) -> None:
-    manifest_srcs, tests, data_files = load_box64_suite(ctx, arch=arch)
+    _, tests, data_files = load_box64_suite(ctx, arch=arch)
     manifest_dst = os.path.join(ctx.report, "manifest.json")
-    if len(manifest_srcs) == 1:
-        copy_file(manifest_srcs[0], manifest_dst, 0o644)
-    else:
-        write_json(
-            manifest_dst,
-            {
-                "tests": [
-                    {
-                        "name": t.name,
-                        "program": t.program,
-                        "args": list(t.args),
-                        "reference": t.reference,
-                        "env": list(t.env),
-                    }
-                    for t in tests
-                ]
-            },
-        )
+    write_json(manifest_dst, {"tests": [_serialize_box64_test(t) for t in tests]})
     if list_only:
         for test in tests:
             print(test.name)
-        print(f"{len(tests)} upstream tests; manifest: {manifest_dst}")
+        print(f"{len(tests)} tests; manifest: {manifest_dst}")
         return
     if not ctx.serial:
         raise ValueError("--serial is required: runsc connects to that device")
@@ -330,21 +359,29 @@ def run_box64_suite(
 ) -> None:
     if not rootfs:
         raise ValueError("box64-suite requires --rootfs")
+    rootfs_abs = ctx.path(rootfs)
     _, tests, data_files = load_box64_suite(ctx, arch=arch)
     if manifest:
         tests = read_box64_manifest(ctx.path(manifest))
-    with prepare_hosted(ctx, ctx.path(rootfs)) as session:
+    with prepare_hosted(ctx, rootfs_abs) as session:
 
         def _exec_one(test: Box64Test, box_env: list[str]) -> tuple[int, bool, bytes]:
             report = os.path.join(ctx.report, test.name)
             lib_dir = "/box64/x86lib" if test.program.startswith("tests32/") else "/box64/x64lib"
+            guest_prog = f"/box64/{test.program}"
+            if (
+                test.program == SIGNAL_YMM_PROGRAM
+                and not os.path.isfile(os.path.join(rootfs_abs, "box64", test.program))
+                and os.path.isfile(os.path.join(rootfs_abs, "signal-ymm"))
+            ):
+                guest_prog = "/signal-ymm"
             code = session.run(
                 report,
                 HostedRun(
                     data=f"data-{test.name}",
                     environment=[f"BOX64_LD_LIBRARY_PATH={lib_dir}", *box_env],
                     timeout_sec=timeout_sec,
-                    argv=["/boot", f"/box64/{test.program}", *test.args],
+                    argv=["/boot", guest_prog, *test.args],
                 ),
             )
             stdout_path = Path(report, "guest.stdout")

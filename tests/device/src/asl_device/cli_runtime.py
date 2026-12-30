@@ -9,7 +9,12 @@ from .runtime.audio import run_audio_oboe
 from .runtime.hosted import run_hosted
 from .runtime.inference import run_inference
 from .runtime.interop import run_execution, run_floating, run_queue, run_syscall, run_wine_probe
-from .runtime.shim import run_shim
+from .runtime.shim import (
+    TSO_LITMUS_DEFAULT_FILTER,
+    TSO_LITMUS_DEFAULT_ROUNDS,
+    run_shim,
+    run_tso_litmus,
+)
 from .runtime.wine import WINE_IMAGE_DEFAULT, run_wine
 
 
@@ -46,6 +51,42 @@ def register_runtime_commands(group: click.Group) -> None:
                 help="NAME=VALUE for test process; repeatable.",
             ),
             arg("extra_args", nargs=-1, type=click.UNPROCESSED),
+        ],
+    )
+    register_command(
+        group,
+        "tso-litmus",
+        "Run multi-core x64 TSO litmus tests (x64_ordering.rs) on device.",
+        run_tso_litmus,
+        [
+            opt(
+                "--rounds",
+                type=POS_INT,
+                default=TSO_LITMUS_DEFAULT_ROUNDS,
+                help=(
+                    "Iterations per litmus scenario via SHIM_ORDERING_ROUNDS "
+                    f"(default {TSO_LITMUS_DEFAULT_ROUNDS})."
+                ),
+            ),
+            opt(
+                "--release/--debug",
+                default=True,
+                help="Build shim_unit_test with android_release (default) or android_debug.",
+            ),
+            opt("--binary", default="", help="Run an already built shim_unit_test binary."),
+            opt(
+                "--filter",
+                "test_filter",
+                default=TSO_LITMUS_DEFAULT_FILTER,
+                help=f"Rust test filter prefix (default {TSO_LITMUS_DEFAULT_FILTER}).",
+            ),
+            opt(
+                "--env",
+                "env_vars",
+                type=ENV_PAIR,
+                multiple=True,
+                help="Extra NAME=VALUE for test process; repeatable.",
+            ),
         ],
     )
     register_command(
