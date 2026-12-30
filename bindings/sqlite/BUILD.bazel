@@ -2,6 +2,7 @@ load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library")
 load("@rules_python//python:defs.bzl", "py_test")
 load("//bazel/rules:aar_jni.bzl", "aar_jni_libs")
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/toolchains:android_versions.bzl", "ANDROIDX_SQLITE_VERSION", "SQLITE_VERSION")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -98,7 +99,7 @@ _SQLITE_REQUIRED_EXPORTS = [
 
 aar_jni_libs(
     name = "sqlite_bundled_jni",
-    aar = "@android_maven//:androidx_sqlite_sqlite_bundled_android_aar_2_7_1_extension",
+    aar = "@android_maven//:androidx_sqlite_sqlite_bundled_android_aar_%s_extension" % ANDROIDX_SQLITE_VERSION.replace(".", "_"),
     abi = "arm64-v8a",
     extra_files = {
         "META-INF/androidx/sqlite/sqlite-bundled/LICENSE.txt": "LICENSE.txt",
@@ -132,16 +133,24 @@ cc_import(
     target_compatible_with = _ANDROID_ARM64,
 )
 
-# ABI version contract: @bench_sqlite provides sqlite3.h 3.55.0 (3055000), whereas
-# androidx.sqlite:sqlite-bundled:2.7.1 ships libsqliteJni.so built from SQLite 3.50.1.
-# All 81 required sqlite3_* exports match; mattn/go-sqlite3@v1.14.55 must not enable
-# `SQLITE_VERSION_NUMBER >= 3051000` API branches until header and runtime are pinned together.
+# Strict three-way ABI version lock: sqlite3.h (from @bench_sqlite) == SQLITE_VERSION
+# (android_versions.bzl) == sqlite3_version embedded in libsqliteJni.so (androidx.sqlite:sqlite-bundled).
 py_test(
     name = "sqlite_header_abi_test",
     size = "small",
     srcs = ["sqlite_header_abi_test.py"],
-    args = ["$(rlocationpath @bench_sqlite//:sqlite3.h)"] + _SQLITE_REQUIRED_EXPORTS,
-    data = ["@bench_sqlite//:sqlite3.h"],
+    args = [
+        SQLITE_VERSION,
+        "$(rlocationpath @bench_sqlite//:sqlite3.h)",
+        "$(rlocationpath :sqlite_bundled_so)",
+        "$(rlocationpath //bazel/toolchains/ndk:llvm_readelf)",
+    ] + _SQLITE_REQUIRED_EXPORTS,
+    data = [
+        ":sqlite_bundled_so",
+        "//bazel/toolchains/ndk:llvm_readelf",
+        "//bazel/toolchains/ndk:llvm_runtime_libs",
+        "@bench_sqlite//:sqlite3.h",
+    ],
     main = "sqlite_header_abi_test.py",
 )
 

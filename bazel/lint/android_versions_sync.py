@@ -9,6 +9,7 @@ import re
 from bazel.lint import dep_policy
 
 _ARTIFACT_CHECKS = {
+    "androidx.sqlite:sqlite-bundled": "ANDROIDX_SQLITE_VERSION",
     "com.android.tools.build:apksig": "AGP_VERSION",
     "com.android.tools.build:builder": "AGP_VERSION",
     "com.android.tools.build:gradle": "AGP_VERSION",
@@ -39,6 +40,17 @@ _GRPC_JAVA_URL_RE = re.compile(r"/protoc-gen-grpc-java/([^/]+)/protoc-gen-grpc-j
 _QODANA_URL_RE = re.compile(
     r"/qodana/([^/]+)/qodana-QDJVMC-([0-9.]+)(?:-aarch64)?\.(?:tar\.gz|win\.zip|sit)$"
 )
+_SQLITE_AMALGAMATION_URL_RE = re.compile(r"/sqlite-amalgamation-(\d+)\.zip$")
+_SQLITE_AMALGAMATION_PREFIX_RE = re.compile(r"^sqlite-amalgamation-(\d+)$")
+_SQLITE_SPEEDTEST1_URL_RE = re.compile(r"/sqlite/sqlite/version-([^/]+)/test/speedtest1\.c$")
+
+
+def _sqlite_amalgamation_code(version: str) -> str | None:
+    parts = version.split(".")
+    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+        return None
+    major, minor, patch = (int(p) for p in parts)
+    return f"{major}{minor:02d}{patch:02d}00"
 
 
 def _parse_bzl_string_constants(tree: ast.Module) -> dict[str, str]:
@@ -149,6 +161,44 @@ def _check_url_versions(
                 errors,
             )
 
+    if match := _SQLITE_AMALGAMATION_URL_RE.search(url):
+        seen["sqlite_amalgamation"] = True
+        expected_ver = versions.get("SQLITE_VERSION")
+        expected_code = _sqlite_amalgamation_code(expected_ver) if expected_ver else None
+        if not expected_code:
+            errors.append(
+                f"{versions_path}: missing or invalid constant SQLITE_VERSION={expected_ver!r}"
+            )
+        else:
+            url_code = match.group(1)
+            if url_code != expected_code:
+                errors.append(
+                    f"{src_path}: {name} URL has amalgamation code {url_code!r}, "
+                    f"expected {expected_code!r} from SQLITE_VERSION={expected_ver!r} "
+                    f"in {versions_path}"
+                )
+            strip_node = _kw_value(call, "strip_prefix")
+            strip_val = _eval_str_expr(strip_node, env) if strip_node is not None else None
+            strip_match = _SQLITE_AMALGAMATION_PREFIX_RE.match(strip_val) if strip_val else None
+            strip_code = strip_match.group(1) if strip_match else strip_val
+            if strip_code != expected_code:
+                errors.append(
+                    f"{src_path}: {name} strip_prefix has {strip_val!r}, "
+                    f"expected 'sqlite-amalgamation-{expected_code}' from "
+                    f"SQLITE_VERSION={expected_ver!r} in {versions_path}"
+                )
+    elif match := _SQLITE_SPEEDTEST1_URL_RE.search(url):
+        seen["sqlite_speedtest1"] = True
+        _require_eq(
+            versions,
+            versions_path,
+            src_path,
+            f"{name} speedtest1 URL",
+            match.group(1),
+            "SQLITE_VERSION",
+            errors,
+        )
+
 
 def _check_maven_call(
     src_path: pathlib.Path,
@@ -156,6 +206,7 @@ def _check_maven_call(
     versions: dict[str, str],
     versions_path: pathlib.Path,
     errors: list[str],
+    seen: dict[str, bool],
 ) -> None:
     if not isinstance(call.func, ast.Attribute):
         return
@@ -194,6 +245,8 @@ def _check_maven_call(
                 if len(parts) < 3:
                     continue
                 coord = f"{parts[0]}:{parts[1]}"
+                if coord == "androidx.sqlite:sqlite-bundled":
+                    seen["androidx_sqlite"] = True
                 key = _ARTIFACT_CHECKS.get(coord)
                 if key:
                     _require_eq(
@@ -217,14 +270,37 @@ def check_android_versions_sync(
             module_path, module_path.parent, set(), module_files, errors
         )
 
-    seen = {"ktlint": False, "grpc_java": False, "qodana": False}
+    seen = {
+        "androidx_sqlite": False,
+        "grpc_java": False,
+        "ktlint": False,
+        "qodana": False,
+        "sqlite_amalgamation": False,
+        "sqlite_speedtest1": False,
+    }
     for src_path, _src, tree in module_files:
         env = _collect_str_env(tree)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             _check_url_versions(src_path, node, env, versions, versions_path, errors, seen)
-            _check_maven_call(src_path, node, versions, versions_path, errors)
+            _check_maven_call(src_path, node, versions, versions_path, errors, seen)
+
+    if versions.get("ANDROIDX_SQLITE_VERSION") and not seen["androidx_sqlite"]:
+        errors.append(
+            f"{module_path}: missing androidx.sqlite:sqlite-bundled Maven artifact matching "
+            f"ANDROIDX_SQLITE_VERSION={versions['ANDROIDX_SQLITE_VERSION']!r}"
+        )
+    if versions.get("SQLITE_VERSION") and not seen["sqlite_amalgamation"]:
+        errors.append(
+            f"{module_path}: missing SQLite amalgamation archive URL matching "
+            f"SQLITE_VERSION={versions['SQLITE_VERSION']!r}"
+        )
+    if versions.get("SQLITE_VERSION") and not seen["sqlite_speedtest1"]:
+        errors.append(
+            f"{module_path}: missing SQLite speedtest1 URL matching "
+            f"SQLITE_VERSION={versions['SQLITE_VERSION']!r}"
+        )
 
     if versions.get("KTLINT_VERSION") and not seen["ktlint"]:
         errors.append(

@@ -968,7 +968,7 @@
       "https://raw.githubusercontent.com/bytedance/bhook/v1.1.2/LICENSE": "d5fc3344e3e6234e45a39931feed9d82e6886fe7f3f1b7d2a6e85e5cfdd9cde0",
       "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.32.0/LICENSE": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
       "https://raw.githubusercontent.com/onnxruntime/onnxruntime-ep-neuropilot/v0.4.0/LICENSE": "d25deed12d803f6c973597348627b1939e2d19bbc28fda83c93ea0cde44702da",
-      "https://raw.githubusercontent.com/sqlite/sqlite/version-3.55.0/test/speedtest1.c": "e071ce555da9f0de59645fceab9a599fcb83e5b09d06d5efc9d9e5c88c3f2c16",
+      "https://raw.githubusercontent.com/sqlite/sqlite/version-3.50.1/test/speedtest1.c": "f495cd1c3f727ebf6270d967b43f11a14304053ae4532d6338dbfea65c1a5a78",
       "https://raw.githubusercontent.com/torvalds/linux/0fcb05b72344f40806cbe810de8872f1698bf053/Documentation/userspace-api/ntsync.rst": "9948f77a371f7f3e2fbc793ad5b621def2d2ebd280db2a8a5b2f86cee0021cda",
       "https://raw.githubusercontent.com/torvalds/linux/0fcb05b72344f40806cbe810de8872f1698bf053/drivers/misc/ntsync.c": "32002e6c0467cdb385cef514f5fa8afff7d2632a35c0c98e2436bff834ca0675",
       "https://raw.githubusercontent.com/torvalds/linux/0fcb05b72344f40806cbe810de8872f1698bf053/include/uapi/linux/ntsync.h": "006437ee52a3e04f921df77081eb5c21c44c71f598b10ac534c6ef9e78296262",
@@ -987,7 +987,7 @@
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-osx-x86_64.exe": "ae63d686ca08012103cc4f6c553e04c7d63d62610442acf442ee32476fbb5b04",
       "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/1.86.0/protoc-gen-grpc-java-1.86.0-windows-x86_64.exe": "2c7c122fe69e75786d580325c0399827b8e15c974b3162a26b82a7e8094e7ed5",
       "https://www.kernel.org/pub/linux/bluetooth/bluez-5.88.tar.xz": "6952c39eb5f8b0ee712cc50ab3bcff03be17c410dd97ca640f4849d9a1653ba3",
-      "https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip": "c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782"
+      "https://www.sqlite.org/2025/sqlite-amalgamation-3500100.zip": "41716b44ac8777188c4c3f1f370f01c9cb9e3b6428eb5c981d086c35de2d9d3f"
     },
     "//bazel/rules:remote_deps.bzl%remote_deps%<root>+gfxstream_remote_deps": {
       "https://dri.freedesktop.org/libdrm/libdrm-2.4.134.tar.xz": "ac5e74d157830eb8bee44c6a6bf3ad49774ef0dd2a72bdad74a8f20308b52a95",
