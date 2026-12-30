@@ -71,17 +71,16 @@ def _devtools_py_proto_impl(ctx):
     out_dir = ctx.actions.declare_directory(ctx.attr.out_dir)
     py3 = resolve_exec_py3(ctx)
     proto_files = [f for f in ctx.files.protos if f.extension == "proto"]
-    plugin_roots = [f.dirname for f in ctx.files.plugin_roots]
     wkt_roots = collect_wkt_proto_roots(ctx.files._wkt_protos)
 
     args = ctx.actions.args()
     args.add(ctx.file._script)
     args.add("--protoc", ctx.executable._protoc)
+    args.add("--grpclib-plugin", ctx.executable._grpclib_plugin)
     args.add("--descriptor-set-in", ctx.file.binpb)
     args.add("--out-dir", out_dir.path)
     args.add("--include", ctx.attr.import_root)
     args.add_all(wkt_roots, before_each = "--include")
-    args.add_all(plugin_roots, before_each = "--plugin-root")
     args.add("--")
     args.add_all(proto_files)
     args.add("sandboxexec/proto/sandbox_options.proto")
@@ -92,11 +91,13 @@ def _devtools_py_proto_impl(ctx):
         inputs = depset(
             direct = [ctx.file._script, ctx.file.binpb] +
                      proto_files +
-                     ctx.files._wkt_protos +
-                     ctx.files.plugin_packages +
-                     ctx.files.plugin_roots,
+                     ctx.files._wkt_protos,
         ),
-        tools = [ctx.attr._protoc[DefaultInfo].files_to_run, py3.files],
+        tools = [
+            ctx.attr._protoc[DefaultInfo].files_to_run,
+            ctx.attr._grpclib_plugin[DefaultInfo].files_to_run,
+            py3.files,
+        ],
         outputs = [out_dir],
         mnemonic = "ProtocGenPy",
         progress_message = "Generating devtools Python protos, .pyi stubs, and grpclib services",
@@ -109,9 +110,12 @@ devtools_py_proto = rule(
         "protos": attr.label_list(mandatory = True, allow_files = True),
         "import_root": attr.string(mandatory = True),
         "binpb": attr.label(mandatory = True, allow_single_file = True),
-        "plugin_packages": attr.label_list(mandatory = True, allow_files = True),
-        "plugin_roots": attr.label_list(mandatory = True, allow_files = True),
         "out_dir": attr.string(default = "build/generated/proto"),
+        "_grpclib_plugin": attr.label(
+            default = Label("//bazel/rules:protoc_gen_grpclib"),
+            executable = True,
+            cfg = "exec",
+        ),
         "_script": attr.label(
             default = Label("//bazel/rules:py_proto_codegen.py"),
             allow_single_file = True,

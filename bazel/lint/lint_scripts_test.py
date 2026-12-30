@@ -135,6 +135,37 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
         self.assertIsNone(dep_policy.str_arg(expr, -1, "version"))
         self.assertEqual(dep_policy.str_arg(expr, 0, "name"), "positional_last")
 
+    def test_check_cosmo_pypi_policy_enforces_pure_python_tags_and_download_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mod_path = Path(tmp) / "MODULE.bazel"
+            ok_src = (
+                'pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")\n'
+                'pip.default(platform = "cosmo_pure", os_name = "windows", arch_name = "x86_64", '
+                'config_settings = [], whl_abi_tags = ["none"], whl_platform_tags = ["any"])\n'
+                'pip.parse(hub_name = "cosmo_pypi", python_version = "3.14", '
+                'target_platforms = ["cosmo_pure"], download_only = True, uv_lock = "//:uv.lock")\n'
+            )
+            ok_errors: list[str] = []
+            dep_policy.check_cosmo_pypi_policy(
+                [(mod_path, ok_src, ast.parse(ok_src, filename=str(mod_path)))], ok_errors
+            )
+            self.assertEqual(ok_errors, [])
+
+            bad_src = (
+                'pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")\n'
+                'pip.default(platform = "cosmo_pure", whl_abi_tags = ["abi3", "none"], '
+                'whl_platform_tags = ["any"])\n'
+                'pip.parse(hub_name = "cosmo_pypi", python_version = "3.14", '
+                'target_platforms = ["cosmo_pure", "linux_x86_64"], download_only = False)\n'
+            )
+            bad_errors: list[str] = []
+            dep_policy.check_cosmo_pypi_policy(
+                [(mod_path, bad_src, ast.parse(bad_src, filename=str(mod_path)))], bad_errors
+            )
+        self.assertEqual(len(bad_errors), 2, bad_errors)
+        self._assert_violation(bad_errors, "DEP_COSMO_PURE_PLATFORM_POLICY", "cosmo_pure", "abi3")
+        self._assert_violation(bad_errors, "DEP_COSMO_PYPI_POLICY", "cosmo_pypi", "linux_x86_64")
+
     def test_android_versions_sync_walks_included_module_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

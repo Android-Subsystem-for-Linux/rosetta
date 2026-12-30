@@ -1,3 +1,4 @@
+load("@rules_python//python:defs.bzl", "py_library")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/lint:mypy.bzl", "mypy_test")
 load("//bazel/rules:cosmo_python.bzl", "cosmo_python_base", "cosmo_python_binary", "cosmo_python_layer", "py_cosmo_library")
@@ -20,8 +21,6 @@ devtools_py_proto(
     binpb = ":sandbox_options_binpb",
     import_root = "contracts/proto",
     out_dir = "build/generated/proto",
-    plugin_packages = ["@py_deps//:devtools_cli_runtime"],
-    plugin_roots = ["@py_deps//:devtools_cli_runtime_roots"],
     protos = ["//contracts/proto:all_protos"],
 )
 
@@ -47,10 +46,27 @@ py_cosmo_library(
     name = "devtools_cli_lib",
     srcs = _PY_SRCS,
     generated_dirs = [":py_proto"],
-    site_package_roots = ["@py_deps//:devtools_cli_runtime_roots"],
-    site_packages = ["@py_deps//:devtools_cli_runtime"],
     src_strip_prefix = "src",
+    wheels = [
+        "@cosmo_pypi//click:whl",
+        "@cosmo_pypi//grpclib:whl",
+        "@cosmo_pypi//prometheus_client:whl",
+        "@cosmo_pypi//protobuf:whl",
+    ],
     deps = ["//devtools/python/common"],
+)
+
+py_library(
+    name = "devtools_cli_py",
+    srcs = _PY_SRCS,
+    imports = ["src"],
+    deps = [
+        "//devtools/python/common:common_py",
+        "@host_pypi//click",
+        "@host_pypi//grpclib",
+        "@host_pypi//prometheus_client",
+        "@host_pypi//protobuf",
+    ],
 )
 
 cosmo_python_base(
@@ -99,7 +115,8 @@ mypy_test(
     name = "typecheck_test",
     size = "small",
     srcs = _TEST_SRCS,
-    check_deps = [":devtools_cli_lib"],
+    check_deps = [":devtools_cli_py"],
+    generated_dirs = [":py_proto"],
     python_version = "3.12",
     src_strip_prefix = "tests",
 )

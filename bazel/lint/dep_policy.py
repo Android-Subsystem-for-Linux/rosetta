@@ -24,8 +24,11 @@ BANNED_MODULES = (
 )
 
 PYTHON_EXTENSION = "@rules_python//python/extensions:python.bzl"
+PIP_EXTENSION = "@rules_python//python/extensions:pip.bzl"
 ESBUILD_EXTENSION = "@aspect_rules_esbuild//esbuild:extensions.bzl"
-UV_LOCK_EXTENSION = "//bazel/rules:uv_lock.bzl"
+
+COSMO_PYPI_HUB = "cosmo_pypi"
+COSMO_PURE_PLATFORM = "cosmo_pure"
 
 _PNPM_ESBUILD_ENTRY_RE = re.compile(r"^\s*'?esbuild@([^':\s()]+)'?:")
 
@@ -91,36 +94,85 @@ def _str_list_arg(call: ast.Call, kw: str) -> frozenset[str]:
     return frozenset()
 
 
-def extract_uv_lock_policy(
+def _bool_arg(call: ast.Call, kw: str) -> bool | None:
+    for keyword in call.keywords:
+        if keyword.arg == kw:
+            if isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, bool):
+                return keyword.value.value
+            return None
+    return None
+
+
+def check_cosmo_pypi_policy(
     module_files: list[tuple[pathlib.Path, str, ast.Module]],
-) -> tuple[frozenset[str], frozenset[str]]:
-    members: set[str] = set()
-    dev_groups: set[str] = set()
-    for _path, _source, tree in module_files:
-        uv_ext_vars = {
+    errors: list[str],
+) -> None:
+    found_pure_platform = False
+    found_cosmo_hub = False
+    for mod_path, _source, tree in module_files:
+        pip_ext_vars = {
             target.id
             for node in ast.walk(tree)
             if isinstance(node, ast.Assign)
             and isinstance(node.value, ast.Call)
             and isinstance(node.value.func, ast.Name)
             and node.value.func.id == "use_extension"
-            and str_arg(node.value, 0, "extension_bzl_file") == UV_LOCK_EXTENSION
+            and str_arg(node.value, 0, "extension_bzl_file") == PIP_EXTENSION
             for target in node.targets
             if isinstance(target, ast.Name)
         }
         for node in ast.walk(tree):
-            if (
+            if not (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "from_file"
                 and isinstance(node.func.value, ast.Name)
-                and node.func.value.id in uv_ext_vars
+                and node.func.value.id in pip_ext_vars
             ):
-                members.update(_norm_py_name(m) for m in _str_list_arg(node, "pure_python_members"))
-                dev_groups.update(
-                    _norm_py_name(g) for g in _str_list_arg(node, "pure_python_dev_groups")
-                )
-    return frozenset(members), frozenset(dev_groups)
+                continue
+            if node.func.attr == "default" and str_arg(node, -1, "platform") == COSMO_PURE_PLATFORM:
+                found_pure_platform = True
+                abi_tags = _str_list_arg(node, "whl_abi_tags")
+                plat_tags = _str_list_arg(node, "whl_platform_tags")
+                if abi_tags != frozenset({"none"}) or plat_tags != frozenset({"any"}):
+                    errors.append(
+                        _fmt_violation(
+                            "DEP_COSMO_PURE_PLATFORM_POLICY",
+                            COSMO_PURE_PLATFORM,
+                            f"{mod_path}:{node.lineno}: requires whl_abi_tags=['none'] and "
+                            f"whl_platform_tags=['any'], got abi={sorted(abi_tags)}, "
+                            f"platform={sorted(plat_tags)}",
+                        )
+                    )
+            elif node.func.attr == "parse" and str_arg(node, -1, "hub_name") == COSMO_PYPI_HUB:
+                found_cosmo_hub = True
+                target_plats = _str_list_arg(node, "target_platforms")
+                download_only = _bool_arg(node, "download_only")
+                if target_plats != frozenset({COSMO_PURE_PLATFORM}) or download_only is not True:
+                    errors.append(
+                        _fmt_violation(
+                            "DEP_COSMO_PYPI_POLICY",
+                            COSMO_PYPI_HUB,
+                            f"{mod_path}:{node.lineno}: requires target_platforms=['{COSMO_PURE_PLATFORM}'] "
+                            f"and download_only=True, got target_platforms={sorted(target_plats)}, "
+                            f"download_only={download_only!r}",
+                        )
+                    )
+    if not found_pure_platform:
+        errors.append(
+            _fmt_violation(
+                "DEP_COSMO_PURE_PLATFORM_POLICY",
+                COSMO_PURE_PLATFORM,
+                "missing pip.default(platform='cosmo_pure', whl_abi_tags=['none'], whl_platform_tags=['any'])",
+            )
+        )
+    if not found_cosmo_hub:
+        errors.append(
+            _fmt_violation(
+                "DEP_COSMO_PYPI_POLICY",
+                COSMO_PYPI_HUB,
+                "missing pip.parse(hub_name='cosmo_pypi', target_platforms=['cosmo_pure'], download_only=True)",
+            )
+        )
 
 
 def _check_pure_python_closure(
@@ -131,15 +183,17 @@ def _check_pure_python_closure(
     pure_python_dev_groups: frozenset[str],
     errors: list[str],
 ) -> None:
+    norm_members = frozenset(_norm_py_name(m) for m in pure_python_members)
+    norm_dev_groups = frozenset(_norm_py_name(g) for g in pure_python_dev_groups)
     queue: deque[str] = deque()
     for local_pkg in local_pkgs:
         local_name = _norm_py_name(str(local_pkg.get("name", "")))
-        if local_name in pure_python_members:
+        if local_name in norm_members:
             queue.extend(_extract_dep_names(local_pkg.get("dependencies")))
         dev_deps = local_pkg.get("dev-dependencies")
         if isinstance(dev_deps, dict):
             for group_name, group_entries in dev_deps.items():
-                if _norm_py_name(str(group_name)) in pure_python_dev_groups:
+                if _norm_py_name(str(group_name)) in norm_dev_groups:
                     queue.extend(_extract_dep_names(group_entries))
 
     seen: set[str] = set()

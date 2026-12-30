@@ -1,5 +1,5 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_reset_target")
-load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load(":protoc.bzl", "resolved_protoc")
 load(":py_toolchain.bzl", "exec_python_runtime")
 
@@ -98,6 +98,8 @@ exports_files([
     "process_manifest.bzl",
     "process_manifest_codegen.py",
     "protoc.bzl",
+    "protoc_gen_grpclib.py",
+    "py_host_entry.py",
     "py_proto_codegen.py",
     "py_toolchain.bzl",
     "qemu_test.bzl",
@@ -116,8 +118,6 @@ exports_files([
     "ts_proto_codegen.py",
     "uniffi.bzl",
     "unpack_deb.py",
-    "uv_lock.bzl",
-    "uv_lock_parser.bzl",
     "vendor_stub.bzl",
     "zstd_tar.bzl",
 ])
@@ -133,6 +133,19 @@ py_library(
         "file_size_manifest_codegen.py",
         "pack_tar.py",
         "process_manifest_codegen.py",
+        "py_host_entry.py",
+    ],
+    deps = [
+        "@rules_python//python/runfiles",
+    ],
+)
+
+py_binary(
+    name = "protoc_gen_grpclib",
+    srcs = ["protoc_gen_grpclib.py"],
+    deps = [
+        "@host_pypi//grpclib",
+        "@host_pypi//protobuf",
     ],
 )
 

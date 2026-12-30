@@ -283,6 +283,38 @@ def _copy_tree_filtered(
                 f.write(b"")
 
 
+def _extract_wheel_filtered(
+    whl_path: str,
+    dst_root: str,
+    *,
+    skip_pyi: bool = True,
+    skip_dist_info: bool = True,
+) -> None:
+    with zipfile.ZipFile(whl_path, "r") as zf:
+        for info in sorted(zf.infolist(), key=lambda i: i.filename):
+            if info.is_dir():
+                continue
+            raw_name = info.filename.replace("\\", "/")
+            if raw_name.startswith("/"):
+                raise RuntimeError(f"{whl_path}: absolute path entry {info.filename!r}")
+            parts = [p for p in raw_name.split("/") if p]
+            if not parts or any(p in (".", "..") for p in parts):
+                raise RuntimeError(f"{whl_path}: unsafe zip entry {info.filename!r}")
+            if any(
+                p == "__pycache__" or (skip_dist_info and p.endswith(".dist-info")) for p in parts
+            ):
+                continue
+            fname = parts[-1]
+            if fname == ".root" or fname.endswith(".pyc"):
+                continue
+            if skip_pyi and fname.endswith(".pyi"):
+                continue
+            dst_path = os.path.join(dst_root, *parts)
+            os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+            with open(dst_path, "wb") as out:
+                out.write(zf.read(info))
+
+
 def _compile_stage(base_ape: str, stage_dir: str, site_packages_prefix: str, tmp_home: str) -> None:
     base_abs = os.path.abspath(base_ape)
     prefix_path = "/zip/" + site_packages_prefix.rstrip("/")
@@ -319,12 +351,12 @@ def _compile_spec_entries(
     spec: dict[str, object],
     entries: dict[str, _RawZipEntry],
 ) -> None:
-    site_roots = spec.get("site_package_roots", [])
+    wheels = spec.get("wheels", [])
     gen_dirs = spec.get("generated_dirs", [])
     srcs = spec.get("srcs", [])
     revision_file = str(spec.get("revision_file", ""))
     revision_module = str(spec.get("revision_module", ""))
-    if not (site_roots or gen_dirs or srcs or revision_module):
+    if not (wheels or gen_dirs or srcs or revision_module):
         return
 
     with tempfile.TemporaryDirectory(prefix="cosmo-pack-") as tmp_dir:
@@ -333,9 +365,9 @@ def _compile_spec_entries(
         os.makedirs(stage_dir, exist_ok=True)
         os.makedirs(tmp_home, exist_ok=True)
 
-        assert isinstance(site_roots, list)
-        for root in site_roots:
-            _copy_tree_filtered(str(root), stage_dir, skip_pyi=True, skip_dist_info=True)
+        assert isinstance(wheels, list)
+        for whl in wheels:
+            _extract_wheel_filtered(str(whl), stage_dir, skip_pyi=True, skip_dist_info=True)
 
         assert isinstance(gen_dirs, list)
         for gen_dir in gen_dirs:

@@ -2,14 +2,34 @@
 
 from __future__ import annotations
 
+import argparse
 import pathlib
 import sys
 
 from bazel.lint import android_versions_sync, dep_policy
 
 
-def main() -> None:
-    module_path = pathlib.Path(sys.argv[1])
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Guard external dependency single-source and policy invariants."
+    )
+    parser.add_argument(
+        "--pure-python-member",
+        action="append",
+        default=[],
+        help="Workspace member whose transitive uv.lock closure must provide pure-Python wheels.",
+    )
+    parser.add_argument(
+        "--pure-python-dev-group",
+        action="append",
+        default=[],
+        help="Workspace dev dependency group whose transitive uv.lock closure must provide pure-Python wheels.",
+    )
+    parser.add_argument("paths", nargs="+")
+    args = parser.parse_args(argv)
+    paths: list[str] = args.paths
+
+    module_path = pathlib.Path(paths[0])
     errors: list[str] = []
 
     python_versions: set[str] = set()
@@ -21,35 +41,35 @@ def main() -> None:
             f"{module_path}: multiple host CPython toolchain versions declared: {sorted(python_versions)}"
         )
 
-    if len(sys.argv) > 2:
-        dep_policy.check_module_lock(pathlib.Path(sys.argv[2]), errors)
+    if len(paths) > 1:
+        dep_policy.check_module_lock(pathlib.Path(paths[1]), errors)
 
-    if len(sys.argv) > 3:
-        pure_members, pure_dev_groups = dep_policy.extract_uv_lock_policy(module_files)
+    if len(paths) > 2:
+        dep_policy.check_cosmo_pypi_policy(module_files, errors)
         dep_policy.check_uv_lock(
-            pathlib.Path(sys.argv[3]),
+            pathlib.Path(paths[2]),
             errors,
-            pure_python_members=pure_members,
-            pure_python_dev_groups=pure_dev_groups,
+            pure_python_members=frozenset(args.pure_python_member),
+            pure_python_dev_groups=frozenset(args.pure_python_dev_group),
         )
 
-    if len(sys.argv) > 4:
-        dep_policy.check_cargo_lock(pathlib.Path(sys.argv[4]), errors)
+    if len(paths) > 3:
+        dep_policy.check_cargo_lock(pathlib.Path(paths[3]), errors)
 
-    if len(sys.argv) > 5:
+    if len(paths) > 4:
         android_versions_sync.check_android_versions_sync(
-            module_path, pathlib.Path(sys.argv[5]), errors, module_files
+            module_path, pathlib.Path(paths[4]), errors, module_files
         )
 
-    if len(sys.argv) > 7:
+    if len(paths) > 6:
         dep_policy.check_maven_overlap(
-            pathlib.Path(sys.argv[6]),
-            pathlib.Path(sys.argv[7]),
+            pathlib.Path(paths[5]),
+            pathlib.Path(paths[6]),
             errors,
         )
 
-    if len(sys.argv) > 8:
-        dep_policy.check_pnpm_esbuild_sync(module_files, pathlib.Path(sys.argv[8]), errors)
+    if len(paths) > 7:
+        dep_policy.check_pnpm_esbuild_sync(module_files, pathlib.Path(paths[7]), errors)
 
     if errors:
         for err in errors:

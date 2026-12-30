@@ -51,6 +51,10 @@ py_library(
         "dep_policy.py",
         "no_duplicate_deps.py",
         "repo_layout_test.py",
+        "run_mypy.py",
+    ],
+    deps = [
+        "@rules_python//python/runfiles",
     ],
 )
 
@@ -59,6 +63,9 @@ py_test(
     size = "small",
     srcs = ["no_duplicate_deps.py"],
     args = [
+        "--pure-python-member=asl-devtools-common",
+        "--pure-python-member=devtools-cli",
+        "--pure-python-dev-group=test",
         "$(rootpath //:MODULE.bazel)",
         "$(rootpath //:MODULE.bazel.lock)",
         "$(rootpath //:uv.lock)",
@@ -282,6 +289,10 @@ mypy_test(
     name = "py_scripts_typecheck_test",
     size = "small",
     srcs = _PY_SCRIPT_TARGETS,
+    deps = [
+        "@host_pypi//grpclib",
+        "@rules_python//python/runfiles",
+    ],
 )
 
 kotlin_inspect_test(

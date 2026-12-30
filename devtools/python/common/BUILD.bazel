@@ -1,3 +1,4 @@
+load("@rules_python//python:defs.bzl", "py_library")
 load("//bazel/lint:mypy.bzl", "mypy_test")
 load("//bazel/rules:cosmo_python.bzl", "cosmo_python_test", "py_cosmo_library")
 
@@ -19,18 +20,26 @@ filegroup(
 py_cosmo_library(
     name = "common",
     srcs = _PY_SRCS,
-    site_package_roots = ["@py_deps//:asl_devtools_common_runtime_roots"],
-    site_packages = ["@py_deps//:asl_devtools_common_runtime"],
     src_strip_prefix = "src",
+    wheels = ["@cosmo_pypi//h2:whl"],
+)
+
+py_library(
+    name = "common_py",
+    srcs = _PY_SRCS,
+    imports = ["src"],
+    deps = ["@host_pypi//h2"],
 )
 
 cosmo_python_test(
     name = "common_test",
     size = "small",
     srcs = _TEST_SRCS,
-    site_package_roots = ["@py_deps//:dev_test_roots"],
-    site_packages = ["@py_deps//:dev_test"],
     src_strip_prefix = "tests",
+    wheels = [
+        "@cosmo_pypi//colorama:whl",
+        "@cosmo_pypi//pytest:whl",
+    ],
     deps = [":common"],
 )
 
@@ -38,7 +47,7 @@ mypy_test(
     name = "typecheck_test",
     size = "small",
     srcs = _TEST_SRCS,
-    check_deps = [":common"],
+    check_deps = [":common_py"],
     python_version = "3.12",
     src_strip_prefix = "tests",
 )

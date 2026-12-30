@@ -203,35 +203,37 @@ register_toolchains("//bazel/toolchains/qodana:all")
 starlark_sources = use_extension("//bazel/lint:starlark_repo.bzl", "starlark_sources")
 use_repo(starlark_sources, "workspace_starlark")
 
-uv_lock = use_extension("//bazel/rules:uv_lock.bzl", "uv_lock")
-uv_lock.from_file(
-    name = "py_deps",
-    dev_package = "asl-workspace",
-    lock = "//:uv.lock",
-    members = [
-        "asl-devtools-common",
-        "devtools-cli",
-        "asl-device",
-    ],
-    pure_python_dev_groups = [
-        "test",
-    ],
-    pure_python_members = [
-        "asl-devtools-common",
-        "devtools-cli",
-    ],
-    python_abi = "cp314",
+pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
+pip.default(
+    arch_name = "x86_64",
+    config_settings = [],
+    os_name = "windows",
+    platform = "cosmo_pure",
+    whl_abi_tags = ["none"],
+    whl_platform_tags = ["any"],
 )
-use_repo(
-    uv_lock,
-    "py_deps",
-    "py_deps_darwin_arm64",
-    "py_deps_darwin_x86_64",
-    "py_deps_linux_aarch64",
-    "py_deps_linux_x86_64",
-    "py_deps_windows_arm64",
-    "py_deps_windows_x86_64",
+pip.parse(
+    download_only = True,
+    hub_name = "host_pypi",
+    python_version = "3.14",
+    target_platforms = [
+        "linux_aarch64",
+        "linux_x86_64",
+        "osx_aarch64",
+        "osx_x86_64",
+        "windows_aarch64",
+        "windows_x86_64",
+    ],
+    uv_lock = "//:uv.lock",
 )
+pip.parse(
+    download_only = True,
+    hub_name = "cosmo_pypi",
+    python_version = "3.14",
+    target_platforms = ["cosmo_pure"],
+    uv_lock = "//:uv.lock",
+)
+use_repo(pip, "cosmo_pypi", "host_pypi")
 
 submodules = use_extension("//bazel/rules:submodules.bzl", "submodules")
 submodules.mesa(

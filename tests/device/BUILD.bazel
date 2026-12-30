@@ -1,144 +1,85 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("//bazel/lint:mypy.bzl", "mypy_test")
-load(
-    "//bazel/rules:cosmo_python.bzl",
-    "py_cosmo_library",
-    "py_host_launcher",
-    "py_host_test",
-)
 
 package(default_visibility = ["//visibility:public"])
 
+_PY_SRCS = glob(["src/asl_device/**/*.py"])
+
+_TEST_SRCS = glob(["tests/asl_device_tests/*.py"])
+
 filegroup(
     name = "py_srcs",
-    srcs = glob([
-        "src/**/*.py",
-        "tests/**/*.py",
-    ]),
+    srcs = _PY_SRCS + _TEST_SRCS,
 )
 
-py_cosmo_library(
-    name = "core_lib",
-    srcs = glob(["src/asl_device/core/*.py"]),
-    site_package_roots = ["@py_deps//:asl_device_runtime_roots"],
-    site_packages = ["@py_deps//:asl_device_runtime"],
-    src_strip_prefix = "src",
-    deps = ["//devtools/python/common"],
-)
-
-py_cosmo_library(
-    name = "ops_lib",
-    srcs = glob(["src/asl_device/ops/*.py"]),
-    src_strip_prefix = "src",
-    deps = [":core_lib"],
-)
-
-py_cosmo_library(
-    name = "runtime_lib",
-    srcs = glob(["src/asl_device/runtime/*.py"]),
-    src_strip_prefix = "src",
-    deps = [":core_lib"],
-)
-
-py_cosmo_library(
-    name = "x64_lib",
-    srcs = glob(["src/asl_device/x64/*.py"]),
-    src_strip_prefix = "src",
-    deps = [
-        ":core_lib",
-        ":runtime_lib",
-    ],
-)
-
-py_cosmo_library(
-    name = "upstream_lib",
-    srcs = glob(["src/asl_device/upstream/*.py"]),
-    src_strip_prefix = "src",
-    deps = [
-        ":core_lib",
-        ":ops_lib",
-    ],
-)
-
-py_cosmo_library(
-    name = "bench_lib",
-    srcs = glob(["src/asl_device/bench/*.py"]),
-    src_strip_prefix = "src",
-    deps = [
-        ":core_lib",
-        ":x64_lib",
-    ],
-)
-
-py_cosmo_library(
+py_library(
     name = "device_lib",
-    srcs = [
-        "src/asl_device/__init__.py",
-        "src/asl_device/__main__.py",
-        "src/asl_device/cli.py",
-        "src/asl_device/cli_bench.py",
-        "src/asl_device/cli_common.py",
-        "src/asl_device/cli_runtime.py",
-        "src/asl_device/cli_types.py",
-        "src/asl_device/cli_upstream.py",
-        "src/asl_device/cli_x64_ops.py",
-    ],
-    src_strip_prefix = "src",
+    srcs = _PY_SRCS,
+    imports = ["src"],
     deps = [
-        ":bench_lib",
-        ":core_lib",
-        ":ops_lib",
-        ":runtime_lib",
-        ":upstream_lib",
-        ":x64_lib",
+        "//devtools/python/common:common_py",
+        "@host_pypi//click",
+        "@host_pypi//httpx",
+        "@host_pypi//tabulate",
     ],
 )
 
-py_host_launcher(
+py_binary(
     name = "device",
     data = [
+        "//devtools/python/cli:devtools",
+        "@guest_busybox//:busybox-aarch64",
         "@guest_glibc//:files",
+        "@guest_glibc//:lib/libc.so.6",
+        "@ndk_tools//:llvm_objcopy",
+        "@ndk_tools//:llvm_objdump",
         "@ndk_tools//:llvm_runtime_libs",
     ],
-    data_paths = {
-        "//devtools/python/cli:devtools": "devtools",
-        "@guest_busybox//:busybox-aarch64": "busybox",
-        "@guest_glibc//:lib/libc.so.6": "guest_libc",
-        "@ndk_tools//:llvm_objcopy": "llvm_objcopy",
-        "@ndk_tools//:llvm_objdump": "llvm_objdump",
-    },
-    entry_module = "asl_device",
-    env_config = select({
-        "//bazel/platforms:config_rbe": {"default_bazel_config": "rbe"},
-        "//bazel/platforms:config_local": {"default_bazel_config": "local"},
+    env = select({
+        "//bazel/platforms:config_rbe": {"PY_HOST_CONFIG_default_bazel_config": "rbe"},
+        "//bazel/platforms:config_local": {"PY_HOST_CONFIG_default_bazel_config": "local"},
         "//conditions:default": {},
-    }),
-    deps = [":device_lib"],
+    }) | {
+        "PY_HOST_DATA_busybox": "$(rlocationpath @guest_busybox//:busybox-aarch64)",
+        "PY_HOST_DATA_devtools": "$(rlocationpath //devtools/python/cli:devtools)",
+        "PY_HOST_DATA_guest_libc": "$(rlocationpath @guest_glibc//:lib/libc.so.6)",
+        "PY_HOST_DATA_llvm_objcopy": "$(rlocationpath @ndk_tools//:llvm_objcopy)",
+        "PY_HOST_DATA_llvm_objdump": "$(rlocationpath @ndk_tools//:llvm_objdump)",
+        "PY_HOST_ENTRY_MODULE": "asl_device",
+    },
+    main_module = "bazel.rules.py_host_entry",
+    deps = [
+        ":device_lib",
+        "//bazel/rules:rules_py_lib",
+    ],
 )
 
-py_host_test(
+py_test(
     name = "device_test",
     size = "small",
-    srcs = glob(["tests/asl_device_tests/*.py"]),
+    srcs = _TEST_SRCS,
+    args = [
+        "-p",
+        "no:cacheprovider",
+        "--import-mode=importlib",
+    ] + [
+        "tests/device/" + f
+        for f in _TEST_SRCS
+        if not f.endswith(("/__init__.py", "/conftest.py"))
+    ],
     data = ["//app:packaging.bzl"],
-    site_package_roots = ["@py_deps//:dev_test_roots"],
-    site_packages = ["@py_deps//:dev_test"],
-    src_strip_prefix = "tests",
-    deps = [":device_lib"],
+    imports = ["tests"],
+    main_module = "pytest",
+    deps = [
+        ":device_lib",
+        "@host_pypi//pytest",
+    ],
 )
 
 mypy_test(
     name = "typecheck_test",
     size = "small",
-    srcs = glob(["tests/asl_device_tests/*.py"]),
-    check_deps = [
-        ":bench_lib",
-        ":core_lib",
-        ":device_lib",
-        ":ops_lib",
-        ":runtime_lib",
-        ":upstream_lib",
-        ":x64_lib",
-    ],
+    srcs = _TEST_SRCS,
+    check_deps = [":device_lib"],
     src_strip_prefix = "tests",
-    deps = ["//devtools/python/common"],
 )
