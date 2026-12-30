@@ -13,7 +13,7 @@ import (
 	"gvisor.dev/gvisor/pkg/log"
 )
 
-// StreamDescriptors transfers both reader FDs to the Kotlin role.
+// StreamDescriptors transfers both reader FDs to the Kotlin SentryService.
 //
 //gobind:record
 type StreamDescriptors struct {

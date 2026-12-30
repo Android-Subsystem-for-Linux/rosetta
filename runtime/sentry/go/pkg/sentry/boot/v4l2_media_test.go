@@ -334,9 +334,9 @@ func TestV4L2EmptyCodecProbeAndSingletonSelfHeal(t *testing.T) {
 		t.TempDir(),
 		Sources{Root: []decorfs.MountOptions{{Source: rootfs}}},
 		RuntimeOptions{
-			EnsureSingleton: func(_ stdcontext.Context, roleKey string) error {
-				if roleKey != SingletonCodecRole {
-					t.Errorf("EnsureSingleton roleKey = %q, want %q", roleKey, SingletonCodecRole)
+			EnsureSingleton: func(_ stdcontext.Context, employeeType string) error {
+				if employeeType != SingletonCodecType {
+					t.Errorf("EnsureSingleton employeeType = %q, want %q", employeeType, SingletonCodecType)
 				}
 				woken.Add(1)
 				startMockVideoServer(t, lazySock, true, true)

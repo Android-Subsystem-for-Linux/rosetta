@@ -255,7 +255,7 @@ golangci_lint_test(
         "//runtime/sentry/go/pkg/hosted/files",
         "//runtime/sentry/go/pkg/hosted/host",
         "//runtime/sentry/go/pkg/hosted/proxy",
-        "//runtime/sentry/go/pkg/roles/sentry",
+        "//runtime/sentry/go/pkg/sentry",
         "//runtime/sentry/go/pkg/sentry/boot",
         "//runtime/sentry/go/pkg/sentry/boot/boottest",
         "//runtime/sentry/go/pkg/sentry/extensions/binfmt",

@@ -19,7 +19,7 @@ go_library(
         "trace_android_arm64.go",
         "usb_android_arm64.go",
     ],
-    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/roles/sentry",
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry",
     target_compatible_with = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",

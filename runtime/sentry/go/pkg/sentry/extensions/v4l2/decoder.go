@@ -20,7 +20,7 @@ const (
 )
 
 // DecoderDevice registers /dev/video32 (char 81:32) in one Kernel's VFS and
-// opens a dedicated CodecRole decoder session per open file description.
+// opens a dedicated CodecService decoder session per open file description.
 //
 // +stateify savable
 type DecoderDevice struct {
@@ -75,7 +75,7 @@ func newVideoFD(d *DecoderDevice) *videoFD {
 	}
 }
 
-// Open connects to CodecRole, queries hardware decoder capabilities, and
+// Open connects to CodecService, queries hardware decoder capabilities, and
 // returns a stateful V4L2 M2M decoder file description.
 func (d *DecoderDevice) Open(ctx context.Context, mnt *vfs.Mount, dentry *vfs.Dentry, opts vfs.OpenOptions) (*vfs.FileDescription, error) {
 	v := newVideoFD(d)

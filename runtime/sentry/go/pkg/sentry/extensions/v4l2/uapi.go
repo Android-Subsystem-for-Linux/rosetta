@@ -3,7 +3,7 @@
 // Package v4l2 implements Linux V4L2 video decoder (/dev/video32), hardware
 // video encoder (/dev/video33), and camera capture (/dev/video0..N) devices
 // in gVisor Sentry, bridging standard V4L2 ioctls and zero-copy DMA-BUF
-// sharing to the host CodecRole and CameraRole services.
+// sharing to the host CodecService and CameraService.
 package v4l2
 
 import "math"

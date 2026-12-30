@@ -207,7 +207,7 @@ impl Drop for NativeStreamHandle {
     }
 }
 
-/// Async foreign callback trait implemented directly by Kotlin `BluetoothRole`.
+/// Async foreign callback trait implemented directly by Kotlin `BluetoothService`.
 #[cfg_attr(target_os = "android", uniffi::export(with_foreign))]
 #[async_trait::async_trait]
 pub trait BluetoothHost: Send + Sync {

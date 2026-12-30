@@ -1,5 +1,5 @@
 //! Canonical generic P2P D-Bus contracts (`dev.asl.Shm1` + `dev.asl.ShmSink1`) for exporting
-//! container `/dev/shm/<key>` files as host `memfd` descriptors across Sentry and host roles.
+//! container `/dev/shm/<key>` files as host `memfd` descriptors across Sentry and host Employees.
 //!
 //! `Lookup` triggers an outbound synchronous `ShmSink1.Deliver(req_id, fd)` from Sentry back
 //! to the host consumer before `Lookup` returns, avoiding `godbus` `Export` reply `UnixFD`

@@ -33,7 +33,7 @@ go_library(
         "//runtime/sentry/go/assets",
         "//runtime/sentry/go/pkg/hosted/host",
         "//runtime/sentry/go/pkg/hosted/proxy",
-        "//runtime/sentry/go/pkg/roles/sentry",
+        "//runtime/sentry/go/pkg/sentry",
         "@com_github_opencontainers_runtime_spec//specs-go",
         "@org_golang_x_sys//unix",
     ],

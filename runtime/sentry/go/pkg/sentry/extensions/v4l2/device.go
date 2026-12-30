@@ -20,7 +20,7 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
-// deviceBase holds common VFS registration, sysfs metadata, and host Role
+// deviceBase holds common VFS registration, sysfs metadata, and host service
 // dialing fields shared by DecoderDevice, EncoderDevice, and CameraDevice.
 //
 // +stateify savable

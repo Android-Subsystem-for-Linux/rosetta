@@ -18,6 +18,6 @@ gobind_native_library(
     runtime_package = "com.github.asl.gobind",
     deps = [
         "//runtime/sentry/go/pkg/hosted/proxy",
-        "//runtime/sentry/go/pkg/roles/sentry",
+        "//runtime/sentry/go/pkg/sentry",
     ],
 )

@@ -1,4 +1,4 @@
-//! Host unit tests for `CodecRole` color metadata and D-Bus capability wire mapping.
+//! Host unit tests for `CodecService` color metadata and D-Bus capability wire mapping.
 
 use super::*;
 

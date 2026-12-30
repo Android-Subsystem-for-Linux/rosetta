@@ -49,21 +49,21 @@ import (
 // kernelRelease is the Linux uname(2) release string advertised by ASL Sentry.
 const kernelRelease = "4.19.0-gvisor-standard-ASL"
 
-// Singleton role keys passed to RuntimeOptions.EnsureSingleton.
+// Singleton EmployeeType keys passed to RuntimeOptions.EnsureSingleton.
 const (
-	SingletonCodecRole     = "codec"
-	SingletonCameraRole    = "camera"
-	SingletonBluetoothRole = "bluetooth"
-	SingletonInferenceRole = "inference"
+	SingletonCodecType     = "codec"
+	SingletonCameraType    = "camera"
+	SingletonBluetoothType = "bluetooth"
+	SingletonInferenceType = "inference"
 )
 
 // RuntimeOptions configures optional host callbacks for a Sentry Runtime.
 type RuntimeOptions struct {
-	// EnsureSingleton wakes or restarts an on-demand host singleton Role
-	// (such as SingletonCodecRole, SingletonCameraRole, or
-	// SingletonBluetoothRole) when dialing its Unix socket fails with ENOENT
+	// EnsureSingleton wakes or restarts an on-demand host singleton Employee
+	// (such as SingletonCodecType, SingletonCameraType, SingletonBluetoothType,
+	// or SingletonInferenceType) when dialing its Unix socket fails with ENOENT
 	// or ECONNREFUSED.
-	EnsureSingleton func(ctx stdcontext.Context, roleKey string) error
+	EnsureSingleton func(ctx stdcontext.Context, employeeType string) error
 	// HostFontImages lists read-only host EROFS font images contributed by the
 	// embedding app via HostFontImage SPI, mounted under /mnt/asl/opt/fonts/host/<id>.
 	HostFontImages []HostFontImage
@@ -324,7 +324,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 }
 
 // NewWithOptions is like New with optional host callbacks such as singleton
-// Role self-healing.
+// Employee self-healing.
 func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, sources Sources, runtimeOpts RuntimeOptions) (result *Runtime, resultErr error) {
 	defer func() {
 		if resultErr != nil && memory != nil {
@@ -422,7 +422,7 @@ func NewWithOptions(plat platform.Platform, spec *specs.Spec, numCPU int, memory
 	formats, err := registerFilesystems(k, taskCreds, decorfsType)
 	if err != nil {
 		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态
-		// 不能安全调用它。角色引导失败时宿主进程监督者负责退出。
+		// 不能安全调用它。Sentry 引导失败时宿主进程监督者负责退出。
 		decorfsType.Release(k.SupervisorContext())
 		return nil, err
 	}

@@ -1,5 +1,5 @@
 //! Generalized safe Rust wrapper over Android NDK `libmediandk.so` `AImageReader` / `AImage`
-//! for both hardware camera capture (`CameraRole`) and hardware video decode (`CodecRole`).
+//! for both hardware camera capture (`CameraService`) and hardware video decode (`CodecService`).
 
 use std::collections::HashMap;
 use std::ffi::{c_int, c_void};

@@ -1,5 +1,5 @@
 //! UniFFI-exported `NativeCodecSession` orchestrating `CodecServer` (`<dataDir>/run/codec/video`),
-//! Kotlin `VideoDecoderHost` command bridge, and idle-state notifications for `CodecRole`.
+//! Kotlin `VideoDecoderHost` command bridge, and idle-state notifications for `CodecService`.
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};

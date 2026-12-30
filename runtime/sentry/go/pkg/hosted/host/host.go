@@ -96,12 +96,12 @@ func (h *Host) SwapHost(session proxy.SentryHostProxy) {
 
 func (h *Host) ContainerExited(code int64) { h.sessionSnapshot().process.ContainerExited(code) }
 
-// EnsureSingleton asks Supervisor to start or heal a shared singleton Role by key.
-func (h *Host) EnsureSingleton(ctx context.Context, roleKey string) error {
+// EnsureSingleton asks Supervisor to start or heal a shared singleton Employee by type.
+func (h *Host) EnsureSingleton(ctx context.Context, employeeType string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return h.sessionSnapshot().process.EnsureSingleton(ctx, roleKey)
+	return h.sessionSnapshot().process.EnsureSingleton(ctx, employeeType)
 }
 
 func (h *Host) OpenAssetSlice(ctx context.Context, name string) (proxy.AssetSlice, error) {

@@ -31,7 +31,7 @@ var camCaptureFormats = []camFmtDesc{
 }
 
 // CameraDevice registers one Android camera as /dev/video<minor> (char 81:<minor>)
-// in VFS. Metadata ioctls are served purely from cached CameraInfo; CameraRole
+// in VFS. Metadata ioctls are served purely from cached CameraInfo; CameraService
 // is only dialed and opened when userspace calls VIDIOC_STREAMON.
 //
 // +stateify savable

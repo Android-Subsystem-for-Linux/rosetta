@@ -1,5 +1,5 @@
 //! Wire protocol shared between Sentry's virtual DRM/KMS driver (`/dev/dri/card0`)
-//! and host `GraphicsRole`'s `KmsServer` (`<socketDir>/kms`, `AF_UNIX` + `SOCK_SEQPACKET`).
+//! and host `GraphicsService`'s `KmsServer` (`<socketDir>/kms`, `AF_UNIX` + `SOCK_SEQPACKET`).
 //!
 //! All opcodes, flags, limits, and struct layouts are single-sourced from `//contracts/abi/rust/kms`.
 

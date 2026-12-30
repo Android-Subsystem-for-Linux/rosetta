@@ -197,7 +197,7 @@ struct StoreInner {
 }
 
 /// Process-local handle table (`0xC000_0000..=0xFFFF_FFFF`) shared by decoder, encoder, and AHB
-/// lease exporter within `CodecRole`.
+/// lease exporter within `CodecService`.
 pub struct LocalFrameStore {
     inner: Mutex<StoreInner>,
 }

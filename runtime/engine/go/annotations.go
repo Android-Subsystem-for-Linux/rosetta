@@ -48,29 +48,29 @@ type preparedFeatureDirs struct {
 //   - host-uds=open: bind mounts may carry host Unix sockets, such as the
 //     Docker API socket of a management UI, which a runc container connects
 //     to. Sockets that the container binds stay inside its Sentry;
-//   - dev.asl.audio=true: bind-mounts the global AudioRole socket directory
+//   - dev.asl.audio=true: bind-mounts the global AudioService socket directory
 //     and sets PULSE_SERVER when not explicitly overridden;
-//   - dev.asl.graphics=true: bind-mounts the per-container GraphicsRole agent
+//   - dev.asl.graphics=true: bind-mounts the per-container GraphicsService agent
 //     socket directory, configures Sentry's virtual /dev/dri/card0 + renderD128
 //     KMS/Kumquat and /dev/input/event0..3 bridges, prepares
 //     dev.asl.codec.socket unless dev.asl.codec is explicitly set to "false"
 //     (leaving dev.asl.codec unset for AUTO linkage), and injects default
 //     display environment variables;
-//   - dev.asl.codec=true: prepares the shared CodecRole socket directory and
+//   - dev.asl.codec=true: prepares the shared CodecService socket directory and
 //     configures Sentry's virtual /dev/video32 (decoder) and /dev/video33
 //     (encoder) nodes;
-//   - dev.asl.camera=true: prepares the shared CameraRole socket directory and
+//   - dev.asl.camera=true: prepares the shared CameraService socket directory and
 //     configures Sentry's virtual /dev/video0..N capture nodes;
-//   - dev.asl.tpm=true: prepares the per-container TpmRole socket directory
+//   - dev.asl.tpm=true: prepares the per-container TpmService socket directory
 //     and configures Sentry's virtual /dev/tpm0 + /dev/tpmrm0 bridge (optional
 //     dev.asl.tpm.name selects a named persistent TPM state);
-//   - dev.asl.bluetooth=true: ensures the shared BluetoothRole socket
+//   - dev.asl.bluetooth=true: ensures the shared BluetoothService socket
 //     directory exists and configures Sentry's virtual AF_BLUETOOTH stack and
 //     /sys/class/bluetooth/hci0 controller;
 //   - dev.asl.usb=true: validates the USB raw passthrough toggle (rejected on
 //     shared-network subcontainers) so Sentry enables its in-process UsbManager
 //     bridge and virtual /dev/bus/usb, /sys/bus/usb, /run/udev, and uevent hub;
-//   - dev.asl.inference=true: prepares per-container InferenceRole socket and
+//   - dev.asl.inference=true: prepares per-container InferenceService socket and
 //     model directories (preserving native tmpfs /dev/shm) and wires Sentry's
 //     host-only P2P D-Bus shm exporter socket;
 //   - dev.asl.fonts=true|false: validates the optional font-sharing toggle

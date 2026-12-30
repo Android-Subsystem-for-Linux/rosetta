@@ -1,6 +1,6 @@
 // Package engine runs Docker Engine in the engine Employee process: moby's
 // dockerd with containerd embedded in the same process. Each container runs
-// in a Sentry Employee that the Kotlin EngineRole creates as its child.
+// in a Sentry Employee that the Kotlin EngineService creates as its child.
 package engine
 
 import (
@@ -155,7 +155,7 @@ var (
 	logHookOnce sync.Once
 )
 
-// Start 在 engine Employee 进程启动 dockerd(Kotlin EngineRole 调用)。
+// Start 在 engine Employee 进程启动 dockerd(Kotlin EngineService 调用)。
 // host 把 containerd task 映射到子 Sentry 的 SentryControl;日志由 engine 直接写 logcat。
 //
 //gobind:export

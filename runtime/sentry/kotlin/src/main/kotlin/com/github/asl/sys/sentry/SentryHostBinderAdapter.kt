@@ -97,8 +97,8 @@ internal class SentryHostBinderAdapter(
         }
     }
 
-    override suspend fun ensureSingleton(roleKey: String) {
-        host.ensureSingleton(EmployeeType(roleKey))
+    override suspend fun ensureSingleton(employeeType: String) {
+        host.ensureSingleton(EmployeeType(employeeType))
     }
 
     override suspend fun openUSBDevice(deviceID: Long, requestPermission: Boolean): USBOpenResult {

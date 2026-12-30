@@ -70,11 +70,11 @@ const (
 	colorRangeLimited = 2
 )
 
-// EnsureHostFunc wakes or restarts an on-demand host singleton Role when
+// EnsureHostFunc wakes or restarts an on-demand host singleton Employee when
 // dialing its Unix socket fails with ENOENT or ECONNREFUSED.
 type EnsureHostFunc func(ctx stdcontext.Context) error
 
-// CodecProbeResult reports hardware decoder and encoder availability on CodecRole.
+// CodecProbeResult reports hardware decoder and encoder availability on CodecService.
 type CodecProbeResult struct {
 	HasDecoder bool
 	HasEncoder bool
@@ -160,7 +160,7 @@ type encEventSink interface {
 	onFatalError(err error)
 }
 
-// codecClient manages one P2P D-Bus connection to CodecRole's
+// codecClient manages one P2P D-Bus connection to CodecService's
 // <dataDir>/run/codec/video server (used by both /dev/video32 and /dev/video33).
 type codecClient struct {
 	conn    *dbus.Conn
@@ -228,7 +228,7 @@ func dialCodecClient(
 	return c, nil
 }
 
-// ProbeCodec queries CodecRole for decoder and encoder capabilities.
+// ProbeCodec queries CodecService for decoder and encoder capabilities.
 // Returning empty caps when the host exposes 0 codecs is not an error.
 func ProbeCodec(ctx stdcontext.Context, socketPath string, ensureHost EnsureHostFunc) (CodecProbeResult, error) {
 	client, err := dialCodecClient(ctx, socketPath, ensureHost, nil, nil, nil)

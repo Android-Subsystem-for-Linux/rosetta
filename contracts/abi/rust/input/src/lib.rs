@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-//! `runtime/graphics/rust/client` GameActivity 输入引擎、`GraphicsRole` `InputHub` 与 Sentry `/dev/input/event0..6`
+//! `runtime/graphics/rust/client` GameActivity 输入引擎、`GraphicsService` `InputHub` 与 Sentry `/dev/input/event0..6`
 //! （`<socketDir>/input`，`AF_UNIX` + `SOCK_SEQPACKET`）之间的唯一线协议契约。
 //! Go 侧常量与偏移由 `//tools/abi-codegen input-go` 在编译期生成。
 

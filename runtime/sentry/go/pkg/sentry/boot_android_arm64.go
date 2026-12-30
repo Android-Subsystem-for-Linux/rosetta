@@ -22,7 +22,7 @@ import (
 )
 
 // Boot 是 SentryControl.initialize 的首启语义入口(Kotlin SentryService 调用):
-// 按 specJSON 与 encoded Rootfs 准备平台与文件源,返回可被 gobind 方法驱动的角色对象。
+// 按 specJSON 与 encoded Rootfs 准备平台与文件源,返回可被 gobind 方法驱动的 Sentry 实例。
 //
 //gobind:export
 func Boot(
@@ -79,7 +79,7 @@ func bootWithHost(
 		androidLog.Write(logcat.Warn, fmt.Sprintf("the sentry keeps its component name: %v", err))
 	}
 	if containerID == "" || !filepath.IsAbs(dataDir) || specJSON == "" || process == nil {
-		return nil, fmt.Errorf("sentry: 角色参数不完整")
+		return nil, fmt.Errorf("sentry: 启动参数不完整")
 	}
 	var spec specs.Spec
 	if err := json.Unmarshal([]byte(specJSON), &spec); err != nil {

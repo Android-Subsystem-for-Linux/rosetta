@@ -1,7 +1,7 @@
 //go:build linux || android
 
 // Package vinput implements seven virtual Linux evdev input character devices
-// (/dev/input/event0..6) backed by the host GraphicsRole InputHub SEQPACKET socket.
+// (/dev/input/event0..6) backed by the host GraphicsService InputHub SEQPACKET socket.
 package vinput
 
 import (

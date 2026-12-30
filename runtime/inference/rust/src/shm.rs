@@ -1,6 +1,6 @@
 //! Per-container zero-copy `/dev/shm` region management and P2P D-Bus (`dbus.sock`) bridge.
 //!
-//! Host `InferenceRole` listens on host-only `<dataDir>/run/inference/<hex16>/dbus.sock`
+//! Host `InferenceService` listens on host-only `<dataDir>/run/inference/<hex16>/dbus.sock`
 //! (`AuthMode::External`, `0o600`), serving `dev.asl.Inference1` (`Attach`) and
 //! `dev.asl.ShmSink1` (`Deliver`). When a guest calls `SystemSharedMemoryRegister`, the host
 //! invokes `dev.asl.Shm1.Lookup(req_id, key)` back to Sentry over the attached P2P D-Bus

@@ -1,6 +1,6 @@
 //! Canonical `dev.asl.Inference1` P2P D-Bus handshake contract between Sentry and host
-//! `InferenceRole`. Once Sentry exports `dev.asl.Shm1` on the connection, it invokes `Attach()`
-//! so `InferenceRole` records the active peer connection for subsequent shm lookups.
+//! `InferenceService`. Once Sentry exports `dev.asl.Shm1` on the connection, it invokes `Attach()`
+//! so `InferenceService` records the active peer connection for subsequent shm lookups.
 
 pub const INFERENCE_OBJECT_PATH: &str = "/dev/asl/Inference";
 pub const INFERENCE_INTERFACE_NAME: &str = "dev.asl.Inference1";

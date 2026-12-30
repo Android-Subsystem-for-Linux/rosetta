@@ -3,7 +3,7 @@ package com.github.asl.sys.engine
 import com.github.asl.binder.annotations.BinderService
 
 /**
- * 容器引擎角色。Docker API 在它自己的 docker.sock 与抽象 socket 上，不经 Binder；
+ * 容器引擎服务。Docker API 在它自己的 docker.sock 与抽象 socket 上，不经 Binder；
  * 本接口提供配置热重载与镜像源探测等通用引擎管理能力。
  */
 @BinderService

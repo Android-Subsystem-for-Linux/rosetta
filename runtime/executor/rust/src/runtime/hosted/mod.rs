@@ -129,7 +129,7 @@ pub(super) fn apply_thread_nice(id: u32, tid: i32, target_nice: i32) {
 }
 
 impl State {
-    /// 固定角色的基础设施失效须使 Sentry 收到真正的进程死亡，不能留假活线程。
+    /// 固定 Employee 的基础设施失效须使 Sentry 收到真正的进程死亡，不能留假活线程。
     fn service(self: &Arc<Self>, operation: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation)) {
             Ok(Ok(())) if self.control.is_stopping() => Ok(()),

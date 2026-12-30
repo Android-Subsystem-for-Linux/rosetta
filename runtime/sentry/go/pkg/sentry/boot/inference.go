@@ -24,8 +24,8 @@ const (
 )
 
 // inferenceSession maintains the host-only P2P D-Bus link (`<hex16>/dbus.sock`)
-// between Sentry and host `InferenceRole`, exporting `dev.asl.Shm1` on each
-// connection and reconnecting automatically if `InferenceRole` restarts.
+// between Sentry and host `InferenceService`, exporting `dev.asl.Shm1` on each
+// connection and reconnecting automatically if `InferenceService` restarts.
 type inferenceSession struct {
 	socketPath string
 	ensureHost hostdev.EnsureHostFunc
