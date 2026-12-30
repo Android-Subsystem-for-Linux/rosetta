@@ -35,7 +35,7 @@
 					onclick={() => confirmCancelActivity(activity.id)}
 				>
 					<CloseIcon aria-hidden="true" />
-					{m.activity_cancel()}
+					<span>{m.activity_cancel()}</span>
 				</Button>
 			</IfPermitted>
 		{/if}

@@ -73,12 +73,12 @@
 		<DropdownMenu.Group>
 			<DropdownMenu.Item onclick={exportTheme}>
 				<DownloadIcon class="size-4" />
-				{m.images_export()}
+				<span>{m.images_export()}</span>
 			</DropdownMenu.Item>
 			{#if custom}
 				<DropdownMenu.Item variant="destructive" onclick={deleteTheme}>
 					<TrashIcon class="size-4" />
-					{m.common_delete()}
+					<span>{m.common_delete()}</span>
 				</DropdownMenu.Item>
 			{/if}
 		</DropdownMenu.Group>

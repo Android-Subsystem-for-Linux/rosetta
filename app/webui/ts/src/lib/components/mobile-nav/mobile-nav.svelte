@@ -122,7 +122,7 @@
 				? 'bottom-[calc(var(--rosetta-inset-bottom,env(safe-area-inset-bottom,0px))+0.5rem)]'
 				: 'bottom-floating-nav',
 			'border-border/90 bg-card/94 backdrop-blur-xl',
-			'shadow-surface transition duration-300 ease-out select-none',
+			'shadow-surface transition-[transform,opacity,background-color,border-color,box-shadow] duration-250 ease-[cubic-bezier(0.2,0,0,1)] select-none',
 			'flex items-center',
 			'rounded-3xl border',
 			showLabels ? 'gap-1.5 px-2 py-1.5 sm:gap-2 sm:px-2.5 sm:py-2' : 'gap-2 px-2.5 py-1 sm:gap-2.5 sm:px-3 sm:py-1.5',
@@ -140,7 +140,7 @@
 	<div
 		aria-hidden="true"
 		data-testid="mobile-floating-nav-backdrop"
-		class="pointer-events-none fixed inset-x-0 bottom-0 z-[calc(var(--webui-z-app-chrome)-1)] bg-linear-to-t from-background via-background/85 to-transparent"
+		class="pointer-events-none fixed inset-x-0 bottom-0 z-[calc(var(--webui-z-app-chrome)-1)] bg-linear-to-t from-background via-background/85 to-transparent transition-opacity duration-200 ease-[cubic-bezier(0.2,0,0,1)]"
 		style="height: var(--mobile-floating-nav-offset, 5.5rem)"
 	></div>
 {/if}

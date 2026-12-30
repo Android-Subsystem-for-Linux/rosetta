@@ -38,7 +38,7 @@
 	<button
 		type="button"
 		onclick={toggle}
-		class="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted/60"
+		class="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted/60 pointer-coarse:min-h-10"
 	>
 		<span
 			class={cn(
@@ -59,7 +59,7 @@
 				{...props}
 				type="button"
 				class={cn(
-					'relative flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden',
+					'touch-hit relative flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden',
 					activityStore.activeFilterCount > 0 && 'bg-primary/10 text-primary'
 				)}
 			>
@@ -74,7 +74,11 @@
 			</button>
 		{/snippet}
 	</Popover.Trigger>
-	<Popover.Content size="sm" class="max-h-(--max-height-popover) w-56 overflow-y-auto" align="end">
+	<Popover.Content
+		size="sm"
+		class="max-h-[min(var(--max-height-popover),var(--bits-popover-content-available-height),calc(100dvh-var(--rosetta-inset-top,0px)-var(--rosetta-sticky-top-offset,0px)-var(--mobile-floating-nav-offset,var(--rosetta-inset-bottom,0px))-2rem))] w-56 overflow-y-auto"
+		align="end"
+	>
 		<p class="px-2 pt-1 pb-1.5 text-2xs font-medium tracking-wide text-muted-foreground uppercase">
 			{m.activity_filter_status()}
 		</p>

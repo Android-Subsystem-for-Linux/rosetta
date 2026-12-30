@@ -374,7 +374,7 @@
 									{:else}
 										<TrashIcon class="size-4" />
 									{/if}
-									{m.common_delete()}
+									<span>{m.common_delete()}</span>
 								</DropdownMenu.Item>
 							</RowActionsMenu>
 						{/if}

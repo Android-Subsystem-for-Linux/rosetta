@@ -53,15 +53,25 @@
 {#snippet menu()}
 	<DropdownMenu.Root>
 		<DropdownMenu.Trigger disabled={disabled || isTesting}>
-			<WebuiButton action="base" tone="outline" disabled={disabled || isTesting} loading={isTesting} {icon} customLabel={label}>
-				<ArrowDownIcon class="ml-2 size-4" />
-			</WebuiButton>
+			{#snippet child({ props })}
+				<WebuiButton
+					{...props}
+					action="base"
+					tone="outline"
+					disabled={disabled || isTesting}
+					loading={isTesting}
+					{icon}
+					customLabel={label}
+				>
+					<ArrowDownIcon class="ml-1 size-4" />
+				</WebuiButton>
+			{/snippet}
 		</DropdownMenu.Trigger>
 		<DropdownMenu.Content align="start">
 			{#each options as option (`${option.label}-${option.testType ?? 'default'}`)}
 				<DropdownMenu.Item onclick={() => onTest?.(option.testType)}>
 					<ItemIcon class="size-4" />
-					{option.label}
+					<span>{option.label}</span>
 				</DropdownMenu.Item>
 			{/each}
 		</DropdownMenu.Content>

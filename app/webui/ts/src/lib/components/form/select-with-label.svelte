@@ -53,7 +53,7 @@
 		<Select.Item value={option.value}>
 			<div class="flex flex-col items-start gap-1">
 				<span class="flex items-center gap-2 font-medium">
-					{option.label}
+					<span class="truncate">{option.label}</span>
 					{#if option.badge}
 						<Badge variant="purple" size="xs">{option.badge}</Badge>
 					{/if}
@@ -91,8 +91,8 @@
 			aria-errormessage={error ? `${uid}-error` : ariaErrormessage}
 			{id}
 		>
-			<span class="flex items-center gap-2">
-				{selected?.label ?? placeholder}
+			<span class="flex min-w-0 items-center gap-2">
+				<span class="truncate">{selected?.label ?? placeholder}</span>
 				{#if selected?.badge}
 					<Badge variant="purple" size="xs">{selected.badge}</Badge>
 				{/if}

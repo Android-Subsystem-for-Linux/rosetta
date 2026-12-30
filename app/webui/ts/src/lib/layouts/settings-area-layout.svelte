@@ -28,6 +28,28 @@
 	const isReadOnly = $derived(settingsStore.readOnly);
 	let scrollY = $state(0);
 	const showStickyTitle = $derived(scrollY > 44);
+	let stickyNavEl = $state<HTMLElement | null>(null);
+
+	$effect(() => {
+		if (typeof document === 'undefined') return;
+		const nav = isSubPage ? stickyNavEl : null;
+		const root = document.documentElement;
+		if (!nav) {
+			root.style.removeProperty('--rosetta-sticky-top-offset');
+			return;
+		}
+		const updateOffset = () => {
+			const height = Math.ceil(nav.getBoundingClientRect().height);
+			root.style.setProperty('--rosetta-sticky-top-offset', height > 0 ? `${height}px` : '0px');
+		};
+		updateOffset();
+		const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateOffset) : null;
+		observer?.observe(nav);
+		return () => {
+			observer?.disconnect();
+			root.style.removeProperty('--rosetta-sticky-top-offset');
+		};
+	});
 
 	let formState = $state.raw<SettingsFormState>();
 	let registeredForm: SettingsFormState | undefined;
@@ -65,6 +87,7 @@
 	<div class="min-w-0 flex-1">
 		{#if isSubPage}
 			<nav
+				bind:this={stickyNavEl}
 				aria-label={rootTitle}
 				class="sticky top-(--rosetta-inset-top) z-(--webui-z-sticky) -mx-3 -mt-4 mb-4 border-b border-border/60 bg-background/95 px-3 py-1.5 backdrop-blur-sm desktop-layout:hidden"
 			>

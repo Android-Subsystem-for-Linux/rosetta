@@ -31,8 +31,8 @@
 		{sideOffset}
 		collisionPadding={safeCollisionPadding}
 		class={cn(
-			'z-(--webui-z-surface) min-w-32 origin-(--bits-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-xl border border-border/85 bg-popover/96 p-1 text-popover-foreground shadow-surface backdrop-blur-xl outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95',
-			'max-h-[min(var(--bits-dropdown-menu-content-available-height),calc(100dvh-var(--rosetta-inset-top,0px)-var(--mobile-floating-nav-offset,var(--rosetta-inset-bottom,0px))-2rem))] max-w-[calc(100vw-var(--rosetta-inset-left,0px)-var(--rosetta-inset-right,0px)-1.5rem)] desktop-layout:max-h-[min(var(--bits-dropdown-menu-content-available-height),calc(100dvh-var(--rosetta-inset-top,0px)-var(--rosetta-status-bar-height,2rem)-2rem))]',
+			'z-(--webui-z-surface) min-w-32 origin-(--bits-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-xl border border-border/85 bg-popover/96 p-1 text-popover-foreground shadow-surface backdrop-blur-xl duration-150 ease-out outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0',
+			'max-h-[min(var(--bits-dropdown-menu-content-available-height),calc(100dvh-var(--rosetta-inset-top,0px)-var(--rosetta-sticky-top-offset,0px)-var(--mobile-floating-nav-offset,var(--rosetta-inset-bottom,0px))-2rem))] max-w-[calc(100vw-var(--rosetta-inset-left,0px)-var(--rosetta-inset-right,0px)-1.5rem)] desktop-layout:max-h-[min(var(--bits-dropdown-menu-content-available-height),calc(100dvh-var(--rosetta-inset-top,0px)-var(--rosetta-status-bar-height,2rem)-2rem))]',
 			className
 		)}
 		{...restProps}

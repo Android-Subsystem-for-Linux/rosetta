@@ -245,10 +245,10 @@
 {:else}
 	<Card.Root class="flex {effectiveAutoHeight ? '' : 'flex-1'} min-h-0 flex-col overflow-hidden" data-open={open}>
 		<Card.Header icon={CodeIcon} class="flex-shrink-0">
-			<Card.Title>
-				<h2>{title}</h2>
+			<Card.Title class="min-w-0 flex-1 text-base sm:text-xl">
+				<h2 class="truncate">{title}</h2>
 			</Card.Title>
-			<Card.Action>
+			<Card.Action class="ml-auto shrink-0">
 				<div class="flex items-center gap-1 pt-1">
 					{@render markdownViewToggle()}
 					{@render toolbarActions?.()}

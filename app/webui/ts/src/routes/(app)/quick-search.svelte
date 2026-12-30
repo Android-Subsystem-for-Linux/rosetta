@@ -139,10 +139,14 @@
 			{/each}
 		</Command.Group>
 		{#each resourceGroups as group (group.name)}
+			{@const showEnvPrefix = environmentStore.shown.length > 1}
 			<Command.Group heading={group.type.heading()}>
 				{#each group.items as { result, href } (`${result.environmentId}:${result.id}`)}
 					{@const name = result.name || result.id.replace('sha256:', '').slice(0, 12)}
 					{@const detail = group.type.detail ? group.type.detail(result) : result.detail}
+					{@const meta = [showEnvPrefix && result.environmentId && environmentName(result.environmentId), detail]
+						.filter(Boolean)
+						.join(' · ')}
 					<!-- The server already matched these rows, so the search term is a keyword to keep the client filter from hiding them. -->
 					<Command.LinkItem
 						{href}
@@ -150,11 +154,13 @@
 						keywords={[resourceSearch]}
 						onSelect={() => setOpen(false)}
 					>
-						<group.type.icon />
-						<span class="flex-1 truncate">{name}</span>
-						<span class="truncate text-xs text-muted-foreground">
-							{[result.environmentId && environmentName(result.environmentId), detail].filter(Boolean).join(' · ')}
-						</span>
+						<group.type.icon class="shrink-0" />
+						<span class="min-w-0 flex-1 truncate">{name}</span>
+						{#if meta}
+							<span class="max-w-[45%] shrink truncate text-right text-xs text-muted-foreground">
+								{meta}
+							</span>
+						{/if}
 					</Command.LinkItem>
 				{/each}
 			</Command.Group>
@@ -168,9 +174,9 @@
 						keywords={setting.keywords}
 						onSelect={() => setOpen(false)}
 					>
-						<SettingsIcon />
-						<span class="flex-1 truncate">{setting.label}</span>
-						<span class="truncate text-xs text-muted-foreground">
+						<SettingsIcon class="shrink-0" />
+						<span class="min-w-0 flex-1 truncate">{setting.label}</span>
+						<span class="max-w-[45%] shrink truncate text-right text-xs text-muted-foreground">
 							{getNavigationTitleForPath(category.url) ?? category.title}
 						</span>
 					</Command.LinkItem>

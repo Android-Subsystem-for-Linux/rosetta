@@ -137,7 +137,7 @@
 	for={id}
 	aria-disabled={!canUploadFiles}
 	class={cn(
-		'flex h-48 w-full place-items-center justify-center rounded-lg border-2 border-dashed border-border p-6 transition-all hover:cursor-pointer hover:bg-accent/25 aria-disabled:opacity-50 aria-disabled:hover:cursor-not-allowed',
+		'flex h-36 w-full place-items-center justify-center rounded-lg border-2 border-dashed border-border p-6 transition-all hover:cursor-pointer hover:bg-accent/25 aria-disabled:opacity-50 aria-disabled:hover:cursor-not-allowed sm:h-48',
 		className
 	)}
 >
@@ -152,6 +152,7 @@
 			</div>
 			<div class="flex flex-col gap-0.5 text-center">
 				<span class="font-medium text-muted-foreground pointer-coarse:hidden">{m.file_drop_zone_drag_drop()}</span>
+				<span class="hidden font-medium text-muted-foreground pointer-coarse:inline">{m.file_drop_zone_tap()}</span>
 				{#if maxFiles || maxFileSize}
 					<span class="text-sm text-muted-foreground/75">
 						{#if maxFiles}

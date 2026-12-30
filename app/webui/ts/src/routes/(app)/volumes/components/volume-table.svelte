@@ -482,6 +482,6 @@
 
 {#snippet CustomViewOptions()}
 	<DropdownMenu.CheckboxItem checked={showInternal} onCheckedChange={(v) => setShowInternal(!!v)}>
-		{`${m.common_show()} ${m.internal()} ${m.resource_volumes_cap()}`}
+		{m.volumes_show_internal()}
 	</DropdownMenu.CheckboxItem>
 {/snippet}

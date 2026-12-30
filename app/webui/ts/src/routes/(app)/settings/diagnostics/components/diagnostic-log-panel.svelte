@@ -2,6 +2,7 @@
 	import { onMount, onDestroy } from 'svelte';
 
 	import { WebuiButton } from '#lib/components/webui-button/index.js';
+	import * as Select from '#lib/components/ui/select/index.js';
 	import { TrashIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import type { LogEntry } from '#lib/types/system.js';
@@ -32,6 +33,17 @@
 	let levelFilter = $state<'all' | 'error' | 'warn' | 'info' | 'debug'>('all');
 	let viewport = $state<HTMLElement>();
 	let ws: ReconnectingWebSocket<LogEntry> | null = null;
+
+	const levelOptions = $derived([
+		{ value: 'all' as const, label: m.diagnostics_logs_all_levels() },
+		{ value: 'error' as const, label: m.common_error() },
+		{ value: 'warn' as const, label: m.diagnostics_logs_level_warn() },
+		{ value: 'info' as const, label: m.info() },
+		{ value: 'debug' as const, label: m.diagnostics_logs_level_debug() }
+	]);
+	const selectedLevelLabel = $derived(
+		levelOptions.find((option) => option.value === levelFilter)?.label ?? m.diagnostics_logs_all_levels()
+	);
 
 	const filtered = $derived(
 		logs.filter(({ entry }) => {
@@ -116,21 +128,20 @@
 		</div>
 
 		<div class="flex items-center gap-2">
-			<select
-				bind:value={levelFilter}
-				class="h-9 shrink-0 rounded-md border border-border/60 bg-background px-2 text-xs sm:h-7"
-				aria-label={m.diagnostics_logs_all_levels()}
-			>
-				<option value="all">{m.diagnostics_logs_all_levels()}</option>
-				<option value="error">{m.common_error()}</option>
-				<option value="warn">{m.diagnostics_logs_level_warn()}</option>
-				<option value="info">{m.info()}</option>
-				<option value="debug">{m.diagnostics_logs_level_debug()}</option>
-			</select>
+			<Select.Root type="single" bind:value={levelFilter}>
+				<Select.Trigger size="sm" class="h-9 w-30 shrink-0 text-xs sm:h-7" aria-label={m.diagnostics_logs_all_levels()}>
+					<span class="truncate">{selectedLevelLabel}</span>
+				</Select.Trigger>
+				<Select.Content align="start">
+					{#each levelOptions as option (option.value)}
+						<Select.Item value={option.value}>{option.label}</Select.Item>
+					{/each}
+				</Select.Content>
+			</Select.Root>
 			<input
 				bind:value={filterText}
 				placeholder={m.diagnostics_logs_filter_placeholder()}
-				class="h-9 min-w-0 flex-1 rounded-md border border-border/60 bg-background px-2 text-xs sm:h-7 sm:w-36 sm:flex-none"
+				class="h-9 min-w-0 flex-1 rounded-md border border-border/60 bg-background px-2.5 text-xs pointer-coarse:min-h-touch-target sm:h-7 sm:w-36 sm:flex-none"
 			/>
 			<div class="hidden items-center gap-2 sm:flex">
 				{@render logUtilityControls()}

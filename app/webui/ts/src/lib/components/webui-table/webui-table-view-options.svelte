@@ -3,12 +3,14 @@
 
 	import { WebuiButton } from '#lib/components/webui-button/index.js';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
-	import { TABLE_PAGE_SIZE_ALL, TABLE_PAGE_SIZE_OPTIONS } from '#lib/constants/table-pagination.js';
 	import { EyeOnIcon, ArrowUpIcon, ArrowDownIcon, ArrowsUpDownIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
+	import { cn } from '#lib/utils.js';
 
 	import type { SortState } from './webui-table.types.svelte';
 	import type { WebuiSvelteTable } from './table-features';
+
+	const COMPACT_PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
 
 	let {
 		table,
@@ -39,8 +41,10 @@
 	} = $props();
 
 	// Mobile cards have no column headers, so the menu exposes the same column sorts.
-	// Cards follow mobile field visibility, not desktop column visibility.
+	// Keep the active or default sort column selectable even when hidden from mobile card fields.
+	const activeSort = $derived(table?.atoms.sorting.get()[0]);
 	function isSortVisible(columnId: string, visible: boolean): boolean {
+		if (columnId === String(activeSort?.id) || columnId === defaultSort?.column) return true;
 		if (!fields) return visible;
 		return fields.find((field) => field.id === columnId)?.visible ?? true;
 	}
@@ -48,7 +52,6 @@
 		if (!showSorting || !table) return [];
 		return table.getAllColumns().filter((col) => col.getCanSort() && isSortVisible(col.id, col.getIsVisible()));
 	});
-	const activeSort = $derived(table?.atoms.sorting.get()[0]);
 	const activeSortColumn = $derived(activeSort ? sortableColumns.find((col) => col.id === String(activeSort.id)) : undefined);
 	const activeSortDirection = $derived.by(() => {
 		if (!activeSortColumn) return '';
@@ -172,13 +175,25 @@
 			{#if pageSize !== undefined && onPageSizeChange}
 				<DropdownMenu.Group>
 					<DropdownMenu.Label>{m.common_rows_per_page()}</DropdownMenu.Label>
-					<DropdownMenu.Separator />
-					<DropdownMenu.RadioGroup value={String(pageSize)} onValueChange={(value) => onPageSizeChange(Number(value))}>
-						{#each TABLE_PAGE_SIZE_OPTIONS as size (size)}
-							<DropdownMenu.RadioItem value={String(size)}>{size}</DropdownMenu.RadioItem>
-						{/each}
-						<DropdownMenu.RadioItem value={String(TABLE_PAGE_SIZE_ALL)}>{m.common_all()}</DropdownMenu.RadioItem>
-					</DropdownMenu.RadioGroup>
+					<div class="px-2 pb-1.5" role="radiogroup" aria-label={m.common_rows_per_page()}>
+						<div class="grid grid-cols-4 gap-1 rounded-lg bg-muted/60 p-0.5">
+							{#each COMPACT_PAGE_SIZE_OPTIONS as size (size)}
+								{@const selected = pageSize === size}
+								<button
+									type="button"
+									role="radio"
+									aria-checked={selected}
+									onclick={() => onPageSizeChange(size)}
+									class={cn(
+										'flex h-8 cursor-pointer items-center justify-center rounded-md px-2 text-xs font-medium tabular-nums transition-colors',
+										selected ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
+									)}
+								>
+									{size}
+								</button>
+							{/each}
+						</div>
+					</div>
 				</DropdownMenu.Group>
 				<DropdownMenu.Separator />
 			{/if}

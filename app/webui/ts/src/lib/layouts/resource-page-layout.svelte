@@ -44,10 +44,12 @@
 </script>
 
 <div class={cn('space-y-3 md:space-y-4', className)}>
-	<header class="flex flex-wrap items-start justify-between gap-x-4">
-		<h1 class="text-2xl font-semibold tracking-tight">{title}</h1>
-		<div class="min-w-0 flex-1">
-			<ActionButtonGroup buttons={actionButtons} />
+	<header>
+		<div class="flex flex-wrap items-start justify-between gap-x-4">
+			<h1 class="text-2xl font-semibold tracking-tight">{title}</h1>
+			<div class="min-w-0 flex-1">
+				<ActionButtonGroup buttons={actionButtons} />
+			</div>
 		</div>
 		{#if subtitle}
 			<p class="mt-1 w-full text-sm text-muted-foreground">{subtitle}</p>

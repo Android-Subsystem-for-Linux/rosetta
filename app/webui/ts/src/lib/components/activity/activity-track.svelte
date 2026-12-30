@@ -58,7 +58,7 @@
 					tone="danger"
 					disabled={activityStore.isCancelling(lead.id)}
 					onclick={() => confirmCancelActivity(lead.id)}
-					class="size-7 opacity-0 group-focus-within/track:opacity-100 group-hover/track:opacity-100"
+					class="size-7 opacity-0 group-focus-within/track:opacity-100 group-hover/track:opacity-100 pointer-coarse:opacity-100"
 				>
 					<CloseIcon class="size-3.5" aria-hidden="true" />
 				</ActivityIconButton>

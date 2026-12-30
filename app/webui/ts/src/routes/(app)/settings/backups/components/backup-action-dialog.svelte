@@ -368,7 +368,7 @@
 		<WebuiButton action="cancel" onclick={() => (open = false)} disabled={loading} />
 		<WebuiButton
 			action={submitButtonAction[action]}
-			customLabel={dialogTitle()}
+			customLabel={action === 'delete' ? m.common_delete() : dialogTitle()}
 			onclick={submitAction}
 			{loading}
 			disabled={loading || invalid || (action === 'create' && hasActiveBackup)}

@@ -6,6 +6,7 @@
 	import type { UseLogPreferences } from '#lib/hooks/use-log-preferences.svelte.js';
 	import { DownloadIcon, EyeOnIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
+	import { cn } from '#lib/utils.js';
 
 	let {
 		autoScroll = $bindable(),
@@ -32,12 +33,12 @@
 	} = $props();
 
 	const tailOptions = [
-		{ value: '50', label: m.log_tail_50_lines() },
-		{ value: '100', label: m.log_tail_100_lines() },
-		{ value: '200', label: m.log_tail_200_lines() },
-		{ value: '500', label: m.log_tail_500_lines() },
-		{ value: '1000', label: m.log_tail_1000_lines() },
-		{ value: 'all', label: m.log_tail_all_lines() }
+		{ value: '50', label: m.log_tail_50_lines(), shortLabel: '50' },
+		{ value: '100', label: m.log_tail_100_lines(), shortLabel: '100' },
+		{ value: '200', label: m.log_tail_200_lines(), shortLabel: '200' },
+		{ value: '500', label: m.log_tail_500_lines(), shortLabel: '500' },
+		{ value: '1000', label: m.log_tail_1000_lines(), shortLabel: '1000' },
+		{ value: 'all', label: m.log_tail_all_lines(), shortLabel: m.common_all() }
 	];
 
 	const selectedLabel = $derived(
@@ -97,14 +98,28 @@
 		<DropdownMenu.Content align="end" class="w-72">
 			<div class="sm:hidden">
 				<DropdownMenu.Label>{selectedLabel}</DropdownMenu.Label>
-				<DropdownMenu.RadioGroup
-					value={preferences.selectedTail.current}
-					onValueChange={(value) => (preferences.selectedTail.current = value)}
-				>
-					{#each tailOptions as option (option.value)}
-						<DropdownMenu.RadioItem value={option.value} disabled={isStreaming}>{option.label}</DropdownMenu.RadioItem>
-					{/each}
-				</DropdownMenu.RadioGroup>
+				<div class="px-2 pb-1.5" role="radiogroup" aria-label={selectedLabel}>
+					<div class="grid grid-cols-3 gap-1 rounded-lg bg-muted/60 p-0.5">
+						{#each tailOptions as option (option.value)}
+							<button
+								type="button"
+								role="radio"
+								aria-checked={preferences.selectedTail.current === option.value}
+								aria-label={option.label}
+								disabled={isStreaming}
+								onclick={() => (preferences.selectedTail.current = option.value)}
+								class={cn(
+									'flex h-8 cursor-pointer items-center justify-center rounded-md px-2 text-xs font-medium tabular-nums transition-colors disabled:pointer-events-none disabled:opacity-50',
+									preferences.selectedTail.current === option.value
+										? 'bg-background text-foreground shadow-xs'
+										: 'text-muted-foreground hover:text-foreground'
+								)}
+							>
+								<span>{option.shortLabel}</span>
+							</button>
+						{/each}
+					</div>
+				</div>
 				<DropdownMenu.Separator />
 			</div>
 

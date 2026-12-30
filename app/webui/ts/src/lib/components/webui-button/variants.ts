@@ -42,8 +42,8 @@ const neutralOutlineTone =
 export const webuiButtonVariants = tv({
 	base:
 		'inline-flex items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap select-none ' +
-		'border transition duration-200 ease-out ' +
-		'active:scale-98 ' +
+		'border transition-[color,background-color,border-color,box-shadow,opacity,filter] duration-150 ease-out ' +
+		'active:brightness-95 active:opacity-85 ' +
 		'disabled:pointer-events-none disabled:opacity-55 disabled:saturate-[0.82] disabled:shadow-none ' +
 		'aria-disabled:pointer-events-none aria-disabled:opacity-55 aria-disabled:saturate-[0.82] aria-disabled:shadow-none ' +
 		'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ' +

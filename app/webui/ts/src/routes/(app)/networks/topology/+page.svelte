@@ -45,7 +45,7 @@
 <ResourcePageLayout title={m.networks_topology_title()} {actionButtons}>
 	{#snippet mainContent()}
 		{#if topology}
-			<div class="space-y-4">
+			<div class="topology-page space-y-4">
 				{#if topology.failedEnvironments.length > 0}
 					<Alert.Root variant="warning-subtle" size="sm" icon={AlertIcon}>
 						<div class="flex flex-wrap items-center justify-between gap-2">
@@ -70,3 +70,19 @@
 		{/if}
 	{/snippet}
 </ResourcePageLayout>
+
+<style>
+	@media (pointer: coarse), (max-width: 767px) {
+		:global(.topology-page .network-diagram-flow .svelte-flow__controls-button) {
+			width: 2.5rem;
+			height: 2.5rem;
+		}
+
+		:global(.topology-page .network-diagram-flow .svelte-flow__controls-button svg) {
+			width: 1rem;
+			height: 1rem;
+			max-width: 1rem;
+			max-height: 1rem;
+		}
+	}
+</style>

@@ -4,6 +4,7 @@
 	import { openConfirmDialog } from '#lib/components/confirm-dialog/index.js';
 	import IfPermitted from '#lib/components/if-permitted.svelte';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
+	import { IsMobile } from '#lib/hooks/is-mobile.svelte.js';
 	import { EllipsisIcon, TrashIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import { activityStore } from '#lib/stores/activity.store.svelte.js';
@@ -12,6 +13,8 @@
 	import { activityCompletionToastsEnabled } from './activity-completion-toasts';
 	import ActivityIconButton from './activity-icon-button.svelte';
 	import { activityCenterLayout, activityCenterLayouts, isActivityCenterLayout } from './activity-layout';
+
+	const isMobile = new IsMobile();
 
 	function clearHistory() {
 		openConfirmDialog({
@@ -52,20 +55,22 @@
 		{/snippet}
 	</DropdownMenu.Trigger>
 	<DropdownMenu.Content align="end" class="w-56">
-		<DropdownMenu.Group>
-			<DropdownMenu.Label>{m.activity_layout_label()}</DropdownMenu.Label>
-			<DropdownMenu.RadioGroup
-				value={activityCenterLayout.current}
-				onValueChange={(value) => {
-					if (isActivityCenterLayout(value)) activityCenterLayout.current = value;
-				}}
-			>
-				{#each activityCenterLayouts as layout (layout.value)}
-					<DropdownMenu.RadioItem value={layout.value}>{layout.label()}</DropdownMenu.RadioItem>
-				{/each}
-			</DropdownMenu.RadioGroup>
-		</DropdownMenu.Group>
-		<DropdownMenu.Separator />
+		{#if !isMobile.current}
+			<DropdownMenu.Group>
+				<DropdownMenu.Label>{m.activity_layout_label()}</DropdownMenu.Label>
+				<DropdownMenu.RadioGroup
+					value={activityCenterLayout.current}
+					onValueChange={(value) => {
+						if (isActivityCenterLayout(value)) activityCenterLayout.current = value;
+					}}
+				>
+					{#each activityCenterLayouts as layout (layout.value)}
+						<DropdownMenu.RadioItem value={layout.value}>{layout.label()}</DropdownMenu.RadioItem>
+					{/each}
+				</DropdownMenu.RadioGroup>
+			</DropdownMenu.Group>
+			<DropdownMenu.Separator />
+		{/if}
 		<DropdownMenu.CheckboxItem
 			checked={activityCompletionToastsEnabled.current}
 			onCheckedChange={(checked) => (activityCompletionToastsEnabled.current = checked)}
@@ -77,7 +82,7 @@
 			<DropdownMenu.Separator />
 			<DropdownMenu.Item onclick={clearHistory} variant="destructive">
 				<TrashIcon class="size-4" aria-hidden="true" />
-				{m.activity_clear_history()}
+				<span>{m.activity_clear_history()}</span>
 			</DropdownMenu.Item>
 		</IfPermitted>
 	</DropdownMenu.Content>

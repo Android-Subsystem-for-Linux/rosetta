@@ -17,7 +17,7 @@
 	} = $props();
 
 	const keyClass =
-		'inline-flex h-9 min-w-9 shrink-0 items-center justify-center rounded-md border border-border/80 bg-background px-2 font-mono text-xs font-medium text-foreground transition-colors active:bg-muted disabled:opacity-45';
+		'touch-hit relative inline-flex h-9 min-w-9 shrink-0 items-center justify-center rounded-md border border-border/80 bg-background px-2 font-mono text-xs font-medium text-foreground transition-colors active:bg-muted disabled:opacity-45';
 	const activeModifierClass = 'border-primary bg-primary text-primary-foreground active:bg-primary/90';
 
 	// Keep focus inside xterm's hidden textarea so tapping accessory keys does not dismiss the soft keyboard.

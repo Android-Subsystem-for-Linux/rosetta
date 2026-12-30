@@ -328,9 +328,7 @@
 		onSubmit={handleSave}
 	>
 		{#snippet toolbarActions()}
-			<WebuiButton action="cancel" onclick={handleReset} disabled={!hasChanges || status.saving}>
-				{m.common_reset()}
-			</WebuiButton>
+			<WebuiButton action="cancel" customLabel={m.common_reset()} onclick={handleReset} disabled={!hasChanges || status.saving} />
 			<WebuiButton
 				action="save"
 				onclick={handleSave}

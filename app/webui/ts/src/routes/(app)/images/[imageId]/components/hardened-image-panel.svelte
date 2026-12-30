@@ -49,7 +49,7 @@
 				rel="external noopener noreferrer"
 				class="ml-auto inline-flex items-center gap-1 text-xs font-medium text-primary-text hover:underline"
 			>
-				{m.view_in_catalog()}
+				<span>{m.view_in_catalog()}</span>
 				<ExternalLinkIcon class="size-3 shrink-0" />
 			</a>
 		{/if}

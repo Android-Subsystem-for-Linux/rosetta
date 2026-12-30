@@ -43,7 +43,7 @@
 		)}
 	>
 		<ActivityStatusGlyph {status} size="sm" />
-		{statusLabel}
+		<span>{statusLabel}</span>
 	</div>
 
 	<h3 class={cn('leading-tight font-semibold text-foreground', compact ? 'text-base' : 'text-2xl')}>

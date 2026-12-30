@@ -136,6 +136,8 @@
 											<p class="mt-1.5 text-xs text-warning">{m.directory_not_mounted_in_container()}</p>
 										{/if}
 									</div>
+								{/snippet}
+								{#snippet actions(row)}
 									<Switch bind:checked={row.enabled} aria-label={m.common_enabled()} />
 								{/snippet}
 							</RowListEditor>

@@ -1,11 +1,13 @@
 package com.github.asl.rosetta
 
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -15,7 +17,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import androidx.fragment.app.Fragment
@@ -27,6 +31,7 @@ import com.github.asl.foundation.split.ApkServiceLoader
 import com.github.asl.foundation.split.FeatureNotInstalledException
 import com.github.asl.rosetta.dashboard.DashboardHost
 import com.github.asl.rosetta.dashboard.DashboardScreen
+import com.github.asl.rosetta.dashboard.DashboardShellActions
 import com.github.asl.rosetta.ui.WindowSystemBars
 import com.github.asl.rosetta.ui.theme.RosettaTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -53,8 +58,7 @@ class MainFragment : Fragment() {
     private val model by viewModels<MainViewModel>()
 
     private var dashboardContainer: FrameLayout? = null
-    private var imeBottomPx = 0
-    private var showingDisplay = false
+    private var imeController: ImePaddingController? = null
 
     val isDashboardReady: Boolean get() = host.isReady
 
@@ -101,13 +105,14 @@ class MainFragment : Fragment() {
         val webContainer = checkNotNull(dashboardContainer)
         bars.enableTransparentEdgeToEdge()
         dashboard.start(onRequestOpenDisplay = ::openDisplay)
+        webContainer.setBackgroundColor(
+            resolveContainerPageColor(
+                host.surfaceState.value,
+                DashboardShellActions.isNightMode(requireContext()),
+            ),
+        )
         host.attachContainer(webContainer)
-        ViewCompat.setOnApplyWindowInsetsListener(webContainer) { _, insets ->
-            imeBottomPx = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            syncWebContainerImePadding()
-            insets
-        }
-        ViewCompat.requestApplyInsets(webContainer)
+        installWebContainerImeInsets(webContainer)
         windowEvents.addOnWindowFocusChangedListener(viewLifecycleOwner, ::onWindowFocusChanged)
         shell.displayExtension?.syncSurfaceActive(model.display.value != null)
         for (contributor in ApkServiceLoader.load(MainFragmentContributor::class.java)) {
@@ -118,13 +123,16 @@ class MainFragment : Fragment() {
     override fun onDestroyView() {
         shell.displayExtension?.dispose()
         host.setPaused(false)
+        imeController?.reset()
+        imeController = null
         dashboardContainer?.let { container ->
+            // Clear animation callback first so ViewCompat API <30 cleanup does not re-attach
+            // Impl21's tag listener when removing the OnApplyWindowInsetsListener.
+            ViewCompat.setWindowInsetsAnimationCallback(container, null)
             ViewCompat.setOnApplyWindowInsetsListener(container, null)
             host.detachContainer(container)
         }
         dashboardContainer = null
-        imeBottomPx = 0
-        showingDisplay = false
         super.onDestroyView()
     }
 
@@ -166,19 +174,21 @@ class MainFragment : Fragment() {
     private fun Content(webContainer: FrameLayout) {
         val active by model.display.collectAsStateWithLifecycle()
         val surface by host.surfaceState.collectAsStateWithLifecycle()
+        val systemDark = isSystemInDarkTheme()
         val ext = shell.displayExtension
         val showingDisplay = ext != null && active != null && !dashboard.launching
         val isExiting = ext?.isExiting == true
         val isCoveringEnter = ext?.isCoveringEnter == true
 
         LaunchedEffect(showingDisplay) {
-            this@MainFragment.showingDisplay = showingDisplay
-            syncWebContainerImePadding()
+            imeController?.setShowingDisplay(showingDisplay)
         }
 
-        LaunchedEffect(showingDisplay, isExiting, surface.dark, surface.oled) {
-            val pageColor = RosettaTheme.tokensFor(surface.dark, surface.oled).page.toArgb()
-            webContainer.setBackgroundColor(pageColor)
+        LaunchedEffect(surface.schemeKnown, surface.dark, surface.oled, systemDark) {
+            webContainer.setBackgroundColor(resolveContainerPageColor(surface, systemDark))
+        }
+
+        LaunchedEffect(showingDisplay, isExiting) {
             if (!isExiting) {
                 webContainer.visibility = if (showingDisplay) View.INVISIBLE else View.VISIBLE
             }
@@ -200,11 +210,154 @@ class MainFragment : Fragment() {
         }
     }
 
-    private fun syncWebContainerImePadding() {
-        val webContainer = dashboardContainer ?: return
-        val targetBottom = if (!showingDisplay && imeBottomPx > 0) imeBottomPx else 0
-        if (webContainer.paddingBottom != targetBottom) {
-            webContainer.updatePadding(bottom = targetBottom)
+    private fun installWebContainerImeInsets(webContainer: FrameLayout) {
+        val controller = ImePaddingController(
+            applyBottomPadding = { targetBottom ->
+                if (webContainer.paddingBottom != targetBottom) {
+                    webContainer.updatePadding(bottom = targetBottom)
+                }
+            },
+            postApi30PrepareTimeout = { runnable ->
+                webContainer.removeCallbacks(runnable)
+                webContainer.post(runnable)
+            },
+            cancelApi30PrepareTimeout = { runnable ->
+                webContainer.removeCallbacks(runnable)
+            },
+        )
+        imeController = controller
+        ViewCompat.setOnApplyWindowInsetsListener(webContainer) { _, insets ->
+            controller.onApplyImeBottom(insets.getInsets(WindowInsetsCompat.Type.ime()).bottom)
+            consumeImeInsets(insets)
+        }
+        ViewCompat.setWindowInsetsAnimationCallback(
+            webContainer,
+            object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+                    controller.onPrepare(animation.typeMask)
+                }
+
+                override fun onStart(
+                    animation: WindowInsetsAnimationCompat,
+                    bounds: WindowInsetsAnimationCompat.BoundsCompat,
+                ): WindowInsetsAnimationCompat.BoundsCompat {
+                    controller.onStart(animation.typeMask, animation.durationMillis)
+                    return bounds
+                }
+
+                override fun onProgress(
+                    insets: WindowInsetsCompat,
+                    runningAnimations: MutableList<WindowInsetsAnimationCompat>,
+                ): WindowInsetsCompat = consumeImeInsets(insets)
+
+                override fun onEnd(animation: WindowInsetsAnimationCompat) {
+                    controller.onEnd(animation.typeMask)
+                }
+            },
+        )
+        ViewCompat.requestApplyInsets(webContainer)
+    }
+
+    private fun resolveContainerPageColor(
+        surface: DashboardHost.BrowserSurfaceState,
+        systemDark: Boolean,
+    ): Int {
+        val dark = if (surface.schemeKnown) surface.dark else systemDark
+        val oled = surface.schemeKnown && surface.oled
+        return RosettaTheme.tokensFor(dark = dark, oled = oled).page.toArgb()
+    }
+
+    /**
+     * Holds `webContainer` bottom padding steady across active IME slide animations (`onPrepare`
+     * to `onEnd`) and applies the settled IME height once when the animation finishes (or
+     * immediately on non-animated dispatches), while clearing padding whenever native Display is
+     * visible.
+     */
+    internal class ImePaddingController(
+        private val applyBottomPadding: (Int) -> Unit,
+        private val postApi30PrepareTimeout: (Runnable) -> Unit = {},
+        private val cancelApi30PrepareTimeout: (Runnable) -> Unit = {},
+        private val sdkInt: Int = Build.VERSION.SDK_INT,
+    ) {
+        private var imeBottomPx = 0
+        private var showingDisplay = false
+        private var imePrepared = false
+        private var runningImeAnimations = 0
+        private var appliedBottomPx = 0
+
+        // API 30 can dispatch onPrepare without a matching onStart/onEnd; recover on next frame.
+        private val api30Fallback = Runnable {
+            if (imePrepared) {
+                imePrepared = false
+                if (runningImeAnimations == 0) {
+                    sync()
+                }
+            }
+        }
+
+        val isImeAnimating: Boolean
+            get() = imePrepared || runningImeAnimations > 0
+
+        fun onPrepare(typeMask: Int) {
+            if (typeMask and WindowInsetsCompat.Type.ime() == 0) return
+            imePrepared = true
+        }
+
+        fun onStart(typeMask: Int, durationMillis: Long) {
+            if (typeMask and WindowInsetsCompat.Type.ime() == 0) return
+            imePrepared = false
+            cancelApi30PrepareTimeout(api30Fallback)
+            if (durationMillis != 0L) {
+                runningImeAnimations++
+            }
+        }
+
+        fun onEnd(typeMask: Int) {
+            if (typeMask and WindowInsetsCompat.Type.ime() == 0) return
+            imePrepared = false
+            cancelApi30PrepareTimeout(api30Fallback)
+            if (runningImeAnimations > 0) {
+                runningImeAnimations--
+            }
+            if (runningImeAnimations == 0) {
+                sync()
+            }
+        }
+
+        fun onApplyImeBottom(bottomPx: Int) {
+            imeBottomPx = bottomPx.coerceAtLeast(0)
+            if (imePrepared && sdkInt == Build.VERSION_CODES.R) {
+                postApi30PrepareTimeout(api30Fallback)
+                return
+            }
+            if (!isImeAnimating) {
+                sync()
+            }
+        }
+
+        fun setShowingDisplay(showing: Boolean) {
+            if (showingDisplay == showing) return
+            showingDisplay = showing
+            if (showing || !isImeAnimating) {
+                sync()
+            }
+        }
+
+        fun reset() {
+            cancelApi30PrepareTimeout(api30Fallback)
+            imeBottomPx = 0
+            showingDisplay = false
+            imePrepared = false
+            runningImeAnimations = 0
+            appliedBottomPx = 0
+        }
+
+        private fun sync() {
+            val targetBottom = if (!showingDisplay && imeBottomPx > 0) imeBottomPx else 0
+            if (appliedBottomPx != targetBottom) {
+                appliedBottomPx = targetBottom
+                applyBottomPadding(targetBottom)
+            }
         }
     }
 
@@ -223,6 +376,28 @@ class MainFragment : Fragment() {
 
     companion object {
         private const val TAG = "rosetta.main"
+
+        /**
+         * Strips [WindowInsetsCompat.Type.ime] before insets reach the child `WebView`, keeping
+         * `systemBars` and `displayCutout` intact and leaving sibling views (such as `ComposeView`
+         * running `DashboardViewport`) unaffected.
+         */
+        internal fun consumeImeInsets(insets: WindowInsetsCompat): WindowInsetsCompat {
+            val builder = WindowInsetsCompat.Builder(insets)
+            consumeImeInsets(
+                setInsets = { typeMask, value -> builder.setInsets(typeMask, value) },
+                setVisible = { typeMask, visible -> builder.setVisible(typeMask, visible) },
+            )
+            return builder.build()
+        }
+
+        internal inline fun consumeImeInsets(
+            setInsets: (typeMask: Int, value: Insets) -> Unit,
+            setVisible: (typeMask: Int, visible: Boolean) -> Unit,
+        ) {
+            setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)
+            setVisible(WindowInsetsCompat.Type.ime(), false)
+        }
 
         /**
          * Mounts a fixed-ID container (`R.id.main_fragment_container`) inside [root] when [root]

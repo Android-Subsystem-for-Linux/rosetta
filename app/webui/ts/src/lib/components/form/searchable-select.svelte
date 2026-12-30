@@ -69,6 +69,7 @@
 
 	let open = $state(false);
 	let searchText = $state('');
+	let contentRef = $state<HTMLElement | null>(null);
 	const filteredItems = $derived.by(() => {
 		if (disableSearch || !searchText) return items;
 		const search = searchText.toLowerCase();
@@ -114,12 +115,21 @@
 
 	const isCompact = $derived(size === 'sm' || size === 'icon');
 
+	function handleOpenAutoFocus(event: Event) {
+		event.preventDefault();
+		if (disableSearch) return;
+		// Focus after Floating UI places the portal so the browser never scroll-jumps to scrollY=0.
+		requestAnimationFrame(() => {
+			contentRef?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
+		});
+	}
+
 	function closeAndFocusTrigger() {
 		if (!closeOnSelect) return;
 		open = false;
 		if (!triggerId) return;
 		tick().then(() => {
-			document.getElementById(triggerId)?.focus();
+			document.getElementById(triggerId)?.focus({ preventScroll: true });
 		});
 	}
 </script>
@@ -148,8 +158,8 @@
 				{disabled}
 				id={triggerId}
 				class={cn(
-					'[&>span]:flex [&>span]:w-full [&>span]:items-center [&>span]:justify-between',
-					isCompact && 'h-8 px-2.5 text-sm',
+					'touch-hit [&>span]:flex [&>span]:w-full [&>span]:items-center [&>span]:justify-between',
+					isCompact && 'h-auto min-h-10 px-2.5 py-1.5 text-sm',
 					isPlaceholder && 'text-muted-foreground',
 					className
 				)}
@@ -159,8 +169,8 @@
 			</WebuiButton>
 		{/snippet}
 	</Popover.Trigger>
-	<Popover.Content class="w-(--bits-popover-anchor-width)">
-		<Command.Root shouldFilter={false}>
+	<Popover.Content bind:ref={contentRef} onOpenAutoFocus={handleOpenAutoFocus} class="w-(--bits-popover-anchor-width)">
+		<Command.Root shouldFilter={false} disableInitialScroll>
 			{#if !disableSearch}
 				<Command.Input placeholder={m.common_search()} bind:value={searchText} {oninput} />
 			{/if}
@@ -194,7 +204,7 @@
 										isSelected ? 'bg-primary text-primary-foreground' : 'opacity-50 [&_svg]:invisible'
 									)}
 								>
-									<CheckIcon class="size-6 text-foreground" />
+									<CheckIcon class="size-3 text-primary-foreground" />
 								</div>
 							{:else}
 								<CheckIcon class={cn('mr-2 size-4', isSelected ? 'opacity-100' : 'opacity-0')} />

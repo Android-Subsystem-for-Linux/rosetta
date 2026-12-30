@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { mergeProps } from 'bits-ui';
 	import type { Snippet } from 'svelte';
 
 	import { WebuiButton } from '#lib/components/webui-button/index.js';
@@ -6,6 +7,7 @@
 	import FileTreeRow from '#lib/components/file-tree-row.svelte';
 	import * as Alert from '#lib/components/ui/alert/index.js';
 	import * as ContextMenu from '#lib/components/ui/context-menu/index.js';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
 	import { ResponsiveDialog } from '#lib/components/ui/responsive-dialog/index.js';
@@ -20,6 +22,7 @@
 		CreateFolderIcon,
 		DownloadIcon,
 		EditIcon,
+		EllipsisIcon,
 		FileTextIcon,
 		FolderMoveIcon,
 		FolderOpenIcon,
@@ -679,13 +682,13 @@
 	<div class="flex h-10 shrink-0 items-center px-2">
 		<span class="text-xs font-medium text-muted-foreground">{title}</span>
 		{#if hasHeaderActions}
-			<div class="ml-auto flex items-center gap-0.5">
+			<div class="ml-auto flex items-center gap-1.5">
 				{#if canCreateFile}
 					<WebuiButton
 						action="create"
 						size="icon"
 						tone="ghost"
-						class="size-6"
+						class="touch-hit relative size-7"
 						icon={CreateFileIcon}
 						showLabel={false}
 						{disabled}
@@ -698,7 +701,7 @@
 						action="create"
 						size="icon"
 						tone="ghost"
-						class="size-6"
+						class="touch-hit relative size-7"
 						icon={CreateFolderIcon}
 						showLabel={false}
 						{disabled}
@@ -711,7 +714,7 @@
 						action="base"
 						size="icon"
 						tone="ghost"
-						class="size-6"
+						class="touch-hit relative size-7"
 						icon={UploadIcon}
 						showLabel={false}
 						{disabled}
@@ -749,16 +752,16 @@
 	{#if menuGroups.length > 0}
 		<ContextMenu.Root>
 			<ContextMenu.Trigger class="block select-auto">
-				{@render workspaceRowContent(row)}
+				{@render workspaceRowContent(row, menuGroups)}
 			</ContextMenu.Trigger>
 			{@render workspaceMenuContent(menuGroups)}
 		</ContextMenu.Root>
 	{:else}
-		{@render workspaceRowContent(row)}
+		{@render workspaceRowContent(row, menuGroups)}
 	{/if}
 {/snippet}
 
-{#snippet workspaceRowContent(row: TreeRow)}
+{#snippet workspaceRowContent(row: TreeRow, menuGroups: WorkspaceTreeMenuItem[][])}
 	<FileTreeRow
 		name={row.name}
 		path={row.relativePath}
@@ -784,27 +787,49 @@
 	>
 		{#snippet trailing()}
 			{@render rowBadge?.(row)}
-			{#if row.locked || row.isSymlink || onDelete}
+			{#if menuGroups.length > 0}
 				<div
-					class="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
+					class="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 has-[[aria-expanded=true]]:opacity-100"
 				>
-					{#each workspaceRowActions(row).filter((action) => action.id === 'delete') as action (action.id)}
-						<WebuiButton
-							action="base"
-							tone="ghost"
-							size="icon"
-							class="touch-hit relative size-6 text-destructive! hover:bg-destructive/10"
-							icon={action.icon}
-							customLabel={action.label}
-							title={action.tooltip}
-							disabled={action.disabled}
-							onclick={action.onclick}
-						/>
-					{/each}
+					<DropdownMenu.Root>
+						<DropdownMenu.Trigger>
+							{#snippet child({ props })}
+								<WebuiButton
+									{...mergeProps(props, {
+										onclick: (event: MouseEvent) => event.stopPropagation()
+									})}
+									action="base"
+									tone="ghost"
+									size="icon"
+									class="touch-hit relative size-7"
+									icon={EllipsisIcon}
+									showLabel={false}
+									customLabel={m.common_more_actions()}
+								/>
+							{/snippet}
+						</DropdownMenu.Trigger>
+						<DropdownMenu.Content align="end" class="w-48">
+							{#each menuGroups as group, index (index)}
+								{#if index > 0}
+									<DropdownMenu.Separator />
+								{/if}
+								{#each group as item (item.id)}
+									<DropdownMenu.Item
+										variant={item.destructive ? 'destructive' : 'default'}
+										disabled={item.disabled}
+										onSelect={item.onSelect}
+									>
+										<item.icon class="size-4" />
+										<span>{item.label}</span>
+									</DropdownMenu.Item>
+								{/each}
+							{/each}
+						</DropdownMenu.Content>
+					</DropdownMenu.Root>
 				</div>
-				{#if row.locked || row.isSymlink}
-					<LockIcon class="mx-1 size-3.5 shrink-0 text-muted-foreground" aria-hidden={false} aria-label={lockedLabel} />
-				{/if}
+			{/if}
+			{#if row.locked || row.isSymlink}
+				<LockIcon class="mx-1 size-3.5 shrink-0 text-muted-foreground" aria-hidden={false} aria-label={lockedLabel} />
 			{/if}
 		{/snippet}
 	</FileTreeRow>

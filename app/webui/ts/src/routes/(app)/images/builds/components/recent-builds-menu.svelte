@@ -42,6 +42,7 @@
 		enabled: open
 	}));
 	const builds = $derived(historyQuery.data?.data ?? []);
+	const showEnvironmentContext = $derived(environmentStore.shown.length > 1);
 	const failedEnvironments = $derived(historyQuery.data?.failedEnvironments ?? []);
 	const excludedCount = $derived(historyQuery.data?.excludedEnvironments?.length ?? 0);
 </script>
@@ -100,9 +101,11 @@
 					disabled={!hasPermission('images:build', build.environmentId)}
 					onclick={() => onApplyBuild(build, build.environmentId)}
 				>
-					<span class="inline-flex max-w-1/2 shrink-0 items-center overflow-hidden rounded-full border px-2 py-0.5">
-						<EnvironmentCell value={build.environmentId} />
-					</span>
+					{#if showEnvironmentContext}
+						<span class="inline-flex max-w-1/2 shrink-0 items-center overflow-hidden rounded-full border px-2 py-0.5">
+							<EnvironmentCell value={build.environmentId} />
+						</span>
+					{/if}
 					<span class="min-w-0 flex-1">
 						<span class="block font-medium wrap-anywhere">{build.tags?.join(', ') || getBuildTitle(build)}</span>
 						<span class="block text-xs wrap-anywhere text-muted-foreground">{formatBuildTimestamp(build.createdAt)}</span>

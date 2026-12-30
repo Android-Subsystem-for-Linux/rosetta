@@ -50,7 +50,7 @@
 			{onclick}
 			aria-pressed={active}
 			class={cn(
-				'pressable touch-hit relative -mx-0.5 flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+				'pressable touch-hit relative flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
 				active && 'bg-primary/10 ring-1 ring-primary/30',
 				className
 			)}

@@ -8,7 +8,7 @@
 
 	import { WebuiButton } from '#lib/components/webui-button/index.js';
 	import WebuiTable from '#lib/components/webui-table/webui-table.svelte';
-	import type { GroupedData, SortState, TableViewMode } from '#lib/components/webui-table/webui-table.types.svelte';
+	import type { SortState, TableViewMode } from '#lib/components/webui-table/webui-table.types.svelte';
 	import { iconBgClass, iconTextClass } from '#lib/components/webui-table/cards/icon-variants.js';
 	import ActionMenuItem from '#lib/components/webui-table/cells/action-menu-item.svelte';
 	import { containerStatusFilters } from '#lib/components/webui-table/data.js';
@@ -38,7 +38,6 @@
 		ImagesIcon,
 		NetworksIcon,
 		ProjectsIcon,
-		EnvironmentsIcon,
 		InspectIcon,
 		UpdateIcon,
 		RedeployIcon,
@@ -68,7 +67,6 @@
 	import {
 		type EnvironmentPage,
 		type EnvironmentRow,
-		environmentName,
 		hasShownPermission,
 		listScopes,
 		rowKey
@@ -161,7 +159,6 @@
 
 	const resourceRefreshIntervalMs = 5000;
 	const resourcePoller = new ContainerResourcePoller(resourceRefreshIntervalMs);
-	const ENVIRONMENT_GROUP_PREFIX = 'environment:';
 	const defaultSort: SortState = { column: 'created', direction: 'desc' };
 
 	function isResourceSort(sort: SearchPaginationSortRequest['sort']): boolean {
@@ -248,7 +245,6 @@
 		return (customSettings['showInternalContainers'] as boolean) ?? false;
 	});
 	let showHidden = $derived((customSettings['showHiddenContainers'] as boolean) ?? false);
-	const groupByEnvironment = $derived(customSettings['groupByEnvironment'] === true);
 	let hideExposedPorts = $derived.by(() => {
 		return (customSettings['hideExposedPorts'] as boolean) ?? false;
 	});
@@ -257,24 +253,16 @@
 	let columnVisibility = $state<Record<string, boolean>>({});
 	let viewMode = $state<TableViewMode>('list');
 	const backendGroupedRows = $derived(
-		containers.groups?.map((group) => ({
-			groupName: group.groupName,
-			items: group.items
-		})) ?? null
+		containers.groups?.map((group) => {
+			const trimmed = group.groupName.trim();
+			return {
+				groupName: group.groupName,
+				label: !trimmed || trimmed.toLowerCase() === 'no project' ? m.no_project() : group.groupName,
+				items: group.items
+			};
+		}) ?? null
 	);
-	const tableGroupedRows = $derived.by((): GroupedData<ContainerRow>[] | null => {
-		if (groupByProject) return backendGroupedRows;
-		if (!groupByEnvironment) return null;
-		// Keyed by id: environment names are not unique.
-		return Array.from(
-			Map.groupBy(containers.data ?? [], (row) => row.environmentId),
-			([environmentId, items]) => ({
-				groupName: `${ENVIRONMENT_GROUP_PREFIX}${environmentId}`,
-				label: environmentName(environmentId),
-				items
-			})
-		);
-	});
+	const tableGroupedRows = $derived(groupByProject ? backendGroupedRows : null);
 
 	const shouldConnect = $derived.by(() => {
 		if (!resourcesCurrent || resourceSortActive) {
@@ -403,20 +391,13 @@
 	});
 
 	function setGroupByProject(value: boolean) {
-		// The two groupings are mutually exclusive.
-		customSettings = { ...customSettings, groupByProject: value, ...(value && { groupByEnvironment: false }) };
+		customSettings = { ...customSettings, groupByProject: value };
 		tablePreferences?.persistCustomSettings(customSettings);
 		groupByProject = value;
 		requestOptions = {
 			...requestOptions,
 			pagination: { page: 1, limit: getCurrentLimit() }
 		};
-	}
-
-	function setGroupByEnvironment(value: boolean) {
-		if (value && groupByProject) setGroupByProject(false);
-		customSettings = { ...customSettings, groupByEnvironment: value };
-		tablePreferences?.persistCustomSettings(customSettings);
 	}
 
 	function toggleGroup(groupName: string) {
@@ -643,8 +624,8 @@
 		return actions;
 	});
 
-	function getGroupIcon(groupName: string) {
-		return groupName.startsWith(ENVIRONMENT_GROUP_PREFIX) ? EnvironmentsIcon : ProjectsIcon;
+	function getGroupIcon() {
+		return ProjectsIcon;
 	}
 
 	function getGroupName(item: ContainerRow): string {
@@ -824,7 +805,7 @@
 	{#if health}
 		<span class="inline-flex items-center gap-1 text-xs font-medium {health.class}">
 			<HealthIcon class="size-4 shrink-0" />
-			{health.label()}
+			<span>{health.label()}</span>
 		</span>
 	{/if}
 {/snippet}
@@ -1347,10 +1328,10 @@
 	rowActions={RowActions}
 	mobileCard={ContainerMobileCardSnippet}
 	customViewOptions={CustomViewOptions}
-	viewActions={GroupByMenu}
+	viewActions={GroupByToggle}
 	groupedRows={tableGroupedRows}
 	groupBy={groupByProject && !backendGroupedRows ? getGroupName : undefined}
-	groupIcon={groupByEnvironment || groupByProject ? getGroupIcon : undefined}
+	groupIcon={groupByProject ? getGroupIcon : undefined}
 	groupCollapsedState={collapsedGroups}
 	onGroupToggle={toggleGroup}
 >
@@ -1364,13 +1345,13 @@
 		checked={showInternal}
 		onCheckedChange={(v) => setIncludeFlag('showInternalContainers', 'includeInternal', !!v)}
 	>
-		{`${m.common_show()} ${m.internal()} ${m.containers()}`}
+		{m.containers_show_internal()}
 	</DropdownMenu.CheckboxItem>
 	<DropdownMenu.CheckboxItem
 		checked={showHidden}
 		onCheckedChange={(v) => setIncludeFlag('showHiddenContainers', 'includeHidden', !!v)}
 	>
-		{`${m.common_show()} ${m.hidden()} ${m.containers()}`}
+		{m.containers_show_hidden()}
 	</DropdownMenu.CheckboxItem>
 	<DropdownMenu.CheckboxItem
 		checked={hideExposedPorts}
@@ -1383,29 +1364,16 @@
 	</DropdownMenu.CheckboxItem>
 {/snippet}
 
-{#snippet GroupByMenu()}
-	<DropdownMenu.Root>
-		<DropdownMenu.Trigger>
-			{#snippet child({ props })}
-				<WebuiButton
-					{...props}
-					action="base"
-					tone="ghost"
-					icon={LayersIcon}
-					customLabel={m.group_by()}
-					class="border border-input hover:bg-card/60 hover:text-inherit"
-				/>
-			{/snippet}
-		</DropdownMenu.Trigger>
-		<DropdownMenu.Content align="end">
-			<DropdownMenu.CheckboxItem checked={groupByProject} onCheckedChange={(v) => setGroupByProject(!!v)}>
-				{m.project()}
-			</DropdownMenu.CheckboxItem>
-			<DropdownMenu.CheckboxItem checked={groupByEnvironment} onCheckedChange={(v) => setGroupByEnvironment(!!v)}>
-				{m.environment()}
-			</DropdownMenu.CheckboxItem>
-		</DropdownMenu.Content>
-	</DropdownMenu.Root>
+{#snippet GroupByToggle()}
+	<WebuiButton
+		action="base"
+		tone={groupByProject ? 'outline-primary' : 'ghost'}
+		icon={LayersIcon}
+		customLabel={m.containers_group_by_project()}
+		aria-pressed={groupByProject}
+		onclick={() => setGroupByProject(!groupByProject)}
+		class={groupByProject ? undefined : 'border border-input hover:bg-card/60 hover:text-inherit'}
+	/>
 {/snippet}
 
 {#if killTarget}

@@ -37,7 +37,7 @@
 			{m.activity_active_count({ count: activityStore.activeCount })}
 		</span>
 	{/if}
-	<div class="ml-auto flex items-center">
+	<div class="ml-auto flex items-center gap-2">
 		{@render children?.()}
 	</div>
 </div>

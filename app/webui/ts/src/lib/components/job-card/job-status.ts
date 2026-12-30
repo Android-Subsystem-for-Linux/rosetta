@@ -48,7 +48,7 @@ export function jobNameLabel(job: Pick<JobStatus, 'id' | 'name'>): string {
 		'auto-update': m.auto_update,
 		'image-polling': m.image_update_watcher,
 		'scheduled-prune': m.scheduled_prune,
-		'auto-heal': m.notifications_test_auto_heal_notification,
+		'auto-heal': m.auto_heal,
 		'vulnerability-scan': m.activity_type_vulnerability_scan,
 		'vulnerability-risk': m.vulnerability_risk,
 		'auto-patch': m.image_auto_patch,

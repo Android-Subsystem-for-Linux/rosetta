@@ -116,7 +116,7 @@
 		{
 			key: 'autoHealEnabled',
 			id: 'auto-heal',
-			label: m.notifications_test_auto_heal_notification(),
+			label: m.auto_heal(),
 			description: m.auto_heal_description(),
 			schedule: 'autoHealInterval',
 			options: autoHealOptions,

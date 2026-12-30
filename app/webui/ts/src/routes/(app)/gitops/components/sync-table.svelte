@@ -342,7 +342,7 @@
 	{@const DirectionIcon = directionIcon(item)}
 	<span class="inline-flex items-center gap-1.5 text-sm">
 		<DirectionIcon class="size-3.5 text-muted-foreground" />
-		{directionLabel(item)}
+		<span>{directionLabel(item)}</span>
 	</span>
 {/snippet}
 

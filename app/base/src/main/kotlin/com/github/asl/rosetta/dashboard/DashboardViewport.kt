@@ -2,9 +2,11 @@ package com.github.asl.rosetta.dashboard
 
 import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationSource
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
@@ -22,6 +24,7 @@ import com.github.asl.rosetta.dashboard.launch.DashboardRestoreScreen
 
 /** Shares one set of system and folding insets between native overlays and the dashboard CSS. */
 internal object DashboardViewport {
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     fun Observe(
         activity: Activity,
@@ -38,7 +41,14 @@ internal object DashboardViewport {
             bars.getRight(density, direction),
             bars.getBottom(density),
         )
-        val imeBottom = WindowInsets.ime.getBottom(density)
+        // Read non-animating animation endpoints rather than per-frame WindowInsets.ime so IME
+        // slides never spam 60fps ViewportUpdates: target jumps > 0 at open start (before
+        // MainFragment resizes webContainer at onEnd), source stays > 0 across the close slide
+        // until onEnd clears webContainer padding, and both default to 0 on cold start.
+        val imeOpen = resolveImeOpen(
+            sourceBottomPx = WindowInsets.imeAnimationSource.getBottom(density),
+            targetBottomPx = WindowInsets.imeAnimationTarget.getBottom(density),
+        )
         val layouts = remember(activity) {
             WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity)
         }
@@ -50,37 +60,40 @@ internal object DashboardViewport {
             restore?.setSafeArea(insets)
         }
         val dark = isSystemInDarkTheme()
-        LaunchedEffect(insets, imeBottom, fold, density, dark) {
-            updateCss(host, insets, imeBottom, fold, density.density, density.fontScale, dark)
+        LaunchedEffect(insets, imeOpen, fold, density, dark) {
+            updateCss(host, insets, imeOpen, fold, density.density, density.fontScale, dark)
         }
     }
 
-    internal fun buildInsetCss(bars: Insets, imeBottom: Int, density: Float): Map<String, String> {
+    internal fun resolveImeOpen(sourceBottomPx: Int, targetBottomPx: Int): Boolean =
+        sourceBottomPx > 0 || targetBottomPx > 0
+
+    internal fun buildInsetCss(
+        bars: Insets,
+        imeOpen: Boolean,
+        density: Float,
+    ): Map<String, String> {
         val safeDensity = if (density > 0f) density else 1f
-        val imeOpen = imeBottom > 0
         val bottomCss = if (imeOpen) "0px" else "${bars.bottom / safeDensity}px"
-        val imeHeightCss = if (imeOpen) "${imeBottom / safeDensity}px" else "0px"
         return mapOf(
             "--rosetta-inset-top" to "${bars.top / safeDensity}px",
             "--rosetta-inset-bottom" to bottomCss,
             "--rosetta-inset-left" to "${bars.left / safeDensity}px",
             "--rosetta-inset-right" to "${bars.right / safeDensity}px",
-            "--rosetta-ime-height" to imeHeightCss,
         )
     }
 
     private fun updateCss(
         host: DashboardHost,
         bars: Insets,
-        imeBottom: Int,
+        imeOpen: Boolean,
         fold: FoldingFeature?,
         density: Float,
         fontScale: Float,
         dark: Boolean,
     ) {
         val safeDensity = if (density > 0f) density else 1f
-        val imeOpen = imeBottom > 0
-        val insetCss = buildInsetCss(bars, imeBottom, safeDensity)
+        val insetCss = buildInsetCss(bars, imeOpen, safeDensity)
         val posture: String
         val hingeCss: Map<String, String>
         if (fold != null) {

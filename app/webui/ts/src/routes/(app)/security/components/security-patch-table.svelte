@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { useQueryClient } from '@tanstack/svelte-query';
 	import { toast } from 'svelte-sonner';
@@ -11,7 +12,7 @@
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
 	import MonoCell from '#lib/components/vulnerability/mono-cell.svelte';
-	import { ShieldCheckIcon, ImagesIcon, ClockIcon } from '#lib/icons/index.js';
+	import { ShieldCheckIcon, ImagesIcon, ClockIcon, InspectIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import { queryKeys } from '#lib/query/query-keys.js';
 	import type { PatchTargetPage, PatchTargetRow } from '#lib/query/vulnerabilities.js';
@@ -178,25 +179,38 @@
 				show: mobileFieldVisibility['lastPatch'] ?? true
 			}
 		]}
+		{rowActions}
+		href={(item) =>
+			resolve(`/(app)/images/[imageId]?env=${encodeURIComponent(item.environmentId)}`, { imageId: item.imageId })}
 	/>
 {/snippet}
 
 {#snippet rowActions({ item }: { item: PatchTargetRow })}
 	<RowActionsMenu name={item.imageRef}>
 		<DropdownMenu.Item
-			onclick={() => handlePatchImage(item)}
-			disabled={item.localOnly || item.fixableCount === 0 || !hasPermission('images:patch', item.environmentId)}
+			onclick={() =>
+				goto(resolve(`/(app)/images/[imageId]?env=${encodeURIComponent(item.environmentId)}`, { imageId: item.imageId }))}
 		>
-			<ShieldCheckIcon class="size-4" />
-			<div class="flex flex-col items-start">
-				<span>{m.images_patch()}</span>
-				{#if item.localOnly}
-					<span class="text-xs text-muted-foreground">{m.security_local_image_unpatchable()}</span>
-				{:else if item.fixableCount === 0}
-					<span class="text-xs text-muted-foreground">{m.security_nothing_to_patch()}</span>
-				{/if}
-			</div>
+			<InspectIcon class="size-4" />
+			<span>{m.common_view_details()}</span>
 		</DropdownMenu.Item>
+		{#if canPatchImage}
+			<DropdownMenu.Separator />
+			<DropdownMenu.Item
+				onclick={() => handlePatchImage(item)}
+				disabled={item.localOnly || item.fixableCount === 0 || !hasPermission('images:patch', item.environmentId)}
+			>
+				<ShieldCheckIcon class="size-4" />
+				<div class="flex flex-col items-start">
+					<span>{m.images_patch()}</span>
+					{#if item.localOnly}
+						<span class="text-xs text-muted-foreground">{m.security_local_image_unpatchable()}</span>
+					{:else if item.fixableCount === 0}
+						<span class="text-xs text-muted-foreground">{m.security_nothing_to_patch()}</span>
+					{/if}
+				</div>
+			</DropdownMenu.Item>
+		{/if}
 	</RowActionsMenu>
 {/snippet}
 
@@ -209,5 +223,5 @@
 	mobileCard={PatchTargetMobileCard}
 	{mobileFields}
 	selectionDisabled
-	rowActions={canPatchImage ? rowActions : undefined}
+	{rowActions}
 />

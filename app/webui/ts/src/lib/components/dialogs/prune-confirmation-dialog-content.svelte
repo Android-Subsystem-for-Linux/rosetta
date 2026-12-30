@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { WebuiButton } from '#lib/components/webui-button/index.js';
 	import PruneModePicker from '#lib/components/prune/prune-mode-picker.svelte';
 	import SettingsRow from '#lib/components/settings/settings-row.svelte';
 	import SettingsSection from '#lib/components/settings/settings-section.svelte';
@@ -11,10 +10,10 @@
 		defaults?: Partial<Settings> | null;
 		isPruning?: boolean;
 		onConfirm?: (request: PruneAllRequest) => void;
-		onCancel?: () => void;
+		onSelectedCountChange?: (count: number) => void;
 	}
 
-	let { defaults = null, isPruning = false, onConfirm = () => {}, onCancel = () => {} }: Props = $props();
+	let { defaults = null, isPruning = false, onConfirm = () => {}, onSelectedCountChange }: Props = $props();
 
 	function getInitialSelection() {
 		return {
@@ -104,16 +103,14 @@
 
 	let selectedCount = $derived(Object.keys(buildPruneRequest()).length);
 
-	function handleConfirm() {
+	$effect(() => {
+		onSelectedCountChange?.(selectedCount);
+	});
+
+	export function confirm() {
 		const pruneRequest = buildPruneRequest();
 		if (Object.keys(pruneRequest).length > 0 && !isPruning) {
 			onConfirm(pruneRequest);
-		}
-	}
-
-	function handleCancel() {
-		if (!isPruning) {
-			onCancel();
 		}
 	}
 </script>
@@ -179,17 +176,4 @@
 			{/snippet}
 		</SettingsRow>
 	</SettingsSection>
-
-	<div class="grid grid-cols-2 gap-3">
-		<WebuiButton action="cancel" onclick={handleCancel} disabled={isPruning} class="w-full" />
-		<WebuiButton
-			action="remove"
-			onclick={handleConfirm}
-			disabled={selectedCount === 0 || isPruning}
-			loading={isPruning}
-			customLabel={m.prune_button({ count: selectedCount })}
-			loadingLabel={m.common_action_pruning()}
-			class="w-full"
-		/>
-	</div>
 </div>

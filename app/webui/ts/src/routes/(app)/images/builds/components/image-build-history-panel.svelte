@@ -5,18 +5,17 @@
 	import { onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
 
-	import { WebuiButton } from '#lib/components/webui-button/index.js';
 	import WebuiTable from '#lib/components/webui-table/webui-table.svelte';
 	import { environmentColumns } from '#lib/components/webui-table/environment-column.js';
 	import type { ColumnSpec, MobileFieldVisibility } from '#lib/components/webui-table/index.js';
 	import { UniversalMobileCard } from '#lib/components/webui-table/index.js';
+	import RowActionsMenu from '#lib/components/webui-table/row-actions-menu.svelte';
 	import { EmptyState } from '#lib/components/states/index.js';
 	import { Badge } from '#lib/components/ui/badge/index.js';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
 	import {
 		ArrowDownIcon,
 		ClockIcon,
-		EllipsisIcon,
 		HammerIcon,
 		InfoIcon,
 		RedeployIcon,
@@ -245,23 +244,18 @@
 {/snippet}
 
 {#snippet BuildHistoryRowActions({ item }: { item: BuildRow })}
-	<DropdownMenu.Root>
-		<DropdownMenu.Trigger data-row-select-ignore>
-			<WebuiButton action="inspect" tone="ghost" size="icon" showLabel={false} icon={EllipsisIcon} />
-		</DropdownMenu.Trigger>
-		<DropdownMenu.Content align="end">
-			<DropdownMenu.Item onclick={() => openDetails(item)}>
-				<InfoIcon class="size-4" />
-				<span>{m.common_view_details()}</span>
+	<RowActionsMenu name={getBuildTitle(item)}>
+		<DropdownMenu.Item onclick={() => openDetails(item)}>
+			<InfoIcon class="size-4" />
+			<span>{m.common_view_details()}</span>
+		</DropdownMenu.Item>
+		{#if hasPermission('images:build', item.environmentId)}
+			<DropdownMenu.Item onclick={() => onApplyBuild(item, item.environmentId)}>
+				<RedeployIcon class="size-4" />
+				<span>{m.build_rebuild()}</span>
 			</DropdownMenu.Item>
-			{#if hasPermission('images:build', item.environmentId)}
-				<DropdownMenu.Item onclick={() => onApplyBuild(item, item.environmentId)}>
-					<RedeployIcon class="size-4" />
-					<span>{m.build_rebuild()}</span>
-				</DropdownMenu.Item>
-			{/if}
-		</DropdownMenu.Content>
-	</DropdownMenu.Root>
+		{/if}
+	</RowActionsMenu>
 {/snippet}
 
 {#snippet BuildHistoryMobileCard({
@@ -315,6 +309,7 @@
 				show: fieldVisibility['durationMs'] ?? false
 			}
 		]}
+		rowActions={BuildHistoryRowActions}
 		onclick={(item: BuildRow) => openDetails(item)}
 	/>
 {/snippet}

@@ -3898,5 +3898,11 @@
 	"terminal_font_size_increase": "Increase terminal font size",
 	"move_up_name": "Move {name} up",
 	"move_down_name": "Move {name} down",
-	"rosetta_open_full_page": "Open full page"
+	"rosetta_open_full_page": "Open full page",
+	"containers_group_by_project": "Group by project",
+	"file_drop_zone_tap": "Tap to choose files",
+	"auto_heal": "Auto-Heal",
+	"containers_show_internal": "Show internal containers",
+	"containers_show_hidden": "Show hidden containers",
+	"volumes_show_internal": "Show internal volumes"
 }

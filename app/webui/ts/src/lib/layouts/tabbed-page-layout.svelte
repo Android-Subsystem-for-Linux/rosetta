@@ -7,6 +7,7 @@
 	import * as Tabs from '#lib/components/ui/tabs/index.js';
 	import { ArrowLeftIcon } from '#lib/icons/index.js';
 	import { cn } from '#lib/utils.js';
+	import { playMotionClass } from '#lib/utils/motion.js';
 
 	interface Props {
 		backUrl?: string;
@@ -39,6 +40,19 @@
 	const shortViewport = new MediaQuery('max-height: 540px');
 	let scrollTop = $state(0);
 	const floatingHeaderVisible = $derived(showFloatingHeader ?? (!shortViewport.current && scrollTop > 100));
+	let tabContentRef = $state<HTMLDivElement | null>(null);
+	let lastTab: string | undefined;
+
+	$effect(() => {
+		const current = selectedTab;
+		if (lastTab === undefined) {
+			lastTab = current;
+			return;
+		}
+		if (lastTab === current) return;
+		lastTab = current;
+		return playMotionClass(tabContentRef, 'rosetta-tab-enter', 200);
+	});
 </script>
 
 {#snippet fullHeader()}
@@ -121,7 +135,10 @@
 			{#if showFloatingHeader !== false}
 				{@render fullHeader()}
 			{/if}
-			<div class="flex min-h-0 flex-1 flex-col px-0 pt-3 pb-6 desktop-layout:px-4 desktop-layout:py-4">
+			<div
+				bind:this={tabContentRef}
+				class="flex min-h-0 flex-1 flex-col px-0 pt-3 pb-6 desktop-layout:px-4 desktop-layout:py-4"
+			>
 				{@render tabContent(selectedTab)}
 			</div>
 		</div>

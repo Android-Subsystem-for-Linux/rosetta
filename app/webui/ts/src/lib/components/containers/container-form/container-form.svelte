@@ -194,7 +194,7 @@
 		<div class="flex flex-wrap gap-1.5">
 			{#each rows[field] as cap (cap)}
 				<Badge variant="secondary">
-					{cap}
+					<span>{cap}</span>
 					<button type="button" onclick={() => (rows[field] = rows[field].filter((c) => c !== cap))} disabled={submitting}>
 						<CloseIcon class="size-3" />
 					</button>

@@ -47,6 +47,7 @@
 	import { mergeProps, Tooltip } from 'bits-ui';
 	import type { Attachment } from 'svelte/attachments';
 	import { on } from 'svelte/events';
+	import { MediaQuery } from 'svelte/reactivity';
 
 	import { Spinner } from '#lib/components/ui/spinner/index.js';
 	import { m } from '#lib/paraglide/messages.js';
@@ -95,16 +96,19 @@
 		return (!children && displayLabel) || title || undefined;
 	});
 
-	// Icon-only buttons show their name; `title` overrides it. A button already wrapped in a tooltip keeps that one.
+	// Icon-only buttons show their name; `title` overrides it. A button already wrapped in a tooltip or opening a popup keeps that one.
+	const coarsePointer = new MediaQuery('(pointer: coarse)');
 	let hasOwnTooltip = $derived('data-tooltip-trigger' in rest);
+	let hasPopup = $derived(Boolean(rest['aria-haspopup']));
 	let tooltipText = $derived.by(() => {
-		if (hasOwnTooltip) return undefined;
+		if (hasOwnTooltip || hasPopup) return undefined;
 		return title ?? (isIconOnlyButton ? accessibleName : undefined);
 	});
 
 	// Native `disabled` blocks hover and focus, which would hide the tooltip. Submit and menu triggers rely on it, so they keep it.
 	let isDisabled = $derived(!!disabled || loading);
-	let isSoftDisabled = $derived(isDisabled && !!tooltipText && !href && type !== 'submit' && !rest['aria-haspopup']);
+	let isSoftDisabled = $derived(isDisabled && !!tooltipText && !href && type !== 'submit' && !hasPopup);
+	let tooltipDisabled = $derived(!tooltipText || (coarsePointer.current && !isSoftDisabled));
 
 	let IconComponent = $derived(icon === null ? null : (icon ?? config.IconComponent));
 
@@ -120,14 +124,14 @@
 	}
 </script>
 
-<Tooltip.Trigger tether={buttonTooltip} payload={tooltipText ?? ''} disabled={!tooltipText} id={rest.id ?? undefined}>
+<Tooltip.Trigger tether={buttonTooltip} payload={tooltipText ?? ''} disabled={tooltipDisabled} id={rest.id ?? undefined}>
 	{#snippet child({ props })}
 		<svelte:element
 			this={href ? 'a' : 'button'}
 			{...mergeProps(props, rest as Record<string, unknown>)}
 			data-disabled={rest['data-disabled']}
 			title={hasOwnTooltip ? title : undefined}
-			aria-describedby={[rest['aria-describedby'], tooltipText !== accessibleName && props['aria-describedby']]
+			aria-describedby={[rest['aria-describedby'], !tooltipDisabled && tooltipText !== accessibleName && props['aria-describedby']]
 				.filter(Boolean)
 				.join(' ') || undefined}
 			data-slot="webui-button"
@@ -141,7 +145,7 @@
 			class={cn(
 				'relative',
 				webuiButtonVariants({ tone: tone ?? config.tone, size, hoverEffect }),
-				isSoftDisabled && 'aria-disabled:pointer-events-auto aria-disabled:cursor-not-allowed aria-disabled:active:scale-100',
+				isSoftDisabled && 'aria-disabled:pointer-events-auto aria-disabled:cursor-not-allowed aria-disabled:active:brightness-100 aria-disabled:active:opacity-55',
 				className
 			)}
 			aria-label={accessibleName}
@@ -156,7 +160,7 @@
 					return;
 				}
 				// Closes the tooltip on Enter or Space; a pointer press already closed it.
-				(props['onclick'] as MouseEventHandler<HTMLElement>)(e);
+				(props['onclick'] as MouseEventHandler<HTMLElement> | undefined)?.(e);
 				(onclick as MouseEventHandler<HTMLElement> | null | undefined)?.(e);
 				if (type === undefined) return;
 				if (onClickPromise) {

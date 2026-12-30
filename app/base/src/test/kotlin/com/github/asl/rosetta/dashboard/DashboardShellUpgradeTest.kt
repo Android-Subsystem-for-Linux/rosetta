@@ -1,6 +1,9 @@
 package com.github.asl.rosetta.dashboard
 
+import android.os.Build
 import androidx.core.graphics.Insets
+import androidx.core.view.WindowInsetsCompat
+import com.github.asl.rosetta.MainFragment
 import com.github.asl.rosetta.dashboard.launch.DashboardSkeleton
 import com.github.asl.rosetta.dashboard.launch.DashboardStatusCapsule
 import com.github.asl.rosetta.webui.WebUiClient
@@ -53,31 +56,156 @@ class DashboardShellUpgradeTest {
     )
 
     @Test
-    fun viewportImeZeroesBottomInsetAndRestoresOnClose() {
+    fun viewportImeZeroesBottomInsetWithoutPerFrameChurn() {
         val bars = Insets.of(12, 96, 18, 72)
 
-        val closedCss = DashboardViewport.buildInsetCss(bars, imeBottom = 0, density = 3f)
+        // Endpoints determine steady imeOpen across cold start, open, height change, and close.
+        assertFalse(DashboardViewport.resolveImeOpen(sourceBottomPx = 0, targetBottomPx = 0))
+        assertTrue(DashboardViewport.resolveImeOpen(sourceBottomPx = 0, targetBottomPx = 840))
+        assertTrue(DashboardViewport.resolveImeOpen(sourceBottomPx = 840, targetBottomPx = 840))
+        assertTrue(DashboardViewport.resolveImeOpen(sourceBottomPx = 840, targetBottomPx = 960))
+        assertTrue(DashboardViewport.resolveImeOpen(sourceBottomPx = 840, targetBottomPx = 0))
+
+        val closedCss = DashboardViewport.buildInsetCss(bars, imeOpen = false, density = 3f)
         assertEquals("32.0px", closedCss["--rosetta-inset-top"])
         assertEquals("24.0px", closedCss["--rosetta-inset-bottom"])
         assertEquals("4.0px", closedCss["--rosetta-inset-left"])
         assertEquals("6.0px", closedCss["--rosetta-inset-right"])
-        assertEquals("0px", closedCss["--rosetta-ime-height"])
+        assertFalse(closedCss.containsKey("--rosetta-ime-height"))
 
-        val openCss = DashboardViewport.buildInsetCss(bars, imeBottom = 840, density = 3f)
+        val openCss = DashboardViewport.buildInsetCss(bars, imeOpen = true, density = 3f)
         assertEquals("32.0px", openCss["--rosetta-inset-top"])
         assertEquals("0px", openCss["--rosetta-inset-bottom"])
         assertEquals("4.0px", openCss["--rosetta-inset-left"])
         assertEquals("6.0px", openCss["--rosetta-inset-right"])
-        assertEquals("280.0px", openCss["--rosetta-ime-height"])
+        assertFalse(openCss.containsKey("--rosetta-ime-height"))
 
-        val protoOpen = DashboardHost.ViewportState(insets = openCss, imeOpen = true).toProto()
+        // Steady open CSS stays structurally equal across animated/resized keyboard heights so
+        // MutableStateFlow<ViewportState> emits at most once on open and once on close.
+        val openStateA = DashboardHost.ViewportState(insets = openCss, imeOpen = true)
+        val openStateB = DashboardHost.ViewportState(
+            insets = DashboardViewport.buildInsetCss(bars, imeOpen = true, density = 3f),
+            imeOpen = true,
+        )
+        assertEquals(openStateA, openStateB)
+
+        val protoOpen = openStateA.toProto()
         assertTrue(protoOpen.imeOpen)
         assertEquals("0px", protoOpen.cssPropertiesMap["--rosetta-inset-bottom"])
-        assertEquals("280.0px", protoOpen.cssPropertiesMap["--rosetta-ime-height"])
+        assertFalse(protoOpen.cssPropertiesMap.containsKey("--rosetta-ime-height"))
 
         val protoClosed = DashboardHost.ViewportState(insets = closedCss, imeOpen = false).toProto()
         assertFalse(protoClosed.imeOpen)
         assertEquals("24.0px", protoClosed.cssPropertiesMap["--rosetta-inset-bottom"])
+    }
+
+    @Test
+    fun consumeImeInsetsStripsOnlyImeAndPreservesSystemBarsAndCutout() {
+        val statusBars = Insets.of(0, 96, 0, 0)
+        val navBars = Insets.of(0, 0, 0, 72)
+        val cutout = Insets.of(0, 48, 0, 0)
+        val ime = Insets.of(0, 0, 0, 840)
+
+        val insetsByType = mutableMapOf(
+            WindowInsetsCompat.Type.statusBars() to statusBars,
+            WindowInsetsCompat.Type.navigationBars() to navBars,
+            WindowInsetsCompat.Type.displayCutout() to cutout,
+            WindowInsetsCompat.Type.ime() to ime,
+        )
+        val visibleByType = mutableMapOf(
+            WindowInsetsCompat.Type.statusBars() to true,
+            WindowInsetsCompat.Type.navigationBars() to true,
+            WindowInsetsCompat.Type.displayCutout() to true,
+            WindowInsetsCompat.Type.ime() to true,
+        )
+
+        MainFragment.consumeImeInsets(
+            setInsets = { typeMask, value ->
+                for (type in insetsByType.keys) {
+                    if (typeMask and type != 0) insetsByType[type] = value
+                }
+            },
+            setVisible = { typeMask, visible ->
+                for (type in visibleByType.keys) {
+                    if (typeMask and type != 0) visibleByType[type] = visible
+                }
+            },
+        )
+
+        assertEquals(Insets.NONE, insetsByType[WindowInsetsCompat.Type.ime()])
+        assertEquals(false, visibleByType[WindowInsetsCompat.Type.ime()])
+        assertEquals(statusBars, insetsByType[WindowInsetsCompat.Type.statusBars()])
+        assertEquals(navBars, insetsByType[WindowInsetsCompat.Type.navigationBars()])
+        assertEquals(cutout, insetsByType[WindowInsetsCompat.Type.displayCutout()])
+        assertEquals(true, visibleByType[WindowInsetsCompat.Type.statusBars()])
+        assertEquals(true, visibleByType[WindowInsetsCompat.Type.navigationBars()])
+        assertEquals(true, visibleByType[WindowInsetsCompat.Type.displayCutout()])
+    }
+
+    @Test
+    fun webContainerImePaddingHoldsDuringAnimationAndAppliesOnceOnEnd() {
+        val applied = mutableListOf<Int>()
+        val pendingFallback = mutableListOf<Runnable>()
+        val controller = MainFragment.ImePaddingController(
+            applyBottomPadding = applied::add,
+            postApi30PrepareTimeout = pendingFallback::add,
+            cancelApi30PrepareTimeout = pendingFallback::remove,
+            sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+        )
+
+        // Open animation: hold padding at 0 across prepare/apply/start, apply 840 once on end.
+        controller.onPrepare(WindowInsetsCompat.Type.ime())
+        assertTrue(controller.isImeAnimating)
+        controller.onApplyImeBottom(840)
+        controller.onStart(WindowInsetsCompat.Type.ime(), durationMillis = 285L)
+        assertEquals(emptyList<Int>(), applied)
+        controller.onEnd(WindowInsetsCompat.Type.ime())
+        assertFalse(controller.isImeAnimating)
+        assertEquals(listOf(840), applied)
+
+        // Non-IME system bar animation must never stall or alter IME padding.
+        controller.onPrepare(WindowInsetsCompat.Type.systemBars())
+        assertFalse(controller.isImeAnimating)
+        controller.onStart(WindowInsetsCompat.Type.systemBars(), durationMillis = 200L)
+        controller.onEnd(WindowInsetsCompat.Type.systemBars())
+        assertEquals(listOf(840), applied)
+
+        // Close animation: hold 840 steady across slide, clear to 0 once on end.
+        controller.onPrepare(WindowInsetsCompat.Type.ime())
+        controller.onApplyImeBottom(0)
+        controller.onStart(WindowInsetsCompat.Type.ime(), durationMillis = 285L)
+        assertEquals(listOf(840), applied)
+        controller.onEnd(WindowInsetsCompat.Type.ime())
+        assertEquals(listOf(840, 0), applied)
+
+        // Non-animated dispatch (hardware keyboard / orientation change) applies immediately.
+        controller.onApplyImeBottom(600)
+        assertEquals(listOf(840, 0, 600), applied)
+
+        // Showing native Display clears padding immediately and suppresses IME while covered.
+        controller.setShowingDisplay(true)
+        assertEquals(listOf(840, 0, 600, 0), applied)
+        controller.onApplyImeBottom(720)
+        assertEquals(listOf(840, 0, 600, 0), applied)
+        controller.setShowingDisplay(false)
+        assertEquals(listOf(840, 0, 600, 0, 720), applied)
+
+        // API 30 orphaned onPrepare recovers cleanly on the posted fallback frame.
+        val api30Applied = mutableListOf<Int>()
+        val api30Callbacks = mutableListOf<Runnable>()
+        val api30Controller = MainFragment.ImePaddingController(
+            applyBottomPadding = api30Applied::add,
+            postApi30PrepareTimeout = api30Callbacks::add,
+            cancelApi30PrepareTimeout = api30Callbacks::remove,
+            sdkInt = Build.VERSION_CODES.R,
+        )
+        api30Controller.onPrepare(WindowInsetsCompat.Type.ime())
+        api30Controller.onApplyImeBottom(500)
+        assertEquals(emptyList<Int>(), api30Applied)
+        assertEquals(1, api30Callbacks.size)
+        api30Callbacks.removeAt(0).run()
+        assertFalse(api30Controller.isImeAnimating)
+        assertEquals(listOf(500), api30Applied)
     }
 
     @Test

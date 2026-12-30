@@ -78,7 +78,7 @@
 		{:else}
 			<AddIcon class="size-4" />
 		{/if}
-		{createTemplateLabel}
+		<span>{createTemplateLabel}</span>
 	</DropdownMenu.Item>
 {/snippet}
 
@@ -130,16 +130,16 @@
 				{#if showUseTemplate}
 					<DropdownMenu.Item disabled={itemsDisabled} onclick={onUseTemplate}>
 						<TemplateIcon class="size-4" />
-						{useTemplateLabel}
+						<span>{useTemplateLabel}</span>
 					</DropdownMenu.Item>
 				{/if}
 				<DropdownMenu.Item onclick={onConvert}>
 					<TerminalIcon class="size-4" />
-					{convertLabel}
+					<span>{convertLabel}</span>
 				</DropdownMenu.Item>
 				<DropdownMenu.Item onclick={onFromGit}>
 					<GitBranchIcon class="size-4" />
-					{fromGitLabel}
+					<span>{fromGitLabel}</span>
 				</DropdownMenu.Item>
 				{#if createTemplatePermission}
 					<IfPermitted perm={createTemplatePermission}>

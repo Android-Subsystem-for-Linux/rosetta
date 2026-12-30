@@ -90,7 +90,7 @@
 		>
 			<span class="truncate">{locales[currentLocale]}</span>
 		</Select.Trigger>
-		<Select.Content class={compact ? 'max-w-70 min-w-40' : undefined}>
+		<Select.Content align="start" class={compact ? 'min-w-40 sm:max-w-70' : undefined}>
 			{#each Object.entries(locales) as [value, label] (value)}
 				<Select.Item {value}>{label}</Select.Item>
 			{/each}

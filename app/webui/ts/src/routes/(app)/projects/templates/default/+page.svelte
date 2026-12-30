@@ -131,9 +131,12 @@
 				>
 					{m.common_use_template()}
 				</WebuiButton>
-				<WebuiButton action="cancel" onclick={handleReset} disabled={!hasChanges || ui.saving || ui.isLoadingTemplate}>
-					{m.common_reset()}
-				</WebuiButton>
+				<WebuiButton
+					action="cancel"
+					customLabel={m.common_reset()}
+					onclick={handleReset}
+					disabled={!hasChanges || ui.saving || ui.isLoadingTemplate}
+				/>
 				<WebuiButton
 					action="save"
 					onclick={handleSave}

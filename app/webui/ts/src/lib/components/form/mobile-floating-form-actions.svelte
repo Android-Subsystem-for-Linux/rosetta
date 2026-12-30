@@ -21,7 +21,7 @@
 {#if isMobile.current && (hasChanges || isLoading)}
 	<div
 		data-testid="mobile-form-actions-bar"
-		class="fixed inset-x-0 bottom-(--bar-bottom) z-(--webui-z-app-chrome) animate-in pr-[max(1rem,var(--rosetta-inset-right,0px))] pl-[max(1rem,var(--rosetta-inset-left,0px))] transition-all duration-200 ease-out fade-in slide-in-from-bottom-4"
+		class="fixed inset-x-0 bottom-(--bar-bottom) z-(--webui-z-app-chrome) animate-in pr-[max(1rem,var(--rosetta-inset-right,0px))] pl-[max(1rem,var(--rosetta-inset-left,0px))] transition-[bottom,transform,opacity] duration-200 ease-[cubic-bezier(0.2,0,0,1)] fade-in slide-in-from-bottom-4"
 		style="--bar-bottom: {navigation.visible
 			? 'calc(var(--mobile-floating-nav-offset, 5rem) + 0.25rem)'
 			: 'calc(var(--rosetta-inset-bottom, 0px) + 0.5rem)'};"

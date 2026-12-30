@@ -150,11 +150,11 @@
 					{/if}
 				</Drawer.Header>
 			{/if}
-			<div class={cn('min-h-0 flex-1 overflow-y-auto', className ?? 'px-4 pb-4', !footer && 'pb-(--rosetta-sheet-bottom)')}>
+			<div class={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain', className ?? 'px-4 pb-4', !footer && 'pb-(--rosetta-sheet-bottom)')}>
 				{@render children()}
 			</div>
 			{#if footer}
-				<Drawer.Footer class="shrink-0 pt-2">
+				<Drawer.Footer class="shrink-0 border-t border-border/60 pt-3">
 					{@render footer()}
 				</Drawer.Footer>
 			{/if}

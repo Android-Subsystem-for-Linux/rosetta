@@ -159,10 +159,10 @@
 			>
 				{#if checking}
 					<Spinner class="size-3.5" />
-					{m.common_action_checking()}
+					<span>{m.common_action_checking()}</span>
 				{:else}
 					<RefreshIcon class="size-3.5 transition-transform group-hover:rotate-45" />
-					{m.image_update_recheck_button()}
+					<span>{m.image_update_recheck_button()}</span>
 				{/if}
 			</button>
 		</div>
@@ -300,20 +300,19 @@
 							{#if summaryText}
 								<span class="inline-flex items-center gap-1.5">
 									<ImagesIcon class="size-3" />
-									{summaryText}
+									<span>{summaryText}</span>
 								</span>
 							{/if}
 							{#if errorCount > 0 && status !== 'error'}
 								<span class="inline-flex items-center gap-1.5">
 									<AlertIcon class="size-3 text-destructive" />
-									{errorCount}
-									{m.common_error()}
+									<span>{errorCount} {m.common_error()}</span>
 								</span>
 							{/if}
 							{#if lastCheckedAtLabel}
 								<span class="inline-flex items-center gap-1.5">
 									<ClockIcon class="size-3" />
-									{lastCheckedAtLabel}
+									<span>{lastCheckedAtLabel}</span>
 								</span>
 							{/if}
 						</div>

@@ -15,8 +15,8 @@ export function getRegistryDisplayName(registry: RegistryIdentity): string {
 
 export function imageRegistryOptions() {
 	return [
-		{ value: 'ghcr.io', label: m.registry_github_container_registry() },
-		{ value: 'docker.io', label: m.registry_docker_hub(), badge: m.no_pull_limits() }
+		{ value: 'ghcr.io', label: m.registry_github_container_registry(), badge: m.no_pull_limits() },
+		{ value: 'docker.io', label: m.registry_docker_hub() }
 	];
 }
 

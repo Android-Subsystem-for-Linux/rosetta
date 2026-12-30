@@ -67,10 +67,14 @@
 	const hasExpand = $derived(!!expandedRowContent);
 
 	const groupExpansion = userPreferenceState('mobileGroupsExpanded', {});
+	// Keep tap toggles local-first so a lagging or partial profile response never snaps a group back closed.
+	let localGroupExpansion = $state<Record<string, boolean>>({});
 	const collapsedGroups = $derived.by(() => {
 		const collapsed: Record<string, boolean> = {};
 		for (const group of groupedRows ?? []) {
-			collapsed[group.groupName] = !(groupExpansion.current[`mobile-group-${group.groupName}`] ?? false);
+			const key = `mobile-group-${group.groupName}`;
+			const isExpanded = localGroupExpansion[key] ?? groupExpansion.current[key] ?? false;
+			collapsed[group.groupName] = !isExpanded;
 		}
 		return collapsed;
 	});
@@ -90,9 +94,11 @@
 	}));
 
 	function toggleGroup(groupName: string) {
-		groupExpansion.current = {
-			...groupExpansion.current,
-			[`mobile-group-${groupName}`]: collapsedGroups[groupName] ?? true
+		const key = `mobile-group-${groupName}`;
+		const nextExpanded = collapsedGroups[groupName] ?? true;
+		localGroupExpansion = {
+			...localGroupExpansion,
+			[key]: nextExpanded
 		};
 	}
 
@@ -185,6 +191,7 @@
 	{#if entry.kind === 'group'}
 		{@const group = entry.group}
 		{@const expanded = !collapsedGroups[group.groupName]}
+		{@const groupTitle = group.label?.trim() || group.groupName.trim() || m.no_project()}
 		<div class="w-full px-2 py-1.5">
 			<Card.Root>
 				<Card.Header
@@ -202,12 +209,12 @@
 						}
 					}}
 				>
-					<div>
-						<Card.Title>{group.label ?? group.groupName}</Card.Title>
-						<Card.Description class="mt-1">{m.table_group_items({ count: group.items.length })}</Card.Description>
+					<div class="min-w-0 flex-1">
+						<Card.Title class="block truncate text-base leading-snug font-semibold">{groupTitle}</Card.Title>
+						<Card.Description class="mt-0.5">{m.table_group_items({ count: group.items.length })}</Card.Description>
 					</div>
-					<Card.Action class="ml-auto">
-						<ArrowDownIcon class={cn('size-5', expanded && 'rotate-180')} />
+					<Card.Action class="ml-auto shrink-0">
+						<ArrowDownIcon class={cn('size-5 transition-transform duration-150', expanded && 'rotate-180')} />
 					</Card.Action>
 				</Card.Header>
 			</Card.Root>

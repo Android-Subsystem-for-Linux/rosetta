@@ -2,6 +2,7 @@
 	import type { Snippet } from 'svelte';
 
 	import { m } from '#lib/paraglide/messages.js';
+	import { playMotionClass } from '#lib/utils/motion.js';
 
 	import SettingsSidebar, { sidebarItem } from './settings-sidebar.svelte';
 
@@ -19,6 +20,19 @@
 		panels[selected]?.available === false ? panels.findIndex((panel) => panel.available !== false) : selected
 	);
 	const uid = $props.id();
+	let lastActive: number | undefined;
+
+	$effect(() => {
+		const current = active;
+		if (lastActive === undefined) {
+			lastActive = current;
+			return;
+		}
+		if (lastActive === current) return;
+		lastActive = current;
+		if (typeof document === 'undefined') return;
+		return playMotionClass(document.getElementById(`${uid}-${current}`), 'rosetta-tab-enter', 200);
+	});
 </script>
 
 <div class="flex w-full min-w-0 flex-col gap-4 xl:flex-row xl:items-start xl:gap-6">

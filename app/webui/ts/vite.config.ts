@@ -75,6 +75,12 @@ export default defineConfig(({ command }) => ({
 							priority: 2
 						},
 						{
+							// Keep pure styling & overlay leaf utilities ahead of component chunks so tv()/cn() always initialize first.
+							name: 'ui-utils',
+							test: /[\\/]src[\\/]lib[\\/](?:utils\.ts|utils[\\/]motion\.ts|components[\\/]ui[\\/]safe-collision-padding\.ts)$/,
+							priority: 2
+						},
+						{
 							name: 'ui',
 							test: /[\\/]node_modules[\\/](?:tailwind-variants|tailwind-merge|svelte-sonner|@floating-ui|tabbable|mode-watcher|clsx)[\\/]/,
 							priority: 1,

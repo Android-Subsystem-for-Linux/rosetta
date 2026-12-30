@@ -84,15 +84,24 @@
 		return 'text-warning';
 	}
 
-	// Runtime ports arrive as "8081:80/tcp" (or "80/tcp" when unpublished).
+	// Runtime ports may arrive as "8081:80/tcp", "127.0.0.1:8081:80/tcp", "127.0.0.1:8081->80/tcp",
+	// "[::1]:8081:80/tcp", ":::8081->80/tcp", or "80/tcp" when unpublished.
 	function parseRuntimePorts(ports: string[]) {
 		return ports.map((port) => {
-			const [numsPart, proto] = port.split('/');
-			const nums = (numsPart ?? '').split(':');
-			if (nums.length === 2) {
-				return { publicPort: parseInt(nums[0] ?? ''), privatePort: parseInt(nums[1] ?? ''), type: proto || 'tcp' };
+			const [bindingPart = '', proto] = port.split('/');
+			const type = proto || 'tcp';
+			const normalized = bindingPart.trim().replace('->', ':');
+			const match = /^(?:(?:\[([^\]]+)\]|(.+)):)?(\d+):(\d+)$/.exec(normalized);
+			if (match) {
+				const ip = match[1] ?? match[2] ?? undefined;
+				return {
+					...(ip ? { ip } : {}),
+					publicPort: parseInt(match[3]!, 10),
+					privatePort: parseInt(match[4]!, 10),
+					type
+				};
 			}
-			return { privatePort: parseInt(nums[0] ?? ''), type: proto || 'tcp' };
+			return { privatePort: parseInt(normalized, 10), type };
 		});
 	}
 
@@ -266,9 +275,9 @@
 							</div>
 						{/if}
 						{#if item.serviceConfig?.ports?.length}
-							<div class="min-w-0"><PortBadge ports={item.serviceConfig.ports} {environmentId} wrap={false} /></div>
+							<div class="min-w-0"><PortBadge ports={item.serviceConfig.ports} {environmentId} /></div>
 						{:else if item.ports?.length}
-							<div class="min-w-0"><PortBadge ports={parseRuntimePorts(item.ports)} {environmentId} wrap={false} /></div>
+							<div class="min-w-0"><PortBadge ports={parseRuntimePorts(item.ports)} {environmentId} /></div>
 						{/if}
 					</div>
 				{/if}

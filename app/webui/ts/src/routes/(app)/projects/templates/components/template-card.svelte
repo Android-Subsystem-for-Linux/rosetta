@@ -84,7 +84,7 @@
 						{:else}
 							<DownloadIcon class="size-4" />
 						{/if}
-						{m.templates_download()}
+						<span>{m.templates_download()}</span>
 					</DropdownMenu.Item>
 				{:else if !template.isRemote && canDeleteTemplate}
 					<DropdownMenu.Item variant="destructive" onclick={() => onDelete(template)} disabled={deleting}>
@@ -93,7 +93,7 @@
 						{:else}
 							<TrashIcon class="size-4" />
 						{/if}
-						{m.templates_delete_template()}
+						<span>{m.templates_delete_template()}</span>
 					</DropdownMenu.Item>
 				{/if}
 			</RowActionsMenu>

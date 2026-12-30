@@ -840,12 +840,21 @@ main[data-slot='shell-main'] {
 }
 
 html[data-rosetta-ime='open'] {
-	--mobile-floating-nav-offset: 0px !important;
 	--rosetta-status-bar-height: 0px;
 }
 
+/* Visually hide floating chrome without collapsing --mobile-floating-nav-offset so scrollHeight/scrollY stay steady. */
 html[data-rosetta-ime='open'] [data-testid='mobile-floating-nav'],
-html[data-rosetta-ime='open'] [data-testid='mobile-floating-nav-backdrop'],
+html[data-rosetta-ime='open'] [data-testid='mobile-floating-nav-backdrop'] {
+	opacity: 0 !important;
+	visibility: hidden !important;
+	pointer-events: none !important;
+}
+
+html[data-rosetta-ime='open'] [data-testid='mobile-form-actions-bar'] {
+	--bar-bottom: 0.5rem !important;
+}
+
 html[data-rosetta-ime='open'] [data-testid='rosetta-status-bar'] {
 	display: none !important;
 	pointer-events: none !important;
@@ -1153,4 +1162,85 @@ html[data-rosetta-posture='tabletop'][data-rosetta-ime='open'] [data-slot='alert
 			(min(100dvh, max(12rem, var(--rosetta-hinge-top, 50dvh))) - var(--rosetta-inset-top, 0px)) / 2
 	);
 	max-height: calc(min(100dvh, max(12rem, var(--rosetta-hinge-top, 50dvh))) - var(--rosetta-inset-top, 0px) - 1.5rem);
+}
+
+/* Android-native directional route & tab entrance transitions (Chromium 83 compatible translate3d, zero fill-mode residue). */
+@keyframes rosetta-nav-fade {
+	from {
+		opacity: 0;
+		transform: translate3d(0, 6px, 0);
+	}
+	to {
+		opacity: 1;
+		transform: translate3d(0, 0, 0);
+	}
+}
+
+@keyframes rosetta-nav-push {
+	from {
+		opacity: 0;
+		transform: translate3d(18px, 0, 0);
+	}
+	to {
+		opacity: 1;
+		transform: translate3d(0, 0, 0);
+	}
+}
+
+@keyframes rosetta-nav-pop {
+	from {
+		opacity: 0;
+		transform: translate3d(-14px, 0, 0);
+	}
+	to {
+		opacity: 1;
+		transform: translate3d(0, 0, 0);
+	}
+}
+
+@keyframes rosetta-tab-enter {
+	from {
+		opacity: 0;
+		transform: translate3d(0, 4px, 0);
+	}
+	to {
+		opacity: 1;
+		transform: translate3d(0, 0, 0);
+	}
+}
+
+.rosetta-nav-fade {
+	animation: rosetta-nav-fade 150ms cubic-bezier(0.2, 0, 0, 1) none;
+}
+
+.rosetta-nav-push {
+	animation: rosetta-nav-push 200ms cubic-bezier(0.2, 0, 0, 1) none;
+}
+
+.rosetta-nav-pop {
+	animation: rosetta-nav-pop 180ms cubic-bezier(0.2, 0, 0, 1) none;
+}
+
+.rosetta-tab-enter {
+	animation: rosetta-tab-enter 140ms cubic-bezier(0.2, 0, 0, 1) none;
+}
+
+html.reduce-effects .rosetta-nav-fade,
+html.reduce-effects .rosetta-nav-push,
+html.reduce-effects .rosetta-nav-pop,
+html.reduce-effects .rosetta-tab-enter,
+html[data-animations='off'] .rosetta-nav-fade,
+html[data-animations='off'] .rosetta-nav-push,
+html[data-animations='off'] .rosetta-nav-pop,
+html[data-animations='off'] .rosetta-tab-enter {
+	animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.rosetta-nav-fade,
+	.rosetta-nav-push,
+	.rosetta-nav-pop,
+	.rosetta-tab-enter {
+		animation: none !important;
+	}
 }

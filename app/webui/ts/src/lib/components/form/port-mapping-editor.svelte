@@ -9,6 +9,7 @@
 
 <script lang="ts">
 	import { Input } from '#lib/components/ui/input/index.js';
+	import { ArrowDownIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 
 	import RowListEditor from './row-list-editor.svelte';
@@ -50,9 +51,19 @@
 			mono
 			class="flex-1"
 		/>
-		<select bind:value={row.protocol} {disabled} class="min-w-16 rounded-md border bg-background px-3 py-2 text-sm">
-			<option value="tcp">{m.protocol_tcp()}</option>
-			<option value="udp">{m.protocol_udp()}</option>
-		</select>
+		<div class="relative shrink-0">
+			<select
+				bind:value={row.protocol}
+				{disabled}
+				class="h-9 w-full min-w-20 appearance-none rounded-md border border-input bg-background py-1.5 pr-8 pl-3 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+			>
+				<option value="tcp">{m.protocol_tcp()}</option>
+				<option value="udp">{m.protocol_udp()}</option>
+			</select>
+			<ArrowDownIcon
+				class="pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+				aria-hidden="true"
+			/>
+		</div>
 	{/snippet}
 </RowListEditor>

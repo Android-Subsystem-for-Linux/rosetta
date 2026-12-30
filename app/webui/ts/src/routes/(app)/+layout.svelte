@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { browser } from '$app/env';
 	import { goto, afterNavigate } from '$app/navigation';
+	import { onDestroy } from 'svelte';
 
 	import ActivityCenter from '#lib/components/activity/activity-center.svelte';
 	import BackdropImage from '#lib/components/backdrop/backdrop-image.svelte';
@@ -17,12 +18,14 @@
 	import { versionStore } from '#lib/stores/version.store.svelte.js';
 	import { getEffectiveNavigationSettings, setMobileNavigation } from '#lib/utils/navigation.js';
 	import { isEditableTarget, matchesShortcutEvent } from '#lib/utils/navigation.js';
+	import { playMotionClass, type MotionClass } from '#lib/utils/motion.js';
 
 	import type { LayoutProps } from './$types';
 	import QuickSearch from './quick-search.svelte';
 	let { data, children }: LayoutProps = $props();
 
 	let quickSearchOpen = $state(false);
+	let pageSectionRef = $state<HTMLElement | null>(null);
 
 	const user = $derived(data.user);
 	const permissionsManifest = $derived(data.permissionsManifest);
@@ -65,15 +68,37 @@
 		};
 	});
 
+	function resolveNavTransition(fromPathname: string, toPathname: string, type: string): MotionClass {
+		if (type === 'popstate') return 'rosetta-nav-pop';
+		const fromSegments = fromPathname.split('/').filter(Boolean);
+		const toSegments = toPathname.split('/').filter(Boolean);
+		if (toSegments.length > fromSegments.length) return 'rosetta-nav-push';
+		if (toSegments.length < fromSegments.length) return 'rosetta-nav-pop';
+		const tail = toSegments[toSegments.length - 1];
+		if (tail === 'new' || tail === 'edit' || tail === 'create') return 'rosetta-nav-push';
+		return 'rosetta-nav-fade';
+	}
+
+	let stopNavMotion: (() => void) | null = null;
 	if (browser) {
 		afterNavigate((event) => {
-			if (!event.from) {
+			if (!event.from || !event.to) {
 				return;
+			}
+
+			const fromPathname = event.from.url.pathname;
+			const toPathname = event.to.url.pathname;
+			if (fromPathname !== toPathname) {
+				stopNavMotion?.();
+				stopNavMotion = playMotionClass(pageSectionRef, resolveNavTransition(fromPathname, toPathname, event.type), 260);
 			}
 
 			if (isMobile.current || isTablet.current) {
 				window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
 			}
+		});
+		onDestroy(() => {
+			stopNavMotion?.();
 		});
 	}
 
@@ -113,7 +138,7 @@
 		<Sidebar.Provider class="h-auto min-h-0 flex-1">
 			<!-- The launch screen docks its title onto the page h1, so this top offset is part of the hand-off. -->
 			<main class="rosetta-panel relative z-(--webui-z-content) flex-1 pt-(--rosetta-mobile-top)">
-				<section class="px-3 pt-4 pb-(--mobile-floating-nav-offset,6rem)">
+				<section bind:this={pageSectionRef} class="px-3 pt-4 pb-(--mobile-floating-nav-offset,6rem)">
 					{@render page()}
 				</section>
 			</main>
@@ -131,7 +156,7 @@
 				<!-- The glass lives on its own layer so it never becomes the containing block for fixed page content. -->
 				<div aria-hidden="true" class="shell-glass pointer-events-none absolute inset-0 rounded-2xl"></div>
 				<main data-slot="shell-main" class="rosetta-panel relative h-full overflow-y-auto rounded-2xl">
-					<section class="h-full p-3 sm:p-5">
+					<section bind:this={pageSectionRef} class="h-full p-3 sm:p-5">
 						{@render page()}
 					</section>
 				</main>
@@ -147,3 +172,22 @@
 
 <OperationWatchDialog />
 <QuickSearch bind:open={quickSearchOpen} {user} {permissionsManifest} />
+
+<style>
+	/* Move CodeMirror's bottom search panel to the top of auto-height mobile editors so it opens in view. */
+	:global(.webui-code-editor.auto-height .cm-editor .cm-panels-bottom) {
+		order: -1;
+		border-top: none;
+		border-bottom: 1px solid var(--border);
+	}
+
+	:global(.webui-code-editor.auto-height .cm-editor .cm-panel.cm-search) {
+		box-sizing: border-box;
+		max-width: 100%;
+		padding-right: 2rem;
+	}
+
+	:global(.webui-code-editor.auto-height .cm-editor .cm-panel.cm-search input.cm-textfield) {
+		max-width: 100%;
+	}
+</style>

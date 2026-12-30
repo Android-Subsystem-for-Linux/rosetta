@@ -153,7 +153,7 @@
 		{/snippet}
 	</Popover.Trigger>
 	<Popover.Content class="w-72" align="start" onclick={(event) => event.stopPropagation()}>
-		<Command.Root>
+		<Command.Root disableInitialScroll>
 			<Command.Input bind:value={search} placeholder={m.project_tags_search()} />
 			<Command.List>
 				<Command.Empty>

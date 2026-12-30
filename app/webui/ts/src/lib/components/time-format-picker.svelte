@@ -56,7 +56,7 @@
 		<Select.Trigger {id} class="h-9 w-full sm:w-44" aria-label={m.time_format_select()} aria-describedby={ariaDescribedby}>
 			<span class="truncate">{currentLabel}</span>
 		</Select.Trigger>
-		<Select.Content class="max-w-70 min-w-40">
+		<Select.Content align="start" class="min-w-40 sm:max-w-70">
 			{#each options as option (option.value)}
 				<Select.Item value={option.value}>{option.label}</Select.Item>
 			{/each}

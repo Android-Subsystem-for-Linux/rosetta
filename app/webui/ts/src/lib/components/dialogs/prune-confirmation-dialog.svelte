@@ -2,6 +2,7 @@
 	import PruneConfirmationDialogContent from '#lib/components/dialogs/prune-confirmation-dialog-content.svelte';
 	import { ResponsiveDialog } from '#lib/components/ui/responsive-dialog/index.js';
 	import * as Select from '#lib/components/ui/select/index.js';
+	import { WebuiButton } from '#lib/components/webui-button/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import type { Settings } from '#lib/types/settings.js';
 	import type { PruneAllRequest } from '#lib/types/system.js';
@@ -27,6 +28,9 @@
 		environmentId = null,
 		onEnvironmentChange = () => {}
 	}: Props = $props();
+
+	let contentRef = $state<PruneConfirmationDialogContent | undefined>(undefined);
+	let selectedCount = $state(0);
 
 	const selectedEnvironmentName = $derived(
 		environments.find((environment) => environment.id === environmentId)?.name ?? m.all_environments()
@@ -64,7 +68,27 @@
 			</div>
 		{/if}
 		{#key defaults}
-			<PruneConfirmationDialogContent {defaults} {isPruning} {onConfirm} onCancel={handleCancel} />
+			<PruneConfirmationDialogContent
+				bind:this={contentRef}
+				{defaults}
+				{isPruning}
+				{onConfirm}
+				onSelectedCountChange={(count) => (selectedCount = count)}
+			/>
 		{/key}
 	{/if}
+	{#snippet footer()}
+		<div class="grid w-full grid-cols-2 gap-3 sm:flex sm:w-auto sm:justify-end">
+			<WebuiButton action="cancel" onclick={handleCancel} disabled={isPruning} class="w-full sm:w-auto" />
+			<WebuiButton
+				action="remove"
+				onclick={() => contentRef?.confirm()}
+				disabled={selectedCount === 0 || isPruning}
+				loading={isPruning}
+				customLabel={m.prune_button({ count: selectedCount })}
+				loadingLabel={m.common_action_pruning()}
+				class="w-full sm:w-auto"
+			/>
+		</div>
+	{/snippet}
 </ResponsiveDialog>
