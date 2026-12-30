@@ -20,6 +20,7 @@ _PF_R = 4
 _PF_W = 2
 
 _SHT_NULL = 0
+_SHT_PROGBITS = 1
 _SHT_STRTAB = 3
 _SHT_RELA = 4
 _SHT_DYNAMIC = 6
@@ -179,6 +180,7 @@ def _build_synthetic_elf(
     verneeds: list[tuple[str, list[tuple[int, str]]]] | None = None,
     relocs: list[tuple[int, int]] | None = None,
     gnu_build_id: bytes | None = None,
+    rodata: bytes | None = None,
 ) -> bytes:
     """Builds a minimal valid ELF64 file with dynamic, symbol, version, relocation, and note tables.
 
@@ -350,6 +352,8 @@ def _build_synthetic_elf(
         sec_records.append(
             (shstr.add(".note.gnu.build-id"), _SHT_NOTE, note_off, len(note_bytes), 0, 0, 0)
         )
+    if rodata is not None:
+        sec_records.append(_append_sec(".rodata", _SHT_PROGBITS, rodata))
 
     shstr_name_off = shstr.add(".shstrtab")
     shstr_bytes = shstr.raw()
@@ -533,6 +537,7 @@ class ElfAuditTest(unittest.TestCase):
                         ("my_export", _STB_GLOBAL, _STV_DEFAULT, 1, 0),
                     ],
                     verneeds=[("libc.so", [(2, "LIBC"), (3, "LIBC_OLD")])],
+                    rodata=b"\x0029.10.0-rc.2\x0037d3565\x00",
                 )
             )
             elf_audit.audit_android_api(
@@ -542,9 +547,20 @@ class ElfAuditTest(unittest.TestCase):
                     "api_level": 29,
                     "expected_soname": "libdemo.so",
                     "required_exports": ["my_export"],
+                    "required_rodata_strings": ["29.10.0-rc.2", "37d3565"],
                     "allow_weak_undefined": True,
                 }
             )
+
+            with self.assertRaisesRegex(RuntimeError, "missing-needle"):
+                elf_audit.audit_android_api(
+                    {
+                        "elf": str(good_so),
+                        "stubs_dir": str(stubs_dir),
+                        "api_level": 29,
+                        "required_rodata_strings": ["missing-needle"],
+                    }
+                )
 
             # Disallowing weak undefined must reject optional_weak.
             with self.assertRaisesRegex(RuntimeError, "optional_weak"):

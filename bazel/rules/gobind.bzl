@@ -161,9 +161,16 @@ def gobind_native_library(
         gotags = [],
         clinkopts = [],
         extra_providers = [],
+        required_rodata_strings = [],
         x_defs = {},
         visibility = None):
     """Builds an audited Android arm64 c-shared gobind library and emits its Protobuf IR."""
+    for key, value in x_defs.items():
+        if "{" in value and "}" in value:
+            fail(
+                "gobind_native_library %s x_defs[%r] = %r uses stamp placeholders; " % (name, key, value) +
+                "pass deterministic literal values instead (rules_go drops placeholders under --nostamp)",
+            )
     gobind_extract(
         name = name + "_extract",
         go_dir = name + "_cgo",
@@ -218,6 +225,7 @@ def gobind_native_library(
         elf = ":" + name + "_raw",
         extra_providers = extra_providers,
         out = "lib" + lib_name + ".so",
+        required_rodata_strings = required_rodata_strings,
         target_compatible_with = _ANDROID_ARM64,
         visibility = visibility,
     )

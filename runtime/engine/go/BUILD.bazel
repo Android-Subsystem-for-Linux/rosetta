@@ -1,7 +1,16 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("@moby_version//:metadata.bzl", "GIT_COMMIT", "GIT_COMMIT_TIME", "GIT_VERSION")
 load("//bazel/rules:gobind.bzl", "gobind_native_library")
 
 package(default_visibility = ["//visibility:public"])
+
+# Static build-time metadata injected into embedded Moby independent of --stamp so
+# Debug, Release, and cross-machine RBE builds never fall back to "library-import".
+_DOCKER_VERSION_X_DEFS = {
+    "github.com/moby/moby/v2/dockerversion.Version": GIT_VERSION,
+    "github.com/moby/moby/v2/dockerversion.GitCommit": GIT_COMMIT,
+    "github.com/moby/moby/v2/dockerversion.BuildTime": GIT_COMMIT_TIME,
+}
 
 # The excluded graphdrivers mount on the host, which an Android app cannot do.
 _ENGINE_TAGS = [
@@ -147,6 +156,7 @@ go_test(
         "@platforms//os:android",
         "@platforms//cpu:aarch64",
     ],
+    x_defs = _DOCKER_VERSION_X_DEFS,
     deps = [
         "//contracts/proto:hosted_go",
         "//framework/container/go/mountspec",
@@ -184,12 +194,13 @@ gobind_native_library(
     init_deps = ["//framework/foundation/go/logcat/stdioinit"],
     kotlin_package = "com.github.asl.sys.engine.gobind",
     lib_name = "asl.engine",
+    required_rodata_strings = [
+        GIT_VERSION,
+        GIT_COMMIT,
+        GIT_COMMIT_TIME,
+    ],
     runtime_go_dep = "//framework/gobind/go",
     runtime_package = "com.github.asl.gobind",
-    x_defs = {
-        "github.com/moby/moby/v2/dockerversion.Version": "{STABLE_MOBY_VERSION}",
-        "github.com/moby/moby/v2/dockerversion.GitCommit": "{STABLE_MOBY_COMMIT}",
-        "github.com/moby/moby/v2/dockerversion.BuildTime": "{STABLE_MOBY_BUILD_TIME}",
-    },
+    x_defs = _DOCKER_VERSION_X_DEFS,
     deps = [":engine"],
 )

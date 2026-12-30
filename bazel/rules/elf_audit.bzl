@@ -26,6 +26,7 @@ def _android_elf_audit_impl(ctx):
             },
             "expected_soname": expected_soname,
             "required_exports": list(ctx.attr.required_exports),
+            "required_rodata_strings": list(ctx.attr.required_rodata_strings),
             "allow_weak_undefined": ctx.attr.allow_weak_undefined,
         }),
     )
@@ -64,6 +65,7 @@ android_elf_audit = rule(
         "out": attr.string(default = ""),
         "extra_providers": attr.label_list(allow_files = True),
         "required_exports": attr.string_list(),
+        "required_rodata_strings": attr.string_list(),
         "allow_weak_undefined": attr.bool(default = True),
         "_tool": attr.label(
             default = Label("//bazel/rules:elf_audit_tool"),

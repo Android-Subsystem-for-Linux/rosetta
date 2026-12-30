@@ -239,11 +239,18 @@ submodules = use_extension("//bazel/rules:submodules.bzl", "submodules")
 submodules.mesa(
     zink_driver_dir = "/mnt/asl/opt/graphics/lib/zink/private",
 )
+submodules.git_metadata(
+    name = "moby_version",
+    path = "3rdparty/moby",
+    tag_match = "docker-v*",
+    tag_strip_prefix = "docker-v",
+)
 use_repo(
     submodules,
     "gfxstream",
     "gvisor_sandbox_options",
     "mesa",
+    "moby_version",
 )
 
 include("//bazel/overlays:gfxstream.MODULE.bazel")

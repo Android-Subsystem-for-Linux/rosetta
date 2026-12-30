@@ -1,4 +1,110 @@
-"""Mount the read-only submodules that require external build overlays."""
+"""Mount read-only submodules requiring external build overlays or git metadata."""
+
+def _run_git(rctx, git_bin, repo_dir, args):
+    res = rctx.execute([git_bin, "-C", str(repo_dir)] + args)
+    if res.return_code != 0:
+        fail("git {} in {} failed (exit {}): {}".format(
+            " ".join(args),
+            repo_dir,
+            res.return_code,
+            (res.stderr or res.stdout).strip(),
+        ))
+    return res.stdout.strip()
+
+def _watch_git_dir(rctx, git_dir, common_dir):
+    head_path = git_dir.get_child("HEAD")
+    rctx.watch(head_path)
+    if head_path.exists:
+        head_text = rctx.read(head_path).strip()
+        if head_text.startswith("ref: "):
+            ref_rel = head_text[len("ref: "):].strip()
+            rctx.watch(common_dir.get_child(ref_rel))
+            if str(common_dir) != str(git_dir):
+                rctx.watch(git_dir.get_child(ref_rel))
+    rctx.watch(common_dir.get_child("packed-refs"))
+    rctx.watch(common_dir.get_child("refs/tags"))
+    rctx.watch(common_dir.get_child("shallow"))
+
+def _git_metadata_impl(rctx):
+    ws_root = rctx.path(rctx.attr._root_marker).dirname
+    repo_dir = ws_root.get_child(rctx.attr.path)
+    rctx.watch(repo_dir.get_child(".git"))
+
+    git_bin = rctx.which("git")
+    if not git_bin:
+        fail("git executable not found on PATH while resolving metadata for {}".format(rctx.attr.path))
+
+    git_dir = rctx.path(_run_git(rctx, git_bin, repo_dir, ["rev-parse", "--absolute-git-dir"]))
+    commondir_file = git_dir.get_child("commondir")
+    rctx.watch(commondir_file)
+    if commondir_file.exists:
+        common_dir = rctx.path(
+            _run_git(rctx, git_bin, repo_dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+        )
+    else:
+        common_dir = git_dir
+    _watch_git_dir(rctx, git_dir, common_dir)
+
+    raw_tag = _run_git(
+        rctx,
+        git_bin,
+        repo_dir,
+        ["describe", "--tags", "--match", rctx.attr.tag_match, "--abbrev=0"],
+    )
+    prefix = rctx.attr.tag_strip_prefix
+    if prefix:
+        if not raw_tag.startswith(prefix):
+            fail("git tag {} in {} does not start with expected prefix {}".format(
+                raw_tag,
+                rctx.attr.path,
+                prefix,
+            ))
+        version = raw_tag[len(prefix):]
+    else:
+        version = raw_tag
+    if not version:
+        fail("resolved empty version from git tag {} in {}".format(raw_tag, rctx.attr.path))
+
+    commit_full = _run_git(rctx, git_bin, repo_dir, ["rev-parse", "HEAD"])
+    if len(commit_full) < rctx.attr.commit_length:
+        fail("resolved invalid commit SHA {} in {}".format(commit_full, rctx.attr.path))
+    commit = commit_full[:rctx.attr.commit_length]
+    commit_time = _run_git(rctx, git_bin, repo_dir, ["log", "-1", "--format=%cI"])
+    if not commit_time:
+        fail("resolved empty commit time in {}".format(rctx.attr.path))
+
+    rctx.file(
+        "BUILD.bazel",
+        'package(default_visibility = ["//visibility:public"])\nexports_files(["metadata.bzl"])\n',
+        executable = False,
+    )
+    rctx.file(
+        "metadata.bzl",
+        (
+            '"""Deterministic Git tag, commit, and timestamp metadata extracted from {path}."""\n\n' +
+            "GIT_VERSION = {version}\n" +
+            "GIT_COMMIT = {commit}\n" +
+            "GIT_COMMIT_TIME = {commit_time}\n"
+        ).format(
+            path = rctx.attr.path,
+            version = json.encode(version),
+            commit = json.encode(commit),
+            commit_time = json.encode(commit_time),
+        ),
+        executable = False,
+    )
+
+_git_metadata_repo = repository_rule(
+    implementation = _git_metadata_impl,
+    local = True,
+    attrs = {
+        "path": attr.string(mandatory = True),
+        "tag_match": attr.string(mandatory = True),
+        "tag_strip_prefix": attr.string(default = ""),
+        "commit_length": attr.int(default = 7),
+        "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
+    },
+)
 
 def _gvisor_sandbox_options_impl(rctx):
     ws_root = rctx.path(rctx.attr._root_marker).dirname
@@ -353,6 +459,7 @@ _mesa_repo = repository_rule(
 
 def _submodules_ext_impl(mctx):
     zink_driver_dir = ""
+    git_metadata_tags = {}
     for mod in mctx.modules:
         if not mod.is_root:
             continue
@@ -360,6 +467,10 @@ def _submodules_ext_impl(mctx):
             if zink_driver_dir:
                 fail("submodules.mesa may only be declared once")
             zink_driver_dir = tag.zink_driver_dir
+        for tag in mod.tags.git_metadata:
+            if tag.name in git_metadata_tags:
+                fail("duplicate submodules.git_metadata name: {}".format(tag.name))
+            git_metadata_tags[tag.name] = tag
     if not zink_driver_dir:
         fail("submodules.mesa(zink_driver_dir = ...) is required")
     _gvisor_sandbox_options_repo(name = "gvisor_sandbox_options")
@@ -368,11 +479,26 @@ def _submodules_ext_impl(mctx):
         name = "mesa",
         zink_driver_dir = zink_driver_dir,
     )
+    for name, tag in git_metadata_tags.items():
+        _git_metadata_repo(
+            name = name,
+            path = tag.path,
+            tag_match = tag.tag_match,
+            tag_strip_prefix = tag.tag_strip_prefix,
+            commit_length = tag.commit_length,
+        )
     return mctx.extension_metadata(reproducible = True)
 
 submodules = module_extension(
     implementation = _submodules_ext_impl,
     tag_classes = {
+        "git_metadata": tag_class(attrs = {
+            "name": attr.string(mandatory = True),
+            "path": attr.string(mandatory = True),
+            "tag_match": attr.string(mandatory = True),
+            "tag_strip_prefix": attr.string(default = ""),
+            "commit_length": attr.int(default = 7),
+        }),
         "mesa": tag_class(attrs = {
             "zink_driver_dir": attr.string(mandatory = True),
         }),

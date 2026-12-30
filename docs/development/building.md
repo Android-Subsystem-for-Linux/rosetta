@@ -104,7 +104,7 @@ bazel run --config=local //tests/device -- install --serial <序列号>
 | 产物 | Debug（`//app:rosetta_debug`） | Release（`//app:rosetta_release`） |
 |---|---|---|
 | DEX 与优化 | 分布式 per-JAR D8；原生过渡收敛至 `native_libs` 边界，Kotlin/Java/KSP2/Hilt/AAPT2 跨 Debug/Release/AAB 共享唯一配置 | `//bazel/rules:dex_r8.bzl` 全程序 R8 + `profgen` 生成 `baseline.prof{,m}`；直连 `base_binary` `.ap_` 跳过冗余 D8/zipalign/首签；分包 Release 仅对含代码/资源的分包经 R8 `--feature` 编译 |
-| Go 原生库（`engine`/`sentry`/`webui`） | `fastbuild`，保留调试信息 | `opt`（`android_arm64_api29_opt`，默认 `--nostamp`，发版显式传 `--stamp`），Go linker `-s -w` |
+| Go 原生库（`engine`/`sentry`/`webui`） | `fastbuild`，保留调试信息 | `opt`（`android_arm64_api29_opt`），Go linker `-s -w`；Moby 版本元数据由 `submodules.git_metadata` 确定性注入，无需 `--stamp` |
 | 自研宿主 Rust `.so` | `fastbuild` + `-Copt-level=2` | `opt`（`-Copt-level=3`，保留 UniFFI 符号） |
 | `libgfxstream_backend.so` 与第三方 C/C++ `.so` | `opt`（gfxstream）/ `fastbuild` + 16 KiB 页对齐 | `opt` + `-Wl,-z,max-page-size=16384` |
 

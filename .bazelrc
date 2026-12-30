@@ -28,7 +28,7 @@ build:macos --repo_env=BAZEL_NO_APPLE_CPP_TOOLCHAIN=1
 build:macos --macos_minimum_os=11.0
 build:macos --host_macos_minimum_os=11.0
 
-# Stable workspace metadata for moby; volatile devtools revision requires --stamp.
+# Volatile workspace revision for devtools (consumed only when --stamp is active).
 build:linux --workspace_status_command=bazel/status/workspace_status.sh
 build:macos --workspace_status_command=bazel/status/workspace_status.sh
 build:windows --workspace_status_command=bazel/status/workspace_status.cmd

@@ -531,6 +531,20 @@ def _verify_no_static_tls(ef: ELFFile, elf: str, dyn: _DynamicInfo) -> None:
                 )
 
 
+def _verify_required_rodata_strings(ef: ELFFile, elf: str, required: list[str]) -> None:
+    if not required:
+        return
+    rodata = ef.get_section_by_name(".rodata")
+    if rodata is None:
+        raise RuntimeError(
+            f"{elf} missing .rodata section for required strings: {', '.join(required)}"
+        )
+    data = rodata.data()
+    missing = [s for s in required if s.encode("utf-8") not in data]
+    if missing:
+        raise RuntimeError(f"{elf} missing required .rodata strings: {', '.join(missing)}")
+
+
 def audit_android_api(spec: Mapping[str, Any]) -> None:
     elf = str(spec["elf"])
     stubs_dir = str(spec["stubs_dir"])
@@ -581,6 +595,12 @@ def audit_android_api(spec: Mapping[str, Any]) -> None:
             missing = [s for s in required_exports if s not in defined]
             if missing:
                 raise RuntimeError(f"{elf} missing required exports: {', '.join(missing)}")
+
+        _verify_required_rodata_strings(
+            ef,
+            elf,
+            [str(s) for s in spec.get("required_rodata_strings", [])],
+        )
 
 
 def audit_guest_elf(spec: Mapping[str, Any]) -> None:
