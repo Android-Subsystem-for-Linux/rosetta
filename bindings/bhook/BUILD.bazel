@@ -125,7 +125,10 @@ cargo_build_script(
     edition = "2024",
     rundir = ".",
     target_compatible_with = _ANDROID_ARM64,
-    deps = ["@crates//:cxx-build"],
+    deps = [
+        "//tools/rust-build-support:rust_build_support",
+        "@crates//:cxx-build",
+    ],
 )
 
 rust_library(

@@ -1,24 +1,12 @@
-use std::{
-    env, fs, io,
-    path::{Path, PathBuf},
-};
+use std::{env, io};
 
 fn main() -> io::Result<()> {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("android") {
         return Ok(());
     }
-    println!("cargo::rerun-if-env-changed=BYTEHOOK_HEADER");
-    let bytehook_header = env::var_os("BYTEHOOK_HEADER")
-        .map(PathBuf::from)
-        .ok_or_else(|| io::Error::other("missing BYTEHOOK_HEADER from the Android Bazel build"))?;
-    let bytehook_inc = bytehook_header.parent().ok_or_else(|| {
-        io::Error::other(format!(
-            "invalid BYTEHOOK_HEADER: {}",
-            bytehook_header.display()
-        ))
-    })?;
+    let bytehook_inc = rust_build_support::marker_dir("BYTEHOOK_HEADER");
 
-    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("crate directory"));
+    let manifest_dir = rust_build_support::env_path("CARGO_MANIFEST_DIR");
     let src_dir = manifest_dir.join("src");
     let lib_rs = src_dir.join("lib.rs");
     let bridge_hpp = src_dir.join("bridge.hpp");
@@ -27,11 +15,9 @@ fn main() -> io::Result<()> {
     println!("cargo::rerun-if-changed={}", bridge_hpp.display());
     println!("cargo::rerun-if-changed={}", bridge_cc.display());
 
-    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let out_dir = rust_build_support::out_dir();
     let mut cxx = cxx_build::bridge(&lib_rs);
-    let generated_hdr = find_named_file(&out_dir.join("cxxbridge"), "lib.rs.h")
-        .ok_or_else(|| io::Error::other("cxx_build did not emit lib.rs.h"))?;
-    fs::copy(&generated_hdr, out_dir.join("bhook_cxxbridge.h"))?;
+    rust_build_support::stage_cxxbridge_header(&out_dir, "lib.rs.h", "bhook_cxxbridge.h")?;
     cxx.file(&bridge_cc)
         .include(&out_dir)
         .include(&src_dir)
@@ -41,22 +27,6 @@ fn main() -> io::Result<()> {
         .flag_if_supported("-Wextra")
         .flag_if_supported("-Werror");
     cxx.compile("asl-bhook-bridge");
-    // Remove cxx-build symlinks under OUT_DIR/cxxbridge so Bazel actions never leave dangling links.
-    let _ = fs::remove_dir_all(out_dir.join("cxxbridge"));
+    rust_build_support::cleanup_cxxbridge_dir(&out_dir);
     Ok(())
-}
-
-fn find_named_file(dir: &Path, target_name: &str) -> Option<PathBuf> {
-    for entry in fs::read_dir(dir).ok()? {
-        let path = entry.ok()?.path();
-        if path.file_name().and_then(|n| n.to_str()) == Some(target_name) {
-            return Some(path);
-        }
-        if path.is_dir()
-            && let Some(found) = find_named_file(&path, target_name)
-        {
-            return Some(found);
-        }
-    }
-    None
 }

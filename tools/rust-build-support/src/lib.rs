@@ -1,8 +1,8 @@
-//! Shared host-side `build.rs` helpers for environment paths, NDK / Linux sysroot `bindgen`
-//! setup, and `prost-build` Protobuf compilation.
+//! Shared host-side `build.rs` helpers for environment paths, `cxx-build` staging/cleanup,
+//! NDK / Linux sysroot `bindgen` setup, and `prost-build` Protobuf compilation.
 
-use std::env;
 use std::path::{Path, PathBuf};
+use std::{env, fs, io};
 
 /// Resolves `path` against the current working directory when relative.
 pub fn resolve_path(path: PathBuf) -> PathBuf {
@@ -64,6 +64,44 @@ pub fn opt_marker_dir(marker_key: &str) -> Option<PathBuf> {
     env::var_os(marker_key)
         .map(PathBuf::from)
         .and_then(|p| p.parent().map(Path::to_path_buf))
+}
+
+/// Recursively searches `dir` for the first entry whose file name matches `target_name`.
+pub fn find_named_file(dir: &Path, target_name: &str) -> Option<PathBuf> {
+    for entry in fs::read_dir(dir).ok()? {
+        let path = entry.ok()?.path();
+        if path.file_name().and_then(|n| n.to_str()) == Some(target_name) {
+            return Some(path);
+        }
+        if path.is_dir()
+            && let Some(found) = find_named_file(&path, target_name)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Copies the `cxx-build` generated header `generated_name` from `out_dir/cxxbridge` to
+/// `out_dir/<staged_name>` so C++ sources can include a stable header path.
+pub fn stage_cxxbridge_header(
+    out_dir: &Path,
+    generated_name: &str,
+    staged_name: &str,
+) -> io::Result<PathBuf> {
+    let generated = find_named_file(&out_dir.join("cxxbridge"), generated_name)
+        .ok_or_else(|| io::Error::other(format!("cxx_build did not emit {generated_name}")))?;
+    let staged = out_dir.join(staged_name);
+    fs::copy(&generated, &staged)?;
+    Ok(staged)
+}
+
+/// Removes `out_dir/cxxbridge` after `cxx_build::Build::compile` finishes.
+///
+/// `cxx-build` creates symlinks under `OUT_DIR/cxxbridge` pointing into build-script sandbox
+/// inputs; removing the tree after archiving prevents Bazel actions from leaving dangling links.
+pub fn cleanup_cxxbridge_dir(out_dir: &Path) {
+    let _ = fs::remove_dir_all(out_dir.join("cxxbridge"));
 }
 
 /// Returns the Debian multiarch tuple for the active Cargo target architecture.
@@ -293,5 +331,31 @@ mod tests {
             assert_eq!(aarch64, "aarch64-linux-gnu");
             assert_eq!(x86_64, "x86_64-linux-gnu");
         }
+    }
+
+    #[test]
+    fn cxxbridge_helpers_find_stage_and_cleanup() {
+        let root = env::temp_dir().join(format!("rbs_cxxbridge_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let nested = root.join("cxxbridge/include/pkg/src");
+        fs::create_dir_all(&nested).unwrap();
+        let src_hdr = nested.join("lib.rs.h");
+        fs::write(&src_hdr, b"// generated header\n").unwrap();
+
+        assert_eq!(
+            find_named_file(&root.join("cxxbridge"), "lib.rs.h"),
+            Some(src_hdr)
+        );
+        assert_eq!(find_named_file(&root.join("cxxbridge"), "missing.h"), None);
+
+        let staged = stage_cxxbridge_header(&root, "lib.rs.h", "demo_cxxbridge.h").unwrap();
+        assert_eq!(staged, root.join("demo_cxxbridge.h"));
+        assert_eq!(fs::read(&staged).unwrap(), b"// generated header\n");
+
+        cleanup_cxxbridge_dir(&root);
+        assert!(!root.join("cxxbridge").exists());
+        assert!(staged.exists());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

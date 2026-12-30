@@ -44,8 +44,20 @@ _ANDROID_ARM64 = [
     "@platforms//cpu:aarch64",
 ]
 
-_SHIM_SRCS = glob(
+_SHIM_PROD_SRCS = glob(
     ["src/**/*.rs"],
+    exclude = [
+        "src/bin/**",
+        "src/**/tests/**",
+        "src/**/tests.rs",
+    ],
+)
+
+_SHIM_TEST_SRCS = glob(
+    [
+        "src/**/tests/**/*.rs",
+        "src/**/tests.rs",
+    ],
     exclude = ["src/bin/**"],
 )
 
@@ -150,7 +162,10 @@ cargo_build_script(
     edition = "2024",
     rundir = ".",
     target_compatible_with = _ANDROID_ARM64,
-    deps = ["@crates//:cxx-build"],
+    deps = [
+        "//tools/rust-build-support:rust_build_support",
+        "@crates//:cxx-build",
+    ],
 )
 
 _SHIM_COMPILE_DATA = [
@@ -220,7 +235,7 @@ _PROC_MACRO_DEPS = [
 
 rust_shared_library(
     name = "asl_executor_so_raw",
-    srcs = _SHIM_SRCS,
+    srcs = _SHIM_PROD_SRCS,
     compile_data = _SHIM_COMPILE_DATA,
     crate_name = "shim",
     edition = "2024",
@@ -254,7 +269,7 @@ uniffi_kotlin_bindings(
 
 rust_library(
     name = "shim",
-    srcs = _SHIM_SRCS,
+    srcs = _SHIM_PROD_SRCS + _SHIM_TEST_SRCS,
     compile_data = _SHIM_COMPILE_DATA,
     crate_name = "shim",
     edition = "2024",
@@ -440,7 +455,7 @@ rust_test(
 # Device peer binaries (run via `bazel run //tests/device -- hosted|queue|syscall`).
 rust_library(
     name = "shim_emission",
-    srcs = _SHIM_SRCS,
+    srcs = _SHIM_PROD_SRCS + ["src/runtime/tests/emission.rs"],
     compile_data = _SHIM_COMPILE_DATA,
     crate_features = ["emission"],
     crate_name = "shim",

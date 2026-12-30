@@ -64,8 +64,9 @@ pub(super) struct Code {
 }
 
 impl Code {
-    /// 每个 Hosted 实例的 L1 代码区预算；满额后整体回收并按需从 L2 持久缓存回填。
-    pub(super) const ARENA_BYTES: usize = 24 * 1024 * 1024;
+    /// 每个 Hosted 实例的 L1 代码区预算（64 MiB 稀疏 `memfd`，仍在 ARM64 `B` ±128 MiB 跳程内）；
+    /// 满额后整体回收并按需从 L2 持久缓存回填。
+    pub(super) const ARENA_BYTES: usize = 64 * 1024 * 1024;
 
     #[cfg(test)]
     pub(super) fn new(

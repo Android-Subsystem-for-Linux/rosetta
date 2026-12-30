@@ -10,6 +10,13 @@ filegroup(
 )
 
 rust_library(
+    name = "rust_build_support",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "rust_build_support",
+    edition = "2024",
+)
+
+rust_library(
     name = "rust_build_support_bindgen",
     srcs = glob(["src/**/*.rs"]),
     crate_features = ["bindgen"],
@@ -47,6 +54,7 @@ rust_test(
 rust_clippy_test(
     name = "rust_build_support_clippy_test",
     targets = [
+        ":rust_build_support",
         ":rust_build_support_bindgen",
         ":rust_build_support_prost",
         ":rust_build_support_test",
