@@ -57,6 +57,7 @@ rust_library(
         "src/abi.rs",
         "src/convert.rs",
         "src/env.rs",
+        "src/exception.rs",
         "src/lib.rs",
         "src/pe.rs",
         "src/xta64.rs",

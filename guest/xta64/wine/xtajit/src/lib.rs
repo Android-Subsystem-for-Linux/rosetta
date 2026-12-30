@@ -14,19 +14,20 @@ use core::{
 use xta64_wine::{
     abi::{
         Arm64NtContext, CONTEXT_I386_FULL_EXT, CURRENT_PROCESS, ExceptionPointers, ExceptionRecord,
-        MEM_COMMIT, STATUS_ACCESS_VIOLATION, STATUS_BREAKPOINT, STATUS_ILLEGAL_INSTRUCTION,
-        STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS,
-        STATUS_UNSUCCESSFUL, SystemCpuInformation, TEB_TLS_SLOTS_OFFSET, TEB_WOW_TEB_OFFSET,
-        THREAD_BASIC_INFORMATION_CLASS, THREAD_WOW64_CONTEXT, ThreadBasicInformation,
-        WOW64_CPURESERVED_FLAG_RESET_STATE, WOW64_TLS_CPURESERVED, WOW64_TLS_EMU,
-        WOW64_TLS_ENTRY_CONTEXT, Wow64Context, Wow64CpuReserved, Wow64ThreadState,
+        MEM_COMMIT, STATUS_ACCESS_VIOLATION, STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY,
+        STATUS_SUCCESS, STATUS_UNSUCCESSFUL, SystemCpuInformation, TEB_TLS_SLOTS_OFFSET,
+        TEB_WOW_TEB_OFFSET, THREAD_BASIC_INFORMATION_CLASS, THREAD_WOW64_CONTEXT,
+        ThreadBasicInformation, WOW64_CPUFLAGS_SOFTWARE, WOW64_CPURESERVED_FLAG_RESET_STATE,
+        WOW64_TLS_CPURESERVED, WOW64_TLS_EMU, WOW64_TLS_ENTRY_CONTEXT, WOW64_TLS_WOW64INFO,
+        Wow64Context, Wow64CpuReserved, Wow64Info, Wow64ThreadState,
     },
     convert::{
-        consume_wow64_reset_state, interrupt_vector_to_ntstatus, is_processor_feature_present,
-        linux_fpe_to_ntstatus, state_to_wow64_context, update_processor_information,
-        with_paired_suspend,
+        consume_wow64_reset_state, is_processor_feature_present, state_to_wow64_context,
+        update_processor_information, with_paired_suspend,
     },
-    env, ffi, xta64,
+    env,
+    exception::{WOW64_RAISE_USE_RECORD, Wow64ExceptionPlan, wow64_exception_plan},
+    ffi, xta64,
 };
 
 type EnterFn = unsafe extern "C" fn(*const ExecutionStateView) -> ExecutionEvent;
@@ -149,20 +150,21 @@ unsafe fn raise_wow64_exception(
     state: &mut Wow64ThreadState,
     cpu: *mut Wow64CpuReserved,
     entry_ctx_ptr: *mut c_void,
-    code: i32,
-    pc: u32,
+    plan: Wow64ExceptionPlan,
 ) {
-    // SAFETY: 同步寄存器至 `WOW64_CONTEXT` 后转交 `wow64!Wow64RaiseException` 并恢复本帧 TLS，
-    // 若异常处理返回继续执行则重新载入修改后的 `WOW64_CONTEXT`。
+    // SAFETY: 同步寄存器至 `WOW64_CONTEXT` 后按 Wine 11.16 `Wow64RaiseException(code, rec)` 协议
+    // 传递 x86 中断向量号（或 `-1` 搭配预填 `*rec`），恢复本帧 TLS 并重载修改后的 `WOW64_CONTEXT`。
     unsafe {
         let ctx = cpu_context(cpu);
-        state.registers.pc = u64::from(pc);
+        state.registers.pc = u64::from(plan.eip);
         state_to_wow64_context(state, &mut *ctx);
         (*cpu).flags = 0;
         let mut rec = ExceptionRecord::default();
-        rec.exception_code = code;
-        rec.exception_address = pc as usize as *mut c_void;
-        let _ = ffi::Wow64RaiseException(code, ptr::addr_of!(rec).cast());
+        if plan.code == WOW64_RAISE_USE_RECORD {
+            rec.exception_code = plan.ntstatus;
+            rec.exception_address = plan.eip as usize as *mut c_void;
+        }
+        let _ = ffi::Wow64RaiseException(plan.code, ptr::addr_of_mut!(rec).cast());
         tls_slot_ptr(WOW64_TLS_ENTRY_CONTEXT).write(entry_ctx_ptr);
         consume_wow64_reset_state(&mut *cpu, &*ctx, state);
         sync_fs_base(state, (*ctx).seg_fs);
@@ -208,6 +210,12 @@ pub extern "system" fn BTCpuProcessInit() -> i32 {
         };
         BOP_PAGE.store(page as usize, Ordering::Release);
         IMAGE_BASE.store(base, Ordering::Release);
+        // 对齐 Wine 11.16 `dlls/wow64/syscall.c:252,1004,1050` 与 `wow64cpu/cpu.c:322`：
+        // 声明软件 CPU 仿真标志，启用 WoW64 断点 Eip 校正与跨进程 SMC 工作队列。
+        let wow64info = tls_slot_ptr(WOW64_TLS_WOW64INFO).read().cast::<Wow64Info>();
+        if !wow64info.is_null() {
+            (*wow64info).cpu_flags |= WOW64_CPUFLAGS_SOFTWARE;
+        }
     }
     STATUS_SUCCESS
 }
@@ -315,53 +323,18 @@ pub extern "system" fn BTCpuSimulate() {
                     } else if vector == 0x2e && state.registers.pc == unxcode {
                         handle_bop_or_unix_call(state, cpu, entry_ctx_ptr, true);
                     } else {
-                        raise_wow64_exception(
-                            state,
-                            cpu,
-                            entry_ctx_ptr,
-                            interrupt_vector_to_ntstatus(vector),
-                            pc,
-                        );
+                        let plan = wow64_exception_plan(event.exit, event.detail, pc);
+                        raise_wow64_exception(state, cpu, entry_ctx_ptr, plan);
                     }
                 }
-                ExecutionExit::Breakpoint => {
-                    raise_wow64_exception(
-                        state,
-                        cpu,
-                        entry_ctx_ptr,
-                        STATUS_BREAKPOINT,
-                        pc.wrapping_sub(1),
-                    );
-                }
-                ExecutionExit::DivideError => {
-                    raise_wow64_exception(
-                        state,
-                        cpu,
-                        entry_ctx_ptr,
-                        STATUS_INTEGER_DIVIDE_BY_ZERO,
-                        pc,
-                    );
-                }
-                ExecutionExit::FloatingPoint => {
-                    raise_wow64_exception(
-                        state,
-                        cpu,
-                        entry_ctx_ptr,
-                        linux_fpe_to_ntstatus(event.detail),
-                        pc,
-                    );
-                }
-                ExecutionExit::GeneralProtection => {
-                    raise_wow64_exception(state, cpu, entry_ctx_ptr, STATUS_ACCESS_VIOLATION, pc);
-                }
-                ExecutionExit::Unsupported | ExecutionExit::Syscall => {
-                    raise_wow64_exception(
-                        state,
-                        cpu,
-                        entry_ctx_ptr,
-                        STATUS_ILLEGAL_INSTRUCTION,
-                        pc,
-                    );
+                ExecutionExit::Breakpoint
+                | ExecutionExit::DivideError
+                | ExecutionExit::FloatingPoint
+                | ExecutionExit::GeneralProtection
+                | ExecutionExit::Unsupported
+                | ExecutionExit::Syscall => {
+                    let plan = wow64_exception_plan(event.exit, event.detail, pc);
+                    raise_wow64_exception(state, cpu, entry_ctx_ptr, plan);
                 }
             }
         }

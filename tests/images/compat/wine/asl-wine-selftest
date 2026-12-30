@@ -114,10 +114,12 @@ winetest_x86="[]"
 winetest_errfiles=""
 
 parse_winetest_module() {
-    mod="$1"
-    rc="$2"
-    out_file="$3"
+    arch="$1"
+    mod="$2"
+    rc="$3"
+    out_file="$4"
     jq -Rsc \
+        --arg arch "${arch}" \
         --arg mod "${mod}" \
         --argjson rc "${rc}" \
         --slurpfile known "${WT_KNOWN}" \
@@ -126,31 +128,71 @@ parse_winetest_module() {
         ("^[0-9a-fA-F]+:" + $mod + ":[^ ]* (?<executed>[0-9]+) tests executed \\((?<todo>[0-9]+) marked as todo, (?<flaky>[0-9]+) as flaky, (?<failures>[0-9]+) failures?\\), (?<skipped>[0-9]+) skipped\\.$") as $re |
         ([$lines[] | capture($re)?] | if length > 0 then .[-1] else null end) as $sum |
         ($known[0].known_skip_patterns[$mod] // []) as $skip_pats |
+        ($known[0].known_failures[$arch][$mod] // []) as $fail_rules |
+        ($known[0].known_blocked_upstream[$mod] // null) as $blocked_entry |
+        ($blocked_entry != null and (($blocked_entry.arches // []) | index($arch) != null)) as $is_blocked |
         ([$lines[] | select(test("Tests skipped: ")) | sub("^.*Tests skipped: "; "")] | unique) as $all_skips |
         ([$all_skips[] | select(. as $s | any($skip_pats[]; . as $p | $s | test($p)))]) as $known_skips |
         ([$all_skips[] | select(. as $s | any($skip_pats[]; . as $p | $s | test($p)) | not)]) as $other_skips |
-        ([$lines[] | select(test("Test failed:|Test succeeded inside todo block:|unhandled exception|Fatal:"))][:20]) as $fail_lines |
+        ([$lines[] | select(test("Test failed:|Test succeeded inside todo block:|unhandled exception|failures in child process|Fatal:"))]) as $all_fail_lines |
+        ([$all_fail_lines[] | select(. as $l | any($fail_rules[]; .pattern as $p | $l | test($p)))]) as $known_fail_lines |
+        ([$all_fail_lines[] | select(. as $l | any($fail_rules[]; .pattern as $p | $l | test($p)) | not)]) as $unknown_fail_lines |
+        ([
+            $fail_rules[] |
+            . as $r |
+            ([$all_fail_lines[] | select(test($r.pattern))] | length) as $cnt |
+            select($cnt > $r.max_count) |
+            {pattern: $r.pattern, count: $cnt, max_count: $r.max_count}
+        ]) as $over_budget |
         ($sum != null) as $sum_ok |
         (if $sum_ok then ($sum.executed | tonumber) else 0 end) as $executed |
         (if $sum_ok then ($sum.todo | tonumber) else 0 end) as $todo |
         (if $sum_ok then ($sum.flaky | tonumber) else 0 end) as $flaky |
         (if $sum_ok then ($sum.failures | tonumber) else 0 end) as $failures |
         (if $sum_ok then ($sum.skipped | tonumber) else 0 end) as $skipped |
-        (($rc == 0) and $sum_ok and ($executed > 0) and ($failures == 0)) as $ok |
+        ($rc == 124) as $timed_out |
+        (if $failures > 255 then 255 else $failures end) as $expected_rc |
+        (($rc == 0) and $sum_ok and ($executed > 0) and ($failures == 0) and (($all_fail_lines | length) == 0)) as $clean_pass |
+        (
+            ($timed_out | not)
+            and $sum_ok
+            and ($executed > 0)
+            and ($failures > 0)
+            and ($rc == $expected_rc)
+            and (($unknown_fail_lines | length) == 0)
+            and (($over_budget | length) == 0)
+            and (($known_fail_lines | length) == $failures)
+        ) as $known_only_pass |
+        (
+            if $clean_pass then "pass"
+            elif $known_only_pass then "pass_known_failures"
+            elif ($is_blocked and ($timed_out | not)) then "known_blocked_upstream"
+            else "fail"
+            end
+        ) as $status |
         {
             module: $mod,
-            status: (if $ok then "pass" else "fail" end),
+            status: $status,
             exit_code: $rc,
-            timed_out: ($rc == 124),
+            timed_out: $timed_out,
             summary_found: $sum_ok,
             executed: $executed,
             todo: $todo,
             flaky: $flaky,
             failures: $failures,
+            known_failures_count: ($known_fail_lines | length),
+            unknown_failures_count: ($unknown_fail_lines | length),
+            over_budget_rules: $over_budget,
+            blocked_reason: (if $status == "known_blocked_upstream" then $blocked_entry.reason else null end),
             skipped: $skipped,
             known_skips: $known_skips,
             other_skips: $other_skips,
-            failure_lines: $fail_lines
+            failure_lines: (
+                if ($unknown_fail_lines | length) > 0 then $unknown_fail_lines[:60]
+                elif $status == "fail" then $all_fail_lines[:60]
+                else []
+                end
+            )
         }
         ' <"${out_file}"
 }
@@ -177,14 +219,16 @@ run_winetest_arch() {
             wine "${exe}" "${mod}" >"${wt_out}" 2>"${wt_err}"
         rc=$?
         set -e
-        item="$(parse_winetest_module "${mod}" "${rc}" "${wt_out}")"
-        if [ "$(printf '%s' "${item}" | jq -r '.status')" != "pass" ]; then
+        item="$(parse_winetest_module "${arch}" "${mod}" "${rc}" "${wt_out}")"
+        st="$(printf '%s' "${item}" | jq -r '.status')"
+        if [ "${st}" = "fail" ]; then
             add_fail "winetest_${arch}_${mod}"
         fi
         winetest_arch_results="$(printf '%s' "${winetest_arch_results}" | jq -c --argjson item "${item}" '. + [$item]')"
-        # Emit concise summary + any failure excerpt to stderr for diagnostics.
-        printf '=== winetest (%s) ntdll:%s rc=%d ===\n' "${arch}" "${mod}" "${rc}" >&2
-        tr -d '\r' <"${wt_out}" | grep -E "tests executed|Test failed:|Test succeeded inside todo block:|unhandled exception|Fatal:|Tests skipped:" | head -n 40 >&2 || true
+        # Emit concise summary + all unknown failures (never buried under repeated known failures).
+        printf '=== winetest (%s) ntdll:%s status=%s rc=%d ===\n' "${arch}" "${mod}" "${st}" "${rc}" >&2
+        tr -d '\r' <"${wt_out}" | grep -E "tests executed|Tests skipped:" | head -n 20 >&2 || true
+        printf '%s' "${item}" | jq -r '.failure_lines[]' >&2 || true
     done
 }
 

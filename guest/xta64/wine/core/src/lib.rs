@@ -3,6 +3,7 @@
 pub mod abi;
 pub mod convert;
 pub mod env;
+pub mod exception;
 pub mod pe;
 pub mod xta64;
 

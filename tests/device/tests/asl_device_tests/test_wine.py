@@ -16,6 +16,41 @@ from asl_device.core.workspace import DeviceWorkspace
 from asl_device.runtime import wine
 
 
+def _winetest_entry(
+    module: str,
+    status: str,
+    *,
+    exit_code: int = 0,
+    summary_found: bool = True,
+    executed: int = 0,
+    todo: int = 0,
+    failures: int = 0,
+    known_failures_count: int = 0,
+    blocked_reason: str | None = None,
+    skipped: int = 0,
+    known_skips: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "module": module,
+        "status": status,
+        "exit_code": exit_code,
+        "timed_out": False,
+        "summary_found": summary_found,
+        "executed": executed,
+        "todo": todo,
+        "flaky": 0,
+        "failures": failures,
+        "known_failures_count": known_failures_count,
+        "unknown_failures_count": 0,
+        "over_budget_rules": [],
+        "blocked_reason": blocked_reason,
+        "skipped": skipped,
+        "known_skips": [] if known_skips is None else known_skips,
+        "other_skips": [],
+        "failure_lines": [],
+    }
+
+
 def _sample_summary(*, dxvk_profile: str = "3", failed_checks: list[str] | None = None) -> str:
     payload: dict[str, Any] = {
         "wine_version": "wine-11.16",
@@ -33,38 +68,34 @@ def _sample_summary(*, dxvk_profile: str = "3", failed_checks: list[str] | None 
         "probes_x64": [],
         "probes_x86": [],
         "winetest_x64": [
-            {
-                "module": "exception",
-                "status": "pass",
-                "exit_code": 0,
-                "timed_out": False,
-                "summary_found": True,
-                "executed": 1000,
-                "todo": 2,
-                "flaky": 0,
-                "failures": 0,
-                "skipped": 1,
-                "known_skips": ["AVX is not supported."],
-                "other_skips": [],
-                "failure_lines": [],
-            }
+            _winetest_entry(
+                "exception",
+                "pass_known_failures",
+                exit_code=2,
+                executed=1000,
+                todo=2,
+                failures=2,
+                known_failures_count=2,
+                skipped=1,
+                known_skips=["AVX is not supported."],
+            ),
+            _winetest_entry(
+                "virtual",
+                "known_blocked_upstream",
+                exit_code=5,
+                summary_found=False,
+                blocked_reason="readonly 3rdparty/gvisor omits ESR_MAGIC",
+            ),
         ],
         "winetest_x86": [
-            {
-                "module": "exception",
-                "status": "pass",
-                "exit_code": 0,
-                "timed_out": False,
-                "summary_found": True,
-                "executed": 800,
-                "todo": 1,
-                "flaky": 0,
-                "failures": 0,
-                "skipped": 1,
-                "known_skips": ["Exception 0 broken on Wow64"],
-                "other_skips": [],
-                "failure_lines": [],
-            }
+            _winetest_entry(
+                "exception",
+                "pass",
+                executed=800,
+                todo=1,
+                skipped=1,
+                known_skips=["Exception 0 broken on Wow64"],
+            ),
         ],
         "failed_checks": [] if failed_checks is None else failed_checks,
     }
@@ -166,6 +197,7 @@ def _make_ctx(tmp_path: Path) -> DeviceContext:
 def _stage_exes(tmp_path: Path) -> dict[str, str]:
     out: dict[str, str] = {}
     for name in (
+        "asl-wine-selftest",
         "smoke_x64.exe",
         "smoke_x86.exe",
         "wine_stack_probe_x64.exe",
@@ -175,7 +207,12 @@ def _stage_exes(tmp_path: Path) -> dict[str, str]:
         "winetest_known.json",
     ):
         p = tmp_path / name
-        p.write_bytes(b"MZ" if name.endswith(".exe") else b"{}")
+        if name.endswith(".exe"):
+            p.write_bytes(b"MZ")
+        elif name == "asl-wine-selftest":
+            p.write_bytes(b"#!/bin/sh\n")
+        else:
+            p.write_bytes(b"{}")
         out[name] = str(p)
     return out
 
@@ -288,7 +325,9 @@ def test_run_wine_dxvk3_and_vulkan_driver_uses_adb_without_workspace(
     assert "ASL_WINE_DXVK=3" in fake_docker.created_env
     assert "ASL_WINE_VKD3D=on" in fake_docker.created_env
     assert "ASL_WINE_SKIP_GRAPHICS=1" not in fake_docker.created_env
+    assert fake_docker.created_cmd == ["/opt/asl-wine/tests/asl-wine-selftest"]
     assert fake_docker.put_dst == "/opt/asl-wine/tests"
+    assert b"asl-wine-selftest" in fake_docker.put_tar
     assert b"ntdll_test_x64.exe" in fake_docker.put_tar
     assert b"ntdll_test_x86.exe" in fake_docker.put_tar
     assert b"winetest_known.json" in fake_docker.put_tar
@@ -355,3 +394,17 @@ def test_run_wine_skip_graphics_missing_image_and_failure(
             timeout_sec=60.0,
         )
     assert fail_docker.removed_cid == "cid-wine"
+
+
+def test_parse_wine_selftest_json_validates_winetest_statuses() -> None:
+    parsed = wine.parse_wine_selftest_json(_sample_summary())
+    table = wine._format_summary_table(parsed)
+    assert "pass_known_failures" in table
+    assert "known_failures=2" in table
+    assert "known_blocked_upstream" in table
+    assert "blocked_reason=readonly 3rdparty/gvisor omits ESR_MAGIC" in table
+
+    bad = json.loads(_sample_summary().splitlines()[-1])
+    bad["winetest_x64"][0]["status"] = "bogus"
+    with pytest.raises(ValueError, match="invalid status 'bogus'"):
+        wine.parse_wine_selftest_json(json.dumps(bad))

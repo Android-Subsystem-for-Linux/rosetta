@@ -138,6 +138,60 @@ def _audit_known_manifest(known_path: Path) -> None:
         for pat in pats:
             re.compile(pat)
 
+    blocked = data.get("known_blocked_upstream", {})
+    if not isinstance(blocked, dict):
+        raise AssertionError(f"{known_path}: known_blocked_upstream must be an object")
+    for mod, entry in blocked.items():
+        if mod not in _EXPECTED_MODULES or not isinstance(entry, dict):
+            raise AssertionError(f"{known_path}: invalid known_blocked_upstream[{mod!r}]")
+        arches = entry.get("arches")
+        reason = entry.get("reason")
+        if (
+            not isinstance(arches, list)
+            or not arches
+            or not set(arches).issubset({"x64", "x86"})
+            or not isinstance(reason, str)
+            or not reason.strip()
+        ):
+            raise AssertionError(f"{known_path}: invalid blocked entry for {mod!r}")
+
+    known_failures = data.get("known_failures")
+    if not isinstance(known_failures, dict) or set(known_failures.keys()) != {"x64", "x86"}:
+        raise AssertionError(f"{known_path}: known_failures must have exact keys x64 and x86")
+    for arch, mod_map in known_failures.items():
+        if not isinstance(mod_map, dict):
+            raise AssertionError(f"{known_path}: known_failures[{arch!r}] must be an object")
+        for mod, rules in mod_map.items():
+            if mod not in _EXPECTED_MODULES or not isinstance(rules, list):
+                raise AssertionError(f"{known_path}: invalid known_failures[{arch!r}][{mod!r}]")
+            prefix = f"^{mod}\\.c:"
+            for idx, rule in enumerate(rules):
+                if not isinstance(rule, dict):
+                    raise AssertionError(f"{known_path}: rule {arch}/{mod}[{idx}] must be object")
+                pat = rule.get("pattern")
+                max_count = rule.get("max_count")
+                reason = rule.get("reason")
+                if (
+                    not isinstance(pat, str)
+                    or not pat.startswith(prefix)
+                    or not pat.endswith("$")
+                    or ".*" in pat
+                    or ".+" in pat
+                ):
+                    raise AssertionError(
+                        f"{known_path}: rule {arch}/{mod}[{idx}] must be anchored to "
+                        f"{prefix}...$ without catch-all wildcards, got {pat!r}"
+                    )
+                re.compile(pat)
+                if not isinstance(max_count, int) or isinstance(max_count, bool) or max_count <= 0:
+                    raise AssertionError(
+                        f"{known_path}: rule {arch}/{mod}[{idx}] max_count must be positive int"
+                    )
+                if not isinstance(reason, str) or not reason.strip():
+                    raise AssertionError(
+                        f"{known_path}: rule {arch}/{mod}[{idx}] must include non-empty reason"
+                    )
+
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Audit cross-built Wine ntdll_test PEs.")

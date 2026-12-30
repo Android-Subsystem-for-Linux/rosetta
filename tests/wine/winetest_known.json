@@ -7,6 +7,15 @@
     "virtual"
   ],
   "timeout_sec": 120,
+  "known_blocked_upstream": {
+    "virtual": {
+      "arches": [
+        "x64",
+        "x86"
+      ],
+      "reason": "readonly 3rdparty/gvisor pkg/sentry/arch/signal_arm64.go omits ARM64 ESR_MAGIC in ucontext, causing Wine signal_arm64.c get_fault_esr() to report 0 (read fault) and crash MEM_WRITE_WATCH at virtual.c:496"
+    }
+  },
   "known_skip_patterns": {
     "exception": [
       "AVX is not supported\\.",
@@ -39,7 +48,62 @@
     ]
   },
   "known_failures": {
-    "x64": {},
-    "x86": {}
+    "x64": {
+      "exception": [
+        {
+          "pattern": "^exception\\.c:3199: Test failed: debug registers broken$",
+          "max_count": 1,
+          "reason": "hardware debug registers DR0..DR7 are not virtualized under DBT / non-root ARM64"
+        },
+        {
+          "pattern": "^exception\\.c:3410: Test failed: expected 3 single step exceptions, got 0$",
+          "max_count": 1,
+          "reason": "EFLAGS.TF hardware single-step trap is not emulated by shim DBT"
+        }
+      ],
+      "wow64": [
+        {
+          "pattern": "^wow64\\.c:1333: Test failed: [0-9a-f]+: wrong status c0000002$",
+          "max_count": 128,
+          "reason": "Wine 11.16 ARM64 NtQueryInformationThread(ThreadDescriptorTableEntry) returns STATUS_NOT_IMPLEMENTED for LDT selectors"
+        }
+      ]
+    },
+    "x86": {
+      "exception": [
+        {
+          "pattern": "^exception\\.c:1183: Test failed: expected 4 exceptions, got 0$",
+          "max_count": 1,
+          "reason": "hardware breakpoint DR0/DR7 and EFLAGS.TF single-step are not emulated by shim DBT"
+        },
+        {
+          "pattern": "^exception\\.c:1220: Test failed: expected 3 single step exceptions, got 0$",
+          "max_count": 1,
+          "reason": "EFLAGS.TF hardware single-step trap is not emulated by shim DBT"
+        },
+        {
+          "pattern": "^exception\\.c:1242: Test failed: expected 4 exceptions, got 0$",
+          "max_count": 1,
+          "reason": "hardware breakpoint DR0/DR7 and EFLAGS.TF single-step are not emulated by shim DBT"
+        }
+      ],
+      "wow64": [
+        {
+          "pattern": "^wow64\\.c:1333: Test failed: [0-9a-f]+: wrong status c0000002$",
+          "max_count": 128,
+          "reason": "Wine 11.16 ARM64 NtQueryInformationThread(ThreadDescriptorTableEntry) returns STATUS_NOT_IMPLEMENTED for LDT selectors"
+        },
+        {
+          "pattern": "^wow64\\.c:2455: Test failed: unknown module [0-9a-f]+ L\"asl\\.xtajit\\.dll\" found$",
+          "max_count": 1,
+          "reason": "Wine 11.16 wow64.c check_module() hardcodes xtajit.dll while ASL loads HODLL=asl.xtajit.dll"
+        },
+        {
+          "pattern": "^wow64\\.c:2468: Test failed: xtajit\\.dll not found$",
+          "max_count": 1,
+          "reason": "Wine 11.16 wow64.c test_modules() asserts modules.xtajit != 0 while ASL loads HODLL=asl.xtajit.dll"
+        }
+      ]
+    }
   }
 }

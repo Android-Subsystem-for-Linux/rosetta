@@ -24,6 +24,9 @@ _TARGET_NTDLL_TEST_X64 = "//tests/wine:ntdll_test_x64"
 _TARGET_NTDLL_TEST_X86 = "//tests/wine:ntdll_test_x86"
 _TARGET_WINETEST_KNOWN = "//tests/wine:winetest_known.json"
 _GUEST_TEST_DIR = "/opt/asl-wine/tests"
+_VALID_WINETEST_STATUSES = frozenset(
+    {"pass", "pass_known_failures", "known_blocked_upstream", "fail"}
+)
 _BUILTIN_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _CUSTOM_ID_HEX_RE = re.compile(r"[0-9a-f]{16}")
 _REQUIRED_SUMMARY_KEYS = (
@@ -82,6 +85,14 @@ def parse_wine_selftest_json(stdout: str) -> dict[str, Any]:
         for key in ("winetest_x64", "winetest_x86"):
             if not isinstance(parsed[key], list):
                 raise ValueError(f"wine selftest JSON field {key!r} must be a list")
+            for item in parsed[key]:
+                if not isinstance(item, dict):
+                    raise ValueError(f"wine selftest JSON {key} entry must be an object")
+                status = item.get("status")
+                if status not in _VALID_WINETEST_STATUSES:
+                    raise ValueError(
+                        f"wine selftest JSON {key} module {item.get('module')!r} has invalid status {status!r}"
+                    )
         return parsed
     raise ValueError(f"wine selftest produced no summary JSON line; stdout=\n{stdout}")
 
@@ -130,6 +141,12 @@ def _format_summary_table(summary: dict[str, Any]) -> str:
                     f"flaky={item.get('flaky')} failures={item.get('failures')} "
                     f"skipped={item.get('skipped')}"
                 )
+                if item.get("known_failures_count"):
+                    extra += f" known_failures={item['known_failures_count']}"
+                if item.get("unknown_failures_count"):
+                    extra += f" unknown_failures={item['unknown_failures_count']}"
+                if item.get("blocked_reason"):
+                    extra += f" blocked_reason={item['blocked_reason']}"
                 if item.get("timed_out"):
                     extra += " TIMEOUT"
                 lines.append(
@@ -141,6 +158,9 @@ def _format_summary_table(summary: dict[str, Any]) -> str:
 
 
 def _build_guest_exes(ctx: DeviceContext) -> dict[str, str]:
+    selftest_path = Path(ctx.root, "tests", "images", "compat", "wine", "asl-wine-selftest")
+    if not selftest_path.is_file():
+        raise FileNotFoundError(f"missing wine selftest script: {selftest_path}")
     targets = (
         _TARGET_SMOKE_X64,
         _TARGET_SMOKE_X86,
@@ -152,6 +172,7 @@ def _build_guest_exes(ctx: DeviceContext) -> dict[str, str]:
     )
     outputs, _ = bazel_build_outputs(ctx, "", *targets)
     return {
+        "asl-wine-selftest": str(selftest_path),
         "smoke_x64.exe": first_target_output(outputs, _TARGET_SMOKE_X64),
         "smoke_x86.exe": first_target_output(outputs, _TARGET_SMOKE_X86),
         "wine_stack_probe_x64.exe": first_target_output(outputs, _TARGET_PROBE_X64),
@@ -212,7 +233,7 @@ def run_wine(
 
         cid = docker.create_container(
             image,
-            ["/usr/local/bin/asl-wine-selftest"],
+            [f"{_GUEST_TEST_DIR}/asl-wine-selftest"],
             labels=labels,
             env=env,
         )
@@ -220,7 +241,7 @@ def run_wine(
 
             def _add_exes(builder: TarArchiveBuilder) -> None:
                 for name, path in sorted(exes.items()):
-                    mode = 0o755 if name.endswith(".exe") else 0o644
+                    mode = 0o755 if name.endswith(".exe") or name == "asl-wine-selftest" else 0o644
                     builder.add_file(name, path, mode=mode)
 
             tar_bytes = build_tar_bytes(0, 0, _add_exes)

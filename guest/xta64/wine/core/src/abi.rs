@@ -30,6 +30,7 @@ pub const STATUS_ACCESS_DENIED: i32 = 0xC000_0022u32 as i32;
 pub const STATUS_UNSUCCESSFUL: i32 = 0xC000_0001u32 as i32;
 pub const STATUS_STACK_BUFFER_OVERRUN: i32 = 0xC000_0409u32 as i32;
 pub const STATUS_ASSERTION_FAILURE: i32 = 0xC000_0420u32 as i32;
+pub const EXCEPTION_NONCONTINUABLE: u32 = 0x0000_0001;
 
 // 伪句柄与虚拟内存/线程信息常量
 pub const CURRENT_PROCESS: isize = -1;
@@ -64,10 +65,12 @@ pub const PF_ARM_V83_LRCPC_INSTRUCTIONS_AVAILABLE: usize = 45;
 
 // WoW64 TLS 槽位（对齐 Wine winternl.h 与 wowbox64.c）
 pub const WOW64_TLS_CPURESERVED: usize = 1;
+pub const WOW64_TLS_WOW64INFO: usize = 10;
 pub const WOW64_TLS_MAX_NUMBER: usize = 19;
 pub const WOW64_TLS_ENTRY_CONTEXT: usize = WOW64_TLS_MAX_NUMBER - 1;
 pub const WOW64_TLS_EMU: usize = WOW64_TLS_MAX_NUMBER - 2;
 pub const WOW64_CPURESERVED_FLAG_RESET_STATE: u16 = 0x0001;
+pub const WOW64_CPUFLAGS_SOFTWARE: u32 = 0x0002;
 
 // CONTEXT 标志位
 pub const CONTEXT_AMD64: u32 = 0x0010_0000;
@@ -393,6 +396,21 @@ pub struct Wow64CpuReserved {
     pub machine: u16,
 }
 
+/// Wine 11.16 `WOW64INFO`（40 B，`include/winternl.h:4411`），存于 `TlsSlots[WOW64_TLS_WOW64INFO]`。
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Wow64Info {
+    pub native_system_page_size: u32,
+    pub cpu_flags: u32,
+    pub wow64_execute_flags: u32,
+    pub unknown: u32,
+    pub section_handle: u64,
+    pub cross_process_work_list: u64,
+    pub native_machine_type: u16,
+    pub emulated_machine_type: u16,
+    pub _pad: u32,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct SystemCpuInformation {
@@ -555,6 +573,8 @@ const _: () = {
     assert!(offset_of!(Wow64Context, ebp) == 0x0b4);
     assert!(offset_of!(Wow64Context, extended_registers) == 0x0cc);
     assert!(size_of::<Wow64CpuReserved>() == 4);
+    assert!(offset_of!(Wow64Info, cpu_flags) == 0x04);
+    assert!(size_of::<Wow64Info>() == 40);
     assert!(size_of::<SystemCpuInformation>() == 12);
     assert!(offset_of!(ThreadBasicInformation, teb_base_address) == 0x08);
     assert!(size_of::<ThreadBasicInformation>() == 0x30);

@@ -42,4 +42,4 @@ extern WINE_UNIX_CALL_DISPATCHER* __imp___wine_unix_call_dispatcher;
 
 // wow64.dll
 extern NTSTATUS Wow64SystemServiceEx(ULONG number, ULONG* args);
-extern NTSTATUS Wow64RaiseException(int code, const void* exception_record);
+extern NTSTATUS Wow64RaiseException(int code, void* exception_record);
