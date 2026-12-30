@@ -139,6 +139,8 @@ pub enum BmiKind {
     Blsi,
     BlsMask,
     BlsReset,
+    Bextr,
+    Bzhi,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -158,8 +160,8 @@ pub enum ShiftXKind {
 impl BmiKind {
     pub const fn flag_tag(self, width: Width) -> u64 {
         let kind = match self {
-            Self::Andn => 5,
-            Self::Blsi => 6,
+            Self::Andn | Self::Bextr => 5,
+            Self::Blsi | Self::Bzhi => 6,
             Self::BlsMask | Self::BlsReset => 7,
         };
         0x100 | ((width as u64) << 3) | (kind << 5)

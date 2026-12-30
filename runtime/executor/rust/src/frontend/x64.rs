@@ -4,6 +4,8 @@
 mod avx;
 mod crypto;
 mod decoded;
+mod fma;
+mod gather;
 mod hash;
 mod mmx;
 mod operand;
@@ -20,6 +22,8 @@ use decoded::{Decoded, DecodedOperand, Opcode, RegClass, RegSpec};
 
 struct X64 {
     isa: Isa,
+    raw_bytes: [u8; 15],
+    raw_len: u8,
     instruction: Decoded,
     pc: u64,
     length: u8,
@@ -66,10 +70,18 @@ fn decode_with_extra_length(
             );
         }
     };
-    let vector = avx::VectorEncoding::new(&instruction);
     let opcode = instruction.opcode();
+    if matches!(opcode, Opcode::UD0 | Opcode::UD1 | Opcode::UD2) {
+        return Err(DecodeError::Invalid { isa, pc });
+    }
+    let vector = avx::VectorEncoding::new(&instruction);
+    let raw_len = length - extra;
+    let mut raw_bytes = [0u8; 15];
+    raw_bytes[..usize::from(raw_len)].copy_from_slice(&bytes[..usize::from(raw_len)]);
     let decoder = X64 {
         isa,
+        raw_bytes,
+        raw_len,
         instruction,
         pc,
         length,
@@ -78,6 +90,7 @@ fn decode_with_extra_length(
         vector,
     };
     decoder.validate_prefixes()?;
+    decoder.validate_vex()?;
     let operation = decoder.operation()?;
     Ok(Instruction {
         pc,
@@ -150,6 +163,7 @@ impl X64 {
         let simd_prefix = matches!(
             self.instruction.opcode(),
             Opcode::MOVDQU
+                | Opcode::LDDQU
                 | Opcode::MOVQ
                 | Opcode::PSHUFHW
                 | Opcode::PSHUFLW
@@ -189,7 +203,11 @@ impl X64 {
                 | Opcode::DIVSD
                 | Opcode::SQRTSS
                 | Opcode::SQRTSD
+                | Opcode::RSQRTSS
+                | Opcode::RCPSS
                 | Opcode::HADDPS
+                | Opcode::HSUBPS
+                | Opcode::ADDSUBPS
         );
         let branch_prefix =
             matches!(self.instruction.opcode(), Opcode::JMP | Opcode::CALL) && prefixes.rep_any();

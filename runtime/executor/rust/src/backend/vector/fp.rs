@@ -420,7 +420,7 @@ impl Compiler {
         );
     }
 
-    pub(super) fn vector_fp_faults(&mut self, instruction: &Instruction) {
+    pub(in crate::backend) fn vector_fp_faults(&mut self, instruction: &Instruction) {
         self.vector_fp_invalid(instruction);
         self.vector_fp_exception(instruction, 2, ExitKind::X64DivideByZero);
         self.vector_fp_exception(instruction, 3, ExitKind::X64Overflow);

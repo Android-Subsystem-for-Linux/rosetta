@@ -8,12 +8,14 @@ pub(crate) fn encode_args(
     left: u8,
     right: u8,
     control: u8,
+    vex: bool,
 ) -> u64 {
     u64::from(control)
         | (u64::from(left & 15) << 8)
         | (u64::from(right.min(16)) << 12)
         | (u64::from(implicit) << 17)
         | (u64::from(result == StringCompareResult::Mask) << 18)
+        | (u64::from(vex) << 19)
 }
 
 fn lane_signed(bytes: &[u8; 16], index: usize, word: bool, signed: bool) -> i32 {
@@ -176,6 +178,7 @@ pub(super) extern "C" fn helper_string_compare(frame: &mut Frame, ctx: &mut Help
     let right = (((packed >> 12) & 31) as usize).min(16);
     let implicit = (packed >> 17) & 1 != 0;
     let is_mask = (packed >> 18) & 1 != 0;
+    let vex = (packed >> 19) & 1 != 0;
     let out = evaluate(
         &ctx.q[left],
         &ctx.q[right],
@@ -189,6 +192,9 @@ pub(super) extern "C" fn helper_string_compare(frame: &mut Frame, ctx: &mut Help
     ctx.deferred = [0; 4];
     if is_mask {
         ctx.q[0] = out.mask;
+        if vex {
+            frame.q[16] = [0; 16];
+        }
     } else {
         ctx.gpr[1] = out.index;
     }

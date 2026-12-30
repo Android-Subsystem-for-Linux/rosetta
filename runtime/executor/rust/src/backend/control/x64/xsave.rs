@@ -12,6 +12,13 @@ impl Compiler {
         wide: bool,
         address: Address,
     ) -> Result<(), CompileError> {
+        if !self.x64_avx_enabled {
+            return self.exit(
+                ExitKind::UndefinedInstruction,
+                Value::Immediate(instruction.pc),
+                instruction.length,
+            );
+        }
         self.xsave_mask()?;
         if self.is_soft_mmu(instruction.pc) {
             if !self.x64_guest_address(instruction, address, IMAGE_BYTES)? {
@@ -38,9 +45,17 @@ impl Compiler {
         &mut self,
         instruction: &Instruction,
     ) -> Result<(), CompileError> {
+        if !self.x64_avx_enabled {
+            return self.exit(
+                ExitKind::UndefinedInstruction,
+                Value::Immediate(instruction.pc),
+                instruction.length,
+            );
+        }
         let register = self.read(Value::Register(Register::Gpr(1)), 16)?;
         let fault = self.x64_fault_label(instruction, ExitKind::X64GeneralProtection);
-        self.zero_condition(register, true, true, fault);
+        // XGETBV 按 Intel SDM 只校验 32 位 ECX（忽略 RCX 高 32 位脏值）。
+        self.zero_condition(register, false, true, fault);
         self.constant(16, SUPPORTED_XCR0);
         self.write(Register::Gpr(0), 16, Width::Double)?;
         self.write(Register::Gpr(2), 31, Width::Double)?;
@@ -75,7 +90,9 @@ impl Compiler {
     }
 
     fn xsave_header(&mut self, instruction: &Instruction) {
-        dynasm!(self.code; .arch aarch64; mov x16, x24);
+        // Intel SDM Vol. 1 §13.7：保留不在 RFBM 中的 XSTATE_BV 位（old & !rfbm | rfbm == old | rfbm）。
+        self.fx_read(instruction, 512, 8);
+        dynasm!(self.code; .arch aarch64; orr x16, x16, x24);
         self.fx_store(instruction, 512, 8);
         for offset in [520, 528, 536, 544, 552, 560, 568] {
             dynasm!(self.code; .arch aarch64; mov x16, xzr);

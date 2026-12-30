@@ -169,6 +169,14 @@ impl X64 {
         {
             return Err(self.unsupported());
         }
+        if self.vector.opcode == Opcode::LDDQU
+            && !self.instruction.operand(self.vector.right).is_memory()
+        {
+            return Err(DecodeError::Invalid {
+                isa: self.isa,
+                pc: self.pc,
+            });
+        }
         if self.instruction.operand(0).is_memory() {
             self.vector_memory(MemoryDirection::Store, 1, 0, SimdWidth::Quad, aligned)
         } else if self.instruction.operand(self.vector.right).is_memory() {
@@ -300,7 +308,7 @@ impl X64 {
         let (width, mask) = match self.vector.opcode {
             Opcode::PEXTRB => (Width::Byte, 15),
             Opcode::PEXTRW => (Width::Half, 7),
-            Opcode::PEXTRD => (Width::Word, 3),
+            Opcode::PEXTRD | Opcode::EXTRACTPS => (Width::Word, 3),
             Opcode::PEXTRQ if self.isa == Isa::X64 => (Width::Double, 1),
             _ => return Err(self.unsupported()),
         };

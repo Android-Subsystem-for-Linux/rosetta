@@ -58,4 +58,45 @@ impl Compiler {
         self.shadows
             .record_helper_call(adr_word, br_word, [fault_word, ok_word], 2, 0);
     }
+
+    /// 发射双返回点 SIMD 浮点 Helper 调用：返回 0 时保留 `instruction.pc` 检查点并按 `x23`
+    /// 异常位分派 `#XM`；返回 8 时跳过 2 条故障指令直接进入 `ok_pc` 检查点。
+    pub(in crate::backend) fn emit_fp_helper_call(
+        &mut self,
+        instruction: &Instruction,
+        id: HelperId,
+        ok_pc: Pc,
+        ok_layout: u32,
+    ) {
+        let fault = self.code.new_dynamic_label();
+        let done = self.code.new_dynamic_label();
+        let ret = self.code.new_dynamic_label();
+        let adr_word = self.offset() / 4;
+        dynasm!(self.code; .arch aarch64
+            ; adr x16, =>ret
+            ; mov w26, id as u32
+            ; ldr x17, [x28, Frame::HELPERS]
+        );
+        let br_word = self.offset() / 4;
+        dynasm!(self.code; .arch aarch64
+            ; br x17
+            ; =>ret
+        );
+        let fault_word = self.offset() / 4;
+        dynasm!(self.code; .arch aarch64
+            ; mov x16, x23
+            ; b =>fault
+        );
+        let ok_word = self.offset() / 4;
+        debug_assert_eq!(ok_word - fault_word, 2);
+        self.shadows
+            .record_helper_call(adr_word, br_word, [fault_word, ok_word], 2, 0);
+        self.checkpoint(ok_pc, ok_layout, false);
+        dynasm!(self.code; .arch aarch64; b =>done);
+        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+        self.code.dynamic_label(fault);
+        self.vector_fp_faults(instruction);
+        self.checkpoint(ok_pc, ok_layout, false);
+        self.code.dynamic_label(done);
+    }
 }

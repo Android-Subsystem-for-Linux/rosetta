@@ -95,6 +95,31 @@ impl Compiler {
         Ok(())
     }
 
+    /// x64 `CLFLUSH`/`CLFLUSHOPT`：使用只需读权限的 `DC CVAU` 加 `DSB ISH`，不触发只读页故障。
+    pub(super) fn x64_clflush(
+        &mut self,
+        instruction: &Instruction,
+        address: Address,
+    ) -> Result<(), CompileError> {
+        if self.is_soft_mmu(instruction.pc) {
+            if !self.x64_guest_address(instruction, address, 1)? {
+                return Ok(());
+            }
+            let fault_point = self.make_point(Pc::Guest(instruction.pc), 0, true);
+            self.emit_soft_mmu_translate(1, SoftMmuAccess::CacheRead, None, fault_point, false);
+            self.restore_point(fault_point);
+        } else {
+            if !self.x64_memory_address(instruction, address, 1)? {
+                return Ok(());
+            }
+            self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        }
+        self.code.push_u32(0xd50b_7b20 | 16); // DC CVAU, x16
+        self.code.push_u32(0xd503_3b9f); // DSB ISH
+        self.checkpoint(Pc::Guest(instruction.next_pc_for(self.isa)), 0, false);
+        Ok(())
+    }
+
     pub(super) fn barrier(
         &mut self,
         instruction: &Instruction,

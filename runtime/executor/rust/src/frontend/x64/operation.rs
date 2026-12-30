@@ -18,7 +18,11 @@ impl X64 {
             // `F3 90` 是 PAUSE：自旋等待提示，映射为 A64 的 YIELD。
             Opcode::NOP if self.pause => Operation::Pause,
             Opcode::NOP | Opcode::ENDBR64 | Opcode::ENDBR32 | Opcode::FNOP => Operation::Nop,
-            Opcode::PREFETCHNTA | Opcode::PREFETCH0 | Opcode::PREFETCH1 | Opcode::PREFETCH2 => {
+            Opcode::PREFETCHNTA
+            | Opcode::PREFETCH0
+            | Opcode::PREFETCH1
+            | Opcode::PREFETCH2
+            | Opcode::PREFETCHW => {
                 if self.instruction.operand(0).is_memory() {
                     Operation::Prefetch {
                         address: self.address(0, true)?,
@@ -26,11 +30,43 @@ impl X64 {
                             Opcode::PREFETCHNTA => 3,
                             Opcode::PREFETCH0 => 0,
                             Opcode::PREFETCH1 => 2,
+                            Opcode::PREFETCHW => 16,
                             _ => 4,
                         },
                     }
                 } else {
                     Operation::Nop
+                }
+            }
+            Opcode::CLFLUSH | Opcode::CLFLUSHOPT => {
+                if !self.instruction.operand(0).is_memory() {
+                    return Err(DecodeError::Invalid {
+                        isa: self.isa,
+                        pc: self.pc,
+                    });
+                }
+                Operation::X64Clflush {
+                    address: self.address(0, true)?,
+                }
+            }
+            Opcode::MOVNTI => {
+                if !self.instruction.operand(0).is_memory() {
+                    return Err(DecodeError::Invalid {
+                        isa: self.isa,
+                        pc: self.pc,
+                    });
+                }
+                let width = self.width(1)?;
+                if !matches!(width, Width::Word | Width::Double)
+                    || (self.isa == Isa::X86 && width == Width::Double)
+                {
+                    return Err(self.unsupported());
+                }
+                Operation::Store {
+                    source: self.value(1)?,
+                    address: MemoryAddress::Offset(self.address(0, true)?),
+                    width,
+                    ordering: Ordering::Plain,
                 }
             }
             // Guest ring 3 has no port I/O permission. Fault before modifying registers.
@@ -70,18 +106,27 @@ impl X64 {
                 option: 0b1110,
             },
             Opcode::RDTSC => Operation::X64Rdtsc,
+            Opcode::RDTSCP => Operation::X64Rdtscp,
             Opcode::CPUID => Operation::X64Cpuid,
             Opcode::FXSAVE | Opcode::FXRSTOR => self.fx_state()?,
-            Opcode::XSAVE | Opcode::XRSTOR => Operation::X64XState {
+            Opcode::XSAVE | Opcode::XSAVEOPT | Opcode::XRSTOR => Operation::X64XState {
                 restore: self.instruction.opcode() == Opcode::XRSTOR,
                 wide: self.isa == Isa::X64 && self.instruction.prefixes.rex_w(),
                 address: self.address(0, true)?,
             },
             Opcode::XGETBV => Operation::X64Xgetbv,
-            Opcode::STMXCSR | Opcode::LDMXCSR => Operation::X64Mxcsr {
-                store: self.instruction.opcode() == Opcode::STMXCSR,
-                address: self.address(0, true)?,
-            },
+            Opcode::STMXCSR | Opcode::LDMXCSR => {
+                if !self.instruction.operand(0).is_memory() {
+                    return Err(DecodeError::Invalid {
+                        isa: self.isa,
+                        pc: self.pc,
+                    });
+                }
+                Operation::X64Mxcsr {
+                    store: self.vector.opcode == Opcode::STMXCSR,
+                    address: self.address(0, true)?,
+                }
+            }
             Opcode::CLC => Operation::X86(X86Operation::CarryFlag(X86CarryOp::Clear)),
             Opcode::STC => Operation::X86(X86Operation::CarryFlag(X86CarryOp::Set)),
             Opcode::CMC => Operation::X86(X86Operation::CarryFlag(X86CarryOp::Complement)),
@@ -196,30 +241,40 @@ impl X64 {
                 count: self.value(2)?,
                 width: self.width(0)?,
             },
-            Opcode::ANDN | Opcode::BLSI | Opcode::BLSMSK | Opcode::BLSR => {
+            Opcode::ANDN
+            | Opcode::BLSI
+            | Opcode::BLSMSK
+            | Opcode::BLSR
+            | Opcode::BEXTR
+            | Opcode::BZHI => {
                 let kind = match self.instruction.opcode() {
                     Opcode::ANDN => BmiKind::Andn,
                     Opcode::BLSI => BmiKind::Blsi,
                     Opcode::BLSMSK => BmiKind::BlsMask,
-                    _ => BmiKind::BlsReset,
+                    Opcode::BLSR => BmiKind::BlsReset,
+                    Opcode::BEXTR => BmiKind::Bextr,
+                    _ => BmiKind::Bzhi,
                 };
-                let first = if kind == BmiKind::Andn {
-                    let Value::Register(register) = self.value(1)? else {
-                        return Err(self.unsupported());
-                    };
-                    Some(register)
-                } else {
-                    None
+                let (first, source) = match kind {
+                    BmiKind::Andn => {
+                        let Value::Register(register) = self.value(1)? else {
+                            return Err(self.unsupported());
+                        };
+                        (Some(register), self.operand(2)?)
+                    }
+                    BmiKind::Bextr | BmiKind::Bzhi => {
+                        let Value::Register(register) = self.value(2)? else {
+                            return Err(self.unsupported());
+                        };
+                        (Some(register), self.operand(1)?)
+                    }
+                    _ => (None, self.operand(1)?),
                 };
                 Operation::X64Bmi {
                     kind,
                     destination: self.destination()?,
                     first,
-                    source: if kind == BmiKind::Andn {
-                        self.operand(2)?
-                    } else {
-                        self.operand(1)?
-                    },
+                    source,
                     width: self.width(0)?,
                 }
             }

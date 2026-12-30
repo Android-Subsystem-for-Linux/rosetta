@@ -3,207 +3,10 @@ use super::*;
 use crate::{recovery::Location, state::Frame};
 
 mod permutation;
+mod state;
 
-#[derive(Clone, Copy, Default)]
-pub(in crate::backend) struct VectorState {
-    pub(in crate::backend) wide: bool,
-    pub(in crate::backend) upper_pass: bool,
-    commit: bool,
-    commit_fp_status: bool,
-    commit_flags: bool,
-    commit_gpr: Option<u8>,
-    narrow_destination: bool,
-    instruction_pc: u64,
-    next_pc: u64,
-    clear_destination: Option<u8>,
-    clear_mask: u32,
-    pub(in crate::backend) memory_offset: u8,
-    used: u32,
-    preserve: u32,
-    destination: Option<u8>,
-    destination_slot: u8,
-}
-
-impl VectorState {
-    fn narrow(isa: Isa, instruction: &Instruction, destination: Option<u8>) -> Self {
-        Self {
-            instruction_pc: instruction.pc,
-            next_pc: instruction.next_pc_for(isa),
-            clear_destination: destination,
-            memory_offset: 16,
-            ..Self::default()
-        }
-    }
-
-    fn zero_upper(isa: Isa, instruction: &Instruction, all: bool) -> Self {
-        let clear_mask = match (isa, all) {
-            (Isa::X86, true) => 0x00ff_00ff,
-            (Isa::X86, false) => 0x00ff_0000,
-            (_, true) => u32::MAX,
-            (_, false) => 0xffff_0000,
-        };
-        Self {
-            instruction_pc: instruction.pc,
-            next_pc: instruction.next_pc_for(isa),
-            clear_mask,
-            memory_offset: 16,
-            ..Self::default()
-        }
-    }
-
-    fn wide(
-        isa: Isa,
-        instruction: &Instruction,
-        operation: VectorOp,
-        fast_nan: bool,
-        fast_round: crate::target::X64FastRound,
-    ) -> Result<Self, CompileError> {
-        if !wide_supported(operation) {
-            return Err(CompileError::Unsupported("256-bit vector operation"));
-        }
-        let destination = vector_destination(operation);
-        let used = operation.used_registers().ok_or(CompileError::Register)?;
-        debug_assert!(destination.is_none_or(|d| used & (1 << d) != 0));
-        if used.count_ones() > 4 {
-            return Err(CompileError::Unsupported(
-                "256-bit vector register pressure",
-            ));
-        }
-        let destination_slot = destination.map_or(0, |destination| {
-            (used & ((1 << destination) - 1)).count_ones() as u8
-        });
-        let memory_offset = match operation {
-            // 16 × 源位宽可超过 u8；按 u16 计算，结果最多 8 字节。
-            VectorOp::Widen { from, to, .. } => {
-                (16 * u16::from(from.bits()) / u16::from(to.bits())) as u8
-            }
-            VectorOp::PackedConvert { kind, .. }
-                if !matches!(
-                    kind,
-                    VectorPackedConvert::DwordsToSingles | VectorPackedConvert::DoublesToSingles
-                ) =>
-            {
-                8
-            }
-            VectorOp::Broadcast { .. }
-            | VectorOp::Shift {
-                count: VectorCount::Source(_),
-                ..
-            } => 0,
-            _ => 16,
-        };
-        let preserve = match operation {
-            VectorOp::Widen {
-                source: VectorSource::Register(source),
-                ..
-            }
-            | VectorOp::Broadcast {
-                source: VectorSource::Register(source),
-                ..
-            }
-            | VectorOp::PackedConvert {
-                kind: VectorPackedConvert::SinglesToDoubles | VectorPackedConvert::DwordsToDoubles,
-                source: VectorSource::Register(source),
-                ..
-            } => 1 << source,
-            _ => 0,
-        };
-        let commit_fp_status = match operation {
-            VectorOp::PackedConvert { kind, .. } => match kind {
-                VectorPackedConvert::DwordsToSingles | VectorPackedConvert::DwordsToDoubles => {
-                    !fast_round.integer_to_float()
-                }
-                VectorPackedConvert::SinglesToDoubles => !fast_nan,
-                VectorPackedConvert::DoublesToSingles => {
-                    !(fast_nan && fast_round.float_to_integer())
-                }
-            },
-            VectorOp::ToPackedInteger { .. } | VectorOp::Round { .. } => {
-                !fast_round.float_to_integer()
-            }
-            VectorOp::FpBinary { .. } | VectorOp::Predicate { .. } => !fast_nan,
-            VectorOp::FpUnary { kind, .. } => kind != VectorFpUnary::Reciprocal && !fast_nan,
-            _ => false,
-        };
-        let narrow_destination = matches!(
-            operation,
-            VectorOp::PackedConvert {
-                kind: VectorPackedConvert::DoublesToSingles,
-                ..
-            } | VectorOp::ToPackedInteger {
-                from: Width::Double,
-                ..
-            }
-        );
-        Ok(Self {
-            wide: true,
-            upper_pass: false,
-            commit: false,
-            commit_fp_status,
-            commit_flags: matches!(operation, VectorOp::Test { .. }),
-            commit_gpr: match operation {
-                VectorOp::Mask {
-                    destination: Register::Gpr(destination @ 0..=15),
-                    ..
-                } => Some(destination),
-                _ => None,
-            },
-            narrow_destination,
-            instruction_pc: instruction.pc,
-            next_pc: instruction.next_pc_for(isa),
-            clear_destination: None,
-            clear_mask: 0,
-            memory_offset,
-            used,
-            preserve,
-            destination,
-            destination_slot,
-        })
-    }
-
-    fn wide_memory(
-        isa: Isa,
-        instruction: &Instruction,
-        direction: MemoryDirection,
-        register: u8,
-    ) -> Self {
-        Self {
-            wide: true,
-            instruction_pc: instruction.pc,
-            next_pc: instruction.next_pc_for(isa),
-            memory_offset: 16,
-            used: 1 << register,
-            destination: (direction == MemoryDirection::Load).then_some(register),
-            destination_slot: 0,
-            ..Self::default()
-        }
-    }
-
-    pub(in crate::backend) fn checkpoint_pc(&self, pc: Pc) -> Pc {
-        if self.wide && !self.commit && pc == Pc::Guest(self.next_pc) {
-            Pc::Guest(self.instruction_pc)
-        } else {
-            pc
-        }
-    }
-
-    pub(in crate::backend) fn clear_vectors(&self, pc: Pc) -> u32 {
-        if !self.wide && pc == Pc::Guest(self.next_pc) {
-            if self.clear_mask != 0 {
-                self.clear_mask
-            } else {
-                self.clear_destination
-                    .map_or(0, |destination| 1 << (16 + destination))
-            }
-        } else {
-            0
-        }
-    }
-
-    pub(in crate::backend) fn publish_completion(&self) -> bool {
-        !self.wide || self.commit
-    }
-}
+pub(in crate::backend) use state::VectorState;
+use state::{vector_destination, vector_indices};
 
 impl Compiler {
     pub(in crate::backend) fn vector_vex(
@@ -212,66 +15,42 @@ impl Compiler {
         operation: VectorOp,
         wide: bool,
     ) -> Result<(), CompileError> {
-        if wide {
-            self.vector_state = VectorState::wide(
-                self.isa,
-                instruction,
-                operation,
-                self.x64_fast_nan,
-                self.x64_fast_round,
-            )?;
-            let used = self.vector_state.used;
-            // 先把活跃的硬件 v0..v15 溢出到 Frame.q[index]，确保后续 preserve 读取与故障恢复读取最新值。
-            for index in vector_indices(used) {
-                self.vector_frame_access(index, index, false);
-            }
-            self.recovery_base.saved_vectors |= used;
-            self.sync_recovery_base();
-            self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-            self.vector(instruction, operation)?;
-            if !matches!(
-                operation,
-                VectorOp::PermuteWithin { .. }
-                    | VectorOp::Permute32 { .. }
-                    | VectorOp::Permute64 { .. }
-                    | VectorOp::Permute128 { .. }
-                    | VectorOp::Insert128 { .. }
-            ) {
-                self.vector_upper_prepare()?;
-                self.vector_state.upper_pass = true;
-                let operation = match operation {
-                    VectorOp::Binary {
-                        kind: VectorBinary::BlendImmediate { width, control },
-                        destination,
-                        left,
-                        right,
-                    } if width != Width::Half => VectorOp::Binary {
-                        kind: VectorBinary::BlendImmediate {
-                            width,
-                            control: control >> (128 / width.bits()),
-                        },
-                        destination,
-                        left,
-                        right,
-                    },
-                    VectorOp::Shuffle {
-                        kind: kind @ (VectorShuffle::PackedDoubles | VectorShuffle::Qwords),
-                        destination,
-                        left,
-                        source,
-                        control,
-                    } => VectorOp::Shuffle {
+        // 精确 FMA3 与精确 VCVTPH2PS 走单次冷 Helper 调用（避免双阶段期间破坏 v24..v31）。
+        if !self.x64_fast_nan {
+            match operation {
+                VectorOp::Fma {
+                    kind,
+                    order,
+                    destination,
+                    second,
+                    third,
+                    width,
+                    scalar,
+                } => {
+                    return self.vector_fma_precise(
+                        instruction,
                         kind,
+                        order,
                         destination,
-                        left,
-                        source,
-                        control: control >> 2,
-                    },
-                    other => other,
-                };
-                self.vector(instruction, operation)?;
+                        second,
+                        third,
+                        width,
+                        scalar,
+                        wide && !scalar,
+                    );
+                }
+                VectorOp::PackedConvert {
+                    destination,
+                    source,
+                    kind: VectorPackedConvert::HalfsToSingles,
+                } => {
+                    return self.vector_f16_unpack_precise(instruction, destination, source, wide);
+                }
+                _ => {}
             }
-            self.vector_upper_finish(instruction)?;
+        }
+        if wide {
+            self.vector_vex_wide(instruction, operation)?;
         } else {
             self.vector_state =
                 VectorState::narrow(self.isa, instruction, vector_destination(operation));
@@ -284,6 +63,43 @@ impl Compiler {
         }
         self.vector_state = VectorState::default();
         Ok(())
+    }
+
+    fn vector_vex_wide(
+        &mut self,
+        instruction: &Instruction,
+        operation: VectorOp,
+    ) -> Result<(), CompileError> {
+        self.vector_state = VectorState::wide(
+            self.isa,
+            instruction,
+            operation,
+            self.x64_fast_nan,
+            self.x64_fast_round,
+        )?;
+        let used = self.vector_state.used;
+        // 先把活跃的硬件 v0..v15 溢出到 Frame.q[index]，确保后续 preserve 读取与故障恢复读取最新值。
+        for index in vector_indices(used) {
+            self.vector_frame_access(index, index, false);
+        }
+        self.recovery_base.saved_vectors |= used;
+        self.sync_recovery_base();
+        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+        self.vector(instruction, operation)?;
+        if !matches!(
+            operation,
+            VectorOp::PermuteWithin { .. }
+                | VectorOp::Permute32 { .. }
+                | VectorOp::Permute64 { .. }
+                | VectorOp::Permute128 { .. }
+                | VectorOp::Insert128 { .. }
+        ) {
+            self.vector_upper_prepare()?;
+            self.vector_state.upper_pass = true;
+            let upper_op = upper_pass_operation(operation);
+            self.vector(instruction, upper_op)?;
+        }
+        self.vector_upper_finish(instruction)
     }
 
     fn vector_upper_prepare(&mut self) -> Result<(), CompileError> {
@@ -454,109 +270,46 @@ impl Compiler {
     }
 }
 
-fn vector_indices(mut used: u32) -> impl Iterator<Item = u8> {
-    core::iter::from_fn(move || {
-        (used != 0).then(|| {
-            let index = used.trailing_zeros() as u8;
-            used &= used - 1;
-            index
-        })
-    })
-}
-
-fn vector_destination(operation: VectorOp) -> Option<u8> {
+fn upper_pass_operation(operation: VectorOp) -> VectorOp {
     match operation {
-        VectorOp::Shift { destination, .. }
-        | VectorOp::PackedConvert { destination, .. }
-        | VectorOp::Duplicate { destination, .. }
-        | VectorOp::Move { destination, .. }
-        | VectorOp::Broadcast { destination, .. }
-        | VectorOp::PermuteWithin { destination, .. }
-        | VectorOp::Permute32 { destination, .. }
-        | VectorOp::Permute64 { destination, .. }
-        | VectorOp::Permute128 { destination, .. }
-        | VectorOp::Insert128 { destination, .. }
-        | VectorOp::ScalarInsert { destination, .. }
-        | VectorOp::Convert { destination, .. }
-        | VectorOp::ToPackedInteger { destination, .. }
-        | VectorOp::FromGeneral { destination, .. }
-        | VectorOp::FromInteger { destination, .. }
-        | VectorOp::InsertGeneral { destination, .. }
-        | VectorOp::Predicate { destination, .. }
-        | VectorOp::MinMax { destination, .. }
-        | VectorOp::Shuffle { destination, .. }
-        | VectorOp::Binary { destination, .. }
-        | VectorOp::CryptoBinary { destination, .. }
-        | VectorOp::CryptoUnary { destination, .. }
-        | VectorOp::Hash { destination, .. }
-        | VectorOp::Unary { destination, .. }
-        | VectorOp::FpUnary { destination, .. }
-        | VectorOp::Round { destination, .. }
-        | VectorOp::InsertLane { destination, .. }
-        | VectorOp::FpBinary { destination, .. }
-        | VectorOp::DotProduct { destination, .. }
-        | VectorOp::Select { destination, .. }
-        | VectorOp::Widen { destination, .. }
-        | VectorOp::Extract128 {
-            destination: VectorDestination::Register(destination),
-            ..
-        } => Some(destination),
-        VectorOp::PartialMemory {
-            direction: MemoryDirection::Load,
-            register,
-            ..
-        }
-        | VectorOp::MaskMemory {
-            direction: MemoryDirection::Load,
-            register,
-            ..
-        } => Some(register),
-        VectorOp::Extract128 {
-            destination: VectorDestination::Memory(_),
-            ..
-        }
-        | VectorOp::MaskMemory {
-            direction: MemoryDirection::Store,
-            ..
-        }
-        | VectorOp::ToInteger { .. }
-        | VectorOp::ToGeneral { .. }
-        | VectorOp::ExtractGeneral { .. }
-        | VectorOp::Mask { .. }
-        | VectorOp::Compare { .. }
-        | VectorOp::Test { .. }
-        | VectorOp::PartialMemory {
-            direction: MemoryDirection::Store,
-            ..
-        } => None,
-    }
-}
-
-fn wide_supported(operation: VectorOp) -> bool {
-    match operation {
-        VectorOp::MaskMemory { .. }
-        | VectorOp::Shift { .. }
-        | VectorOp::PackedConvert { .. }
-        | VectorOp::Duplicate { .. }
-        | VectorOp::Move { .. }
-        | VectorOp::Broadcast { .. }
-        | VectorOp::PermuteWithin { .. }
-        | VectorOp::Permute32 { .. }
-        | VectorOp::Permute64 { .. }
-        | VectorOp::Permute128 { .. }
-        | VectorOp::Insert128 { .. }
-        | VectorOp::ToPackedInteger { .. }
-        | VectorOp::Shuffle { .. }
-        | VectorOp::Binary { .. }
-        | VectorOp::Unary { .. }
-        | VectorOp::Select { .. }
-        | VectorOp::Widen { .. }
-        | VectorOp::Mask { .. }
-        | VectorOp::Test { .. } => true,
-        VectorOp::Predicate { scalar, .. }
-        | VectorOp::Round { scalar, .. }
-        | VectorOp::FpBinary { scalar, .. } => !scalar,
-        VectorOp::FpUnary { kind, .. } => !matches!(kind, VectorFpUnary::ScalarSquareRoot(_)),
-        _ => false,
+        VectorOp::Binary {
+            kind: VectorBinary::BlendImmediate { width, control },
+            destination,
+            left,
+            right,
+        } if width != Width::Half => VectorOp::Binary {
+            kind: VectorBinary::BlendImmediate {
+                width,
+                control: control >> (128 / width.bits()),
+            },
+            destination,
+            left,
+            right,
+        },
+        VectorOp::Shuffle {
+            kind: kind @ (VectorShuffle::PackedDoubles | VectorShuffle::Qwords),
+            destination,
+            left,
+            source,
+            control,
+        } => VectorOp::Shuffle {
+            kind,
+            destination,
+            left,
+            source,
+            control: control >> 2,
+        },
+        VectorOp::Binary {
+            kind: VectorBinary::MultipleSumAbsoluteDifference(control),
+            destination,
+            left,
+            right,
+        } => VectorOp::Binary {
+            kind: VectorBinary::MultipleSumAbsoluteDifference(control >> 3),
+            destination,
+            left,
+            right,
+        },
+        other => other,
     }
 }

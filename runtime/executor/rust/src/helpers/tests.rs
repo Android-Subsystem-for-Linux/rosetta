@@ -1,6 +1,10 @@
 //! 纯 Rust 冷路径 Helper 宿主可运行单元测试（覆盖 80 位 x87、PCMP*STR*、SHA、128÷64、PDEP/PEXT、CPUID）。
+mod v3;
+
 use super::{
-    HelperContext, cpuid, divide, hash, permute, string_compare,
+    HelperContext,
+    cpuid::{self, CAPS_AES, CAPS_AVX, CAPS_PMULL},
+    divide, hash, permute, string_compare,
     x87::{
         self, EXC_DE, EXC_IE, EXC_OE, EXC_PE, EXC_UE, EXC_ZE, Ext80, encode_binary, encode_compare,
         encode_load_constant, encode_load_integer, encode_load_memory, encode_load_stack,
@@ -34,21 +38,96 @@ fn read_slot(frame: &Frame, slot: usize) -> (u64, u16, u64) {
 fn cpuid_leaves_match_x64_feature_model() {
     let mut frame = Frame::new(Isa::X64);
     let mut ctx = HelperContext::default();
+    let full = u64::from(CAPS_AVX | CAPS_AES | CAPS_PMULL);
+
     ctx.gpr[0] = 0;
+    ctx.scratch[0] = full;
     assert_eq!(cpuid::helper_cpuid(&mut frame, &mut ctx), 0);
     assert_eq!(
         [ctx.gpr[0], ctx.gpr[3], ctx.gpr[1], ctx.gpr[2]],
-        [1, 0x756e_6547, 0x6c65_746e, 0x4965_6e69]
+        [0x0d, 0x756e_6547, 0x6c65_746e, 0x4965_6e69]
     );
+
+    // Leaf 1 with full caps: PCLMULQDQ(1), FMA(12), AES(25), XSAVE(26), OSXSAVE(27), AVX(28), F16C(29).
     ctx.gpr[0] = 1;
+    ctx.scratch[0] = full;
     cpuid::helper_cpuid(&mut frame, &mut ctx);
     assert_ne!(ctx.gpr[2] & (1 << 26), 0);
-    assert_eq!(ctx.gpr[1] & (1 << 28), 0);
-    assert_eq!(ctx.gpr[1] & (1 << 26), 0);
+    let expected_ecx =
+        (1 << 1) | (1 << 12) | (1 << 25) | (1 << 26) | (1 << 27) | (1 << 28) | (1 << 29);
+    assert_eq!(ctx.gpr[1] & expected_ecx, expected_ecx);
+
+    // Leaf 7 ECX=0: BMI1(3), AVX2(5), BMI2(8), CLFLUSHOPT(23), SHA(29); ECX=1 -> 0.
+    ctx.gpr[0] = 7;
+    ctx.gpr[1] = 0;
+    ctx.scratch[0] = full;
+    cpuid::helper_cpuid(&mut frame, &mut ctx);
+    assert_eq!(
+        ctx.gpr[3],
+        (1 << 3) | (1 << 5) | (1 << 8) | (1 << 23) | (1 << 29)
+    );
+    ctx.gpr[0] = 7;
+    ctx.gpr[1] = 1;
+    ctx.scratch[0] = full;
+    cpuid::helper_cpuid(&mut frame, &mut ctx);
+    assert_eq!([ctx.gpr[0], ctx.gpr[1], ctx.gpr[2], ctx.gpr[3]], [0; 4]);
+
+    // Leaf 0xD subleaves 0, 1 (XSAVEOPT), 2 (YMM).
+    for (subleaf, expected) in [
+        (0u64, [7u64, 832, 832, 0]),
+        (1, [1, 0, 0, 0]),
+        (2, [256, 576, 0, 0]),
+        (3, [0, 0, 0, 0]),
+    ] {
+        ctx.gpr[0] = 0x0d;
+        ctx.gpr[1] = subleaf;
+        ctx.scratch[0] = full;
+        cpuid::helper_cpuid(&mut frame, &mut ctx);
+        assert_eq!(
+            [ctx.gpr[0], ctx.gpr[3], ctx.gpr[1], ctx.gpr[2]],
+            expected,
+            "subleaf={subleaf}"
+        );
+    }
+
+    // Extended leaves: RDTSCP (bit 27) + address width + unknown leaf.
+    ctx.gpr[0] = 0x8000_0001;
+    ctx.scratch[0] = full;
+    cpuid::helper_cpuid(&mut frame, &mut ctx);
+    assert_ne!(ctx.gpr[2] & (1 << 27), 0);
     ctx.gpr[0] = 0x8000_0008;
     cpuid::helper_cpuid(&mut frame, &mut ctx);
     assert_eq!(ctx.gpr[0], 48 | (48 << 8));
     ctx.gpr[0] = 0xdead_beef;
+    cpuid::helper_cpuid(&mut frame, &mut ctx);
+    assert_eq!([ctx.gpr[0], ctx.gpr[1], ctx.gpr[2], ctx.gpr[3]], [0; 4]);
+}
+
+#[test]
+fn cpuid_disable_avx_clears_avx_and_xsave_leaves() {
+    let mut frame = Frame::new(Isa::X64);
+    let mut ctx = HelperContext::default();
+    let expected_ecx =
+        (1 << 1) | (1 << 12) | (1 << 25) | (1 << 26) | (1 << 27) | (1 << 28) | (1 << 29);
+
+    // DISABLE_AVX (caps=0): Leaf 0 max=7, Leaf 1 clears AVX/FMA/XSAVE/OSXSAVE/F16C/AES/PCLMUL,
+    // Leaf 7 clears AVX2 while keeping BMI1/BMI2/CLFLUSHOPT/SHA, Leaf 0xD returns [0; 4].
+    ctx.gpr[0] = 0;
+    ctx.scratch[0] = 0;
+    cpuid::helper_cpuid(&mut frame, &mut ctx);
+    assert_eq!(ctx.gpr[0], 7);
+    ctx.gpr[0] = 1;
+    ctx.scratch[0] = 0;
+    cpuid::helper_cpuid(&mut frame, &mut ctx);
+    assert_eq!(ctx.gpr[1] & expected_ecx, 0);
+    ctx.gpr[0] = 7;
+    ctx.gpr[1] = 0;
+    ctx.scratch[0] = 0;
+    cpuid::helper_cpuid(&mut frame, &mut ctx);
+    assert_eq!(ctx.gpr[3], (1 << 3) | (1 << 8) | (1 << 23) | (1 << 29));
+    ctx.gpr[0] = 0x0d;
+    ctx.gpr[1] = 0;
+    ctx.scratch[0] = 0;
     cpuid::helper_cpuid(&mut frame, &mut ctx);
     assert_eq!([ctx.gpr[0], ctx.gpr[1], ctx.gpr[2], ctx.gpr[3]], [0; 4]);
 }
@@ -147,7 +226,8 @@ fn string_compare_covers_all_modes_polarities_and_flags() {
     ctx.q[0] = *b"This is a string";
     ctx.q[1] = *b"is\0             ";
     ctx.deferred = [1, 2, 3, 4];
-    ctx.scratch[0] = string_compare::encode_args(true, StringCompareResult::Index, 0, 1, 0x00);
+    ctx.scratch[0] =
+        string_compare::encode_args(true, StringCompareResult::Index, 0, 1, 0x00, false);
     assert_eq!(
         string_compare::helper_string_compare(&mut frame, &mut ctx),
         0
@@ -160,10 +240,21 @@ fn string_compare_covers_all_modes_polarities_and_flags() {
     // Explicit ordered substring with negative length clamping and i32::MIN safety.
     ctx.gpr[0] = (i32::MIN as u32) as u64;
     ctx.gpr[2] = (-2i32 as u32) as u64;
-    ctx.scratch[0] = string_compare::encode_args(false, StringCompareResult::Index, 0, 1, 0x0c);
+    ctx.scratch[0] =
+        string_compare::encode_args(false, StringCompareResult::Index, 0, 1, 0x0c, false);
     string_compare::helper_string_compare(&mut frame, &mut ctx);
     assert_eq!(ctx.gpr[1], 16);
     assert_eq!(frame.flags & 0x8d5, 1 << 6); // CF=0, ZF=1, SF=0, OF=0
+
+    // VEX VPCMPISTRM zeroes YMM0[255:128] (frame.q[16]) while legacy PCMPISTRM preserves it.
+    frame.q[16] = [0xaa; 16];
+    ctx.scratch[0] =
+        string_compare::encode_args(true, StringCompareResult::Mask, 0, 1, 0x00, false);
+    string_compare::helper_string_compare(&mut frame, &mut ctx);
+    assert_eq!(frame.q[16], [0xaa; 16]);
+    ctx.scratch[0] = string_compare::encode_args(true, StringCompareResult::Mask, 0, 1, 0x00, true);
+    string_compare::helper_string_compare(&mut frame, &mut ctx);
+    assert_eq!(frame.q[16], [0; 16]);
 }
 
 #[test]

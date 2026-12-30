@@ -44,10 +44,12 @@ pub enum VectorBinary {
     },
     RoundedAverage(Width),
     SumAbsoluteDifference,
+    MultipleSumAbsoluteDifference(u8),
     Multiply(VectorMultiply),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorUnary {
     Abs(Width),
+    HorizontalMinPosUnsigned16,
 }

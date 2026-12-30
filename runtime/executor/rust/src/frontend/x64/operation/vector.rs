@@ -3,6 +3,12 @@ use super::super::*;
 
 impl X64 {
     pub(super) fn vector_dispatch(&self) -> Option<Result<Operation, DecodeError>> {
+        if let Some(result) = self.vector_fma() {
+            return Some(result);
+        }
+        if let Some(result) = self.vector_gather() {
+            return Some(result);
+        }
         Some(match self.vector.opcode {
             Opcode::MOVSS | Opcode::MOVSD => self.vector_scalar_move(),
             Opcode::MOVDDUP | Opcode::MOVSHDUP | Opcode::MOVSLDUP => self.vector_duplicate(),
@@ -14,9 +20,12 @@ impl X64 {
             Opcode::CVTPS2DQ | Opcode::CVTTPS2DQ | Opcode::CVTPD2DQ | Opcode::CVTTPD2DQ => {
                 self.vector_to_packed_integer()
             }
-            Opcode::CVTDQ2PS | Opcode::CVTPS2PD | Opcode::CVTDQ2PD | Opcode::CVTPD2PS => {
-                self.vector_packed_convert()
-            }
+            Opcode::CVTDQ2PS
+            | Opcode::CVTPS2PD
+            | Opcode::CVTDQ2PD
+            | Opcode::CVTPD2PS
+            | Opcode::VCVTPH2PS => self.vector_packed_convert(),
+            Opcode::VCVTPS2PH => self.vector_f16_pack(),
             Opcode::UCOMISS | Opcode::UCOMISD | Opcode::COMISS | Opcode::COMISD => {
                 self.vector_compare()
             }
@@ -56,6 +65,7 @@ impl X64 {
             | Opcode::MOVHLPS => self.vector_partial_transfer(),
             Opcode::MOVDQA
             | Opcode::MOVDQU
+            | Opcode::LDDQU
             | Opcode::MOVAPS
             | Opcode::MOVUPS
             | Opcode::MOVAPD
@@ -205,7 +215,8 @@ impl X64 {
             Opcode::ROUNDPS | Opcode::ROUNDPD | Opcode::ROUNDSS | Opcode::ROUNDSD => {
                 self.vector_round()
             }
-            Opcode::DPPS => self.vector_dot_product(),
+            Opcode::DPPS | Opcode::DPPD => self.vector_dot_product(),
+            Opcode::INSERTPS => self.vector_insert_float(),
             Opcode::PCMPESTRI | Opcode::PCMPESTRM | Opcode::PCMPISTRI | Opcode::PCMPISTRM => {
                 self.string_compare()
             }
@@ -225,17 +236,25 @@ impl X64 {
             Opcode::PINSRB | Opcode::PINSRW | Opcode::PINSRD | Opcode::PINSRQ => {
                 self.vector_insert_general()
             }
-            Opcode::PEXTRB | Opcode::PEXTRW | Opcode::PEXTRD | Opcode::PEXTRQ => {
-                self.vector_extract_general()
-            }
-            Opcode::SQRTPS | Opcode::SQRTPD | Opcode::SQRTSS | Opcode::SQRTSD | Opcode::RCPPS => {
-                self.vector_fp_unary()
-            }
+            Opcode::PEXTRB
+            | Opcode::PEXTRW
+            | Opcode::PEXTRD
+            | Opcode::PEXTRQ
+            | Opcode::EXTRACTPS => self.vector_extract_general(),
+            Opcode::SQRTPS
+            | Opcode::SQRTPD
+            | Opcode::SQRTSS
+            | Opcode::SQRTSD
+            | Opcode::RCPPS
+            | Opcode::RCPSS
+            | Opcode::RSQRTPS
+            | Opcode::RSQRTSS => self.vector_fp_unary(),
             Opcode::PBLENDW
             | Opcode::BLENDPS
             | Opcode::BLENDPD
             | Opcode::VPBLENDD
-            | Opcode::PALIGNR => self.vector_immediate_binary(),
+            | Opcode::PALIGNR
+            | Opcode::MPSADBW => self.vector_immediate_binary(),
             Opcode::PMOVSXBW
             | Opcode::PMOVSXBD
             | Opcode::PMOVSXBQ
@@ -248,7 +267,9 @@ impl X64 {
             | Opcode::PMOVZXWD
             | Opcode::PMOVZXWQ
             | Opcode::PMOVZXDQ => self.vector_widen(),
-            Opcode::PABSB | Opcode::PABSW | Opcode::PABSD => self.vector_unary(),
+            Opcode::PABSB | Opcode::PABSW | Opcode::PABSD | Opcode::PHMINPOSUW => {
+                self.vector_unary()
+            }
             _ => return None,
         })
     }

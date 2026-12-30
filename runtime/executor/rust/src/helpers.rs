@@ -2,7 +2,10 @@
 #![forbid(unsafe_code)]
 
 pub(crate) mod cpuid;
+pub(crate) mod crc32;
 pub(crate) mod divide;
+pub(crate) mod f16c;
+pub(crate) mod fma;
 pub(crate) mod hash;
 pub(crate) mod permute;
 pub(crate) mod string_compare;
@@ -51,6 +54,9 @@ pub(crate) enum HelperId {
     X86Bcd = 16,
     X87Misc = 17,
     X87Transcendental = 18,
+    Crc32 = 19,
+    F16Convert = 20,
+    Fma = 21,
 }
 
 /// 统一 `extern "C"` Helper 签名：返回值为跳板对 `Arena` 返回 PC（`x16`）施加的字节偏移（0 或 8）。
@@ -66,7 +72,7 @@ pub(crate) type HelperFn = extern "C" fn(&mut Frame, &mut HelperContext) -> u64;
         reason = "HELPER_TABLE 仅由原生 A64 Linux/Android 跳板经 Frame.helpers[1] 派发，宿主测试直接调用各函数"
     )
 )]
-pub(crate) static HELPER_TABLE: [HelperFn; 19] = [
+pub(crate) static HELPER_TABLE: [HelperFn; 22] = [
     cpuid::helper_cpuid,
     permute::helper_permute,
     divide::helper_divide128_unsigned,
@@ -86,6 +92,9 @@ pub(crate) static HELPER_TABLE: [HelperFn; 19] = [
     x86::helper_x86_bcd,
     x87::helper_x87_misc,
     x87_transcendental::helper_x87_transcendental,
+    crc32::helper_crc32,
+    f16c::helper_f16c,
+    fma::helper_fma,
 ];
 
 const _: () = {

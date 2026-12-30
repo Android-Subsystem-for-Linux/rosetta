@@ -108,6 +108,15 @@ impl Compiler {
             } => self.x64_divide(instruction, kind, source, width)?,
             Operation::X64Cpuid => self.x64_cpuid(instruction),
             Operation::X64Rdtsc => self.x64_rdtsc(instruction),
+            Operation::X64Rdtscp => self.x64_rdtscp(instruction),
+            Operation::X64Clflush { address } => self.x64_clflush(instruction, address)?,
+            Operation::X64Gather { .. } => self.x64_gather(instruction)?,
+            Operation::X64Float16Pack {
+                destination,
+                source,
+                control,
+                wide,
+            } => self.x64_f16_pack(instruction, destination, source, control, wide)?,
             Operation::X87(operation) => self.x64_x87(instruction, operation)?,
             Operation::X64FxState {
                 restore,
@@ -371,7 +380,10 @@ impl Compiler {
                 left,
                 right,
                 control,
-            } => self.x64_string_compare(instruction, implicit, result, left, right, control)?,
+                vex,
+            } => {
+                self.x64_string_compare(instruction, implicit, result, left, right, control, vex)?
+            }
             Operation::Vector(operation) => self.vector(instruction, operation)?,
             Operation::Vex { operation, wide } => self.vector_vex(instruction, operation, wide)?,
             Operation::X64ZeroUpper { all } => self.x64_zero_upper(instruction, all),

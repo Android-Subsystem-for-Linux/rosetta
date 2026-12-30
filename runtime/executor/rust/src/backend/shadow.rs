@@ -475,6 +475,7 @@ impl Shadows {
                             fused_flags.get(p).copied().flatten().is_some(),
                             target.x64_fast_nan(),
                             target.x64_fast_round(),
+                            target.native().crc(),
                         )
                     })
                     .collect();

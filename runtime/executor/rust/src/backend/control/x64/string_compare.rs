@@ -11,6 +11,7 @@ impl Compiler {
         left: u8,
         right: VectorSource,
         control: u8,
+        vex: bool,
     ) -> Result<(), CompileError> {
         self.known_flags = None;
         self.vector_index(left)?;
@@ -29,7 +30,7 @@ impl Compiler {
         };
         self.constant(
             23,
-            string_compare::encode_args(implicit, result, left, right_index, control),
+            string_compare::encode_args(implicit, result, left, right_index, control, vex),
         );
         let gpr_writes = if result == StringCompareResult::Index {
             1 << 1

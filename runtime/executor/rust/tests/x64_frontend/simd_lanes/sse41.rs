@@ -451,6 +451,7 @@ fn dot_product_keeps_both_immediate_nibbles_and_aligned_memory_source() {
                 } else {
                     VectorSource::Register(8)
                 },
+                width: Width::Word,
                 control: 0xa5,
             })
         );

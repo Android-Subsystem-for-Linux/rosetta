@@ -3,13 +3,13 @@ use super::*;
 
 impl X64 {
     pub(super) fn vector_crypto_binary(&self) -> Result<Operation, DecodeError> {
-        let kind = match self.instruction.opcode() {
+        let kind = match self.vector.opcode {
             Opcode::AESENC => VectorCryptoBinary::Encrypt { last: false },
             Opcode::AESENCLAST => VectorCryptoBinary::Encrypt { last: true },
             Opcode::AESDEC => VectorCryptoBinary::Decrypt { last: false },
             Opcode::AESDECLAST => VectorCryptoBinary::Decrypt { last: true },
             Opcode::PCLMULQDQ => {
-                let Value::Immediate(control) = self.value(2)? else {
+                let Value::Immediate(control) = self.value(self.vector_immediate()?)? else {
                     return Err(self.unsupported());
                 };
                 VectorCryptoBinary::CarrylessMultiply {
@@ -19,20 +19,19 @@ impl X64 {
             }
             _ => return Err(self.unsupported()),
         };
-        let destination = self.xmm(0)?;
         Ok(Operation::Vector(VectorOp::CryptoBinary {
             kind,
-            destination,
-            left: destination,
-            right: self.crypto_source(1)?,
+            destination: self.xmm(0)?,
+            left: self.xmm(self.vector.left)?,
+            right: self.crypto_source(self.vector.right)?,
         }))
     }
 
     pub(super) fn vector_crypto_unary(&self) -> Result<Operation, DecodeError> {
-        let kind = match self.instruction.opcode() {
+        let kind = match self.vector.opcode {
             Opcode::AESIMC => VectorCryptoUnary::InverseMixColumns,
             Opcode::AESKEYGENASSIST => {
-                let Value::Immediate(control) = self.value(2)? else {
+                let Value::Immediate(control) = self.value(self.vector_immediate()?)? else {
                     return Err(self.unsupported());
                 };
                 VectorCryptoUnary::KeyGenAssist(control as u8)
@@ -42,7 +41,7 @@ impl X64 {
         Ok(Operation::Vector(VectorOp::CryptoUnary {
             kind,
             destination: self.xmm(0)?,
-            source: self.crypto_source(1)?,
+            source: self.crypto_source(self.vector.right)?,
         }))
     }
 

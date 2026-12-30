@@ -238,9 +238,15 @@ impl X64 {
             Opcode::SQRTSS => VectorFpUnary::ScalarSquareRoot(Width::Word),
             Opcode::SQRTSD => VectorFpUnary::ScalarSquareRoot(Width::Double),
             Opcode::RCPPS => VectorFpUnary::Reciprocal,
+            Opcode::RCPSS => VectorFpUnary::ReciprocalScalar,
+            Opcode::RSQRTPS => VectorFpUnary::ReciprocalSquareRoot,
+            Opcode::RSQRTSS => VectorFpUnary::ReciprocalSquareRootScalar,
             _ => return Err(self.unsupported()),
         };
-        let scalar = matches!(opcode, Opcode::SQRTSS | Opcode::SQRTSD);
+        let scalar = matches!(
+            opcode,
+            Opcode::SQRTSS | Opcode::SQRTSD | Opcode::RCPSS | Opcode::RSQRTSS
+        );
         let source = if self.instruction.operand(self.vector.right).is_memory() {
             VectorSource::Memory {
                 address: self.address(self.vector.right, true)?,
@@ -298,10 +304,36 @@ impl X64 {
         let Value::Immediate(control) = self.value(self.vector_immediate()?)? else {
             return Err(self.unsupported());
         };
+        let width = if self.vector.opcode == Opcode::DPPD {
+            Width::Double
+        } else {
+            Width::Word
+        };
         Ok(Operation::Vector(VectorOp::DotProduct {
             destination: self.xmm(0)?,
             left: self.xmm(self.vector.left)?,
             right: self.vector_source(self.vector.right)?,
+            width,
+            control: control as u8,
+        }))
+    }
+
+    pub(in crate::frontend::x64) fn vector_insert_float(&self) -> Result<Operation, DecodeError> {
+        let Value::Immediate(control) = self.value(self.vector_immediate()?)? else {
+            return Err(self.unsupported());
+        };
+        let source = if self.instruction.operand(self.vector.right).is_memory() {
+            VectorSource::Memory {
+                address: self.address(self.vector.right, true)?,
+                aligned: false,
+            }
+        } else {
+            VectorSource::Register(self.xmm(self.vector.right)?)
+        };
+        Ok(Operation::Vector(VectorOp::InsertFloat {
+            destination: self.xmm(0)?,
+            left: self.xmm(self.vector.left)?,
+            source,
             control: control as u8,
         }))
     }

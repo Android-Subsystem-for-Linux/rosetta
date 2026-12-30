@@ -89,6 +89,7 @@ impl X64 {
                 control: control as u8,
             },
             Opcode::PALIGNR => VectorBinary::Align(control as u8),
+            Opcode::MPSADBW => VectorBinary::MultipleSumAbsoluteDifference(control as u8),
             _ => return Err(self.unsupported()),
         };
         Ok(Operation::Vector(VectorOp::Binary {
@@ -104,6 +105,7 @@ impl X64 {
             Opcode::PABSB => VectorUnary::Abs(Width::Byte),
             Opcode::PABSW => VectorUnary::Abs(Width::Half),
             Opcode::PABSD => VectorUnary::Abs(Width::Word),
+            Opcode::PHMINPOSUW => VectorUnary::HorizontalMinPosUnsigned16,
             _ => return Err(self.unsupported()),
         };
         Ok(Operation::Vector(VectorOp::Unary {

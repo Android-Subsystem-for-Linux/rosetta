@@ -4,7 +4,10 @@ mod compare;
 mod convert;
 mod crypto;
 mod extract;
+mod f16c;
+mod fma;
 mod fp;
+mod gather;
 mod general;
 mod hash;
 mod mask_memory;
@@ -269,8 +272,33 @@ impl Compiler {
                 destination,
                 left,
                 right,
+                width,
                 control,
-            } => self.vector_dot_product(instruction, destination, left, right, control)?,
+            } => self.vector_dot_product(instruction, destination, left, right, width, control)?,
+            VectorOp::InsertFloat {
+                destination,
+                left,
+                source,
+                control,
+            } => self.vector_insert_float(instruction, destination, left, source, control)?,
+            VectorOp::Fma {
+                kind,
+                order,
+                destination,
+                second,
+                third,
+                width,
+                scalar,
+            } => self.vector_fma(
+                instruction,
+                kind,
+                order,
+                destination,
+                second,
+                third,
+                width,
+                scalar,
+            )?,
             VectorOp::Select {
                 destination,
                 left,
@@ -432,6 +460,9 @@ impl Compiler {
             VectorBinary::Align(control) => {
                 self.vector_align(destination, left, right, control);
                 return Ok(());
+            }
+            VectorBinary::MultipleSumAbsoluteDifference(control) => {
+                return self.vector_mpsadbw(destination, left, right, control);
             }
             VectorBinary::BlendImmediate { width, control } => {
                 return self.vector_blend_immediate(destination, left, right, width, control);

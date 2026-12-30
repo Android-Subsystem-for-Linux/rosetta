@@ -1,9 +1,15 @@
-//! x86/x64 CPUID 特性模型与运行时叶查询。
+//! x86/x64 CPUID 特性模型与运行时叶查询（经 `w23` 透传 Target 能力位图）。
 use super::HelperContext;
 use crate::{source::Isa, state::Frame};
 
+/// `Target` 经 `w23` 透传给 CPUID Helper 的能力位图。
+pub(crate) const CAPS_AVX: u32 = 1 << 0;
+pub(crate) const CAPS_AES: u32 = 1 << 1;
+pub(crate) const CAPS_PMULL: u32 = 1 << 2;
+
 const BASIC_ECX: u32 =
     (1 << 0) | (1 << 9) | (1 << 13) | (1 << 19) | (1 << 20) | (1 << 22) | (1 << 23);
+const AVX_ECX: u32 = (1 << 12) | (1 << 26) | (1 << 27) | (1 << 28) | (1 << 29);
 const BASIC_EDX: u32 = (1 << 0)
     | (1 << 1)
     | (1 << 2)
@@ -26,25 +32,53 @@ const BASIC_EDX: u32 = (1 << 0)
     | (1 << 24)
     | (1 << 25)
     | (1 << 26);
+const LEAF7_BASE_EBX: u32 = (1 << 3) | (1 << 8) | (1 << 23) | (1 << 29);
 const EXTENDED_ECX: u32 = (1 << 0) | (1 << 5) | (1 << 8);
-const EXTENDED_EDX: u32 =
-    (1 << 0) | (1 << 8) | (1 << 11) | (1 << 15) | (1 << 20) | (1 << 23) | (1 << 24) | (1 << 29);
+const EXTENDED_EDX: u32 = (1 << 0)
+    | (1 << 8)
+    | (1 << 11)
+    | (1 << 15)
+    | (1 << 20)
+    | (1 << 23)
+    | (1 << 24)
+    | (1 << 27)
+    | (1 << 29);
 
-pub(crate) const fn query_for(isa: Isa, leaf: u32) -> [u32; 4] {
+pub(crate) const fn query_for(isa: Isa, leaf: u32, subleaf: u32, caps: u32) -> [u32; 4] {
     let x86 = matches!(isa, Isa::X86);
+    let avx = caps & CAPS_AVX != 0;
+    let aes = caps & CAPS_AES != 0;
+    let pmull = caps & CAPS_PMULL != 0;
     match leaf {
-        0 => [1, 0x756e_6547, 0x6c65_746e, 0x4965_6e69],
+        0 => [
+            if avx { 0x0d } else { 7 },
+            0x756e_6547,
+            0x6c65_746e,
+            0x4965_6e69,
+        ],
         // 32 位模式不支持 SYSENTER/SYSEXIT：清除 SEP（bit 11）。
-        1 => [
-            0x0004_0651,
-            8 << 8,
-            BASIC_ECX,
-            if x86 {
+        1 => {
+            let ecx = BASIC_ECX
+                | if pmull { 1 << 1 } else { 0 }
+                | if aes { 1 << 25 } else { 0 }
+                | if avx { AVX_ECX } else { 0 };
+            let edx = if x86 {
                 BASIC_EDX & !(1 << 11)
             } else {
                 BASIC_EDX
-            },
-        ],
+            };
+            [0x0004_0651, 8 << 8, ecx, edx]
+        }
+        7 if subleaf == 0 => {
+            let ebx = LEAF7_BASE_EBX | if avx { 1 << 5 } else { 0 };
+            [0, ebx, 0, 0]
+        }
+        0x0d if avx => match subleaf {
+            0 => [7, 832, 832, 0],
+            1 => [1, 0, 0, 0],
+            2 => [256, 576, 0, 0],
+            _ => [0; 4],
+        },
         0x8000_0000 => [0x8000_0008, 0, 0, 0],
         0x8000_0001 => [
             0,
@@ -63,7 +97,12 @@ pub(crate) const fn query_for(isa: Isa, leaf: u32) -> [u32; 4] {
 }
 
 pub(super) extern "C" fn helper_cpuid(frame: &mut Frame, ctx: &mut HelperContext) -> u64 {
-    let [eax, ebx, ecx, edx] = query_for(frame.isa(), ctx.gpr[0] as u32);
+    let [eax, ebx, ecx, edx] = query_for(
+        frame.isa(),
+        ctx.gpr[0] as u32,
+        ctx.gpr[1] as u32,
+        ctx.scratch[0] as u32,
+    );
     ctx.gpr[0] = u64::from(eax);
     ctx.gpr[3] = u64::from(ebx);
     ctx.gpr[1] = u64::from(ecx);

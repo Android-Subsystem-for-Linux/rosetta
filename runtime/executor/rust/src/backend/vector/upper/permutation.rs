@@ -313,7 +313,7 @@ impl Compiler {
                     );
                 } else {
                     self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                    self.code.push_u32(0x3d80_0200 | 16);
+                    self.emit_x64_simd_store(instruction.pc, SimdWidth::Quad, 16, 16);
                     self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 }
                 Ok(())

@@ -3,28 +3,23 @@ use super::*;
 
 impl X64 {
     pub(super) fn string_compare(&self) -> Result<Operation, DecodeError> {
-        let implicit = matches!(
-            self.instruction.opcode(),
-            Opcode::PCMPISTRI | Opcode::PCMPISTRM
-        );
-        let result = if matches!(
-            self.instruction.opcode(),
-            Opcode::PCMPESTRI | Opcode::PCMPISTRI
-        ) {
+        let implicit = matches!(self.vector.opcode, Opcode::PCMPISTRI | Opcode::PCMPISTRM);
+        let result = if matches!(self.vector.opcode, Opcode::PCMPESTRI | Opcode::PCMPISTRI) {
             StringCompareResult::Index
         } else {
             StringCompareResult::Mask
         };
         let left = self.xmm(0)?;
-        let Value::Immediate(control) = self.value(2)? else {
+        let Value::Immediate(control) = self.value(self.vector_immediate()?)? else {
             return Err(self.unsupported());
         };
         Ok(Operation::X64StringCompare {
             implicit,
             result,
             left,
-            right: self.vector_source(1)?,
+            right: self.vector_source(self.vector.right)?,
             control: control as u8,
+            vex: self.vector.vex,
         })
     }
 }

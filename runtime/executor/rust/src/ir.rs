@@ -7,6 +7,7 @@ mod memory;
 mod mmx;
 mod string_compare;
 mod system;
+mod types;
 mod vector;
 mod x86;
 mod x87;
@@ -22,103 +23,21 @@ pub use memory::{
 pub use mmx::MmxOperation;
 pub use string_compare::StringCompareResult;
 pub use system::{BarrierOp, CacheOp};
+pub use types::{
+    BinaryDestination, CompareRepeat, CompareStringKind, Flags, Operand, Register, StringKind, Tls,
+    Value, Width,
+};
 pub use vector::{
     VectorBinary, VectorCompare, VectorCount, VectorCryptoBinary, VectorCryptoUnary,
-    VectorDestination, VectorDuplicate, VectorFpBinary, VectorFpUnary, VectorHash, VectorMultiply,
-    VectorOp, VectorPackedConvert, VectorPredicate, VectorShift, VectorShuffle, VectorSource,
-    VectorUnary,
+    VectorDestination, VectorDuplicate, VectorFmaKind, VectorFmaOrder, VectorFpBinary,
+    VectorFpUnary, VectorHash, VectorMultiply, VectorOp, VectorPackedConvert, VectorPredicate,
+    VectorShift, VectorShuffle, VectorSource, VectorUnary,
 };
 pub use x86::{X86BcdOp, X86CarryOp, X86Operation};
 pub use x87::{
     X87Binary, X87CompareResult, X87Constant, X87Destination, X87Operation, X87Source,
     X87Transcendental, X87Width,
 };
-
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Width {
-    Byte,
-    Half,
-    Word,
-    Double,
-}
-
-impl Width {
-    pub const fn bits(self) -> u8 {
-        match self {
-            Self::Byte => 8,
-            Self::Half => 16,
-            Self::Word => 32,
-            Self::Double => 64,
-        }
-    }
-
-    pub const fn mask(self) -> u64 {
-        u64::MAX >> (64 - self.bits())
-    }
-}
-
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Register {
-    Gpr(u8),
-    /// x64 AH/CH/DH/BH：同号 GPR 的位 8..15。
-    HighByte(u8),
-    Sp,
-    Zero,
-}
-
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Value {
-    Register(Register),
-    Immediate(u64),
-    GuestPc(u64),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Operand {
-    Value(Value),
-    Memory(Address),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BinaryDestination {
-    Register(Register),
-    /// 写回左侧内存操作数，不重复保存同一有效地址。
-    LeftMemory,
-}
-
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Tls {
-    Tpidr,
-    TpidrReadOnly,
-    Fs,
-    Gs,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum StringKind {
-    Move,
-    Store,
-    Load,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum CompareStringKind {
-    Compare,
-    Scan,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum CompareRepeat {
-    Equal,
-    NotEqual,
-}
-
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Flags {
-    Preserve,
-    A64,
-    X64,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Operation {
@@ -129,6 +48,7 @@ pub enum Operation {
         left: u8,
         right: VectorSource,
         control: u8,
+        vex: bool,
     },
     Vector(VectorOp),
     /// VEX 的 128 位形式清零目的高半部；256 位形式按两个 128 位半部提交。
@@ -297,6 +217,33 @@ pub enum Operation {
     Pause,
     /// RDTSC：以同一 CNTVCT_EL0 计数域写入 EDX:EAX，RFLAGS 不变。
     X64Rdtsc,
+    /// RDTSCP：同 RDTSC 写入 EDX:EAX 并写零 ECX（IA32_TSC_AUX），RFLAGS 不变。
+    X64Rdtscp,
+    /// CLFLUSH/CLFLUSHOPT：按只读页权限执行 DC CVAU + DSB ISH，RFLAGS 不变。
+    X64Clflush {
+        address: Address,
+    },
+    /// AVX2 VSIB Gather：逐 lane 实时提交 destination 并清零对应 mask lane，支持缺页重启。
+    X64Gather {
+        destination: u8,
+        mask: u8,
+        index: u8,
+        base: Value,
+        displacement: i64,
+        scale: u8,
+        address_width: AddressWidth,
+        segment: Option<Tls>,
+        index_width: Width,
+        element_width: Width,
+        wide: bool,
+    },
+    /// F16C VCVTPS2PH：按 imm8[2]/imm8[1:0] 与 MXCSR.RC 将 f32 打包为 f16（支持寄存器/内存目的）。
+    X64Float16Pack {
+        destination: VectorDestination,
+        source: u8,
+        control: u8,
+        wide: bool,
+    },
     /// FXSAVE/FXRSTOR的512字节映像；wide选择64位FIP/FDP格式。
     X64FxState {
         restore: bool,

@@ -151,3 +151,56 @@ fn xsave_and_xrstor_mask_rfbm_with_xcr0_and_ignore_high_rax_rdx() {
     assert_eq!(actual, finish(&only_sse, 3));
     assert_eq!(fixture.read(SLOT + 512), 2);
 }
+
+#[test]
+fn xsaveopt_xstate_bv_preservation_xgetbv_ecx32_and_disable_avx_ud() {
+    let mut fixture = Fixture::new(CAPACITY);
+    fixture.write_bytes(SLOT as usize, &[0; 1024]);
+    // 预置 XSTATE_BV = 1（x87），再执行 XSAVEOPT 请求 RFBM = 2（仅 SSE）：须保留 bit 0 得 3。
+    fixture.write(SLOT + 512, 1);
+    let mut before = state(&fixture);
+    before.gpr[0] = 2;
+    before.gpr[2] = 0;
+    before.gpr[3] = SLOT;
+    // XSAVEOPT [rbx]: 0F AE 33；XSAVEOPT64 [rbx]: 48 0F AE 33
+    for save in [&[0x0f, 0xae, 0x33][..], &[0x48, 0x0f, 0xae, 0x33][..]] {
+        fixture.write(SLOT + 512, 1);
+        let actual = execute(&mut fixture, save, &before);
+        assert_eq!(actual, finish(&before, save.len()));
+        assert_eq!(fixture.read(SLOT + 512), 3);
+    }
+
+    // XGETBV 只检查 32 位 ECX：RCX 高 32 位含脏值且低 32 位为 0 时必须成功返回 7:0。
+    let mut dirty_rcx = state(&fixture);
+    dirty_rcx.gpr[0] = u64::MAX;
+    dirty_rcx.gpr[1] = 0xdead_beef_0000_0000;
+    dirty_rcx.gpr[2] = u64::MAX;
+    let actual = execute(&mut fixture, &[0x0f, 0x01, 0xd0], &dirty_rcx);
+    let mut expected = finish(&dirty_rcx, 3);
+    expected.gpr[0] = 7;
+    expected.gpr[2] = 0;
+    assert_eq!(actual, expected);
+
+    // DISABLE_AVX 时 XGETBV / XSAVE / XSAVEOPT / XRSTOR 均须触发 UndefinedInstruction（SIGILL / ILL_ILLOPC）。
+    let no_avx = target().with_x64_cpu_features(asl_abi_shim::EXECUTION_CPU_DISABLE_AVX);
+    for bytes in [
+        &[0x0f, 0x01, 0xd0][..], // xgetbv
+        &[0x0f, 0xae, 0x23][..], // xsave [rbx]
+        &[0x0f, 0xae, 0x33][..], // xsaveopt [rbx]
+        &[0x0f, 0xae, 0x2b][..], // xrstor [rbx]
+    ] {
+        let code = fixture.publish(Fixture::artifact(PC, bytes, no_avx));
+        let mut actual = before.clone();
+        actual.gpr[1] = 0;
+        let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
+            panic!("DISABLE_AVX did not raise #UD for bytes={bytes:02x?}")
+        };
+        assert_eq!(fault.signal(), libc::SIGILL, "bytes={bytes:02x?}");
+        assert_eq!(
+            fault.code(),
+            1,
+            "ILL_ILLOPC expected for bytes={bytes:02x?}"
+        );
+        assert_eq!(actual.pc, PC, "bytes={bytes:02x?}");
+    }
+}

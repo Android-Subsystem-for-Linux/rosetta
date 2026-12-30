@@ -12,12 +12,18 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         if matches!(kind, VectorCryptoBinary::CarrylessMultiply { .. }) {
             if !self.native_pmull {
-                return Err(CompileError::Unsupported(
-                    "x64 PCLMUL requires native PMULL",
-                ));
+                return self.exit(
+                    ExitKind::UnsupportedInstruction,
+                    Value::Immediate(instruction.pc),
+                    instruction.length,
+                );
             }
         } else if !self.native_aes {
-            return Err(CompileError::Unsupported("x64 AES requires native AES"));
+            return self.exit(
+                ExitKind::UnsupportedInstruction,
+                Value::Immediate(instruction.pc),
+                instruction.length,
+            );
         }
         let left = if matches!(right, VectorSource::Memory { .. }) {
             self.vector_move(17, left, SimdWidth::Quad)?;
@@ -40,7 +46,11 @@ impl Compiler {
         source: VectorSource,
     ) -> Result<(), CompileError> {
         if !self.native_aes {
-            return Err(CompileError::Unsupported("x64 AES requires native AES"));
+            return self.exit(
+                ExitKind::UnsupportedInstruction,
+                Value::Immediate(instruction.pc),
+                instruction.length,
+            );
         }
         let Some(source) = self.load_vector_source(instruction, source, SimdWidth::Quad, true)?
         else {

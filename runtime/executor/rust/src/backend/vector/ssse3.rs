@@ -105,6 +105,9 @@ impl Compiler {
                 let size = Self::ssse3_size(width)?;
                 self.vector_two_registers(0x4e20_b800 | (size << 22), destination, source);
             }
+            VectorUnary::HorizontalMinPosUnsigned16 => {
+                self.vector_phminposuw(destination, source)?;
+            }
         }
         Ok(())
     }

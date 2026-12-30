@@ -38,11 +38,7 @@ impl Compiler {
                         return Ok(());
                     }
                     self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                    if from == Width::Word {
-                        dynasm!(self.code; .arch aarch64; ldr w25, [x16]);
-                    } else {
-                        dynasm!(self.code; .arch aarch64; ldr x25, [x16]);
-                    }
+                    self.emit_load(from, 25, 16);
                     self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                 }
                 25
@@ -112,11 +108,16 @@ impl Compiler {
             VectorPackedConvert::DwordsToSingles | VectorPackedConvert::DwordsToDoubles => {
                 self.x64_fast_round.integer_to_float()
             }
-            VectorPackedConvert::SinglesToDoubles => self.x64_fast_nan,
+            VectorPackedConvert::SinglesToDoubles | VectorPackedConvert::HalfsToSingles => {
+                self.x64_fast_nan
+            }
             VectorPackedConvert::DoublesToSingles => {
                 self.x64_fast_nan && self.x64_fast_round.float_to_integer()
             }
         };
+        if kind == VectorPackedConvert::HalfsToSingles && !fast {
+            return self.vector_f16_unpack_precise(instruction, destination, source, false);
+        }
         if fast {
             if !self.vector_state.wide {
                 self.vector_packed_convert_word(kind, destination, native, false);
@@ -223,6 +224,13 @@ impl Compiler {
             VectorPackedConvert::DoublesToSingles => {
                 // FCVTN (2S) 写 64 位目的并由 A64 自动清零高 64 位，两半部格式相同。
                 dynasm!(self.code; .arch aarch64; fcvtn V(destination).S2, V(native).D2)
+            }
+            VectorPackedConvert::HalfsToSingles => {
+                if self.vector_state.upper_pass && !memory {
+                    dynasm!(self.code; .arch aarch64; fcvtl2 V(destination).S4, V(native).H8)
+                } else {
+                    dynasm!(self.code; .arch aarch64; fcvtl V(destination).S4, V(native).H4)
+                }
             }
         }
     }

@@ -168,6 +168,18 @@ impl VectorOp {
                 right: source,
                 ..
             }
+            | Self::InsertFloat {
+                destination: a,
+                left: b,
+                source,
+                ..
+            }
+            | Self::Fma {
+                destination: a,
+                second: b,
+                third: source,
+                ..
+            }
             | Self::Binary {
                 destination: a,
                 left: b,

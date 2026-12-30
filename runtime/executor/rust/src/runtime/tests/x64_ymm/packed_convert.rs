@@ -198,6 +198,7 @@ fn expected_conversion(
                 status,
             }
         }
+        VectorPackedConvert::HalfsToSingles => unreachable!("covered in x64_f16c"),
     }
 }
 
@@ -250,6 +251,7 @@ fn forms(kind: VectorPackedConvert) -> (Vec<u8>, u8, u8) {
         VectorPackedConvert::SinglesToDoubles => (vec![0x0f, 0x5a], 0xf8, 0xfc),
         VectorPackedConvert::DwordsToDoubles => (vec![0xf3, 0x0f, 0xe6], 0xfa, 0xfe),
         VectorPackedConvert::DoublesToSingles => (vec![0x66, 0x0f, 0x5a], 0xf9, 0xfd),
+        VectorPackedConvert::HalfsToSingles => unreachable!("covered in x64_f16c"),
     }
 }
 

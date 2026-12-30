@@ -78,36 +78,53 @@ impl Compiler {
         destination: u8,
         left: u8,
         right: VectorSource,
+        width: Width,
         control: u8,
     ) -> Result<(), CompileError> {
         let Some(right) = self.load_vector_source(instruction, right, SimdWidth::Quad, true)?
         else {
             return Ok(());
         };
+        let src_mask = if width == Width::Double {
+            (control >> 4) & 0x03
+        } else {
+            (control >> 4) & 0x0f
+        };
         self.vector_move(19, right, SimdWidth::Quad)?;
-        if control & 0xf0 == 0 {
+        if src_mask == 0 {
             self.vector_zero(u32::from(destination));
             return Ok(());
         }
         self.vector_move(18, left, SimdWidth::Quad)?;
-        self.vector_dot_arithmetic(instruction, control)?;
-        self.vector_fp_checkpoint(
-            instruction,
-            VectorCompletion::FpResult {
-                destination,
-                source: 17,
-                status: Location::Hardware(16),
-            },
-        );
-        self.vector_fp_status_commit();
+        if width == Width::Double {
+            self.vector_dot_double_arithmetic(control)?;
+        } else {
+            self.vector_dot_single_arithmetic(control)?;
+        }
+        let final_pass = !self.vector_state.wide || self.vector_state.upper_pass;
+        if self.vector_state.upper_pass {
+            dynasm!(self.code; .arch aarch64; fmov x17, d27; orr x16, x16, x17);
+        }
+        if final_pass {
+            self.vector_fp_faults(instruction);
+            self.vector_fp_checkpoint(
+                instruction,
+                VectorCompletion::FpResult {
+                    destination,
+                    source: 17,
+                    status: Location::Hardware(16),
+                },
+            );
+            if !self.vector_state.wide {
+                self.vector_fp_status_commit();
+            }
+        } else {
+            dynasm!(self.code; .arch aarch64; fmov d27, x16);
+        }
         self.vector_move(destination, 17, SimdWidth::Quad)
     }
 
-    fn vector_dot_arithmetic(
-        &mut self,
-        instruction: &Instruction,
-        control: u8,
-    ) -> Result<(), CompileError> {
+    fn vector_dot_single_arithmetic(&mut self, control: u8) -> Result<(), CompileError> {
         self.vector_fp_environment();
         if control & 0xf0 != 0xf0 {
             self.vector_dword_mask(20, 21, control >> 4);
@@ -133,8 +150,137 @@ impl Compiler {
             }
         }
         self.vector_fp_status();
-        self.vector_fp_faults(instruction);
         Ok(())
+    }
+
+    fn vector_dot_double_arithmetic(&mut self, control: u8) -> Result<(), CompileError> {
+        self.vector_fp_environment();
+        let src_mask = (control >> 4) & 0x03;
+        if src_mask != 0x03 {
+            self.vector_qword_mask(20, 21, src_mask);
+            self.vector_three_registers(0x4e20_1c00, 18, 18, 20);
+            self.vector_three_registers(0x4e20_1c00, 19, 19, 20);
+        }
+        self.vector_fp_nan_inputs(18, Some(19), Width::Double)?;
+        self.vector_three_registers(0x6e60_dc00, 17, 18, 19);
+        self.vector_fp_indefinite(17, Width::Double)?;
+        self.vector_fp_nan_pair_inputs(17, 17, Width::Double)?;
+        self.vector_two_registers(0x7e70_d800, 17, 17); // faddp d17, v17.2d（同时清高 64 位）
+        self.vector_fp_indefinite(17, Width::Double)?;
+        match control & 0x03 {
+            0 => self.vector_three_registers(0x6e20_1c00, 17, 17, 17),
+            1 => {}
+            2 => {
+                self.vector_two_registers(0x4e08_0400, 17, 17);
+                self.vector_qword_mask(20, 21, 2);
+                self.vector_three_registers(0x4e20_1c00, 17, 17, 20);
+            }
+            _ => self.vector_two_registers(0x4e08_0400, 17, 17),
+        }
+        self.vector_fp_status();
+        Ok(())
+    }
+
+    pub(super) fn vector_insert_float(
+        &mut self,
+        instruction: &Instruction,
+        destination: u8,
+        left: u8,
+        source: VectorSource,
+        control: u8,
+    ) -> Result<(), CompileError> {
+        let is_memory = matches!(source, VectorSource::Memory { .. });
+        let load_width = if is_memory {
+            SimdWidth::Word
+        } else {
+            SimdWidth::Quad
+        };
+        let Some(src) = self.load_vector_source(instruction, source, load_width, false)? else {
+            return Ok(());
+        };
+        // Intel SDM：内存源忽略 imm8[7:6]（count_s），恒取载入的单个 32 位元素（lane 0）。
+        let src_lane = if is_memory { 0 } else { (control >> 6) & 3 };
+        let dst_lane = (control >> 4) & 3;
+        let zmask = control & 0x0f;
+        self.vector_move(17, left, SimdWidth::Quad)?;
+        self.vector_insert(17, dst_lane, src, src_lane, 2);
+        if zmask == 0x0f {
+            self.vector_zero(17);
+        } else if zmask != 0 {
+            self.vector_dword_mask(18, 19, !zmask & 0x0f);
+            self.vector_three_registers(0x4e20_1c00, 17, 17, 18);
+        }
+        self.vector_move(destination, 17, SimdWidth::Quad)
+    }
+
+    pub(super) fn vector_mpsadbw(
+        &mut self,
+        destination: u8,
+        left: u8,
+        right: u8,
+        control: u8,
+    ) -> Result<(), CompileError> {
+        let b_off = (control & 3) * 4;
+        let a_off = ((control >> 2) & 1) * 4;
+        for k in 0..4u8 {
+            let a_shift = a_off + k;
+            let a_reg = if a_shift == 0 {
+                left
+            } else {
+                self.vector_ext(18, left, left, a_shift);
+                18
+            };
+            let b_idx = b_off + k;
+            // DUP V19.8B, V(right).B[b_idx]
+            self.code
+                .push_u32(0x0e01_0400 | (u32::from(b_idx) << 17) | (u32::from(right) << 5) | 19);
+            if k == 0 {
+                dynasm!(self.code; .arch aarch64; uabdl v20.h8, V(a_reg).b8, v19.b8);
+            } else {
+                dynasm!(self.code; .arch aarch64; uabal v20.h8, V(a_reg).b8, v19.b8);
+            }
+        }
+        self.vector_move(destination, 20, SimdWidth::Quad)
+    }
+
+    pub(super) fn vector_phminposuw(
+        &mut self,
+        destination: u8,
+        source: u8,
+    ) -> Result<(), CompileError> {
+        // 将 (val << 16) | lane_idx 做无符号 32 位最小值归约，自动按最小下标打破平局。
+        dynasm!(self.code; .arch aarch64
+            ; uxtl v17.s4, V(source).h4
+            ; uxtl2 v18.s4, V(source).h8
+            ; shl v17.s4, v17.s4, 16
+            ; shl v18.s4, v18.s4, 16
+        );
+        self.constant(23, 0x0000_0001_0000_0000);
+        dynasm!(self.code; .arch aarch64; fmov d19, x23);
+        self.constant(23, 0x0000_0003_0000_0002);
+        self.vector_insert_general_lane(19, 1, Width::Double, 23);
+        self.constant(23, 0x0000_0005_0000_0004);
+        dynasm!(self.code; .arch aarch64; fmov d20, x23);
+        self.constant(23, 0x0000_0007_0000_0006);
+        self.vector_insert_general_lane(20, 1, Width::Double, 23);
+        dynasm!(self.code; .arch aarch64
+            ; orr v17.b16, v17.b16, v19.b16
+            ; orr v18.b16, v18.b16, v20.b16
+            ; umin v17.s4, v17.s4, v18.s4
+            ; uminv s17, v17.s4
+            ; fmov w23, s17
+            ; ror w23, w23, 16
+            ; fmov s17, w23
+        );
+        self.vector_move(destination, 17, SimdWidth::Quad)
+    }
+
+    fn vector_qword_mask(&mut self, destination: u8, temporary: u8, control: u8) {
+        self.constant(23, if control & 1 != 0 { u64::MAX } else { 0 });
+        dynasm!(self.code; .arch aarch64; fmov D(destination), x23);
+        self.constant(23, if control & 2 != 0 { u64::MAX } else { 0 });
+        dynasm!(self.code; .arch aarch64; fmov D(temporary), x23);
+        self.vector_insert(destination, 1, temporary, 0, 3);
     }
 
     fn vector_dword_mask(&mut self, destination: u8, temporary: u8, control: u8) {

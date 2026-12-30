@@ -371,6 +371,10 @@ impl Compiler {
             | Pause
             | X64Cpuid
             | X64Rdtsc
+            | X64Rdtscp
+            | X64Clflush { .. }
+            | X64Gather { .. }
+            | X64Float16Pack { .. }
             | X64Xgetbv
             | X64FpInit
             | X64SignFill { .. }

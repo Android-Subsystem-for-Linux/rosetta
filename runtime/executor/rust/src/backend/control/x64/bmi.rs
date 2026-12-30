@@ -1,4 +1,4 @@
-//! BMI ANDN/BLSI/BLSMSK/BLSR：VEX 操作数、结果与独立标志。
+//! BMI1/BMI2 ANDN/BLSI/BLSMSK/BLSR/BEXTR/BZHI：VEX 操作数、结果与独立标志（不触碰 x25/x26）。
 use super::*;
 
 impl Compiler {
@@ -11,14 +11,13 @@ impl Compiler {
         source: Operand,
         width: Width,
     ) -> Result<(), CompileError> {
-        if !matches!(width, Width::Word | Width::Double)
-            || (kind == BmiKind::Andn) != first.is_some()
-        {
+        let needs_first = matches!(kind, BmiKind::Andn | BmiKind::Bextr | BmiKind::Bzhi);
+        if !matches!(width, Width::Word | Width::Double) || needs_first != first.is_some() {
             return Err(CompileError::Unsupported("x64 BMI operands"));
         }
         let preserve = self.preserve_deferred_layout();
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        if kind == BmiKind::Andn {
+        if needs_first {
             let first = self.read(Value::Register(first.unwrap()), 23)?;
             if first != 23 {
                 dynasm!(self.code; .arch aarch64; mov x23, X(first));
@@ -29,7 +28,7 @@ impl Compiler {
             if !self.x64_bmi_source(instruction, source, 24, width, preserve)? {
                 return Ok(());
             }
-            dynasm!(self.code; .arch aarch64; mov x19, xzr; mvn x16, x23; and x21, x24, x16);
+            self.x64_bmi_two_operand(kind, width);
         } else {
             if !self.x64_bmi_source(instruction, source, 19, width, preserve)? {
                 return Ok(());
@@ -44,7 +43,7 @@ impl Compiler {
                 BmiKind::BlsReset => {
                     dynasm!(self.code; .arch aarch64; sub x16, x19, 1; and x21, x19, x16)
                 }
-                BmiKind::Andn => unreachable!(),
+                BmiKind::Andn | BmiKind::Bextr | BmiKind::Bzhi => unreachable!(),
             }
         }
         dynasm!(self.code; .arch aarch64; mov x20, xzr);
@@ -52,6 +51,44 @@ impl Compiler {
         self.known_flags = None;
         self.x64_commit(instruction, &[(destination, 21, width)])?;
         Ok(())
+    }
+
+    fn x64_bmi_two_operand(&mut self, kind: BmiKind, width: Width) {
+        let bits = u32::from(width.bits());
+        match kind {
+            BmiKind::Andn => {
+                dynasm!(self.code; .arch aarch64; mov x19, xzr; mvn x16, x23; and x21, x24, x16);
+            }
+            BmiKind::Bextr => {
+                // start = x23[7:0], len = x23[15:8]; x24 已零扩展至 32/64 位。
+                dynasm!(self.code; .arch aarch64
+                    ; ubfx x16, x23, 0, 8
+                    ; ubfx x17, x23, 8, 8
+                    ; lsrv x21, x24, x16
+                    ; cmp x16, bits
+                    ; csel x21, x21, xzr, lo
+                    ; mvn x16, xzr
+                    ; lslv x16, x16, x17
+                    ; cmp x17, 64
+                    ; csel x16, x16, xzr, lo
+                    ; bic x21, x21, x16
+                    ; mov x19, xzr
+                );
+            }
+            BmiKind::Bzhi => {
+                // index = x23[7:0]; CF = (index >= bits) 经 kind=6（x19 != 0）延迟提交。
+                dynasm!(self.code; .arch aarch64
+                    ; ubfx x17, x23, 0, 8
+                    ; mvn x16, xzr
+                    ; lslv x16, x16, x17
+                    ; cmp x17, bits
+                    ; cset x19, hs
+                    ; csel x16, x16, xzr, lo
+                    ; bic x21, x24, x16
+                );
+            }
+            _ => unreachable!(),
+        }
     }
 
     fn x64_bmi_source(

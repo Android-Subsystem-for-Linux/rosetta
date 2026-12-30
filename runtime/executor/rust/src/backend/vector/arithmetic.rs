@@ -371,17 +371,30 @@ impl Compiler {
         left: u8,
         source: VectorSource,
     ) -> Result<(), CompileError> {
-        let scalar = matches!(kind, VectorFpUnary::ScalarSquareRoot(_));
+        let scalar = matches!(
+            kind,
+            VectorFpUnary::ScalarSquareRoot(_)
+                | VectorFpUnary::ReciprocalScalar
+                | VectorFpUnary::ReciprocalSquareRootScalar
+        );
         let load_width = match kind {
-            VectorFpUnary::ScalarSquareRoot(Width::Word) => SimdWidth::Word,
+            VectorFpUnary::ScalarSquareRoot(Width::Word)
+            | VectorFpUnary::ReciprocalScalar
+            | VectorFpUnary::ReciprocalSquareRootScalar => SimdWidth::Word,
             VectorFpUnary::ScalarSquareRoot(Width::Double) => SimdWidth::Double,
             _ => SimdWidth::Quad,
         };
         let Some(source) = self.load_vector_source(instruction, source, load_width, true)? else {
             return Ok(());
         };
-        if kind == VectorFpUnary::Reciprocal {
-            return self.vector_reciprocal(instruction, destination, source);
+        match kind {
+            VectorFpUnary::Reciprocal | VectorFpUnary::ReciprocalScalar => {
+                return self.vector_reciprocal(instruction, destination, left, source, scalar);
+            }
+            VectorFpUnary::ReciprocalSquareRoot | VectorFpUnary::ReciprocalSquareRootScalar => {
+                return self.vector_rsqrt(instruction, destination, left, source, scalar);
+            }
+            _ => {}
         }
         let (VectorFpUnary::SquareRoot(width) | VectorFpUnary::ScalarSquareRoot(width)) = kind
         else {
@@ -452,7 +465,9 @@ impl Compiler {
         &mut self,
         instruction: &Instruction,
         destination: u8,
+        left: u8,
         source: u8,
+        scalar: bool,
     ) -> Result<(), CompileError> {
         self.vector_move(16, source, SimdWidth::Quad)?;
         let preserved = self.layout(Layout {
@@ -493,7 +508,75 @@ impl Compiler {
         self.vector_three_registers(0x6e60_1c00, 21, 23, 22);
         self.code.push_u32(0xd51b_4410);
         self.code.push_u32(0xd51b_4431);
-        self.vector_move(destination, 21, SimdWidth::Quad)
+        self.vector_approx_finish(destination, left, 21, scalar)
+    }
+
+    /// RSQRTPS/RSQRTSS：零 MXCSR 异常、保护 FPCR/FPSR，并修正负非零输入为 `-QNaN`（`0xffc0_0000`）。
+    fn vector_rsqrt(
+        &mut self,
+        instruction: &Instruction,
+        destination: u8,
+        left: u8,
+        source: u8,
+        scalar: bool,
+    ) -> Result<(), CompileError> {
+        self.vector_move(16, source, SimdWidth::Quad)?;
+        let preserved = self.layout(Layout {
+            fpcr: Some(Location::Hardware(16)),
+            fpsr: Some(Location::Hardware(17)),
+            ..Layout::default()
+        });
+        self.code.push_u32(0xd53b_4410);
+        self.code.push_u32(0xd53b_4431);
+        self.checkpoint(Pc::Guest(instruction.pc), preserved, false);
+        // 临时清除 FPCR.FZ 与 RMode，确保正非规格化数精确计算且不向宿主泄漏状态。
+        self.constant(23, 0x01c0_0000);
+        self.code.push_u32(0xd53b_4412);
+        dynasm!(self.code; .arch aarch64; bic x18, x18, x23);
+        self.code.push_u32(0xd51b_4412);
+
+        self.vector_two_registers(0x6ea1_f800, 17, 16); // fsqrt v17.4s, v16.4s
+        self.vector_splat_word(18, 0x3f80_0000);
+        self.vector_three_registers(0x6e20_fc00, 17, 18, 17); // fdiv v17.4s, 1.0, sqrt(x)
+
+        self.vector_splat_word(19, 0x7fff_ffff);
+        self.vector_three_registers(0x4e20_1c00, 18, 16, 19); // abs(x)
+        self.vector_splat_word(19, 0x7f80_0000);
+        self.vector_three_registers(0x6ea0_3400, 20, 18, 19); // v20 = NaN mask (abs > 0x7f80_0000)
+
+        self.vector_splat_word(19, 0x8000_0000);
+        self.vector_three_registers(0x6ea0_3400, 21, 16, 19); // u32(x) > 0x8000_0000
+        self.vector_three_registers(0x4e60_1c00, 21, 21, 20); // neg_nonzero_non_nan = v21 & !v20
+        self.vector_splat_word(22, 0xffc0_0000);
+        self.vector_three_registers(0x6e60_1c00, 21, 22, 17); // bsl(neg_mask, -QNaN, 1/sqrt(x))
+
+        self.vector_splat_word(22, 0x0040_0000);
+        self.vector_three_registers(0x4ea0_1c00, 22, 16, 22); // quiet(x)
+        self.vector_three_registers(0x6e60_1c00, 20, 22, 21); // bsl(nan_mask, quiet(x), v21)
+
+        self.code.push_u32(0xd51b_4410);
+        self.code.push_u32(0xd51b_4431);
+        self.vector_approx_finish(destination, left, 20, scalar)
+    }
+
+    fn vector_approx_finish(
+        &mut self,
+        destination: u8,
+        left: u8,
+        result: u8,
+        scalar: bool,
+    ) -> Result<(), CompileError> {
+        if !scalar {
+            return self.vector_move(destination, result, SimdWidth::Quad);
+        }
+        if destination == left {
+            self.vector_insert(destination, 0, result, 0, 2);
+            Ok(())
+        } else {
+            self.vector_move(18, left, SimdWidth::Quad)?;
+            self.vector_insert(18, 0, result, 0, 2);
+            self.vector_move(destination, 18, SimdWidth::Quad)
+        }
     }
 
     fn vector_splat_word(&mut self, destination: u8, value: u32) {

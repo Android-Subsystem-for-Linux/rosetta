@@ -31,6 +31,7 @@ pub enum VectorPackedConvert {
     SinglesToDoubles,
     DwordsToDoubles,
     DoublesToSingles,
+    HalfsToSingles,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,6 +46,35 @@ pub enum VectorFpUnary {
     SquareRoot(Width),
     ScalarSquareRoot(Width),
     Reciprocal,
+    ReciprocalScalar,
+    ReciprocalSquareRoot,
+    ReciprocalSquareRootScalar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VectorFmaKind {
+    /// `+a * b + c`（VFMADD）
+    Add,
+    /// `+a * b - c`（VFMSUB）
+    Sub,
+    /// `-a * b + c`（VFNMADD）
+    NegAdd,
+    /// `-a * b - c`（VFNMSUB）
+    NegSub,
+    /// 偶 lane `+a * b - c`，奇 lane `+a * b + c`（VFMADDSUB）
+    AddSub,
+    /// 偶 lane `+a * b + c`，奇 lane `+a * b - c`（VFMSUBADD）
+    SubAdd,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VectorFmaOrder {
+    /// 132: `a = op1, b = op3, c = op2`
+    FirstThirdSecond,
+    /// 213: `a = op2, b = op1, c = op3`
+    SecondFirstThird,
+    /// 231: `a = op2, b = op3, c = op1`
+    SecondThirdFirst,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -351,7 +381,23 @@ pub enum VectorOp {
         destination: u8,
         left: u8,
         right: VectorSource,
+        width: Width,
         control: u8,
+    },
+    InsertFloat {
+        destination: u8,
+        left: u8,
+        source: VectorSource,
+        control: u8,
+    },
+    Fma {
+        kind: VectorFmaKind,
+        order: VectorFmaOrder,
+        destination: u8,
+        second: u8,
+        third: VectorSource,
+        width: Width,
+        scalar: bool,
     },
     Select {
         destination: u8,

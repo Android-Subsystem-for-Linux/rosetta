@@ -26,22 +26,27 @@ const VALUES: &[u64] = &[
     0x8000_0000_0000_0000,
     u64::MAX,
 ];
-const KINDS: [BmiKind; 4] = [
+const KINDS: [BmiKind; 6] = [
     BmiKind::Andn,
     BmiKind::Blsi,
     BmiKind::BlsMask,
     BmiKind::BlsReset,
+    BmiKind::Bextr,
+    BmiKind::Bzhi,
 ];
 
 fn encoding(kind: BmiKind, width: usize, memory: bool) -> Vec<u8> {
-    if kind == BmiKind::Andn {
-        return vex3_0f38(width == 8, 0x70, 0xf2, modrm(0, 3, memory));
+    match kind {
+        BmiKind::Andn => return vex3_0f38(width == 8, 0x70, 0xf2, modrm(0, 3, memory)),
+        BmiKind::Bextr => return vex3_0f38(width == 8, 0x70, 0xf7, modrm(0, 3, memory)),
+        BmiKind::Bzhi => return vex3_0f38(width == 8, 0x70, 0xf5, modrm(0, 3, memory)),
+        _ => {}
     }
     let ext = match kind {
         BmiKind::BlsReset => 1,
         BmiKind::BlsMask => 2,
         BmiKind::Blsi => 3,
-        BmiKind::Andn => unreachable!(),
+        BmiKind::Andn | BmiKind::Bextr | BmiKind::Bzhi => unreachable!(),
     };
     vex3_0f38(width == 8, 0x78, 0xf3, modrm(ext, 1, memory))
 }
@@ -59,11 +64,36 @@ fn bmi(kind: BmiKind, width: usize, first: u64, source: u64, flags: u64) -> (u64
         BmiKind::Blsi => source.isolate_lowest_one(),
         BmiKind::BlsMask => source ^ source.wrapping_sub(1),
         BmiKind::BlsReset => source & source.wrapping_sub(1),
+        BmiKind::Bextr => {
+            let start = (first & 0xff) as usize;
+            let len = ((first >> 8) & 0xff) as usize;
+            if start >= bits || len == 0 {
+                0
+            } else {
+                let shifted = source >> start;
+                if len >= 64 {
+                    shifted
+                } else {
+                    shifted & ((1u64 << len) - 1)
+                }
+            }
+        }
+        BmiKind::Bzhi => {
+            let index = (first & 0xff) as usize;
+            if index >= bits {
+                source
+            } else if index == 0 {
+                0
+            } else {
+                source & ((1u64 << index) - 1)
+            }
+        }
     } & mask;
     let carry = match kind {
-        BmiKind::Andn => false,
+        BmiKind::Andn | BmiKind::Bextr => false,
         BmiKind::Blsi => source != 0,
         BmiKind::BlsMask | BmiKind::BlsReset => source == 0,
+        BmiKind::Bzhi => (first & 0xff) as usize >= bits,
     };
     let mut flags = flags & !0x8d5;
     flags |= u64::from(carry)
@@ -75,11 +105,11 @@ fn bmi(kind: BmiKind, width: usize, first: u64, source: u64, flags: u64) -> (u64
 
 fn assign(before: &mut Frame, kind: BmiKind, first: u64, source: u64, memory: bool) {
     match (kind, memory) {
-        (BmiKind::Andn, true) => {
+        (BmiKind::Andn | BmiKind::Bextr | BmiKind::Bzhi, true) => {
             before.gpr[1] = first;
             before.gpr[3] = SLOT as u64;
         }
-        (BmiKind::Andn, false) => {
+        (BmiKind::Andn | BmiKind::Bextr | BmiKind::Bzhi, false) => {
             before.gpr[1] = first;
             before.gpr[3] = source;
         }
@@ -97,13 +127,27 @@ struct Case {
     source: u64,
 }
 
-const CASES: [Case; 6] = [
+const CASES: [Case; 8] = [
     Case {
         name: "andn",
         kind: BmiKind::Andn,
         memory: false,
         first: 0xaaaa_5555,
         source: 0xdead_beef,
+    },
+    Case {
+        name: "bextr",
+        kind: BmiKind::Bextr,
+        memory: false,
+        first: 0x0c04,
+        source: 0xdead_beef_1234_5678,
+    },
+    Case {
+        name: "bzhi",
+        kind: BmiKind::Bzhi,
+        memory: false,
+        first: 19,
+        source: 0xdead_beef_1234_5678,
     },
     Case {
         name: "blsi",
@@ -173,7 +217,7 @@ fn register_forms_cover_all_results_and_carry_rules() {
         for width in [4, 8] {
             let bytes = encoding(kind, width, false);
             let code = fixture.code(PC, &bytes);
-            for first in [0, 0xaaaa_5555, u64::MAX] {
+            for first in [0, 0x0000, 0x0804, 0x201f, 0x4000, 0xff20, 0x0100, u64::MAX] {
                 for &source in VALUES {
                     let (result, flags) = bmi(kind, width, first, source, 0xed7);
                     let mut before = fixture.state(PC, STACK);
@@ -210,10 +254,11 @@ fn memory_sources_supply_the_actual_second_operand() {
             let code = fixture.code(PC, &bytes);
             for &source in VALUES {
                 fixture.write_bytes(SLOT, &source.to_le_bytes()[..width]);
-                let first = if kind == BmiKind::Andn {
-                    0xaaaa_5555
-                } else {
-                    0
+                let first = match kind {
+                    BmiKind::Andn => 0xaaaa_5555,
+                    BmiKind::Bextr => 0x1008,
+                    BmiKind::Bzhi => 24,
+                    _ => 0,
                 };
                 let (result, flags) = bmi(kind, width, first, source, 0xed7);
                 let mut before = fixture.state(PC, STACK);
@@ -254,7 +299,7 @@ fn every_condition_uses_the_bmi_specific_flags() {
                 let mut bytes = encoding(kind, width, false);
                 bytes.extend([0x0f, 0x90 | condition_code, 0xc2]);
                 let code = fixture.code(PC, &bytes);
-                for first in [0, 0xaaaa_5555, u64::MAX] {
+                for first in [0, 0x0000, 0x0804, 0x201f, 0x4000, 0xff20, 0x0100, u64::MAX] {
                     for &source in VALUES {
                         let (result, flags) = bmi(kind, width, first, source, 0xed7);
                         let mut before = fixture.state(PC, STACK);

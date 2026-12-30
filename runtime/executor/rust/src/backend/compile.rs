@@ -422,6 +422,7 @@ impl Compiler {
             x64_fast_nan: target.x64_fast_nan(),
             x64_fast_round: target.x64_fast_round(),
             x64_tso: target.x64_tso(),
+            x64_avx_enabled: target.x64_avx_enabled(),
             native_lse: target.native().lse(),
             native_aes: target.native().aes(),
             native_pmull: target.native().pmull(),

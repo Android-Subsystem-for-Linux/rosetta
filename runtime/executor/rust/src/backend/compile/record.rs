@@ -133,6 +133,10 @@ impl Compiler {
                 | Operation::X64BitPermute { .. }
                 | Operation::X64String { .. }
                 | Operation::X64Xchg { .. }
+                | Operation::X64Rdtscp
+                | Operation::X64Clflush { .. }
+                | Operation::X64Gather { .. }
+                | Operation::X64Float16Pack { .. }
                 | Operation::X86(
                     X86Operation::Loop { .. }
                         | X86Operation::PushAll { .. }
@@ -246,7 +250,9 @@ impl Compiler {
                     operation: VectorOp::Extract128 { .. },
                     ..
                 }
-                | Operation::VexMemory { wide: true, .. } => {
+                | Operation::VexMemory { wide: true, .. }
+                | Operation::X64Gather { wide: true, .. }
+                | Operation::X64Float16Pack { wide: true, .. } => {
                     features |= Frame::X64_FEATURE_YMM;
                 }
                 Operation::X87(_)

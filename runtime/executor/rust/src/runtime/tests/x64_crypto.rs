@@ -264,3 +264,50 @@ fn unaligned_crypto_memory_source_loads_before_destination_commit() {
     );
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn vex_crypto_zeroes_upper_ymm_and_disabled_crypto_emits_unsupported_boundary() {
+    let left: [u8; 16] = core::array::from_fn(|i| (i as u8).wrapping_mul(17));
+    let right: [u8; 16] = core::array::from_fn(|i| (i as u8).wrapping_mul(31).wrapping_add(5));
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut before = state(&fixture);
+    before.q[1] = left;
+    before.q[3] = right;
+    before.q[18] = [0xaa; 16];
+
+    // VAESENC xmm2, xmm1, xmm3: C4 E2 71 DC D3
+    let vaesenc = [0xc4, 0xe2, 0x71, 0xdc, 0xd3];
+    let actual = execute(&mut fixture, &vaesenc, &before);
+    let mut expected = finish(&before, vaesenc.len());
+    expected.q[2] = binary_model(VectorCryptoBinary::Encrypt { last: false }, left, right);
+    expected.q[18] = [0; 16];
+    assert_eq!(actual, expected);
+
+    // VPCLMULQDQ xmm2, xmm1, xmm3, 0x11: C4 E3 71 44 D3 11
+    let vpclmul = [0xc4, 0xe3, 0x71, 0x44, 0xd3, 0x11];
+    let actual = execute(&mut fixture, &vpclmul, &before);
+    let mut expected = finish(&before, vpclmul.len());
+    expected.q[2] = binary_model(
+        VectorCryptoBinary::CarrylessMultiply {
+            left_high: true,
+            right_high: true,
+        },
+        left,
+        right,
+    );
+    expected.q[18] = [0; 16];
+    assert_eq!(actual, expected);
+
+    // 未启用原生 AES/PMULL 时编译不报错，在指令处干净发出 UnsupportedInstruction 边界且不污染 YMM。
+    for bytes in [&vaesenc[..], &vpclmul[..]] {
+        let code = fixture.code(PC, bytes);
+        let mut actual = before.clone();
+        assert_eq!(
+            fixture.execute(&code, &mut actual),
+            Stop::Boundary(ExitKind::UnsupportedInstruction)
+        );
+        assert_eq!(actual.pc, PC);
+        assert_eq!(actual.q[2], before.q[2]);
+        assert_eq!(actual.q[18], before.q[18]);
+    }
+}
