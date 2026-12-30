@@ -19,6 +19,8 @@ fn decode(bytes: &[u8]) -> shim::ir::Instruction {
 fn register_jumps_use_all_64_bits_without_implying_stack_effects() {
     for (bytes, register) in [
         (&[0xff, 0xe0][..], 0),
+        (&[0x66, 0x48, 0xff, 0xe0][..], 0),
+        (&[0x66, 0x49, 0xff, 0xe0][..], 8),
         (&[0xff, 0xe4][..], 4),
         (&[0x41, 0xff, 0xe7][..], 15),
         (&[0x67, 0xff, 0xe0][..], 0),
@@ -110,6 +112,7 @@ fn relative_jump_displacements_still_use_the_actual_next_pc() {
         (&[0xeb, 0xfe][..], PC),
         (&[0xe9, 0xfb, 0xff, 0xff, 0xff][..], PC),
         (&[0xe9, 0x10, 0, 0, 0][..], PC + 21),
+        (&[0x66, 0x48, 0xe9, 0x10, 0, 0, 0][..], PC + 23),
     ] {
         assert_eq!(
             decode(bytes).operation,
@@ -127,6 +130,8 @@ fn unsupported_far_operand_size_and_locked_jumps_are_explicit() {
     for bytes in [
         &[0xff, 0x28][..],
         &[0x66, 0xff, 0xe0][..],
+        &[0x66, 0x41, 0xff, 0xe0][..],
+        &[0x48, 0x66, 0xff, 0xe0][..],
         &[0xf0, 0xff, 0xe0][..],
     ] {
         assert!(frontend::decode(Isa::X64, bytes, PC, A64Features::new(false, false)).is_err());

@@ -119,7 +119,24 @@ fn relative_and_register_calls_keep_their_actual_instruction_lengths() {
     for (bytes, target) in [
         (vec![0xe8, 0x10, 0, 0, 0], Value::Immediate(PC + 21)),
         (vec![0xe8, 0xfb, 0xff, 0xff, 0xff], Value::Immediate(PC)),
+        // SysV AMD64 General-Dynamic TLS: data16 data16 rex.W call rel32（libstdc++ __tls_get_addr）
+        (
+            vec![0x66, 0x66, 0x48, 0xe8, 0x18, 0x7b, 0xfc, 0xff],
+            Value::Immediate((PC + 8).wrapping_add(-230_632i64 as u64)),
+        ),
+        (
+            vec![0x66, 0x48, 0xe8, 0x10, 0, 0, 0],
+            Value::Immediate(PC + 7 + 0x10),
+        ),
         (vec![0xff, 0xd0], Value::Register(Register::Gpr(0))),
+        (
+            vec![0x66, 0x48, 0xff, 0xd0],
+            Value::Register(Register::Gpr(0)),
+        ),
+        (
+            vec![0x66, 0x49, 0xff, 0xd0],
+            Value::Register(Register::Gpr(8)),
+        ),
         (vec![0xff, 0xd4], Value::Register(Register::Gpr(4))),
         (vec![0x41, 0xff, 0xd7], Value::Register(Register::Gpr(15))),
     ] {
@@ -259,6 +276,8 @@ fn returns_keep_an_unsigned_stack_adjustment() {
         (vec![0x67, 0xc3], 0),
         (vec![0xf3, 0xc3], 0),
         (vec![0xf2, 0xc3], 0),
+        (vec![0x66, 0x48, 0xc3], 0),
+        (vec![0x66, 0x48, 0xc2, 0x08, 0x00], 8),
         (vec![0xf2, 0xc2, 0xff, 0xff], 0xffff),
     ] {
         let instruction = decode(&bytes);
@@ -274,8 +293,13 @@ fn far_operand_size_and_lock_forms_do_not_silently_become_near_transfers() {
         &[0x9a, 0, 0, 0, 0, 0, 0][..],
         &[0xcb][..],
         &[0xca, 8, 0][..],
+        &[0x66, 0xe8, 0x10, 0, 0, 0][..],
+        &[0x48, 0x66, 0xe8, 0x10, 0, 0, 0][..],
         &[0x66, 0xff, 0xd0][..],
+        &[0x66, 0x41, 0xff, 0xd0][..],
         &[0x66, 0xc3][..],
+        &[0x66, 0xc2, 8, 0][..],
+        &[0x48, 0x66, 0xc3][..],
         &[0xf0, 0xff, 0xd0][..],
         &[0xf0, 0xc3][..],
         &[0xf3, 0xc2, 8, 0][..],

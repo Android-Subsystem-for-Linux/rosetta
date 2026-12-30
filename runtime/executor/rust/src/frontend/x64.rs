@@ -414,6 +414,12 @@ impl X64 {
         })
     }
 
+    /// 64 位下 `REX.W=1` 在 Intel/AMD 均覆盖 `0x66`（如 SysV AMD64 GD TLS `66 66 48 E8 rel32`）；
+    /// 不带 `REX.W` 的 `0x66` near 控制转移在 Intel/AMD 上行为不一，仍显式拒绝。
+    fn has_narrow_control_override(&self) -> bool {
+        self.instruction.prefixes.operand_size() && !self.instruction.prefixes.rex_w()
+    }
+
     fn jump(&self, condition: Option<Condition>) -> Result<Operation, DecodeError> {
         match self.operand(0)? {
             Operand::Value(Value::Immediate(offset)) => Ok(Operation::Exit {
@@ -423,7 +429,7 @@ impl X64 {
             }),
             target
                 if condition.is_none()
-                    && !self.instruction.prefixes.operand_size()
+                    && !self.has_narrow_control_override()
                     && self.width(0)? == self.control_width() =>
             {
                 Ok(Operation::X64Jump { target })
@@ -492,8 +498,7 @@ impl X64 {
     }
 
     fn call(&self) -> Result<Operation, DecodeError> {
-        // 66 的 near 分支在 Intel/AMD 上不同；没有 guest 厂商契约时不猜测。
-        if self.instruction.prefixes.operand_size() {
+        if self.has_narrow_control_override() {
             return Err(self.unsupported());
         }
         let target = if self.instruction.operand(0).is_memory() {
@@ -509,7 +514,7 @@ impl X64 {
     }
 
     fn ret(&self) -> Result<Operation, DecodeError> {
-        if self.instruction.prefixes.operand_size()
+        if self.has_narrow_control_override()
             || self.instruction.prefixes.rep()
                 && self.instruction.operand(0) != DecodedOperand::Nothing
         {

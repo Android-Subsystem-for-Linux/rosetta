@@ -193,3 +193,42 @@ fn leave_uses_full_rbp_above_four_gibibytes_even_with_address_override() {
         }
     }
 }
+
+#[test]
+fn sysv_general_dynamic_tls_call_and_rex_w_prefixed_ret_execute_in_64bit_mode() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut state = fixture.state(PC, STACK);
+    // 16 字节标准 SysV AMD64 GD TLS 序列：
+    //   66 48 8d 3d 40 00 00 00   data16 lea rdi, [rip + 0x40]  (len=8, next=PC+8)
+    //   66 66 48 e8 20 00 00 00   data16 data16 rex.W call +0x20 (len=8, target=PC+0x30)
+    let tls_call = [
+        0x66, 0x48, 0x8d, 0x3d, 0x40, 0x00, 0x00, 0x00, // lea rdi, [rip + 0x40]
+        0x66, 0x66, 0x48, 0xe8, 0x20, 0x00, 0x00, 0x00, // call PC + 0x30
+    ];
+    let code = fixture.code(PC, &tls_call);
+    assert_eq!(
+        fixture.execute(&code, &mut state),
+        Stop::Boundary(ExitKind::Call)
+    );
+    assert_eq!(state.gpr[7], PC + 8 + 0x40, "66 48 LEA must use 64-bit RDI");
+    assert_eq!(
+        state.gpr[4],
+        STACK - 8,
+        "66 66 48 CALL must push 8-byte RIP"
+    );
+    assert_eq!(
+        state.pc,
+        PC + 16 + 0x20,
+        "66 66 48 CALL target must use rel32"
+    );
+    assert_eq!(fixture.read(STACK - 8), PC + 16);
+
+    // 被调方用 `66 48 c3`（data16 rex.W ret）返回，须弹出 8 字节恢复到 PC + 16。
+    let ret_code = fixture.code(state.pc, &[0x66, 0x48, 0xc3]);
+    assert_eq!(
+        fixture.execute(&ret_code, &mut state),
+        Stop::Boundary(ExitKind::Return)
+    );
+    assert_eq!(state.pc, PC + 16);
+    assert_eq!(state.gpr[4], STACK);
+}
