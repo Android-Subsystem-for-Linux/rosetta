@@ -254,3 +254,155 @@ fn execution_park_handles_watched_stack_record_without_killing_executor() {
     fixture.finish(Some(tid));
     Fixture::complete();
 }
+
+fn map_unsupported_guest(
+    fixture: &Fixture,
+    image_va: u64,
+    caller_va: u64,
+    code_va: u64,
+    state_va: u64,
+    stack_va: u64,
+    view_va: u64,
+) -> OwnedFd {
+    use crate::bootstrap::DescriptorKind;
+    use asl_abi_shim::{
+        EXECUTION_CONFIG, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, ExecutionConfig,
+        ExecutionFloatingPoint, ExecutionSegments, ExecutionStateView,
+    };
+    use zerocopy::IntoBytes;
+
+    let image =
+        rustix::fs::memfd_create(c"shim-test-unsup-exec", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+    rustix::fs::ftruncate(&image, EXECUTION_IMAGE_SIZE as u64).unwrap();
+    let config = ExecutionConfig {
+        isa: EXECUTION_ISA_X64,
+        ..ExecutionConfig::default()
+    };
+    rustix::io::pwrite(&image, config.as_bytes(), EXECUTION_CONFIG as u64).unwrap();
+
+    let backing =
+        rustix::fs::memfd_create(c"shim-test-unsup-backing", rustix::fs::MemfdFlags::CLOEXEC)
+            .unwrap();
+    rustix::fs::ftruncate(&backing, 4 * PAGE).unwrap();
+    // CALLER: bl IMAGE; mov x8, #SYS_getpid; svc #0（将 ExecutionExit 保存在 x0 中交回校验）
+    let caller_words = [
+        0x97ff_f000_u32,
+        0xd280_0008 | ((libc::SYS_getpid as u32) << 5),
+        0xd400_0001,
+    ];
+    let caller_bytes: Vec<u8> = caller_words
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    rustix::io::pwrite(&backing, &caller_bytes, 0).unwrap();
+    // X64_CODE: test eax, eax; je +3 (code+7); monitor (code+4); mov eax, 42; syscall
+    let x64_code: [u8; 14] = [
+        0x85, 0xc0, 0x74, 0x03, 0x0f, 0x01, 0xc8, 0xb8, 42, 0, 0, 0, 0x0f, 0x05,
+    ];
+    rustix::io::pwrite(&backing, &x64_code, PAGE).unwrap();
+    rustix::io::pwrite(
+        &backing,
+        ExecutionSegments::default().as_bytes(),
+        2 * PAGE + 0x300,
+    )
+    .unwrap();
+    rustix::io::pwrite(
+        &backing,
+        ExecutionFloatingPoint::default().as_bytes(),
+        2 * PAGE + 0x400,
+    )
+    .unwrap();
+    let view = ExecutionStateView {
+        registers: state_va,
+        segments: state_va + 0x300,
+        floating_point: state_va + 0x400,
+        flags: 0,
+        doorbell: 0,
+    };
+    rustix::io::pwrite(&backing, view.as_bytes(), 2 * PAGE + (view_va - state_va)).unwrap();
+
+    let backing_dup = rustix::io::fcntl_dupfd_cloexec(&backing, 0).unwrap();
+    fixture.import_files(
+        1,
+        2,
+        vec![
+            (3, 12, DescriptorKind::ExecutionImage as i32, image),
+            (4, 13, 0, backing_dup),
+        ],
+    );
+    fixture.map(image_va, EXECUTION_IMAGE_SIZE as u64, RX, 12, 0, false);
+    fixture.map(caller_va, PAGE, RX, 13, 0, false);
+    fixture.map(code_va, PAGE, RX, 13, PAGE, false);
+    fixture.map(state_va, PAGE, RW, 13, 2 * PAGE, false);
+    fixture.map(stack_va, PAGE, RW, 13, 3 * PAGE, false);
+    backing
+}
+
+#[test]
+fn x64_unsupported_instruction_returns_execution_exit_without_killing_executor() {
+    use asl_abi_shim::{ExecutionExit, ExecutionRegisters};
+    use zerocopy::{FromBytes, IntoBytes};
+
+    if Fixture::child(
+        "faults::x64_unsupported_instruction_returns_execution_exit_without_killing_executor",
+    ) {
+        return;
+    }
+
+    const IMAGE: u64 = 0x10000;
+    const CALLER: u64 = 0x14000;
+    const X64_CODE: u64 = 0x15000;
+    const STATE: u64 = 0x16000;
+    const STACK: u64 = 0x17000;
+    const VIEW: u64 = STATE + 0x500;
+
+    let mut fixture = Fixture::new(CAPACITY);
+    let tid = fixture.start();
+    let backing = map_unsupported_guest(&fixture, IMAGE, CALLER, X64_CODE, STATE, STACK, VIEW);
+
+    let mut caller = Fixture::frame(CALLER);
+    caller.sp = STACK + 0x800;
+    caller.gpr[0] = VIEW;
+
+    // 1. 落入未实现指令 `monitor`：返回 ExecutionExit::Unsupported 且 Executor 保持存活。
+    let mut regs = ExecutionRegisters::default();
+    regs.pc = X64_CODE;
+    regs.gpr[0] = 1;
+    regs.gpr[4] = STACK + 0xe00;
+    rustix::io::pwrite(&backing, regs.as_bytes(), 2 * PAGE).unwrap();
+    fixture.enqueue(&caller, false);
+    assert_eq!(
+        fixture.completed(Duration::from_secs(3)),
+        DOORBELL_DONE_SYSCALL_DETACHED
+    );
+    assert_eq!(
+        fixture.read_frame().gpr[0],
+        ExecutionExit::Unsupported as u64
+    );
+    let mut exported = [0u8; size_of::<ExecutionRegisters>()];
+    rustix::io::pread(&backing, &mut exported, 2 * PAGE).unwrap();
+    assert_eq!(
+        ExecutionRegisters::read_from_bytes(&exported).unwrap().pc,
+        X64_CODE + 4
+    );
+
+    // 2. 同一 Executor 续跑并跳过 `monitor`：正常返回 ExecutionExit::Syscall 且 eax == 42。
+    regs.gpr[0] = 0;
+    rustix::io::pwrite(&backing, regs.as_bytes(), 2 * PAGE).unwrap();
+    fixture.enqueue(&caller, false);
+    assert_eq!(
+        fixture.completed(Duration::from_secs(3)),
+        DOORBELL_DONE_SYSCALL_DETACHED
+    );
+    assert_eq!(fixture.read_frame().gpr[0], ExecutionExit::Syscall as u64);
+    rustix::io::pread(&backing, &mut exported, 2 * PAGE).unwrap();
+    assert_eq!(
+        ExecutionRegisters::read_from_bytes(&exported).unwrap().gpr[0],
+        42
+    );
+
+    fixture.executor.close().unwrap();
+    fixture.stopped_counts();
+    fixture.finish(Some(tid));
+    Fixture::complete();
+}

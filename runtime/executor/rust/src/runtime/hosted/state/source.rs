@@ -2,10 +2,10 @@ mod compile;
 mod fault;
 mod fold;
 
-use super::super::code::Prepared;
+use super::super::code::{Prepared, TranslateError};
 use super::*;
 use crate::{
-    backend::{Artifact, Compiler},
+    backend::{Artifact, CompileError, Compiler},
     frontend::{Block, DecodeError, MAX_SOURCE_BYTES, Scan},
     runtime::{
         Cache, Executable, ExecutionThread, Fault, JumpTables, Stop, cache::FAST_PREFIX_BYTES,
@@ -13,6 +13,8 @@ use crate::{
     soft_mmu::SoftMmuMode,
     source::{Isa, Source},
 };
+use compile::SingleStep;
+pub(in crate::runtime::hosted) use compile::SingleStepArtifact;
 use fault::FetchFaultOutcome;
 use fold::FoldOutcome;
 use std::ops::Range;
@@ -41,7 +43,7 @@ enum InitialSource {
     NeedsEviction,
 }
 
-pub(super) enum Entry {
+pub(in crate::runtime::hosted) enum Entry {
     Code(Arc<Executable>, u64, Arc<JumpTables>),
     Event(Stop),
     Retry,
@@ -55,12 +57,18 @@ pub(super) enum Entry {
     EnableAtomicSync,
 }
 
+enum PreparedOrBlock {
+    Prepared(Prepared),
+    Unsupported,
+    Fold(Block),
+}
+
 impl State {
     /// `written` 是写故障后待重试的 store 将写入的页。重试必须在该页可写时执行，
     /// 且 store 之后的指令要按写入后的字节译码：入口在该页上或现有产物依赖
     /// 该页时，只按当前字节译这一条执行。否则走普通入口；新编译的产物若仍
     /// 依赖该页，会再次写故障并在目录中命中上一种情况。
-    pub(super) fn entry(
+    pub(in crate::runtime::hosted) fn entry(
         &self,
         execution: &mut ExecutionThread,
         pc: u64,
@@ -96,20 +104,10 @@ impl State {
         let mut code = self.code.lock().expect("hosted code poisoned");
         let page = pc / AddressSpace::PAGE_SIZE * AddressSpace::PAGE_SIZE;
         if let Some(written) = written
-            && (page == written
-                || code.get(pc, isa).is_some_and(|current| {
-                    Code::depends_on(&current, written..written + AddressSpace::PAGE_SIZE)
-                }))
+            && let Some(entry) =
+                self.try_written_single_step(&space, &mut code, pc, isa, written, base)?
         {
-            if self.page_table_base != 0 && !crate::runtime::atomic_sync::is_enabled() {
-                return Ok(Entry::EnableAtomicSync);
-            }
-            if let Some(step) = Self::single_step(&space, &mut code, pc, isa)? {
-                return Ok(match step {
-                    Some(executable) => Entry::Code(executable, base, code.tables()),
-                    None => Entry::Full(code.arena_epoch()),
-                });
-            }
+            return Ok(entry);
         }
         match Self::admitted(&mut space, &mut code, pc, isa)? {
             Admitted::Ready(current) => return Ok(Entry::Code(current, base, code.tables())),
@@ -382,6 +380,66 @@ impl State {
         ))
     }
 
+    fn try_written_single_step(
+        &self,
+        space: &AddressSpace,
+        code: &mut Code,
+        pc: u64,
+        isa: Isa,
+        written: u64,
+        base: u64,
+    ) -> io::Result<Option<Entry>> {
+        let page = pc / AddressSpace::PAGE_SIZE * AddressSpace::PAGE_SIZE;
+        let touches_written = page == written
+            || code.get(pc, isa).is_some_and(|current| {
+                Code::depends_on(&current, written..written + AddressSpace::PAGE_SIZE)
+            });
+        if !touches_written {
+            return Ok(None);
+        }
+        if self.page_table_base != 0 && !crate::runtime::atomic_sync::is_enabled() {
+            return Ok(Some(Entry::EnableAtomicSync));
+        }
+        match Self::single_step(space, code, pc, isa)? {
+            SingleStep::Ready(executable) => Ok(Some(Entry::Code(executable, base, code.tables()))),
+            SingleStep::Full => Ok(Some(Entry::Full(code.arena_epoch()))),
+            SingleStep::Unsupported => Ok(Some(Entry::Event(Stop::Boundary(
+                crate::ir::ExitKind::UnsupportedInstruction,
+            )))),
+            SingleStep::Fallback => Ok(None),
+        }
+    }
+
+    fn decode_source_block(
+        &self,
+        source: Source,
+        pc: u64,
+        target: Target,
+    ) -> io::Result<Result<Block, Entry>> {
+        match self.source_block(pc, source, target) {
+            Ok(Some(block)) => Ok(Ok(block)),
+            Ok(None) => Ok(Err(Entry::Retry)),
+            Err(compile::Error::Decode(DecodeError::Invalid { pc: at, .. })) if at == pc => {
+                Ok(Err(Entry::Event(Stop::Fault(Fault::software(
+                    libc::SIGILL,
+                    linux_raw_sys::general::ILL_ILLOPC as i32,
+                    pc,
+                )))))
+            }
+            Err(compile::Error::Decode(DecodeError::Unsupported {
+                isa: err_isa,
+                pc: at,
+                ..
+            })) if err_isa.is_x86_family() && at == pc => Ok(Err(Entry::Event(Stop::Boundary(
+                crate::ir::ExitKind::UnsupportedInstruction,
+            )))),
+            Err(compile::Error::Decode(error)) => {
+                Err(io::Error::new(io::ErrorKind::Unsupported, error))
+            }
+            Err(compile::Error::Read(error)) => Err(error),
+        }
+    }
+
     fn compile_source(
         &self,
         source: Source,
@@ -390,43 +448,33 @@ impl State {
         base: u64,
     ) -> io::Result<Entry> {
         let isa = source.isa();
-        let block = match self.source_block(pc, source, conditions.target) {
-            Ok(Some(block)) => block,
-            Ok(None) => return Ok(Entry::Retry),
-            Err(compile::Error::Decode(DecodeError::Invalid { pc: at, .. })) if at == pc => {
-                return Ok(Entry::Event(Stop::Fault(Fault::software(
-                    libc::SIGILL,
-                    linux_raw_sys::general::ILL_ILLOPC as i32,
-                    pc,
-                ))));
-            }
-            Err(compile::Error::Decode(error)) => {
-                return Err(io::Error::new(io::ErrorKind::Unsupported, error));
-            }
-            Err(compile::Error::Read(error)) => return Err(error),
+        let block = match self.decode_source_block(source, pc, conditions.target)? {
+            Ok(block) => block,
+            Err(entry) => return Ok(entry),
         };
         // 折叠要在 AS 锁下读取 guest 数据，可能折叠的产物在锁内编译。其余产物只取决于
         // 来源字节与编译条件，在锁外查持久缓存或编译：持锁编译时，其他线程的入场与
         // 发布都会排在它后面。
         let prepared = if Self::may_fold(&block) {
-            Err(block)
+            PreparedOrBlock::Fold(block)
         } else {
-            let plan = if self.page_table_base != 0 {
-                self.code
-                    .lock()
-                    .expect("hosted code poisoned")
-                    .soft_mmu_plan(block.source())
-            } else {
-                None
+            let plan_for = |source: &Source| {
+                (self.page_table_base != 0).then(|| {
+                    self.code
+                        .lock()
+                        .expect("hosted code poisoned")
+                        .soft_mmu_plan(source)
+                })?
             };
-            let mode = plan
-                .as_ref()
-                .map_or(SoftMmuMode::Direct, SoftMmuMode::Deopt);
-            let persistent =
-                conditions.persistent && mode.is_direct() && block.source().reads().is_empty();
-            Ok(self
-                .translator
-                .translate_with_mode(block, conditions.compile, persistent, mode)?)
+            match self.translate_with_x86_fallback(
+                block,
+                conditions.compile,
+                conditions.persistent,
+                plan_for,
+            )? {
+                Some(prepared) => PreparedOrBlock::Prepared(prepared),
+                None => PreparedOrBlock::Unsupported,
+            }
         };
         let mut space = self.space.lock().expect("hosted address space poisoned");
         let mut code = self.code.lock().expect("hosted code poisoned");
@@ -440,20 +488,29 @@ impl State {
             Admitted::Missing => {}
         }
         let prepared = match prepared {
-            Ok(prepared) => prepared,
-            Err(block) => {
+            PreparedOrBlock::Prepared(prepared) => prepared,
+            PreparedOrBlock::Unsupported => {
+                return Ok(Entry::Event(Stop::Boundary(
+                    crate::ir::ExitKind::UnsupportedInstruction,
+                )));
+            }
+            PreparedOrBlock::Fold(block) => {
                 let block = match Self::fold_checked(&mut space, code.bridge_cache(), block)? {
                     FoldOutcome::Done(block) => block,
                     FoldOutcome::WatchSuspend(ranges) => return Ok(Entry::WatchSuspend(ranges)),
                 };
                 let target = code.target_for(isa);
-                let plan = code.soft_mmu_plan(block.source());
-                let mode = plan
-                    .as_ref()
-                    .map_or(SoftMmuMode::Direct, SoftMmuMode::Deopt);
-                let persistent = code.persistent(block.source(), target) && mode.is_direct();
-                self.translator
-                    .translate_with_mode(block, target, persistent, mode)?
+                let persistent = code.persistent(block.source(), target);
+                match self.translate_with_x86_fallback(block, target, persistent, |source| {
+                    code.soft_mmu_plan(source)
+                })? {
+                    Some(prepared) => prepared,
+                    None => {
+                        return Ok(Entry::Event(Stop::Boundary(
+                            crate::ir::ExitKind::UnsupportedInstruction,
+                        )));
+                    }
+                }
             }
         };
         Self::finish_publish(space, code, prepared, base)
@@ -514,46 +571,5 @@ impl State {
             return Ok(Admitted::Ready(current));
         }
         Ok(Admitted::Missing)
-    }
-
-    /// 按当前字节只译一条指令，执行一次即弃，不准入原生索引；本条写入
-    /// 本页后续字节或写保护数据页时，下一条从分派器按新字节译码。返回 None 表示
-    /// 无法完整取得这条指令，交给普通取码路径报告故障；Some(None) 表示代码区满。
-    fn single_step(
-        space: &AddressSpace,
-        code: &mut Code,
-        pc: u64,
-        isa: Isa,
-    ) -> io::Result<Option<Option<Arc<Executable>>>> {
-        let mut longest = if isa == Isa::A64 { 4 } else { 15 };
-        if isa != Isa::A64 {
-            let page_size = AddressSpace::PAGE_SIZE;
-            let in_page = (page_size - (pc & (page_size - 1))) as usize;
-            if longest > in_page {
-                let next_page = (pc & !(page_size - 1)).wrapping_add(page_size);
-                if next_page == 0
-                    || space.is_execution_mapping(next_page)?
-                    || (isa == Isa::X64 && space.is_native_code(next_page)?)
-                {
-                    longest = in_page;
-                }
-            }
-        }
-        let Ok(bytes) = space.read_code(pc, longest) else {
-            return Ok(None);
-        };
-        let Ok(instruction) = crate::frontend::decode(isa, &bytes, pc, code.target.guest_a64())
-        else {
-            return Ok(None);
-        };
-        let source = Source::new(isa, pc, &bytes[..usize::from(instruction.length)])
-            .expect("decoded guest instruction");
-        match code.publish_transient(source) {
-            Ok(executable) => Ok(Some(Some(executable))),
-            Err(error) if error.kind() == io::ErrorKind::OutOfMemory && !code.is_empty() => {
-                Ok(Some(None))
-            }
-            Err(error) => Err(error),
-        }
     }
 }

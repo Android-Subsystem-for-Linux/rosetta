@@ -4,6 +4,7 @@ mod native;
 pub(in crate::runtime) mod observation;
 mod reads;
 mod segments;
+mod unsupported;
 
 use super::*;
 use crate::target::{A64Features, X64AddressWidth, X64TsoMode};
@@ -17,7 +18,10 @@ impl Code {
         }
         let target = self.target_for(block.source().isa());
         let persistent = self.persistent(block.source(), target);
-        let prepared = self.translator.translate(block, target, persistent)?;
+        let prepared = self
+            .translator
+            .translate(block, target, persistent)
+            .map_err(TranslateError::into_io)?;
         self.publish_prepared(prepared)
     }
 }

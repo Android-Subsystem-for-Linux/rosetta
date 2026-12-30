@@ -4,6 +4,9 @@ mod run;
 mod source;
 mod synchronization;
 
+#[cfg(test)]
+pub(super) use source::{Entry, SingleStepArtifact};
+
 use super::code::{Code, Translator};
 use crate::{
     bootstrap::Bootstrap,

@@ -1,8 +1,12 @@
 mod coherence;
 mod deopt;
+mod translate;
 
+pub(super) use translate::{Prepared, TranslateError, Translator};
+
+use self::translate::PreparedBody;
 use crate::{
-    backend::{Artifact, CachedPackage, Compiler, MaterializedPackage},
+    backend::{Artifact, CachedPackage, CompileError, Compiler, MaterializedPackage},
     frontend::{Block, MAX_SOURCE_BYTES},
     runtime::{Admissions, Arena, Cache, CachePool, Executable, JumpTables, memory::AddressSpace},
     soft_mmu::{SoftMmuMode, SoftMmuPlan},
@@ -435,14 +439,21 @@ impl Code {
 
     /// 只执行一次的产物：不进目录、不准入跳转表，也不写持久缓存。保留到
     /// 下一次排空，使代码区登记表中的产物始终存活。
-    pub(super) fn publish_transient(&mut self, source: Source) -> io::Result<Arc<Executable>> {
+    pub(super) fn publish_transient(
+        &mut self,
+        source: Source,
+    ) -> Result<Arc<Executable>, TranslateError> {
         let target = self.target_for(source.isa());
         let mode = if self.subpage_mode {
             SoftMmuMode::SingleStep
         } else {
             SoftMmuMode::Direct
         };
-        let artifact = Compiler::compile_with(source, target, mode).map_err(io::Error::other)?;
+        let artifact =
+            Compiler::compile_with(source, target, mode).map_err(|error| match error {
+                CompileError::Unsupported(reason) => TranslateError::Unsupported(reason),
+                other => TranslateError::Io(io::Error::other(other)),
+            })?;
         let executable = self.arena.publish(&artifact)?;
         let features = u32::from(executable.x64_features());
         if features != 0 {
@@ -450,121 +461,6 @@ impl Code {
         }
         self.retired.push(Arc::clone(&executable));
         Ok(executable)
-    }
-}
-
-/// 取得产物：持久缓存命中或新编译。结果只取决于 Block 与编译条件，不读 Code 的
-/// 状态，执行线程在 Code 锁外调用；其他线程的入场与发布不必等在编译后面。
-#[derive(Clone)]
-pub(super) struct Translator {
-    pool: Arc<CachePool>,
-}
-
-enum PreparedBody {
-    Compiled {
-        artifact: Artifact,
-        recovery: Box<[u8]>,
-        /// 新编译且可写入持久缓存时的目标缓存实例、精确键与预扫描快速键。
-        store: Option<(Arc<Cache>, u128, u64)>,
-    },
-    Cached(MaterializedPackage),
-}
-
-/// 已取得、恢复表已编码（或命中零解码缓存）、尚未发布的产物。
-pub(super) struct Prepared {
-    body: PreparedBody,
-}
-
-impl Prepared {
-    pub(super) fn source(&self) -> &Source {
-        match &self.body {
-            PreparedBody::Compiled { artifact, .. } => artifact.source(),
-            PreparedBody::Cached(package) => &package.source,
-        }
-    }
-
-    pub(super) fn needs_atomic_sync(&self) -> bool {
-        match &self.body {
-            PreparedBody::Compiled { artifact, .. } => artifact.needs_atomic_sync(),
-            PreparedBody::Cached(_) => false,
-        }
-    }
-}
-
-impl Translator {
-    /// `Block::scan` 前置快速查询：按 `target` 选定缓存池实例，在无锁共享 `mmap` 表探测并精确校验源码字节。
-    pub(super) fn try_fast_cached(
-        &self,
-        target: Target,
-        isa: Isa,
-        entry: u64,
-        fast_key: u64,
-        read_segments: impl FnMut(&[(i64, u32)]) -> Option<Source>,
-    ) -> Option<Prepared> {
-        let cache = self.pool.cache_for(target)?;
-        let package = cache.candidate_fast(isa, entry, fast_key, read_segments)?;
-        Some(Prepared {
-            body: PreparedBody::Cached(package),
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn translate(
-        &self,
-        block: Block,
-        target: Target,
-        persistent: bool,
-    ) -> io::Result<Prepared> {
-        self.translate_with_mode(block, target, persistent, SoftMmuMode::Direct)
-    }
-
-    pub(super) fn translate_with_mode(
-        &self,
-        block: Block,
-        target: Target,
-        persistent: bool,
-        mode: SoftMmuMode<'_>,
-    ) -> io::Result<Prepared> {
-        let source = block.source();
-        if source.end() - source.start() > MAX_SOURCE_BYTES as u64 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Hosted source exceeds its compilation span budget",
-            ));
-        }
-        let persistent = persistent
-            && mode.is_direct()
-            && Cache::holds(block.instructions().len())
-            && source.execution_entry().is_none()
-            && source.reads().is_empty();
-        // 始终基于反汇编后的真实 Source 字节计算 fast_key，避免短于 FAST_PREFIX_BYTES 的块
-        // 把块尾后的相邻字节混入持久缓存键而导致未命中或重复写槽。
-        let store = persistent
-            .then(|| self.pool.cache_for(target))
-            .flatten()
-            .map(|cache| {
-                let exact = Cache::key(block.entry(), source, block.deferred());
-                let fast = Cache::fast_key_for_source(block.entry(), source);
-                (cache, exact, fast)
-            });
-        if let Some((cache, key, fast)) = &store
-            && let Some(package) =
-                cache.candidate(*key, *fast, block.entry(), source, block.deferred())
-        {
-            return Ok(Prepared {
-                body: PreparedBody::Cached(package),
-            });
-        }
-        let artifact =
-            Compiler::compile_block_with(block, target, mode).map_err(io::Error::other)?;
-        let recovery = artifact.encode_recovery().map_err(io::Error::other)?;
-        Ok(Prepared {
-            body: PreparedBody::Compiled {
-                artifact,
-                recovery,
-                store,
-            },
-        })
     }
 }
 

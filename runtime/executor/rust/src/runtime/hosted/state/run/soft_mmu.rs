@@ -273,8 +273,14 @@ impl State {
     ) -> io::Result<StepOutcome> {
         let pc = context.frame().pc;
         let isa = context.frame().isa();
-        let Some(artifact) = self.compile_single_step_soft_mmu(pc, isa)? else {
-            return Ok(StepOutcome::Continue);
+        let artifact = match self.compile_single_step_soft_mmu(pc, isa)? {
+            super::source::SingleStepArtifact::Compiled(artifact) => artifact,
+            super::source::SingleStepArtifact::Unsupported => {
+                return Ok(StepOutcome::Stopped(Stop::Boundary(
+                    ExitKind::UnsupportedInstruction,
+                )));
+            }
+            super::source::SingleStepArtifact::Fallback => return Ok(StepOutcome::Continue),
         };
         if artifact.needs_atomic_sync() && !crate::runtime::atomic_sync::is_enabled() {
             context.drop_permit();
