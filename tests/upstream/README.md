@@ -1,6 +1,6 @@
 # ARM64 gVisor 系统调用基线（`upstream`）
 
-执行协议、分片时限与 x64 诊断口径见[gVisor 上游系统调用测试](../../docs/testing/conformance.md#gvisor-上游系统调用测试)，设备规则见[测试索引](../../docs/testing/overview.md#设备规则)，最新结果见[验收结果](../../docs/results/acceptance.md)。
+本套件用于构建并运行未修改的 gVisor 上游系统调用测试集，是 ARM64 核心兼容基线。执行规则、分片时限与 x64 诊断口径见[gVisor 上游系统调用测试](../../docs/testing/conformance.md#gvisor-上游系统调用测试)，设备准备规则见[测试索引](../../docs/testing/overview.md#设备规则)，最新实测见[验收结果](../../docs/results/acceptance.md)。
 
 ```sh
 # 1. 构建并全新安装同提交产物 + dexopt
@@ -25,7 +25,7 @@ bazel run --config=rbe_run //tests/device -- upstream --serial <设备> --probe 
 
 ## 必填约束与防误用
 
-- `--supplemental-timeout 900` **必填**（缺省直接拒绝运行）：仅作用于缺少上游声明的补充诊断 ELF，不覆盖上游目标预算。
-- `--report <目录>` 必须指向新目录，**已冻结报告目录不可覆盖**。
-- `--filter` 会把过滤条件写入结果摘要，**不可冒充完整目标通过**。
-- 8 个 `--probe` 独立探针（独占指令线性/分支、`x18` 寄存器与访存、`ld2` 后增量、缓存维护、字面量与 JIT 一致性）非 GTest 且不计入 baseline 成绩。
+- **`--supplemental-timeout 900` 必须显式填写**（不填会直接拒绝启动）：这个超时只给 5 个缺少上游声明的补充诊断 ELF 用，绝不会覆盖其余上游目标的原版预算。
+- **`--report <目录>` 必须指向新目录**：已经冻结的报告目录不允许覆盖，防止误毁验收证据。
+- **不要拿 `--filter` 结果冒充完整通过**：传入 `--filter` 时，过滤条件会被写入结果摘要，不能充当完整目标验收通过。
+- **8 个 `--probe` 独立探针不计入 baseline**：它们专门检查独占指令线性/分支、`x18` 寄存器与访存、`ld2` 后增量、缓存维护、字面量与 JIT 一致性，不属于 GTest 套件，也不算作 baseline 成绩。

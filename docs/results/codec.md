@@ -2,11 +2,16 @@
 
 [文档目录](../README.md) · [硬件编解码架构](../subsystems/media/codec.md) · [GPU 基准](gpu.md) · [桌面与长稳实测](desktop.md) · [音频实测](audio.md) · [术语表](../guide/glossary.md)
 
-**在 Redmi 22101317C（Snapdragon 4 Gen 1 / Qualcomm Venus，Android 14）上，独立单例 `CodecService` 实测 1080p60 硬件解码达 171 FPS（`PSNR=inf`），无头 `/dev/video33` 硬编达 52.15 / 47.92 FPS（客体 CPU 较软编降 13.0× / 30.0×），VA-API 同进程 0 跳转码达 34.14 / 37.15 FPS。** Phosh KMS 零拷贝录屏达 92.32 FPS（V4L2）/ 30.66 FPS（VA-API），全路径退出后 `EGL mtrack` 泄漏 `+0 KiB`，且缺装 `split_codec` 时 `dev.asl.graphics=true` 静默正常启动。
+**在 Redmi 22101317C（Snapdragon 4 Gen 1 / Qualcomm Venus，Android 14）上，独立单例 `CodecService` 全面跑通了 1080p60 硬件解码、无头硬编、VA-API 零拷贝转码和桌面零拷贝录屏。** 核心数据一览：
+
+- **硬件解码与编码**：1080p60 硬件解码达 **171 FPS**（与软解逐比特一致，`PSNR=inf`）；无头 `/dev/video33` 硬编达 **52.15 / 47.92 FPS**，客体 CPU 比软编低 **13.0× / 30.0×**；VA-API 同进程 0 跳转码达 **34.14 / 37.15 FPS**。
+- **桌面录屏与隔离**：Phosh KMS 零拷贝录屏达 **92.32 FPS**（V4L2）与 **30.66 FPS**（VA-API），全路径退出后 `EGL mtrack` 显存零泄漏（`+0 KiB`）；未安装 `split_codec` 分包时，开启 `dev.asl.graphics=true` 也能静默正常启动。
 
 ---
 
 ## 1. 硬件视频解码（`/dev/video32` V4L2 M2M / VA-API）
+
+**本节检验 1080p60 H.264 / HEVC / VP9 硬件解码的画面精度、CPU 卸载效果和反复开关稳定性。** 结论：8 路解码精度全部与 FFmpeg 软解逐比特一致（`PSNR=inf`），HEVC / H.264 解码 CPU 分别降低约 2.5× 与 1.7–2.2×，纯解码吞吐达 171 FPS，130 轮连续开关零 FD 泄漏。
 
 条件：Redmi 22101317C（API 34，Qualcomm Venus `c2.qti.{avc,hevc,vp9}.decoder`），提交 `867d03a8`（V4L2 M2M / VA-API 解码通路未变动），`rosetta-debug.apk`，ARM64 8 核，1080p60 码流（H.264 / HEVC / VP9）。
 
@@ -21,7 +26,10 @@
 
 ## 2. 无头硬编（`/dev/video33`）与 VA-API 0 跳转码（Release APK）
 
-条件：Redmi 22101317C（Snapdragon 4 Gen 1 / Adreno 619，Qualcomm Venus `c2.qti.{avc,hevc}.encoder` + `c2.qti.{avc,hevc,vp9}.decoder`，Android 14 / API 34），`rosetta-release.apk`（`debuggable=false`，`cmd package compile -m speed -f`，ARM64 8 核，基于提交 `88b0d0f7` 并合入 `CodecService` 色彩 dataspace、`priority=1`、`encMinCaptureBufs=16`、`RGBA32`/`RGBX32` 与 0 跳裁切修复）。输入为 1080p60 300 帧（5 s、`testsrc2`、`8 Mbps`、`GOP=60`），默认 FFmpeg 命令（无 `-num_capture_buffers` 覆盖），对照同机同容器 FFmpeg 软编（`libx264`/`libx265`）；硬件 Surface 编码器按 BT.601 Limited 转换并如实标注 `smpte170m/tv` VUI，RGB PSNR 将源按源色域、编码输出按其内嵌 `smpte170m` VUI 同转 `rgb24` 后测算。
+**本节在 1080p60 编码和转码场景下，把无头 V4L2 硬编、VA-API 0 跳转码与同机 FFmpeg 软编做了对照。** 结论：硬编把客体 CPU 压低了 4.7×–30.0×（HEVC 硬编墙钟比 `libx265 ultrafast` 快 3.6×），且全部路径退出后 `EGL mtrack` 显存零泄漏；已知局限是 VA-API 0 跳 H.264→HEVC 因 libva 接口缺少裁切字段，输出分辨率会保留 CTU 对齐的 `1920×1088`。
+
+- **设备与产物**：Redmi 22101317C（Snapdragon 4 Gen 1 / Adreno 619，Qualcomm Venus `c2.qti.{avc,hevc}.encoder` + `c2.qti.{avc,hevc,vp9}.decoder`，Android 14 / API 34），`rosetta-release.apk`（`debuggable=false`，`cmd package compile -m speed -f`，ARM64 8 核），基于提交 `88b0d0f7` 并合入 `CodecService` 色彩 dataspace、`priority=1`、`encMinCaptureBufs=16`、`RGBA32`/`RGBX32` 与 0 跳裁切修复。
+- **输入与口径**：1080p60 300 帧（5 s、`testsrc2`、`8 Mbps`、`GOP=60`），使用默认 FFmpeg 命令（不额外覆盖 `-num_capture_buffers`），对照同机同容器 FFmpeg 软编（`libx264` / `libx265`）。硬件 Surface 编码器按 BT.601 Limited 转换并如实写入 `smpte170m/tv` VUI；RGB PSNR 测算时，源按源色域、编码输出按内嵌 `smpte170m` VUI 同转 `rgb24` 后对比。
 
 | 场景与路径 | 帧数 | 墙钟 / 帧率 | 码率 | RGB PSNR | 客体 CPU（`user+sys`） | 宿主 CPU（Sentry / QTI C2 / Codec） | `CodecService` 峰值 PSS / `EGL mtrack`（退出净增） |
 |---|---:|---|---:|---:|---|---|---|
@@ -36,17 +44,18 @@
 | 对照：软转码 `libx264 ultrafast`（MP4→MP4） | 300/300 | 5.07 s（59.13 FPS） | 8.36 Mbps | 33.72 dB | 26.83 s（550%） | Sentry 2.65 s | — |
 | 对照：软转码 `libx264 veryfast`（MP4→MP4） | 300/300 | 11.36 s（26.40 FPS） | 8.08 Mbps | 36.01 dB | 67.68 s（604%） | Sentry 6.98 s | — |
 
-- **卸载倍率与码流完整性**：
-  - 无头 H.264 硬编客体 CPU 较 `libx264 ultrafast` / `veryfast` 分别降 **4.7× / 13.0×**（宿客总 CPU 降 **1.7× / 4.8×**，墙钟快 **1.9×** 于 `veryfast`）；HEVC 硬编客体 CPU 较 `libx265 ultrafast` 降 **30.0×**（宿客总 CPU 降 **11.0×**，墙钟快 **3.6×**）；全部 5 个 IDR 帧（第 `0/60/120/180/240` 帧）均前置 `SPS+PPS` / `VPS+SPS+PPS`（`5/5`）。
-  - VA-API 0 跳 H.264→H.264 客体 CPU 较 `libx264 ultrafast` / `veryfast` 软转码分别降 **3.9× / 9.9×**（宿客总 CPU 降 **1.6× / 4.1×**，墙钟快 **1.3×** 于 `veryfast`）；`/proc/<ffmpeg>/maps` 零 `/dev/video*` / `memfd` 映射（仅持 `renderD128`/`video32`/`video33` FD），`QC2ImageConverter` 精确以 `1920×1080` 运行且同机 1080p60 并发解编零 `QC2V4l2Codec -ENOMEM`。
-- `vainfo` 报告 `ASL Hardware Video Codec (V4L2 M2M)`（`VA-API 1.22`），完整覆盖 `H264`（Constrained Baseline/Main/High）与 `HEVC Main` 的 `VLD`/`EncSlice`/`EncSliceLP` 及 `VP9 Profile 0` `VLD`（不虚报设备缺失的 VP8/AV1/10-bit）。
-- *注：VA-API 0 跳 H.264→HEVC 因 libva `VAEncSequenceParameterBufferHEVC` 无裁切字段且 FFmpeg 向 `vaCreateContext` 传入 CTU 对齐 `1920×1088`，输出保留 `1920×1088`；静态 `smptebars` SD `640×360` BT.601 直编取得 `42.60 dB` 原始 YUV PSNR（`Y 47.28 / U 38.63 / V 39.28`）。*
+- **无头硬编卸载幅度与码流完整性**：H.264 硬编的客体 CPU 比 `libx264 ultrafast` / `veryfast` 分别低 **4.7× / 13.0×**（宿客总 CPU 低 **1.7× / 4.8×**，墙钟比 `veryfast` 快 **1.9×**）；HEVC 硬编的客体 CPU 比 `libx265 ultrafast` 低 **30.0×**（宿客总 CPU 低 **11.0×**，墙钟快 **3.6×**）。全部 5 个 IDR 帧（第 `0/60/120/180/240` 帧）都正确前置了 `SPS+PPS` 或 `VPS+SPS+PPS`（`5/5`）。
+- **VA-API 0 跳转码实证**：H.264→H.264 的客体 CPU 比 `libx264 ultrafast` / `veryfast` 软转码分别低 **3.9× / 9.9×**（宿客总 CPU 低 **1.6× / 4.1×**，墙钟比 `veryfast` 快 **1.3×**）。检查 `/proc/<ffmpeg>/maps` 确认没有任何 `/dev/video*` 或 `memfd` 映射（只持有 `renderD128`、`video32`、`video33` FD）；`QC2ImageConverter` 精确按 `1920×1080` 运行，1080p60 并发解编未触发 `QC2V4l2Codec -ENOMEM`。
+- **能力声明准确**：`vainfo` 报告 `ASL Hardware Video Codec (V4L2 M2M)`（`VA-API 1.22`），完整覆盖 `H264`（Constrained Baseline / Main / High）与 `HEVC Main` 的 `VLD`/`EncSlice`/`EncSliceLP` 以及 `VP9 Profile 0` `VLD`，不会虚报设备本身缺失的 VP8、AV1 或 10-bit。
+- *注：VA-API 0 跳 H.264→HEVC 由于 libva 的 `VAEncSequenceParameterBufferHEVC` 没有裁切字段，而 FFmpeg 向 `vaCreateContext` 传入了 CTU 对齐的 `1920×1088`，因此输出保持 `1920×1088`；另外静态 `smptebars` SD `640×360` BT.601 直编的原始 YUV PSNR 为 `42.60 dB`（`Y 47.28 / U 38.63 / V 39.28`）。*
 
 ---
 
 ## 3. Wayland 桌面零拷贝录屏（Phosh KMS，当前绝对成本）
 
-条件：同第 2 节，Phosh KMS 桌面（`rosetta-release.apk`，`dev.asl.graphics=true`，`/dev/shm` 512 MiB，Tier 1 `AslLayer-0` `DEVICE` 直扫、`AslFallback=0`）；使用 `zwlr_export_dmabuf_manager_v1` 导出合成器 `XR24` dma-buf 直连 VA-API PRIME2 与 V4L2 `DMABUF`（`wl_zc_rec`，各 6–7 s；同机无原生 Linux 对照，标为当前绝对成本）。
+**本节在 Phosh KMS 桌面上直接导出合成器 dma-buf 画面送进硬编码器录屏，检验跨进程零拷贝、横竖屏旋转与色彩准确度。** 结论：V4L2 录屏达 92.32 FPS、VA-API 达 30.66 FPS，5 项场景全部 0 丢帧、无红蓝通道反色，录屏中途横竖屏旋转不崩溃，退出后双方进程显存均零泄漏。
+
+条件：同第 2 节，Phosh KMS 桌面（`rosetta-release.apk`，`dev.asl.graphics=true`，`/dev/shm` 512 MiB，Tier 1 `AslLayer-0` `DEVICE` 直扫、`AslFallback=0`）。使用 `zwlr_export_dmabuf_manager_v1` 导出合成器 `XR24` dma-buf 直连 VA-API PRIME2 和 V4L2 `DMABUF`（`wl_zc_rec`，各录 6–7 s；同机无原生 Linux 对照，标为当前绝对成本）。
 
 | 录屏场景 | 帧数 / 丢帧 | 帧率 / 码率 | 客体 CPU | 宿主 CPU（Sentry / QTI C2 / Gfx / Codec） | `CodecService` `EGL mtrack`（峰→后） | 零拷贝与视觉审计 |
 |---|---:|---|---:|---|---|---|
@@ -56,28 +65,31 @@
 | 横屏 VA-API H.264（`1920×864`） | 139/139（0 丢） | **22.88 FPS** / 0.88 Mbps | 20% | 31.5% / 17.7% / 9.6% / 12.1% | `13,169 → 0 KiB`（**`+0`**） | 对比 `screencap`：**`MAE_RGB=8.02`** vs `MAE_RB_swapped=49.34`（无 R↔B 色偏） |
 | 录中横竖屏切换 V4L2 H.264（`1920×864`） | 496/496（0 丢） | **68.37 FPS** / 2.11 Mbps | 33% | 65.9% / 46.2% / 27.7% / 33.2% | `26,185 → 0 KiB`（**`+0`**） | `user_rotation 1→0`：`cancels=0`、`geom_changes=1`、`diff_2_3=12.22`，零崩溃 |
 
-全 5 项录屏退出后 `CodecService` `EGL mtrack` 归 `0 KiB`、`GraphicsService` `EGL mtrack` 维持稳态基线（竖屏 `9,836 → 9,836 KiB`、横屏 `10,024 → 9,836 KiB`，零泄漏）；运行期客体 `/proc/<pid>/maps` 零 `memfd:asl-video-enc-in` / dma-buf 映射，实证 `GraphicsService → AhbBroker → CodecService` 跨进程零拷贝闭环。
+5 项录屏全部结束后，`CodecService` 的 `EGL mtrack` 归回 `0 KiB`，`GraphicsService` 的 `EGL mtrack` 维持稳态基线（竖屏 `9,836 → 9,836 KiB`、横屏 `10,024 → 9,836 KiB`，零泄漏）。运行期间客体 `/proc/<pid>/maps` 中没有任何 `memfd:asl-video-enc-in` 或 dma-buf 映射，证实了 `GraphicsService → AhbBroker → CodecService` 的跨进程零拷贝闭环。
 
 ---
 
 ## 4. 无头隔离、配额、空闲自愈与缺装回退
 
+**本节验证 `CodecService` 脱离图形服务独立运行、并发配额限流、空闲回收重启以及缺装可选分包时的降级行为。** 全部 5 项均通过。
+
 条件：同第 2 节（`rosetta-release.apk` 及对应 Split 组合）。
 
 | 验证维度 | 实测结果 | 关键证据 |
 |---|---|---|
-| 无头隔离（`graphics=false, codec=true`） | **PASS** | 仅启动 `CodecService`（零 `GraphicsService`）；`/dev/dri*` 与 `LIBVA_*` 缺席；`/dev/video32`（`H264`/`HEVC`/`VP90`）与 `/dev/video33`（`NV12`/`NM12`/`AR24`/`XR24`/`BA24`/`BX24`/`AB24`/`XB24`，`min_number_of_capture_buffers=16`）完整就绪 |
-| 单连接 4 实例配额保护 | **PASS** | 第 1–4 路 `STREAMON` 成功，第 5 路立即返回 `EMFILE (24)`；关闭第 1 路后重试第 5 路立即成功 |
-| 60 s 空闲回收与自愈 | **PASS** | 空闲满 60 s `CodecService` 自动退出（`Idle singleton codec timed out after 1m`），后续容器访问 `/dev/video33` 透明唤醒新进程并完成 30/30 帧编码 |
-| 显式关闭（`graphics=true, codec=false`） | **PASS** | `/dev/dri/{card0,renderD128}` 与 Vulkan 正常；`/dev/video*`、`/mnt/asl/opt/codec`、`LIBVA_*` 缺席，零 `CodecService` |
-| 缺装 `split_codec` 分包（仅装 `base`+`graphics`+`devtools`+`audio`） | **PASS** | `dev.asl.graphics=true`（`AUTO`）以 `rc=0` 正常启动，`/dev/dri/*` + Vulkan 可用，Sentry 仅记软告警 `boot: 探测硬编解码器 ... 失败: I/O error`，零崩溃；显式 `dev.asl.codec=true` 以 `rc=125` 精确报错 `Optional feature 'codec' is not installed (requested by dev.asl.codec)` |
+| 无头隔离（`graphics=false, codec=true`） | **PASS** | 只启动 `CodecService`，不拉起 `GraphicsService`；容器内没有 `/dev/dri*` 和 `LIBVA_*`，但 `/dev/video32`（`H264`/`HEVC`/`VP90`）与 `/dev/video33`（`NV12`/`NM12`/`AR24`/`XR24`/`BA24`/`BX24`/`AB24`/`XB24`，`min_number_of_capture_buffers=16`）完整可用 |
+| 单连接 4 实例配额保护 | **PASS** | 第 1–4 路 `STREAMON` 成功，第 5 路立即返回 `EMFILE (24)`；关闭第 1 路后再试第 5 路立刻成功 |
+| 60 s 空闲回收与自愈 | **PASS** | 空闲满 60 s 后 `CodecService` 自动退出（`Idle singleton codec timed out after 1m`）；后续容器访问 `/dev/video33` 时透明唤醒新进程，并顺利完成 30/30 帧编码 |
+| 显式关闭（`graphics=true, codec=false`） | **PASS** | `/dev/dri/{card0,renderD128}` 与 Vulkan 正常可用；`/dev/video*`、`/mnt/asl/opt/codec` 与 `LIBVA_*` 均不存在，零 `CodecService` 进程 |
+| 缺装 `split_codec` 分包（仅装 `base`+`graphics`+`devtools`+`audio`） | **PASS** | 开 `dev.asl.graphics=true`（`AUTO`）时以 `rc=0` 正常启动，`/dev/dri/*` 和 Vulkan 可用，Sentry 只记一条软告警 `boot: 探测硬编解码器 ... 失败: I/O error`，零崩溃；显式要求 `dev.asl.codec=true` 时则以 `rc=125` 精确报错 `Optional feature 'codec' is not installed (requested by dev.asl.codec)` |
 
 ---
 
 ## 成本归因与覆盖缺口
 
-- **硬编卸载与色彩对齐**：独立 GL 线程与 Qualcomm Venus 硬编将 1080p60 客体 CPU 压低 **13.0×–30.0×**，VA-API 0 跳转码留在同进程 `LocalFrameStore` 且 `priority=1` 避开实时配额抢占；`EglBlitter` 按源矩阵解码并同步在输出侧配置 `smpte170m` VUI 与 `0x10c40000` dataspace，消除 Qualcomm `QC2C2DEngine` BT.601 Limited 转换导致的色偏。
+- **硬编卸载与同进程转码**：独立 GL 线程配合 Qualcomm Venus 硬编，把 1080p60 客体 CPU 压低了 **13.0×–30.0×**。VA-API 0 跳转码把解码帧直接留在同进程的 `LocalFrameStore` 里，同时设 `priority=1` 避开实时配额抢占，消除跨进程拷贝。
+- **消除高通色彩偏移**：`EglBlitter` 先按输入源矩阵正确解码，再在输出端同步配置 `smpte170m` VUI 和 `0x10c40000` dataspace，彻底解决 Qualcomm `QC2C2DEngine` 按 BT.601 Limited 转换造成的色偏。
 
 | 未覆盖项 | 当前边界 |
 |---|---|
-| `CameraService` 真机采集闭环 | `/dev/video0..N` 零开镜列举、CPU `MMAP`（旋转/镜像）、`HW_AHB` 零拷贝预览与 `v4l2src io-mode=dmabuf ! v4l2h264enc` 录制及停流 0 ms 熄灯的真机数据尚待补采 |
+| `CameraService` 真机采集闭环 | `/dev/video0..N` 不开镜直接列举、CPU `MMAP`（旋转/镜像）、`HW_AHB` 零拷贝预览与 `v4l2src io-mode=dmabuf ! v4l2h264enc` 录制以及停流 0 ms 熄灯的真机数据尚待补采 |

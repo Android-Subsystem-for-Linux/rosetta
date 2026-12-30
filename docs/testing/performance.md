@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [测试索引](overview.md) · [验收契约](validation.md) · [shim 分层成本](../results/shim.md) · [术语表](../guide/glossary.md)
 
-**性能优化先回答当前产物的时间花在哪里，再用同层对照解释原因；局部候选隔离验证，最后以完整程序和功能回归验收。**
+**做性能优化要按顺序回答三个问题：先量清楚当前产物的时间到底花在哪，再用同一层次的对照实验解释原因；局部候选方案先隔离验证，最后必须用完整程序和功能回归把关。**
 
 ```mermaid
 flowchart TB
@@ -16,46 +16,46 @@ flowchart TB
 
 | 证据 | 必须回答的问题 |
 |---|---|
-| 当前完整对照 | 哪个设备、产物、debug/release、输入、原生路径、缓存与调度条件？完整耗时、重复样本与波动是多少？ |
-| 成本与覆盖 | 生成代码、翻译准备、发布、源码/映射/缓存维护、辅助线程各花多少 CPU？墙钟分段测到哪里？采样丢样、符号覆盖与未知占比是多少？ |
-| 工作量与重复原因 | 成本来自处理量大、单次处理贵，还是重复次数多？主导操作的输入量、次数与单次成本各是多少？ |
-| 可检验的原因 | 哪条代码路径或数据结构造成成本？给出能区分竞争解释的计数或受控实验；热点函数名只能定位调查方向。 |
-| 候选与验收 | 候选针对哪项成本、理论覆盖上限与实际 A/B 变化是多少？正确性、冷启动、稳态、空间与完整程序是否回退？ |
+| 当前完整对照 | 用的是哪台设备、哪份产物、debug 还是 release、什么输入、原生基线怎么跑、缓存与调度条件如何？完整耗时、多次重复样本与波动区间分别是多少？ |
+| 成本与覆盖 | 生成代码、翻译准备、代码发布、源码/映射/缓存维护、辅助线程各自花了多少 CPU？墙钟分段实际测到哪里？采样丢样率、符号覆盖率与未归属占比是多少？ |
+| 工作量与重复原因 | 慢到底是因为数据量大、单次操作贵，还是被重复调用了太多次？主导操作的输入量、调用次数与单次成本各是多少？ |
+| 可检验的原因 | 具体是哪条代码路径或数据结构导致了开销？给出能排除竞争解释的计数或受控实验；单靠热点函数名只能指明排查方向，不能当作结论。 |
+| 候选与验收 | 候选方案瞄准哪项成本、理论收益上限是多少、实际 A/B 变了多少？正确性、冷启动、稳态性能、内存/空间占用以及完整程序有没有回退？ |
 
-未取得的部分明确标为“未测量”。CPU 时间与墙钟时间分别记账，辅助线程的 CPU 秒不能直接相加当作用户等待时间。
+还没拿到的数据必须明确标为“未测量”。CPU 时间和墙钟时间分开记账——辅助线程的 CPU 秒数绝不能直接加起来当作用户等待时间。
 
 ## 分层
 
 | 层次 | 入口与输入范围 | 能回答的问题 | 结果页 |
 |---|---|---|---|
-| **DBT 计算** | 同一 ELF 与输入，原生与 shim 交替运行（`cpubench` 经独立 Hosted `opt`；固定指令核经完整容器），计算区间无 syscall | 翻译准备成本，以及地址改写、分支、寄存器维护与布局的执行成本 | [执行成本](../results/shim.md) |
-| **系统调用** | 工作量明确的 `getpid`、`futex`、`pipe`、`stat`、`socket`、`fork` 微基准 | 桥接、Sentry 处理、等待与唤醒的完整往返成本 | [执行成本](../results/shim.md#系统调用往返) |
-| **x64 对照** | 同一源码编译为 ARM64 与 x86_64，对照原生 ARM64、原版 Box64 与 shim x64 前端 | Box64 自身开销及 shim 相对同机原版 Box64 的开销；Box64 成绩不代表 shim | [执行成本](../results/shim.md#公开基准) |
-| **文件系统** | `decorfs` 宿主存储层 Go 微基准与 Sentry VFS `Shared`/`Exclusive` 路径对照，辅以完整容器遍历 | 桶/锁/写能力检查耗时、`Exclusive` 缓存收益与端到端遍历成本 | [文件系统成本](../results/filesystem.md) |
-| **图形与桌面** | 真机前台 `DisplayScreen`（`top-app`）：`graphics` 9 项回归门禁、`gpubench`（GFXBench 4.0/5.0 与 `vkmark`），以及实屏桌面 FPS、帧时间分位、HWC 图层、PSS 与 `EGL mtrack` | 桌面流畅度、离屏 GLES3/Vulkan 相对原生比例、Tier 1/2 差异与显存/CPU 开销 | [GPU 基准](../results/gpu.md) · [桌面实测](../results/desktop.md) · [编解码实测](../results/codec.md) |
+| **DBT 计算** | 用同一份 ELF 和输入，原生与 shim 交替运行（`cpubench` 走独立 Hosted `opt`，固定指令核走完整容器），计算区间不含 syscall | 翻译准备开销，以及地址改写、分支、寄存器维护与代码布局的执行成本 | [执行成本](../results/shim.md) |
+| **系统调用** | 工作量明确的 `getpid`、`futex`、`pipe`、`stat`、`socket`、`fork` 微基准 | 桥接层、Sentry 内核处理、等待与唤醒的完整往返成本 | [执行成本](../results/shim.md#系统调用往返) |
+| **x64 对照** | 同一份源码分别编成 ARM64 和 x86_64，对照原生 ARM64、同机原版 Box64 与 shim x64 前端 | Box64 自身开销，以及 shim 相对同机原版 Box64 的差值；注意 Box64 成绩不代表 shim | [执行成本](../results/shim.md#公开基准) |
+| **文件系统** | `decorfs` 宿主存储层 Go 微基准与 Sentry VFS `Shared` / `Exclusive` 路径对照，辅以完整容器遍历 | 桶锁与写能力检查耗时、`Exclusive` 缓存收益，以及端到端遍历成本 | [文件系统成本](../results/filesystem.md) |
+| **图形与桌面** | 真机前台 `DisplayScreen`（`top-app`）：`graphics` 9 项回归门禁、`gpubench`（GFXBench 4.0/5.0 与 `vkmark`），以及实屏桌面 FPS、帧时间分位、HWC 图层、PSS 与 `EGL mtrack` | 桌面流畅度、离屏 GLES3/Vulkan 相对原生的比例、Tier 1 与 Tier 2 差异，以及显存和 CPU 开销 | [GPU 基准](../results/gpu.md) · [桌面实测](../results/desktop.md) · [编解码实测](../results/codec.md) |
 | **音频** | `//tests/device -- audio-oboe` 与容器内 `pacat` 播放回归，记录空闲与活跃态 CPU%、PSS、FD、硬件延迟、`memfd + srbchannel` A/B 与 Rewind | AAudio MMAP 通路延迟、零拷贝收益、多流混音开销与空闲归零回收 | [音频实测](../results/audio.md) |
-| **网络** | `//tests/device -- netbench`（预编译 ARM64 `iperf3` + `netperf`），覆盖 `native_lo`、`guest_lo`、`host`、`sandbox`、`bridge`、`bridge_c2c` 与 `-p` 发布 7 路径及分进程 CPU% | 各路径吞吐、PPS、RR/CRR 延迟与 `dockerd`/Sentry/执行端单位 CPU 效率 | [网络实测](../results/network.md) |
-| **端到端** | 完整 APK 与真实应用负载，保留进程分配、系统调用与多阶段交互 | 用户真实等待时间与整体资源占用是否回退 | 各专题结果页 |
+| **网络** | `//tests/device -- netbench`（预编译 ARM64 `iperf3` + `netperf`），覆盖 `native_lo`、`guest_lo`、`host`、`sandbox`、`bridge`、`bridge_c2c` 与 `-p` 发布 7 条路径及分进程 CPU% | 各路径吞吐、PPS、RR/CRR 延迟，以及 `dockerd`、Sentry 与执行端的单位 CPU 效率 | [网络实测](../results/network.md) |
+| **端到端** | 完整 APK 与真实应用负载，保留进程分配、系统调用与多阶段交互 | 用户真实感受到的等待时间与整体资源占用有没有回退 | 各专题结果页 |
 
-各层输入、布局与计时边界不同：不能跨层相加、相减或相乘倍数，也不能把一次 syscall 总往返全归给 Sentry。
+不同层次的输入、内存布局和计时边界各不相同：绝不能跨层把耗时相加减或把倍数相乘，也不能把一次 syscall 的整趟往返时间全算在 Sentry 头上。
 
 ## 条件
 
-- 性能结论只在真机得出；模拟器只证明正确性。
-- debug 与 release 分开报告，注明 Bazel 实际编译模式（debug 下 Rust `-Copt-level=2`、gfxstream `opt`、Go 与其余 C++ `fastbuild`；release 全量 `opt`）及 dexopt 状态。
-- 固定 CPU 亲和与 nice 在实际执行 TID 上核对，Android 拒绝时记为失败。单核结果只作诊断，见 [asl 单核配置](../subsystems/kernel/asl-platform.md#单核配置)。
-- **DBT 协议**：同一 ELF 与参数交替运行、逐轮反转先后，至少 2 轮（普通程序 3 轮）取中位数；首轮单列；输出与校验值逐轮核对，不一致样本作废。计时只含程序自报计算区间（`cpubench`）或 Hosted 驱动记录的 guest 等待时间，见 [cpubench](../../tests/bench/cpu/README.md) 与 [hosted-tests](../../tests/hosted/hosted-tests/README.md)。
-- 普通程序结论以 `cpubench` 公开基准为准。LuaJIT 等自生成代码运行时只用于检查 JIT 路径异常，不作为普通程序性能结论。
-- 低于原生的结果须核对机器码与布局；原生对布局敏感时并列保留多种布局。
-- **测量设备**：以各结果表条件行为准，不锁频、实验串行。常用基线真机为 Redmi 22101317C / SM4375 / API 34（4 KiB 页，CPU6–7 为 Cortex-A78，CPU0–5 为 Cortex-A55）。
+- **性能结论只看真机**：模拟器只能证明功能正确，不能产出性能结论。
+- **debug 与 release 分开汇报**：必须注明 Bazel 实际编译模式（debug 下 Rust 为 `-Copt-level=2`、gfxstream 为 `opt`、Go 和其余 C++ 为 `fastbuild`；release 为全量 `opt`）以及设备的 dexopt 状态。
+- **绑核与优先级必须核对到位**：固定的 CPU 亲和掩码和 nice 值必须在实际执行线程的 TID 上核对生效，Android 拒绝设置时直接判失败。单核结果会永久关闭 `platform/asl` 快路径，只用于诊断，详见 [asl 单核配置](../subsystems/kernel/asl-platform.md#单核配置)。
+- **DBT 对比协议**：用同一份 ELF 和参数交替运行、逐轮调换先后顺序，至少跑 2 轮（普通程序跑 3 轮）取中位数，且首轮单独列出。每轮必须核对输出与校验值，不一致的样本直接作废。计时只包含程序自报的计算区间（`cpubench`）或 Hosted 驱动记录的客体等待时间，详见 [cpubench](../../tests/bench/cpu/README.md) 与 [hosted-tests](../../tests/hosted/hosted-tests/README.md)。
+- **普通程序口径**：结论一律以 `cpubench` 公开基准为准。LuaJIT 等自生成代码运行时只用来排查 JIT 路径异常，不代表普通程序性能。
+- **反常成绩核对机器码**：实测明显低于原生时，必须核对实际生成的机器码和内存布局；如果原生程序本身对布局敏感，就并列保留多种布局的结果。
+- **测量设备**：具体条件以每张结果表的条件行为准，不锁频、所有实验串行执行。常用基线真机为 Redmi 22101317C / SM4375 / API 34（4 KiB 页，CPU6–7 为 Cortex-A78，CPU0–5 为 Cortex-A55）。
 
 ## 取舍与报告规范
 
 | 证据 | 判断 |
 |---|---|
-| 只有混合负载结果 | 不能归因到某个 DBT 机制，补隔离测量；出现可靠整程序回退时不接受为默认实现 |
-| 差异小于重复波动 | 标为未确定，检查计时、选型与布局后复测 |
-| 隔离后在对应形状稳定获益 | 仍仅作候选；须核查完整负载、冷路径、资源与维护成本 |
-| 隔离后稳定退化或语义不一致 | 不作为通用默认 / 淘汰 |
+| 只有混合负载结果 | 不能直接归因到某个 DBT 机制，先补做隔离测量；如果整程序出现可靠回退，就不能作为默认实现 |
+| 差异小于重复波动 | 记为“未确定”，检查计时边界、测试选型和内存布局后再复测 |
+| 隔离测量在对应代码形状稳定获益 | 依然只当成候选方案，还必须核查完整负载、冷路径、资源占用和维护成本 |
+| 隔离测量稳定退化或语义不一致 | 不作为通用默认，或直接淘汰 |
 
-先给绝对时间，再给原生倍数。每张结果表附一行条件：设备、源码提交、debug/release 与方法。A/B 过程与原始样本留在被忽略的 `tests/build/reports/`，正式文档不链接。
+汇报成绩一律先写绝对时间，再写相对原生的倍数。每张结果表都要附一行测试条件：设备型号、源码提交、debug/release 构型以及测量方法。A/B 调优过程与原始样本留在被 `.gitignore` 忽略的 `tests/build/reports/` 中，正式文档不放指向那里的链接。

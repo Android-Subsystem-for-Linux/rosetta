@@ -1,6 +1,6 @@
 # Hosted 独立设备诊断（`hosted-tests`）
 
-脱离 Android Zygote 直接串联 Go Sentry/`decorfs` 与 Rust `Executor` 运行自备 rootfs（仅用于诊断，不替代 APK 验收或性能结论；独立 peer 仅含进程内 Artifact 缓存，跨进程持久缓存走 APK）。机制见[Hosted 执行](../../../docs/subsystems/execution/hosted.md)与[Checkpoint](../../../docs/subsystems/kernel/checkpoint.md)。
+本套件脱离 Android Zygote，直接把 Go 编写的 Sentry / `decorfs` 和 Rust 编写的 `Executor` 串起来，在设备上运行自备 rootfs。它只用于底层隔离诊断，不能替代完整 APK 的验收或性能结论——独立 peer 只带进程内 Artifact 缓存，跨进程持久缓存只在完整 APK 路径下生效。机制见[Hosted 执行](../../../docs/subsystems/execution/hosted.md)与[Checkpoint](../../../docs/subsystems/kernel/checkpoint.md)。
 
 ```sh
 bazel run --config=local //tests/device -- hosted \
@@ -13,7 +13,7 @@ bazel run --config=local //tests/device -- hosted \
 
 ## 参数与输出口径
 
-- `--env NAME=VALUE`（可重复）：设置 guest 环境变量；`--timeout <时长>`：默认 `60s`（仅约束 child 取消与 guest 等待，同步 `Start`/`WaitDone`/`Stop` 与外层 adb 无单独硬期限）；`--remote-dir <路径>`：复用并保留设备端 Sentry 数据目录（由调用方回收）。
-- `--emission`：启用发射物捕获供 `simpleperf` 热点映射（不作默认 release 成绩）；设备端直跑 `hosted-probe -cpuprofile <路径>` 可采集 Sentry Go CPU profile。
-- **`--checkpoint` 输出头部零字节空洞属预期**：guest 文件偏移随内核状态保存，恢复后向新文件从原偏移续写，因此 **`restore-guest.stdout` 开头会出现与第一阶段 `guest.stdout` 等长的零字节空洞**，并非损坏或截断；两阶段退出码见 `adb.log` 与 `restore-adb.log` 末尾 `exit=`。
-- **`result.json` 阶段时间口径**：`start_ms` 含角色、文件系统、内核与初始 ELF 装配；`wait_ms` 为 `Start` 返回后等待 guest init 退出耗时（**不可等同于生成代码执行时间**）；`shutdown_ms` 为 `WaitDone/Stop` 成本；`total_ms` 含子进程回收收尾。
+- **运行参数**：`--env NAME=VALUE`（可重复）设置客体环境变量；`--timeout <时长>` 默认 `60s`，只约束 child 取消与客体等待（同步的 `Start` / `WaitDone` / `Stop` 和外层 `adb` 没有单独硬超时）；`--remote-dir <路径>` 用于复用并保留设备端的 Sentry 数据目录，需由调用方自行清理。
+- **采样参数**：`--emission` 开启发射物捕获，供 `simpleperf` 做热点符号映射（不能当作默认 release 成绩）；在设备端直接运行 `hosted-probe -cpuprofile <路径>` 可采集 Sentry 的 Go CPU profile。
+- **`--checkpoint` 恢复输出开头有零字节空洞，这是正常的**：客体文件偏移会随内核状态一起保存，恢复后进程会从原来的偏移继续向新文件写入，因此 **`restore-guest.stdout` 开头会出现与第一阶段 `guest.stdout` 等长的零字节空洞**，并不是文件损坏或截断。两阶段的退出码看 `adb.log` 和 `restore-adb.log` 末尾的 `exit=`。
+- **`result.json` 各阶段耗时含义**：`start_ms` 包含角色、文件系统、内核和初始 ELF 装配；`wait_ms` 是 `Start` 返回后等待 guest init 退出的时间（**不等同于生成代码纯执行时间**）；`shutdown_ms` 是 `WaitDone` / `Stop` 的开销；`total_ms` 还包含子进程回收收尾。

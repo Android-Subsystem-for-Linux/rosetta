@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [音频子系统架构](../subsystems/media/audio.md) · [硬件编解码实测](codec.md) · [测量方法](../testing/performance.md) · [术语表](../guide/glossary.md)
 
-**按需单例 `AudioService` 在空闲态占 13.6 MiB PSS、0 条活跃音轨与 0.00% CPU；活跃播放自动协商 `shared memfd` 零拷贝与 AAudio MMAP Exclusive 直通，实测 Sink 延迟 25.9–27.9 ms，4 路并发低延迟播放下较纯 socket 降低总 CPU 2.23×。**
+**按需拉起的单例 `AudioService` 在空闲时只占 13.6 MiB PSS、0 条活跃音轨和 0.00% CPU；进入播放后自动协商 `shared memfd` 零拷贝与 AAudio MMAP Exclusive 硬件直通，实测 Sink 延迟 25.9–27.9 ms，4 路并发低延迟播放下比纯 socket 省下 2.23× 总 CPU。**
 
 ---
 
@@ -10,14 +10,16 @@
 
 ### 1. 硬件直通、动态延迟与无锁 Rewind（Release APK）
 
-条件：Honor `YAL-AL10`（Kirin 980，Android 10 / API 29，`aaudio.mmap_policy=2` / `mmap_exclusive_policy=2`），源码 `f647e1b7`，`rosetta-release.apk`（全量 `opt`），ARM64 8 核前台；`//tests/device -- audio-oboe` 与 `--label dev.asl.audio=true` Alpine 3.21 容器内 `pacat`（48 kHz 立体声 `float32le`）实测。
+**本节在 Release 包上实测硬件直通延迟、多流并发以及播放中途切音量/插播短流的响应。** 结论：低延迟单流与 4 路并发的 Sink 延迟都稳定在 25.9–27.9 ms、全程零欠载；长流中途调音量或插播短流都能无缝触发 Rewind，停播半秒内自动销毁硬件音轨回到空闲。
+
+条件：Honor `YAL-AL10`（Kirin 980，Android 10 / API 29，`aaudio.mmap_policy=2` / `mmap_exclusive_policy=2`），源码 `f647e1b7`，`rosetta-release.apk`（全量 `opt`），ARM64 8 核前台；运行 `//tests/device -- audio-oboe` 以及在 `--label dev.asl.audio=true` 的 Alpine 3.21 容器内用 `pacat` 播放 48 kHz 立体声 `float32le`。
 
 | 指标 | 实测结果 | 说明 |
 |---|---|---|
 | 跨沙箱传输协议 | **`Negotiated SHM: yes`（`shared memfd`）** | 64 MiB 客体 `/memfd:pulseaudio`（1024 × 64 KiB）零拷贝共享映射 |
 | Android 输出通路 | **AAudio MMAP Exclusive（`flags 0x4001`）** | 独立 `AudioMmapOut` 线程绕过 AudioFlinger Mixer；`audio-oboe` 18/18 通过，全程零欠载 |
 | 硬件 Burst 与校准延迟 | **HAL 5.0 ms（240 帧）/ 校准 17.8 ms** | `min_water = 2×burst = 10.0 ms`，AAudio 初始双缓冲 |
-| 空闲回落 | **13.6 MiB PSS（Native 2.9 MiB）/ 0 音轨** | 停播 ≤ 500 ms 排空后回 `IDLE`、`AudioMmapOut` 销毁退出 |
+| 空闲回收 | **13.6 MiB PSS（Native 2.9 MiB）/ 0 音轨** | 停播 ≤ 500 ms 排空后切回 `IDLE`，`AudioMmapOut` 自动销毁退出 |
 
 | 播放场景（48 kHz 立体声 `float32le`） | Sink `configured` | Sink 实测延迟 | Client Buffer 延迟 | 备注 |
 |---|---:|---:|---:|---|
@@ -29,7 +31,9 @@
 
 ### 2. 空闲 CPU 与 `memfd + srbchannel` 受控 A/B（Debug APK）
 
-条件：Redmi `22101317C`（Snapdragon 4 Gen 1，API 34），源码 `867d03a8`，`rosetta-debug.apk`（Rust `-Copt-level=2`、PulseAudio/Go `fastbuild`），ARM64 8 核，锁核频率一致（1804.8 / 2016.0 MHz），持续采样 6 s（CPU% 以 `100% = 1 核` 计），同会话对照 `memfd + srbchannel` 与 `enable-shm=no` 纯 socket。
+**本节在 Debug 包上做同会话受控 A/B，专门量化空闲开销和共享内存零拷贝带来的 CPU 收益。** 结论：空闲态 CPU 严格归零（0.00%）；1 路轻载时零拷贝优势部分被 Debug 基线轮询底噪掩盖，到了 4 路并发（1.54 MB/s）后，总 CPU 从纯 socket 的 187.6% 降到 84.1%（省 2.23×），全程零欠载。
+
+条件：Redmi `22101317C`（Snapdragon 4 Gen 1，API 34），源码 `867d03a8`，`rosetta-debug.apk`（Rust `-Copt-level=2`、PulseAudio 与 Go 为 `fastbuild`），ARM64 8 核，锁核频率一致（1804.8 / 2016.0 MHz），持续采样 6 s（CPU% 按 `100% = 1 核` 计），同会话对比 `memfd + srbchannel` 与 `enable-shm=no` 纯 socket。
 
 | 状态 / 负载场景（48 kHz 立体声） | 传输路径 | `AudioService` CPU% | `Sentry` CPU% | `pacat` CPU% | 合计（不含 `audioserver`） | PSS / FD / 欠载 |
 |---|---|---:|---:|---:|---:|---|
@@ -44,9 +48,9 @@
 
 ## 成本归因
 
-- **AAudio MMAP Exclusive + 无锁 Rewind**：绕过 AudioFlinger Mixer 直通硬件 DMA，使低延迟流由硬件 burst 锁定相位（5 ms burst 下最小水线 10 ms）；长缓冲流维持 64 ms 批量渲染降唤醒，并在短流插播、音量/静音与 Seek 时经无锁 SPSC Ring 即时丢弃未提交队列。
-- **`memfd + srbchannel` 消除多流 PCM 拷贝**：4 路并发（1.54 MB/s）下纯 `AF_UNIX` 套接字将全部 PCM 逐次拷过 Sentry 与内核缓冲；零拷贝共享内存池使 Sentry CPU 降 56.8%、`pacat` 降 61.5%、总 CPU 降 **2.23×**，仅增 +1.2 MiB PSS 与每客户端 +2 个 `eventfd`（`867d03a8` debug A/B 的单流轻载 Sentry 底噪来自该基线当时的平台轮询开销，多流下真实拷贝节省完全显现）。
-- **格式转换、混音与空闲归零**：`s16le` 与 `f32le` 总 CPU 几乎一致（84.8% vs 85.4%）；停播排空后停用 `pa_rtpoll` 定时器、关闭 Oboe 流、解除全部客体 memfd 映射并放弃音频焦点，空闲 CPU 为 0.00%。
+- **AAudio MMAP Exclusive + 无锁 Rewind**：绕过 Android AudioFlinger Mixer 直通硬件 DMA，让低延迟流直接由硬件 burst 锁定相位（5 ms burst 下最小水线为 10 ms）。长缓冲流则维持 64 ms 批量渲染以减少唤醒；遇到短流插播、调音量/静音或 Seek 时，通过无锁 SPSC Ring 立刻丢弃未提交队列，保证听感顺滑。
+- **`memfd + srbchannel` 消除多流 PCM 拷贝**：4 路并发（1.54 MB/s）时，纯 `AF_UNIX` socket 要把全部 PCM 数据逐次拷过 Sentry 和内核缓冲；改用零拷贝共享内存池后，Sentry CPU 降了 56.8%、`pacat` 降了 61.5%、总 CPU 降了 **2.23×**，代价只是多占 +1.2 MiB PSS 和每客户端 +2 个 `eventfd`。注：`867d03a8` debug A/B 单流轻载下 Sentry 底噪偏高，来自该基线当时的平台轮询开销，到了多流高带宽下零拷贝的真实收益就完全显现了。
+- **格式转换、混音与空闲归零**：`s16le` 与 `f32le` 的总 CPU 几乎持平（84.8% vs 85.4%）。停播排空后，系统会停掉 `pa_rtpoll` 定时器、关闭 Oboe 流、解除全部客体 memfd 映射并释放音频焦点，因此空闲 CPU 保持在 0.00%。
 
 ---
 
@@ -54,6 +58,6 @@
 
 | 未覆盖项 | 当前边界 |
 |---|---|
-| Release APK 逐线程 CPU% 与 Shared/Exclusive A/B | `YAL-AL10` Release 已测 MMAP Exclusive 延迟、Rewind 与空闲 PSS；同机 Shared vs Exclusive 延迟与逐线程 CPU% 尚待补采 |
-| 麦克风采集（`asl_input`）与外接音频设备 | 实测仅覆盖本机扬声器输出与软件报告延迟；`asl_input` 麦克风采集端到端延迟、`microphone` FGS 闭环、蓝牙 A2DP/LE Audio 与 `I16`-only MMAP 硬件分支尚待补测 |
-| Guest PipeWire / ALSA 插件路径 | 实测直走原生 `libpulse`（`pacat`）；经 PipeWire `pulse-tunnel` 或 ALSA 插件的一跳额外开销未单独量化 |
+| Release APK 逐线程 CPU% 与 Shared/Exclusive A/B | `YAL-AL10` Release 已测 MMAP Exclusive 延迟、Rewind 和空闲 PSS；同机 Shared vs Exclusive 延迟对比和逐线程 CPU% 尚待补采 |
+| 麦克风采集（`asl_input`）与外接音频设备 | 目前只测了本机扬声器输出与软件上报延迟；`asl_input` 麦克风采集端到端延迟、`microphone` FGS 闭环、蓝牙 A2DP/LE Audio 以及仅支持 `I16` 的 MMAP 硬件分支尚待补测 |
+| Guest PipeWire / ALSA 插件路径 | 目前直走原生 `libpulse`（`pacat`）；多经 PipeWire `pulse-tunnel` 或 ALSA 插件一跳的额外开销尚未单独量化 |

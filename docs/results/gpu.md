@@ -2,11 +2,13 @@
 
 [文档目录](../README.md) · [图形架构](../subsystems/graphics/architecture.md) · [客体渲染栈](../subsystems/graphics/rendering.md) · [桌面与长稳实测](desktop.md) · [硬件编解码实测](codec.md) · [术语表](../guide/glossary.md)
 
-**在 Redmi 22101317C（Snapdragon 4 Gen 1 / Adreno 619，Android 14，`rosetta-release.apk`）上，容器客体 GPU 在 `GFXBench 5.0` Aztec Ruins 达原生 99.3% 几何均值，`vkmark` 800×600 达原生 99.0%。** 启用 `builtin:turnip`（Vulkan 1.3.359）后，Mesa 27.0 Zink 完整通过 OpenGL 4.6 Core/Compat、ES 3.2 与 `Xwayland` GLX DRI3；Box64 x86_64 3D 渲染达同机 ARM64 的 89.5%–109.5% 且纯 `linux/amd64` 容器零 ARM64 依赖。
+**在 Redmi 22101317C（Snapdragon 4 Gen 1 / Adreno 619，Android 14，`rosetta-release.apk`）上，容器客体 GPU 在重度渲染负载下几乎追平原生：`GFXBench 5.0` Aztec Ruins 达到原生的 99.3%（几何均值），`vkmark` 800×600 达到 99.0%。** 启用内置开源驱动 `builtin:turnip`（Vulkan 1.3.359）后，Mesa 27.0 Zink 完整通过 OpenGL 4.6 Core/Compat、ES 3.2 与 `Xwayland` GLX DRI3；通过 Box64 跑 x86_64 3D 渲染达到同机 ARM64 客体的 89.5%–109.5%，且纯 `linux/amd64` 容器不依赖任何 ARM64 系统库。
 
 ---
 
 ## 1. `graphics` 9 项标准化图形回归门禁（Release APK）
+
+**本节用 9 项标准化探针检验图形栈的渲染正确性、48 上下文并发、硬件压缩纹理和显存回收。** 全部 9 项通过，像素校验和与原生逐比特一致，8 轮连续启停后 `EGL mtrack` 零泄漏（`+0 KiB`）；这类微探针单帧负载极小，绝对 FPS 主要反映跨进程渲染管线的往返延迟，不代表真实重度 3D 比例。
 
 条件：Redmi 22101317C（Adreno 619，API 34），`rosetta-release.apk`（提交 `2f5f459f`，ARM64 8 核），`//tests/device -- graphics --rounds 2`（原生与客体逐比特核对像素校验和）。
 
@@ -25,7 +27,9 @@
 
 ## 2. 开源 GPU 基准原生对照（`vkmark` / `GFXBench 4.0` / `GFXBench 5.0`）
 
-条件：Redmi 22101317C（SM4375 / Adreno 619，API 34），`rosetta-release.apk`（`debuggable=false`，提交 `2f5f459f`，`cmd package compile -m speed -f`），`//tests/device -- gpubench --mask c0`（原生绑双核 A78，容器保 `top-app`）。`vkmark` 使用自研三缓冲离屏 WSI 插件（5 s/场景，全 13 场景）；`GFXBench` 4.0（60–62 s/场景，硬件 ETC2）与 5.0 Aztec Ruins（64.3 s/场景，硬件 ASTC）均零报错。
+**本节用 `vkmark` 和 `GFXBench 4.0` / `5.0` 把容器 GPU 与同机原生 Android 做了全场景对照。** 结论：所有 GPU 算力受限的场景都基本跑平原生（94.0%–100.6%）；唯一明显短板是 `GFXBench 4.0` 的 CPU 高频微 Draw-Call 压测 `gl_driver2_off`（47.1%），受限于跨 ASG 环的指令序列化开销。
+
+条件：Redmi 22101317C（SM4375 / Adreno 619，API 34），`rosetta-release.apk`（`debuggable=false`，提交 `2f5f459f`，`cmd package compile -m speed -f`），运行 `//tests/device -- gpubench --mask c0`（原生绑双核 A78，容器保 `top-app`）。`vkmark` 使用自研三缓冲离屏 WSI 插件（每场景 5 s，全 13 场景）；`GFXBench` 4.0（每场景 60–62 s，硬件 ETC2）与 5.0 Aztec Ruins（每场景 64.3 s，硬件 ASTC）均零报错。
 
 ### 总分汇总
 
@@ -34,7 +38,7 @@
 | **`vkmark` 800×600**（Vulkan，全 13 场景） | **4,776** | **4,729** | **99.0%** | 单场景 91.4%–104.4% |
 | **`vkmark` 1080×1920**（Vulkan，全 13 场景） | **1,587** | **1,491** | **94.0%** | 单场景 89.3%–100.2% |
 | **`GFXBench 4.0` 1080p 离屏**（GLES 3.0/3.1，5 场景） | 见明细 | 见明细 | **85.5%**（几何均值） | 4 项 GPU 受限场景 **97.7%–100.6%**；CPU 压测 `gl_driver2_off` **47.1%** |
-| **`GFXBench 5.0` Aztec Ruins**（ES 3.2 + Vulkan，4 场景） | 见明细 | 见明细 | **99.3%**（几何均值） | ES 3.2 **99.4%–100.0%**，Vulkan **98.8%–99.0%**；Vulkan 较 ES 3.2 快 **+4.0%–4.5%** |
+| **`GFXBench 5.0` Aztec Ruins**（ES 3.2 + Vulkan，4 场景） | 见明细 | 见明细 | **99.3%**（几何均值） | ES 3.2 **99.4%–100.0%**，Vulkan **98.8%–99.0%**；Vulkan 比 ES 3.2 快 **+4.0%–4.5%** |
 
 ### `vkmark` 全 13 场景明细（FPS）
 
@@ -65,17 +69,19 @@
 
 ## 3. Vulkan 1.1+ / Mesa 27.0 Zink 与 `Xwayland` DRI3（Release APK）
 
+**本节检验切换到内置开源 `builtin:turnip` 驱动后，Vulkan 1.3、Mesa 27.0 Zink（OpenGL 4.6 / ES 3.2）和 `Xwayland` GLX DRI3 的兼容性与性能表现。** 结论：Turnip 补齐了高通原厂 Vulkan 1.1 缺失的扩展，完整解锁 OpenGL 4.6 Core/Compat 与 X11 GLX DRI3；重度 1440p Vulkan 渲染达到原厂的 **97.5%**，但轻载场景（`vkmark` / `glmark2`）受 GL→Vulkan 转译与驱动管线差异影响，约为直通 GLES / MobileGlues 的 52%–63%。
+
 条件：Redmi 22101317C（Snapdragon 4 Gen 1 / Adreno 619，API 34，1080×2400 @ 120 Hz），`rosetta-release.apk`（`debuggable=false`，`cmd package compile -m speed -f`，ARM64 8 核，基于提交 `734d47f9` 并合入 `libGLESv3_CM.so`、`HAVE_X11_DRM` 与非 PCI `can_present_on_device` 修复）。
 
 ### 3.1 驱动探测、`HOST_CAP_ZINK` 门禁与 OpenGL 4.6 校验
 
 | 驱动配置（`dev.asl.graphics.vulkan-driver`） | 宿主探测与客体 `vulkaninfo` | `HOST_CAP_ZINK` 与门禁验证 |
 |---|---|---|
-| 默认 `system`（高通原厂） | `Adreno (TM) 619`，Vulkan `1.1.128`（63 扩展，`AndroidAhb` 零拷贝，一致性 `1.2.0.1`） | `zink_capable=false`（缺 `logicOp`、`transform_feedback`、`robustness2(nullDescriptor)`、`timeline_semaphore`）；`-e ASL_GL_BACKEND=zink` 与非法值均硬失败 `exit 125` |
-| `builtin:turnip`（开源 Mesa Turnip） | `libvulkan_freedreno.so`（`faux123-1.3.1-32dfa03f0d`），`Turnip Adreno (TM) 619`，Vulkan **`1.3.359`**（158 扩展，`AndroidAhb` 零拷贝，一致性 `1.2.7.1`） | **`zink_capable=true`**，注入 `LD_LIBRARY_PATH=/mnt/asl/opt/graphics/lib/zink:/mnt/asl/opt/graphics/lib` 与 `MESA_LOADER_DRIVER_OVERRIDE=zink` |
+| 默认 `system`（高通原厂） | `Adreno (TM) 619`，Vulkan `1.1.128`（63 扩展，`AndroidAhb` 零拷贝，一致性 `1.2.0.1`） | `zink_capable=false`（缺少 `logicOp`、`transform_feedback`、`robustness2(nullDescriptor)`、`timeline_semaphore`）；传入 `-e ASL_GL_BACKEND=zink` 或非法值都会硬失败（`exit 125`） |
+| `builtin:turnip`（开源 Mesa Turnip） | `libvulkan_freedreno.so`（`faux123-1.3.1-32dfa03f0d`），`Turnip Adreno (TM) 619`，Vulkan **`1.3.359`**（158 扩展，`AndroidAhb` 零拷贝，一致性 `1.2.7.1`） | **`zink_capable=true`**，自动注入 `LD_LIBRARY_PATH=/mnt/asl/opt/graphics/lib/zink:/mnt/asl/opt/graphics/lib` 与 `MESA_LOADER_DRIVER_OVERRIDE=zink` |
 
-- **OpenGL 4.6 Core / Compat 与 ES 3.2 正确性**：`builtin:turnip` + `ASL_GL_BACKEND=zink` 下，`eglinfo -B`（GBM / Surfaceless / Platform Device 三平台）与 `Xwayland` `:0` `glxinfo -B` 均报告 **`4.6 (Core Profile) Mesa 27.0.0-devel`（GLSL `4.60`）**、**`4.6 (Compatibility Profile) Mesa 27.0.0-devel`（GLSL `4.60`）** 与 **`OpenGL ES 3.2 Mesa 27.0.0-devel`（GLSL ES `3.20`）**，渲染器为 `zink Vulkan 1.3(Virtio-GPU GFXStream (Turnip Adreno (TM) 619) (MESA_TURNIP))`。
-- **像素回读与跨后端逐比特核对**：独立无头 C 探针在 GL 4.6 Core（`#version 460 core` + `std430` SSBO + `glDrawArraysInstancedBaseInstance`）回读 `RGBA=[51,102,204,255]`，在 GL 4.6 Compat（固定管线 `glBegin(GL_QUADS)/glEnd`）回读 `RGBA=[204,102,51,255]`，均 `glGetError=0x0`；`probe_gl gl150`（`FNV1A=0xece8e5c5`）与 `gfxbench desktop_gl_mobileglues`（校验和 `3163364679332930341`）在 `system` MobileGlues GL 4.0（**2,281.93 FPS**，p95 **0.50 ms**）与 `builtin:turnip` Zink GL 4.6（**113.92 FPS**，p95 **9.10 ms**，`EGL_PLATFORM=surfaceless`）之间逐比特一致。
+- **OpenGL 4.6 Core / Compat 与 ES 3.2 识别**：开启 `builtin:turnip` 与 `ASL_GL_BACKEND=zink` 后，`eglinfo -B`（GBM、Surfaceless、Platform Device 三个平台）以及 `Xwayland` `:0` 上的 `glxinfo -B` 均报告 **`4.6 (Core Profile) Mesa 27.0.0-devel`**（GLSL `4.60`）、**`4.6 (Compatibility Profile) Mesa 27.0.0-devel`**（GLSL `4.60`）与 **`OpenGL ES 3.2 Mesa 27.0.0-devel`**（GLSL ES `3.20`），渲染器为 `zink Vulkan 1.3(Virtio-GPU GFXStream (Turnip Adreno (TM) 619) (MESA_TURNIP))`。
+- **像素回读与跨后端逐比特核对**：独立无头 C 探针在 GL 4.6 Core（`#version 460 core` + `std430` SSBO + `glDrawArraysInstancedBaseInstance`）回读 `RGBA=[51,102,204,255]`，在 GL 4.6 Compat（固定管线 `glBegin(GL_QUADS)/glEnd`）回读 `RGBA=[204,102,51,255]`，均为 `glGetError=0x0`。`probe_gl gl150`（`FNV1A=0xece8e5c5`）和 `gfxbench desktop_gl_mobileglues`（校验和 `3163364679332930341`）在 `system` MobileGlues GL 4.0（**2,281.93 FPS**，p95 **0.50 ms**）与 `builtin:turnip` Zink GL 4.6（**113.92 FPS**，p95 **9.10 ms**，`EGL_PLATFORM=surfaceless`）之间逐比特一致。
 
 ### 3.2 Vulkan ASG 吞吐对照（原生 Qualcomm vs `system` vs `builtin:turnip`）
 
@@ -108,14 +114,16 @@
 | `glmark2-es2-wayland --fullscreen`（1080×2306） | `system` 直通 GLES 3.2 | **74** | 87 | 84 | 83 | 44 | 74 | 34 | 73 | 78 |
 | `glmark2-es2-wayland --fullscreen`（1080×2306） | `turnip` Zink ES 3.2 | **46**（62.2%） | 62 | 61 | 42 | 19 | 37 | 11 | 42 | 42 |
 
-- **`Xwayland` glamor + GLX DRI3**：`/proc/<Xwayland>/maps` 实证硬件 `glamor` 绑定 `libasl.graphics.{egl,gbm}.so`、`libGLESv2_emulation.so` 与 `libepoxy.so.0`（零 `llvmpipe`），`xdpyinfo` 确认 `DRI3`/`Present`/`GLX`/`MIT-SHM` 全启用；随包 `libGL_zink.so` 输出 `direct rendering: Yes`、`Accelerated: yes`、`4.6 (Core/Compat) Mesa 27.0.0-devel`；`glxgears -info` 达 **59.24 FPS**（实屏 SF `AslLayer-0` **57.70 FPS**，p50 16.71 ms，p95 25.03 ms，帧差分非黑且 RGB 正确）。
-- **Vulkan WSI（XCB DRI3 vs Wayland）**：`vkcube --wsi xcb --c 200` 在 `builtin:turnip` 达实屏 SF **67.92 FPS**（p50 16.69 ms，p95 16.77 ms，0% jank），`system` 达 **71.16 FPS**（p50 16.68 ms，p95 16.77 ms，0% jank）；`--wsi wayland --c 200` 分别达 **79.81 / 80.07 FPS**（p50 8.80 / 8.93 ms，0% jank，Tier 1 `AslLayer-0` 直扫）。
+- **`Xwayland` glamor + GLX DRI3**：检查 `/proc/<Xwayland>/maps` 确认硬件 `glamor` 绑定了 `libasl.graphics.{egl,gbm}.so`、`libGLESv2_emulation.so` 与 `libepoxy.so.0`（零 `llvmpipe`），`xdpyinfo` 确认 `DRI3`、`Present`、`GLX`、`MIT-SHM` 全部启用。随包 `libGL_zink.so` 输出 `direct rendering: Yes`、`Accelerated: yes`、`4.6 (Core/Compat) Mesa 27.0.0-devel`；`glxgears -info` 跑到 **59.24 FPS**（实屏 SF `AslLayer-0` 为 **57.70 FPS**，p50 16.71 ms，p95 25.03 ms，帧差分非黑且 RGB 正常）。
+- **Vulkan WSI（XCB DRI3 vs Wayland）**：`vkcube --wsi xcb --c 200` 在 `builtin:turnip` 下实屏 SF 跑到 **67.92 FPS**（p50 16.69 ms，p95 16.77 ms，0% jank），在 `system` 下跑到 **71.16 FPS**（p50 16.68 ms，p95 16.77 ms，0% jank）；改走 `--wsi wayland --c 200` 分别达到 **79.81 / 80.07 FPS**（p50 8.80 / 8.93 ms，0% jank，命中 Tier 1 `AslLayer-0` 硬件直扫）。
 
 ---
 
 ## 4. Box64 x86_64 3D 渲染与隔离实测（Release APK）
 
-条件：同第 3 节（合入 `bazel/patches/box64_x64_abi_and_xcb.patch`），同屏 Phosh KMS 桌面（`1080×2306 @ 120 Hz`）对比 `x86_64`（经 `/mnt/asl/opt/xta64/boot` 与 `/mnt/asl/opt/graphics/lib/xta64/`）与同机 `ARM64` 客体；`vkmark --winsys headless --size 800x600` 统一 13 场景 × 2 s 离屏，`glmark2` 离屏 800×600 / 全屏 1080×2306。
+**本节检验通过 Box64 跑 x86_64 3D 程序的性能损耗，以及纯 `amd64` 容器的库隔离、ABI 稳定性和显存表现。** 结论：Box64 直接把图形 API 桥接到原生 ARM64 图形库，x86_64 3D 渲染达到同机 ARM64 客体的 **89.5%–109.5%**，且在完全不含 ARM64 系统库的纯 `linux/amd64` 容器里也能逐比特一致通过；已知边界是 `builtin:turnip` 下全屏 Wayland Zink 会命中格式 `5` 的 `*AslFallback*`（仍保持 p50 16.7 ms、0% jank）。
+
+条件：同第 3 节（合入 `bazel/patches/box64_x64_abi_and_xcb.patch`），在同一 Phosh KMS 桌面（`1080×2306 @ 120 Hz`）对比 `x86_64`（通过 `/mnt/asl/opt/xta64/boot` 和 `/mnt/asl/opt/graphics/lib/xta64/`）与同机 `ARM64` 客体；`vkmark --winsys headless --size 800x600` 统一测 13 场景 × 2 s 离屏，`glmark2` 测离屏 800×600 和全屏 1080×2306。
 
 | 工作负载与渲染栈 | `system` x64 | `system` ARM64 | x64 / ARM64 | `builtin:turnip` x64 | `builtin:turnip` ARM64 | x64 / ARM64 |
 |---|---:|---:|---:|---:|---:|---:|
@@ -129,20 +137,20 @@
 | `glmark2-wayland --off-screen`（800×600） | **175**（MobileGlues 4.0） | 172 | **101.7%** | **107**（Zink GL 4.6） | 109 | **98.2%** |
 | `glmark2-wayland --fullscreen`（1080×2306） | **80**（SF 94.4–103.2） | 74 | **108.1%** | **46**（SF 62.4–66.2，*`AslFallback`*） | 45 | **102.2%** |
 
-*注：`builtin:turnip` 下全屏 Wayland Zink 直接扫描输出触发已知的格式 `5`（`HAL_PIXEL_FORMAT_BGRA_8888`）`AslFallback` 边界（p50 16.7 ms、0% jank）；`glxgears`、`vkcube`（Wayland / XCB）与全部 `system` 实屏项均命中 Tier 1 `AslLayer-0`（`DEVICE`，`AslFallback=0`）。*
+*注：`builtin:turnip` 下全屏 Wayland Zink 直接扫描输出会触发已知的格式 `5`（`HAL_PIXEL_FORMAT_BGRA_8888`）`AslFallback` 边界（p50 16.7 ms、0% jank）；`glxgears`、`vkcube`（Wayland / XCB）以及全部 `system` 实屏项都命中 Tier 1 `AslLayer-0`（`DEVICE`，`AslFallback=0`）。*
 
-- **纯 `linux/amd64` 零 ARM64 依赖实证**：不含任何 `/usr/lib/aarch64-linux-gnu/` 共享库的纯 `amd64` 容器下（`EGL_PLATFORM=surfaceless`），`system` 与 `builtin:turnip` + Zink 双驱动均完整通过：`probe_gles2`（`FNV1A=0x02263dc5`）、`probe_gl` `gl150` / `core46` / `compat46`（`0xece8e5c5` / `0x8e5e1dc5` / `0x826f9dc5`）与 `probe_vulkan`（`RGBA=[51,102,153,255]`）全部与同机 ARM64 逐比特一致（`GL_ERR=0x0`）；无头 6 场景 `vkmark` 800×600 得 `system` **274**、`builtin:turnip` **337**。
-- **`/mnt/asl/opt/graphics/lib/xta64/` 隔离审计**：全 10 份运行期 `/proc/<pid>/maps` 与 `BOX64_LOG=1` 证实全部 x86_64 3D 进程经 `/mnt/asl/opt/xta64/boot` `DT_RPATH` 自发现 `/mnt/asl/opt/graphics/lib/xta64/*` 与 `lib/{private,zink/private}/*`，零混载容器库、零回落 `llvmpipe`/`lavapipe`；`DISPLAY=:0 glxinfo -B` 在 x86_64 内报告 `direct rendering: Yes`、`4.6 (Core Profile) Mesa 27.0.0-devel` 与 `OpenGL ES 3.2`。
-- **ABI 稳定性与 `EGL mtrack` 显存审计**：`extra_env=0..3` 奇偶环境变量对齐检查 **16/16 `rc=0`**，`vkcube --wsi xcb` 与 `vulkaninfo(DISPLAY=:0)` 双驱动 `rc=0` 干净退场；同包 Box64 官方测试 **34/34 x64 逐字节通过**、**24/24 x86 `rc=0`**（23 项逐字节通过，`fork_32bits` 仅父子 stdout 行序不同）。显存方面，`system` 全套跑后 `GraphicsService` `EGL mtrack` 为 `9,836 → 10,348 KiB`（**`+512 KiB`**）；`builtin:turnip` 为 `9,836 → 25,054 KiB`（**`+15,218 KiB`**，即全屏 Zink 首次触发 `AslFallback` 分配的单份 `OffscreenRing`，SurfaceFlinger 同步 `+14,706 KiB`）。
+- **纯 `linux/amd64` 零 ARM64 依赖实证**：在不含任何 `/usr/lib/aarch64-linux-gnu/` 共享库的纯 `amd64` 容器下（`EGL_PLATFORM=surfaceless`），`system` 和 `builtin:turnip` + Zink 双驱动全部通过。`probe_gles2`（`FNV1A=0x02263dc5`）、`probe_gl` `gl150` / `core46` / `compat46`（`0xece8e5c5` / `0x8e5e1dc5` / `0x826f9dc5`）与 `probe_vulkan`（`RGBA=[51,102,153,255]`）全部与同机 ARM64 逐比特一致（`GL_ERR=0x0`）；无头 6 场景 `vkmark` 800×600 成绩为 `system` **274**、`builtin:turnip` **337**。
+- **`/mnt/asl/opt/graphics/lib/xta64/` 库隔离审计**：检查全部 10 份运行期 `/proc/<pid>/maps` 和 `BOX64_LOG=1` 日志，证实所有 x86_64 3D 进程都通过 `/mnt/asl/opt/xta64/boot` 的 `DT_RPATH` 自动找到 `/mnt/asl/opt/graphics/lib/xta64/*` 与 `lib/{private,zink/private}/*`，没有混载容器自带库，也没有退回 `llvmpipe` 或 `lavapipe`。在 x86_64 内跑 `DISPLAY=:0 glxinfo -B` 正确报告 `direct rendering: Yes`、`4.6 (Core Profile) Mesa 27.0.0-devel` 与 `OpenGL ES 3.2`。
+- **ABI 稳定性与 `EGL mtrack` 显存审计**：`extra_env=0..3` 奇偶环境变量对齐检查 **16/16 `rc=0`**，`vkcube --wsi xcb` 与 `vulkaninfo(DISPLAY=:0)` 在双驱动下均 `rc=0` 干净退出；同包 Box64 官方测试达到 **34/34 x64 逐字节通过**、**24/24 x86 `rc=0`**（23 项逐字节通过，`fork_32bits` 仅父子 stdout 行序不同）。显存方面，`system` 全套跑完后 `GraphicsService` `EGL mtrack` 为 `9,836 → 10,348 KiB`（**`+512 KiB`**）；`builtin:turnip` 为 `9,836 → 25,054 KiB`（**`+15,218 KiB`**，对应全屏 Zink 首次触发 `AslFallback` 时分配的单份 `OffscreenRing`，SurfaceFlinger 同步 `+14,706 KiB`）。
 
 ---
 
 ## 成本归因与覆盖缺口
 
-- **重度 GPU 逼近原生（94%–100.6%）**：硬件 ETC2/ASTC 直通、2 MiB `virtio-gpu-asg` 合批、真内核 `sync_file` Out-Fence 与零拷贝 AHB 消除回读与自旋（`vkmark` 部分场景略超 100% 源于 `top-app` 更高 GPU 升频）。
-- **高频微 Draw-Call 瓶颈（`gl_driver2_off` 47.1%）**：单帧大量微小 GLES 状态切换仍受跨 ASG 环序列化主导。
-- **Turnip + Zink 与 Box64 3D**：重度 1440p Vulkan 下 `builtin:turnip` 达原厂 **97.5%**，轻载 `glmark2`/`vkmark` 受 GL→Vulkan 转换与驱动管线差异影响为 52%–63%（`effect2d:edge` 反超 155%–161%）；Box64 wrapping 直接桥接原生 ARM64 图形库，GPU 与 ASG 管线零额外转译。
+- **重度 GPU 负载逼近原生（94%–100.6%）**：硬件 ETC2/ASTC 纹理直通、2 MiB `virtio-gpu-asg` 合批、真内核 `sync_file` Out-Fence 以及零拷贝 AHB 消除了回读和自旋等待；`vkmark` 部分场景略超 100%，是因为前台 `top-app` 拿到了更高的 GPU 升频档位。
+- **高频微 Draw-Call 瓶颈（`gl_driver2_off` 47.1%）**：单帧内塞进大量极小的 GLES 状态切换时，耗时仍由跨 ASG 环序列化主导。
+- **Turnip + Zink 与 Box64 3D**：在重度 1440p Vulkan 下，`builtin:turnip` 达到原厂驱动的 **97.5%**；轻载的 `glmark2` 和 `vkmark` 受 GL→Vulkan 转换及驱动管线差异影响，表现约为 52%–63%（但 `effect2d:edge` 反超至 155%–161%）。Box64 wrapping 直接把图形 API 桥接到原生 ARM64 图形库，GPU 和 ASG 管线没有任何额外指令转译。
 
 | 未覆盖项 | 当前边界 |
 |---|---|
-| Mali-G76 `virtio-gpu-asg` 离屏对照 | Mali-G76 现行 `virtio-gpu-asg` 离屏吞吐对照尚待补测 |
+| Mali-G76 `virtio-gpu-asg` 离屏对照 | Mali-G76 上现行 `virtio-gpu-asg` 离屏吞吐对照尚待补测 |
