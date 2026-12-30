@@ -1,6 +1,10 @@
 package mountspec
 
-import "testing"
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestImageNames(t *testing.T) {
 	if CoreImageName != "core.erofs" {
@@ -34,5 +38,42 @@ func TestCACertsPaths(t *testing.T) {
 	}
 	if CACertsFilePath != "/mnt/asl/run/ssl/ca-certificates.crt" {
 		t.Fatalf("CACertsFilePath = %q, want /mnt/asl/run/ssl/ca-certificates.crt", CACertsFilePath)
+	}
+}
+
+func TestAnnotationsAndContainerSocketDir(t *testing.T) {
+	if got := ContainerKey("abc"); got != "ba7816bf8f01cfea" {
+		t.Fatalf("ContainerKey(\"abc\") = %q, want ba7816bf8f01cfea", got)
+	}
+	wantDir := filepath.Join("/data/app", "run", "graphics", "ba7816bf8f01cfea")
+	if got := ContainerSocketDir("/data/app", "graphics", "abc"); got != wantDir {
+		t.Fatalf("ContainerSocketDir = %q, want %q", got, wantDir)
+	}
+	for _, key := range []string{
+		AllowSUIDAnnotation,
+		MultiContainerAnnotation,
+		ExtraNICsAnnotation,
+		AudioAnnotation,
+		GraphicsAnnotation,
+		GraphicsVulkanDriverAnnotation,
+		VirtgpuSocketAnnotation,
+		CodecAnnotation,
+		CodecSocketAnnotation,
+		CameraAnnotation,
+		CameraSocketAnnotation,
+		FontsAnnotation,
+		CACertsAnnotation,
+		TpmAnnotation,
+		TpmNameAnnotation,
+		TpmSocketAnnotation,
+		BluetoothAnnotation,
+		BluetoothSocketAnnotation,
+		USBAnnotation,
+		InferenceAnnotation,
+		InferenceSocketAnnotation,
+	} {
+		if !strings.HasPrefix(key, AnnotationPrefix) {
+			t.Fatalf("annotation %q missing prefix %q", key, AnnotationPrefix)
+		}
 	}
 }

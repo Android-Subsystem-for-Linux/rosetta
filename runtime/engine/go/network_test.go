@@ -42,7 +42,7 @@ func TestSentrySpecNamespacesAndAnnotations(t *testing.T) {
 	if got := spec.Annotations[gateway.NetworkAnnotation]; got != "none" {
 		t.Fatalf("network annotation = %q, want none", got)
 	}
-	if got := spec.Annotations[multiContainerAnnotation]; got != "true" {
+	if got := spec.Annotations[mountspec.MultiContainerAnnotation]; got != "true" {
 		t.Fatalf("multi-container annotation = %q, want true", got)
 	}
 
@@ -70,8 +70,8 @@ func TestSentrySpecNamespacesAndAnnotations(t *testing.T) {
 	if _, ok := joinedSpec.Annotations[gateway.NetworkAnnotation]; ok {
 		t.Fatalf("joined spec should not set %s", gateway.NetworkAnnotation)
 	}
-	if _, ok := joinedSpec.Annotations[multiContainerAnnotation]; ok {
-		t.Fatalf("joined spec should not set %s", multiContainerAnnotation)
+	if _, ok := joinedSpec.Annotations[mountspec.MultiContainerAnnotation]; ok {
+		t.Fatalf("joined spec should not set %s", mountspec.MultiContainerAnnotation)
 	}
 
 	// Invalid / non-proc namespace paths are rejected with ErrNotImplemented.
@@ -90,7 +90,7 @@ func TestSentrySpecAudioAnnotation(t *testing.T) {
 	dataDir := t.TempDir()
 	spec := mustSentrySpec(t, specs.Spec{
 		Version:     "1.0.2",
-		Annotations: map[string]string{audioAnnotation: "true"},
+		Annotations: map[string]string{mountspec.AudioAnnotation: "true"},
 		Process:     &specs.Process{Env: []string{"PATH=/usr/bin"}},
 	}, dataDir, "moby:audio")
 	if !hasMountDestination(spec.Mounts, mountspec.PulseRunMount) {
@@ -114,13 +114,13 @@ func TestSentrySpecAudioAnnotation(t *testing.T) {
 
 	badRaw, err := json.Marshal(specs.Spec{
 		Version:     "1.0.2",
-		Annotations: map[string]string{audioAnnotation: "yes"},
+		Annotations: map[string]string{mountspec.AudioAnnotation: "yes"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := sentrySpec(badRaw, dataDir, "moby:audio-bad"); err == nil {
-		t.Fatalf("expected error for invalid %s annotation", audioAnnotation)
+		t.Fatalf("expected error for invalid %s annotation", mountspec.AudioAnnotation)
 	}
 }
 
@@ -129,7 +129,7 @@ func TestSentrySpecGraphicsAnnotation(t *testing.T) {
 	container := "moby:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	spec := mustSentrySpec(t, specs.Spec{
 		Version:     "1.0.2",
-		Annotations: map[string]string{graphicsAnnotation: "true"},
+		Annotations: map[string]string{mountspec.GraphicsAnnotation: "true"},
 		Process: &specs.Process{
 			User: specs.User{UID: 1000, GID: 1000},
 			Env:  []string{"PATH=/usr/bin", "LD_LIBRARY_PATH=/opt/custom/lib"},
@@ -138,9 +138,9 @@ func TestSentrySpecGraphicsAnnotation(t *testing.T) {
 	if !hasMountDestination(spec.Mounts, mountspec.GraphicsRunMount) {
 		t.Fatalf("expected %s mount in %+v", mountspec.GraphicsRunMount, spec.Mounts)
 	}
-	wantGraphicsDir := containerSocketDir(dataDir, "graphics", container)
+	wantGraphicsDir := mountspec.ContainerSocketDir(dataDir, "graphics", container)
 	if !strings.HasPrefix(wantGraphicsDir, filepath.Join(dataDir, "run", "graphics")+string(filepath.Separator)) {
-		t.Fatalf("containerSocketDir(graphics) = %q, want under <dataDir>/run/graphics", wantGraphicsDir)
+		t.Fatalf("ContainerSocketDir(graphics) = %q, want under <dataDir>/run/graphics", wantGraphicsDir)
 	}
 	wantGraphicsSrc := filepath.Join(wantGraphicsDir, "s")
 	if !slices.ContainsFunc(spec.Mounts, func(m specs.Mount) bool {
@@ -151,8 +151,8 @@ func TestSentrySpecGraphicsAnnotation(t *testing.T) {
 	if !hasMountDestination(spec.Mounts, mountspec.XDGRuntimeMount) {
 		t.Fatalf("expected %s tmpfs mount in %+v", mountspec.XDGRuntimeMount, spec.Mounts)
 	}
-	if got, want := spec.Annotations[virtgpuSocketAnnotation], filepath.Join(wantGraphicsDir, "gpu"); got != want {
-		t.Fatalf("%s = %q, want %q", virtgpuSocketAnnotation, got, want)
+	if got, want := spec.Annotations[mountspec.VirtgpuSocketAnnotation], filepath.Join(wantGraphicsDir, "gpu"); got != want {
+		t.Fatalf("%s = %q, want %q", mountspec.VirtgpuSocketAnnotation, got, want)
 	}
 	wantEnv := []string{
 		"PATH=/usr/bin",
@@ -164,40 +164,40 @@ func TestSentrySpecGraphicsAnnotation(t *testing.T) {
 	}
 
 	// Subcontainers sharing a sandbox network cannot enable independent graphics.
-	assertSubcontainerRejected(t, graphicsAnnotation, dataDir)
+	assertSubcontainerRejected(t, mountspec.GraphicsAnnotation, dataDir)
 
 	// Unknown graphics values are rejected.
 	badRaw, err := json.Marshal(specs.Spec{
 		Version:     "1.0.2",
-		Annotations: map[string]string{graphicsAnnotation: "1"},
+		Annotations: map[string]string{mountspec.GraphicsAnnotation: "1"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := sentrySpec(badRaw, dataDir, "moby:bad"); err == nil {
-		t.Fatalf("expected error for invalid %s annotation", graphicsAnnotation)
+		t.Fatalf("expected error for invalid %s annotation", mountspec.GraphicsAnnotation)
 	}
 
 	// Valid custom Vulkan driver annotation is accepted when graphics is enabled.
 	driverSpec := mustSentrySpec(t, specs.Spec{
 		Version: "1.0.2",
 		Annotations: map[string]string{
-			graphicsAnnotation:             "true",
-			graphicsVulkanDriverAnnotation: "/data/user/0/app/files/drivers/libvulkan_freedreno.so",
+			mountspec.GraphicsAnnotation:             "true",
+			mountspec.GraphicsVulkanDriverAnnotation: "/data/user/0/app/files/drivers/libvulkan_freedreno.so",
 		},
 	}, dataDir, "moby:vk-driver")
-	if got := driverSpec.Annotations[graphicsVulkanDriverAnnotation]; got != "/data/user/0/app/files/drivers/libvulkan_freedreno.so" {
+	if got := driverSpec.Annotations[mountspec.GraphicsVulkanDriverAnnotation]; got != "/data/user/0/app/files/drivers/libvulkan_freedreno.so" {
 		t.Fatalf("driver annotation = %q", got)
 	}
 
 	// Custom Vulkan driver requires graphics=true and a valid absolute file path.
 	for _, annotations := range []map[string]string{
-		{graphicsVulkanDriverAnnotation: "/data/drivers/vulkan.so"},
-		{graphicsAnnotation: "false", graphicsVulkanDriverAnnotation: "/data/drivers/vulkan.so"},
-		{graphicsAnnotation: "true", graphicsVulkanDriverAnnotation: ""},
-		{graphicsAnnotation: "true", graphicsVulkanDriverAnnotation: "relative/vulkan.so"},
-		{graphicsAnnotation: "true", graphicsVulkanDriverAnnotation: "/data/drivers/"},
-		{graphicsAnnotation: "true", graphicsVulkanDriverAnnotation: "/data/../vulkan.so"},
+		{mountspec.GraphicsVulkanDriverAnnotation: "/data/drivers/vulkan.so"},
+		{mountspec.GraphicsAnnotation: "false", mountspec.GraphicsVulkanDriverAnnotation: "/data/drivers/vulkan.so"},
+		{mountspec.GraphicsAnnotation: "true", mountspec.GraphicsVulkanDriverAnnotation: ""},
+		{mountspec.GraphicsAnnotation: "true", mountspec.GraphicsVulkanDriverAnnotation: "relative/vulkan.so"},
+		{mountspec.GraphicsAnnotation: "true", mountspec.GraphicsVulkanDriverAnnotation: "/data/drivers/"},
+		{mountspec.GraphicsAnnotation: "true", mountspec.GraphicsVulkanDriverAnnotation: "/data/../vulkan.so"},
 	} {
 		invalidRaw, err := json.Marshal(specs.Spec{Version: "1.0.2", Annotations: annotations})
 		if err != nil {

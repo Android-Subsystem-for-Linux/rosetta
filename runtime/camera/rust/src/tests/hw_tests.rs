@@ -9,7 +9,9 @@ use std::time::Duration;
 use asl_dbus::Errno;
 use asl_dbus_contracts::camera::{CAM_PIXFMT_NV12, CAM_STREAM_MODE_HW_AHB};
 use asl_foundation::sync::lock_unpoison;
-use asl_media::ahb_pool::{AhbPoolReceiver, AhbPoolSender, ReceivedAhbFrame};
+use asl_media::ahb_pool::{
+    AhbPoolReceiver, AhbPoolSender, MockAhbHandle, MockAhbTransport, ReceivedAhbFrame,
+};
 use asl_media::seqpacket::{create_seqpacket_pair, create_stream_pair};
 use rustix::pipe::pipe;
 use zbus::OwnedFd as ZbusOwnedFd;
@@ -19,8 +21,8 @@ use crate::protocol::CameraHost;
 use crate::server::{CameraServer, HwStreamFactory};
 
 use super::{
-    MockAhbHandle, MockCameraHost, MockHwFactory, MockTransport, connect_camera_proxy, next_item,
-    sample_devices, temp_socket_path,
+    MockCameraHost, MockHwFactory, connect_camera_proxy, next_item, sample_devices,
+    temp_socket_path,
 };
 
 #[tokio::test]
@@ -33,8 +35,8 @@ async fn hw_ahb_pool_fanout_multi_lease_and_release_fence_roundtrip() {
             sock_path.clone(),
             sample_devices(),
             Arc::clone(&host) as Arc<dyn CameraHost>,
-            Arc::new(MockTransport),
-            Arc::clone(&hw_factory) as Arc<dyn HwStreamFactory<MockTransport>>,
+            Arc::new(MockAhbTransport::default()),
+            Arc::clone(&hw_factory) as Arc<dyn HwStreamFactory<MockAhbTransport>>,
         )
         .expect("start server"),
     );
@@ -43,7 +45,7 @@ async fn hw_ahb_pool_fanout_multi_lease_and_release_fence_roundtrip() {
     let evicted = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
     let evicted_cb = Arc::clone(&evicted);
     let receiver = AhbPoolReceiver::new(
-        Arc::new(MockTransport),
+        Arc::new(MockAhbTransport::default()),
         move |frame| {
             let _ = rx_tx.send(frame);
         },
@@ -140,17 +142,17 @@ async fn hw_ahb_pool_fanout_multi_lease_and_release_fence_roundtrip() {
 
 #[test]
 fn passthrough_frame_forwards_release_fence_on_lease_completion() {
-    let tracker = Arc::new(HwLeaseTracker::<MockTransport>::new());
+    let tracker = Arc::new(HwLeaseTracker::<MockAhbTransport>::new());
     let tracker_cb = Arc::clone(&tracker);
     let sender = AhbPoolSender::new(
-        Arc::new(MockTransport),
+        Arc::new(MockAhbTransport::default()),
         move |pool_id, buf_id, generation, fence| {
             tracker_cb.on_released(pool_id, buf_id, generation, fence);
         },
     );
     let (rx_tx, rx_frames) = mpsc::channel();
     let receiver = AhbPoolReceiver::new(
-        Arc::new(MockTransport),
+        Arc::new(MockAhbTransport::default()),
         move |f| {
             let _ = rx_tx.send(f);
         },
@@ -163,16 +165,10 @@ fn passthrough_frame_forwards_release_fence_on_lease_completion() {
 
     let recorded = Arc::new(Mutex::new(Vec::<i32>::new()));
     let recorded_cb = Arc::clone(&recorded);
-    let pt = PassthroughFrame::new(
-        MockAhbHandle {
-            token: 55,
-            width: 640,
-            height: 480,
-        },
-        None,
-        move |fd| lock_unpoison(&recorded_cb).push(fd.as_raw_fd()),
-    );
-    let frame = HwFrameRef::<MockTransport>::from_passthrough(77, 55, 1, 640, 480, pt);
+    let pt = PassthroughFrame::new(MockAhbHandle::new(55, 640, 480), None, move |fd| {
+        lock_unpoison(&recorded_cb).push(fd.as_raw_fd())
+    });
+    let frame = HwFrameRef::<MockAhbTransport>::from_passthrough(77, 55, 1, 640, 480, pt);
     let info = tracker
         .lease_frame(&sender, peer_id, &frame)
         .expect("lease passthrough");
@@ -211,7 +207,7 @@ async fn hw_stream_rejects_mismatched_resolution_for_second_client() {
             sock_path.clone(),
             sample_devices(),
             Arc::clone(&host) as Arc<dyn CameraHost>,
-            Arc::new(MockTransport),
+            Arc::new(MockAhbTransport::default()),
             Arc::new(MockHwFactory::default()),
         )
         .expect("start server"),
@@ -242,7 +238,7 @@ async fn force_stop_streams_up_to_clears_stale_entries_without_stopping_newer_ge
             sock_path.clone(),
             sample_devices(),
             Arc::clone(&host) as Arc<dyn CameraHost>,
-            Arc::new(MockTransport),
+            Arc::new(MockAhbTransport::default()),
             Arc::new(MockHwFactory::default()),
         )
         .expect("start server"),
@@ -298,16 +294,12 @@ fn upright_pool_allocates_lazily_reuses_freed_slots_caps_at_max_and_recovers_on_
     let alloc_cb = Arc::clone(&alloc_count);
     let fail_cb = Arc::clone(&fail_next);
 
-    let pool = UprightPool::<MockTransport>::new(42, HW_POOL_SLOTS, 1280, 720, move |idx| {
+    let pool = UprightPool::<MockAhbTransport>::new(42, HW_POOL_SLOTS, 1280, 720, move |idx| {
         if fail_cb.swap(false, Ordering::AcqRel) {
             return Err(format!("simulated alloc failure at {idx}"));
         }
         let n = alloc_cb.fetch_add(1, Ordering::AcqRel);
-        Ok(MockAhbHandle {
-            token: 2000 + n as u64,
-            width: 1280,
-            height: 720,
-        })
+        Ok(MockAhbHandle::new(2000 + n as u64, 1280, 720))
     });
 
     // Zero upfront allocations on stream start (passthrough streams stay at 0).

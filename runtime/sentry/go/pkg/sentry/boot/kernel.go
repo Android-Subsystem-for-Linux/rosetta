@@ -49,11 +49,6 @@ import (
 // kernelRelease is the Linux uname(2) release string advertised by ASL Sentry.
 const kernelRelease = "4.19.0-gvisor-standard-ASL"
 
-// MultiContainerAnnotation enables isolated per-container child PID namespaces
-// with ReserveInitTID on the root PID namespace, so subcontainers can join this
-// Sentry and survive the root container's exit.
-const MultiContainerAnnotation = "dev.asl.sandbox.multi-container"
-
 // Singleton role keys passed to RuntimeOptions.EnsureSingleton.
 const (
 	SingletonCodecRole     = "codec"
@@ -273,7 +268,7 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 			return opts, fmt.Errorf("boot: %s annotation: %w", gateway.NetworkBindAnnotation, err)
 		}
 	}
-	if raw, ok := spec.Annotations["dev.asl.network.extra-nics"]; ok {
+	if raw, ok := spec.Annotations[mountspec.ExtraNICsAnnotation]; ok {
 		opts.network.extraNICs, err = strconv.Atoi(raw)
 		if err != nil || opts.network.extraNICs < 0 {
 			return opts, fmt.Errorf("boot: extra-nics annotation must be a nonnegative integer: %q", raw)
@@ -283,37 +278,32 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 			return opts, fmt.Errorf("boot: extra-nics 需要 none 网络")
 		}
 	}
-	if raw, ok := spec.Annotations["dev.gvisor.flag.allow-suid"]; ok {
+	if raw, ok := spec.Annotations[mountspec.AllowSUIDAnnotation]; ok {
 		if opts.allowSUID, err = strconv.ParseBool(raw); err != nil {
-			return opts, fmt.Errorf("boot: allow-suid annotation: %w", err)
+			return opts, fmt.Errorf("boot: %s annotation: %w", mountspec.AllowSUIDAnnotation, err)
 		}
 	}
-	if raw, ok := spec.Annotations["dev.asl.allow-suid"]; ok {
-		if opts.allowSUID, err = strconv.ParseBool(raw); err != nil {
-			return opts, fmt.Errorf("boot: dev.asl.allow-suid annotation: %w", err)
-		}
-	}
-	if raw, ok := spec.Annotations[MultiContainerAnnotation]; ok {
+	if raw, ok := spec.Annotations[mountspec.MultiContainerAnnotation]; ok {
 		if opts.multiContainer, err = strconv.ParseBool(raw); err != nil {
-			return opts, fmt.Errorf("boot: %s annotation: %w", MultiContainerAnnotation, err)
+			return opts, fmt.Errorf("boot: %s annotation: %w", mountspec.MultiContainerAnnotation, err)
 		}
 	}
-	if raw, ok := spec.Annotations["dev.asl.virtgpu.socket"]; ok {
+	if raw, ok := spec.Annotations[mountspec.VirtgpuSocketAnnotation]; ok {
 		opts.virtgpuSocket = raw
 	}
-	if raw, ok := spec.Annotations["dev.asl.codec.socket"]; ok {
+	if raw, ok := spec.Annotations[mountspec.CodecSocketAnnotation]; ok {
 		opts.codecSocket = raw
 	}
-	if raw, ok := spec.Annotations["dev.asl.camera.socket"]; ok {
+	if raw, ok := spec.Annotations[mountspec.CameraSocketAnnotation]; ok {
 		opts.cameraSocket = raw
 	}
-	if raw, ok := spec.Annotations["dev.asl.tpm.socket"]; ok {
+	if raw, ok := spec.Annotations[mountspec.TpmSocketAnnotation]; ok {
 		opts.tpmSocket = raw
 	}
-	if raw, ok := spec.Annotations["dev.asl.bluetooth.socket"]; ok {
+	if raw, ok := spec.Annotations[mountspec.BluetoothSocketAnnotation]; ok {
 		opts.bluetoothSocket = raw
 	}
-	if raw, ok := spec.Annotations["dev.asl.inference.socket"]; ok {
+	if raw, ok := spec.Annotations[mountspec.InferenceSocketAnnotation]; ok {
 		opts.inferenceSocket = raw
 	}
 	if opts.usbEnabled, err = usbEnabled(spec); err != nil {

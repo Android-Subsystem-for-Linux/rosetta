@@ -114,15 +114,19 @@ class ContainerDriverRegistry private constructor(
         private const val TAG = "ContainerDriverRegistry"
 
         val DEFAULT_FEATURE_ANNOTATIONS: List<FeatureAnnotation> = listOf(
-            FeatureAnnotation("dev.asl.graphics", "graphics", booleanFlag = true),
-            FeatureAnnotation("dev.asl.graphics.vulkan-driver", "graphics", booleanFlag = false),
-            FeatureAnnotation("dev.asl.audio", "audio", booleanFlag = true),
-            FeatureAnnotation("dev.asl.codec", "codec", booleanFlag = true),
-            FeatureAnnotation("dev.asl.camera", "camera", booleanFlag = true),
-            FeatureAnnotation("dev.asl.bluetooth", "bluetooth", booleanFlag = true),
-            FeatureAnnotation("dev.asl.inference", "inference", booleanFlag = true),
-            FeatureAnnotation("dev.asl.tpm", "tpm", booleanFlag = true),
-            FeatureAnnotation("dev.asl.tpm.name", "tpm", booleanFlag = false),
+            FeatureAnnotation(ContainerAnnotations.GRAPHICS, "graphics", booleanFlag = true),
+            FeatureAnnotation(
+                ContainerAnnotations.GRAPHICS_VULKAN_DRIVER,
+                "graphics",
+                booleanFlag = false,
+            ),
+            FeatureAnnotation(ContainerAnnotations.AUDIO, "audio", booleanFlag = true),
+            FeatureAnnotation(ContainerAnnotations.CODEC, "codec", booleanFlag = true),
+            FeatureAnnotation(ContainerAnnotations.CAMERA, "camera", booleanFlag = true),
+            FeatureAnnotation(ContainerAnnotations.BLUETOOTH, "bluetooth", booleanFlag = true),
+            FeatureAnnotation(ContainerAnnotations.INFERENCE, "inference", booleanFlag = true),
+            FeatureAnnotation(ContainerAnnotations.TPM, "tpm", booleanFlag = true),
+            FeatureAnnotation(ContainerAnnotations.TPM_NAME, "tpm", booleanFlag = false),
         )
 
         fun discover(

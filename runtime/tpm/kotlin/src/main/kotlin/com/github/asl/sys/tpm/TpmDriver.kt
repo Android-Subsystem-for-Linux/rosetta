@@ -1,6 +1,7 @@
 package com.github.asl.sys.tpm
 
 import android.util.Log
+import com.github.asl.container.ContainerAnnotations
 import com.github.asl.container.ContainerDriver
 import com.github.asl.container.DriverPlan
 import com.github.asl.container.SingletonDispatcher
@@ -29,9 +30,9 @@ class TpmDriver internal constructor(private val envelope: KeyStoreEnvelope) : C
     ): DriverPlan? {
         if (!ContainerDriver.requireEnabled(
                 annotations = annotations,
-                key = ANNOTATION,
+                key = ContainerAnnotations.TPM,
                 isSubcontainer = isSubcontainer,
-                companionKey = NAME_ANNOTATION,
+                companionKey = ContainerAnnotations.TPM_NAME,
             )
         ) {
             return null
@@ -39,7 +40,7 @@ class TpmDriver internal constructor(private val envelope: KeyStoreEnvelope) : C
         return DriverPlan.PerContainer(
             EmployeeRequest(
                 type = TpmService.TYPE,
-                arguments = TpmArguments(containerId, annotations[NAME_ANNOTATION]),
+                arguments = TpmArguments(containerId, annotations[ContainerAnnotations.TPM_NAME]),
                 name = "tpm:$containerId",
             ),
         )
@@ -68,7 +69,5 @@ class TpmDriver internal constructor(private val envelope: KeyStoreEnvelope) : C
 
     private companion object {
         const val TAG = "AslTpm"
-        const val ANNOTATION = "dev.asl.tpm"
-        const val NAME_ANNOTATION = "dev.asl.tpm.name"
     }
 }

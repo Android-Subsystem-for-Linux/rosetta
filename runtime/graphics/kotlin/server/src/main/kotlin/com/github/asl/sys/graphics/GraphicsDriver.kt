@@ -1,5 +1,6 @@
 package com.github.asl.sys.graphics
 
+import com.github.asl.container.ContainerAnnotations
 import com.github.asl.container.ContainerDriver
 import com.github.asl.container.DriverPlan
 import com.github.asl.parcel.process.EmployeeRequest
@@ -16,9 +17,9 @@ class GraphicsDriver : ContainerDriver {
     ): DriverPlan? {
         if (!ContainerDriver.requireEnabled(
                 annotations = annotations,
-                key = ANNOTATION,
+                key = ContainerAnnotations.GRAPHICS,
                 isSubcontainer = isSubcontainer,
-                companionKey = VULKAN_DRIVER_ANNOTATION,
+                companionKey = ContainerAnnotations.GRAPHICS_VULKAN_DRIVER,
             )
         ) {
             return null
@@ -26,14 +27,12 @@ class GraphicsDriver : ContainerDriver {
         return DriverPlan.PerContainer(
             EmployeeRequest(
                 type = GraphicsService.TYPE,
-                arguments = GraphicsArguments(containerId, annotations[VULKAN_DRIVER_ANNOTATION]),
+                arguments = GraphicsArguments(
+                    containerId,
+                    annotations[ContainerAnnotations.GRAPHICS_VULKAN_DRIVER],
+                ),
                 name = "graphics:$containerId",
             ),
         )
-    }
-
-    private companion object {
-        const val ANNOTATION = "dev.asl.graphics"
-        const val VULKAN_DRIVER_ANNOTATION = "dev.asl.graphics.vulkan-driver"
     }
 }

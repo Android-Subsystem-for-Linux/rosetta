@@ -5,7 +5,6 @@
 mod hw_tests;
 
 use std::future::poll_fn;
-use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -20,7 +19,7 @@ use asl_dbus_contracts::camera::{
     CAM_PIXFMT_YUYV, CAM_STREAM_MODE_CPU_MEMFD, CameraProxy,
 };
 use asl_foundation::sync::lock_unpoison;
-use asl_media::ahb_pool::{AhbBufferMeta, AhbPoolSender, AhbTransport, alloc_pool_id};
+use asl_media::ahb_pool::{AhbPoolSender, MockAhbHandle, MockAhbTransport, alloc_pool_id};
 use asl_media::mmap::RawMmap;
 use futures_core::Stream;
 use rustix::mm::ProtFlags;
@@ -32,76 +31,17 @@ use crate::protocol::{
 };
 use crate::server::{CameraServer, HwFrameSink, HwStartParams, HwStreamFactory, HwStreamHandle};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct MockAhbHandle {
-    pub(super) token: u64,
-    pub(super) width: u32,
-    pub(super) height: u32,
-}
-
-#[derive(Default)]
-pub(super) struct MockTransport;
-
-impl AhbTransport for MockTransport {
-    type Handle = MockAhbHandle;
-
-    fn describe(&self, handle: &Self::Handle) -> AhbBufferMeta {
-        AhbBufferMeta {
-            width: handle.width,
-            height: handle.height,
-            format: 1,
-            usage: 0x300,
-        }
-    }
-
-    fn send_handle(&self, side_fd: std::os::fd::RawFd, handle: &Self::Handle) -> io::Result<()> {
-        let mut bytes = [0u8; 16];
-        bytes[0..8].copy_from_slice(&handle.token.to_le_bytes());
-        bytes[8..12].copy_from_slice(&handle.width.to_le_bytes());
-        bytes[12..16].copy_from_slice(&handle.height.to_le_bytes());
-        // SAFETY: `side_fd` is a valid connected socket owned by `AhbPoolSender`.
-        let n = unsafe { libc::write(side_fd, bytes.as_ptr().cast(), bytes.len()) };
-        if n == bytes.len() as isize {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    }
-
-    fn recv_handle(&self, side_fd: std::os::fd::RawFd) -> io::Result<Self::Handle> {
-        let mut bytes = [0u8; 16];
-        let mut off = 0usize;
-        while off < bytes.len() {
-            // SAFETY: `side_fd` is a valid connected socket owned by `AhbPoolReceiver`.
-            let n =
-                unsafe { libc::read(side_fd, bytes[off..].as_mut_ptr().cast(), bytes.len() - off) };
-            if n <= 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "mock handle eof",
-                ));
-            }
-            off += n as usize;
-        }
-        Ok(MockAhbHandle {
-            token: u64::from_le_bytes(bytes[0..8].try_into().unwrap()),
-            width: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-            height: u32::from_le_bytes(bytes[12..16].try_into().unwrap()),
-        })
-    }
-}
-
 pub(super) struct MockHwState {
-    pub(super) pool: Arc<UprightPool<MockTransport>>,
-    pub(super) on_frame: HwFrameSink<MockTransport>,
+    pub(super) pool: Arc<UprightPool<MockAhbTransport>>,
+    pub(super) on_frame: HwFrameSink<MockAhbTransport>,
     pub(super) transforms: Mutex<Vec<(u32, bool)>>,
 }
 
 struct MockHwHandle {
     window_ptr: u64,
     pool_id: u64,
-    pool: Arc<UprightPool<MockTransport>>,
-    ahb_sender: Arc<AhbPoolSender<MockTransport>>,
+    pool: Arc<UprightPool<MockAhbTransport>>,
+    ahb_sender: Arc<AhbPoolSender<MockAhbTransport>>,
     state: Arc<MockHwState>,
 }
 
@@ -136,21 +76,17 @@ impl MockHwFactory {
     }
 }
 
-impl HwStreamFactory<MockTransport> for MockHwFactory {
+impl HwStreamFactory<MockAhbTransport> for MockHwFactory {
     fn start_hw_stream(
         &self,
         params: HwStartParams,
-        ahb_sender: Arc<AhbPoolSender<MockTransport>>,
-        on_frame: HwFrameSink<MockTransport>,
+        ahb_sender: Arc<AhbPoolSender<MockAhbTransport>>,
+        on_frame: HwFrameSink<MockAhbTransport>,
     ) -> Result<Box<dyn HwStreamHandle>, String> {
         let pool_id = alloc_pool_id();
         let (width, height) = (params.width, params.height);
         let pool = UprightPool::new(pool_id, HW_POOL_SLOTS, width, height, move |i| {
-            Ok(MockAhbHandle {
-                token: 1000 + i as u64,
-                width,
-                height,
-            })
+            Ok(MockAhbHandle::new(1000 + i as u64, width, height))
         });
         let state = Arc::new(MockHwState {
             pool: Arc::clone(&pool),
@@ -369,7 +305,7 @@ async fn list_cameras_and_permission_denied_never_leak_active_streams() {
         sock_path.clone(),
         sample_devices(),
         Arc::clone(&host) as Arc<dyn CameraHost>,
-        Arc::new(MockTransport),
+        Arc::new(MockAhbTransport::default()),
         Arc::new(MockHwFactory::default()),
     )
     .expect("start server");
@@ -411,7 +347,7 @@ async fn multi_client_cpu_fanout_libyuv_conversion_and_async_error() {
             sock_path.clone(),
             sample_devices(),
             Arc::clone(&host) as Arc<dyn CameraHost>,
-            Arc::new(MockTransport),
+            Arc::new(MockAhbTransport::default()),
             Arc::new(MockHwFactory::default()),
         )
         .expect("start server"),

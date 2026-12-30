@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/fspath"
@@ -41,7 +42,7 @@ func multiContainerSpec(root, hostname string, mounts ...specs.Mount) *specs.Spe
 			},
 		},
 		Annotations: map[string]string{
-			MultiContainerAnnotation: "true",
+			mountspec.MultiContainerAnnotation: "true",
 		},
 	}
 }

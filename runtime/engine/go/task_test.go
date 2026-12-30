@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
 	"github.com/containerd/containerd/v2/core/events"
 	"github.com/containerd/containerd/v2/core/runtime"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
@@ -380,9 +381,9 @@ func TestCreateFailureCleansUpAllSocketAndModelDirs(t *testing.T) {
 		Process: &specs.Process{Args: []string{"/bin/true"}},
 		Root:    &specs.Root{Path: "rootfs"},
 		Annotations: map[string]string{
-			graphicsAnnotation:  "true",
-			tpmAnnotation:       "true",
-			inferenceAnnotation: "true",
+			mountspec.GraphicsAnnotation:  "true",
+			mountspec.TpmAnnotation:       "true",
+			mountspec.InferenceAnnotation: "true",
 		},
 	})
 	if err != nil {
@@ -396,11 +397,11 @@ func TestCreateFailureCleansUpAllSocketAndModelDirs(t *testing.T) {
 	}
 
 	cid := containerID("moby", "fail-dirs")
-	key := filepath.Base(containerSocketDir(dataDir, "inference", cid))
+	key := mountspec.ContainerKey(cid)
 	for _, dir := range []string{
-		containerSocketDir(dataDir, "graphics", cid),
-		containerSocketDir(dataDir, "tpm", cid),
-		containerSocketDir(dataDir, "inference", cid),
+		mountspec.ContainerSocketDir(dataDir, "graphics", cid),
+		mountspec.ContainerSocketDir(dataDir, "tpm", cid),
+		mountspec.ContainerSocketDir(dataDir, "inference", cid),
 		filepath.Join(dataDir, "run", "inference", "models", key),
 	} {
 		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
@@ -417,11 +418,11 @@ func TestCreateFailureCleansUpAllSocketAndModelDirs(t *testing.T) {
 		t.Fatalf("Delete ok-dirs: %v", err)
 	}
 	okCid := containerID("moby", "ok-dirs")
-	okKey := filepath.Base(containerSocketDir(dataDir, "inference", okCid))
+	okKey := mountspec.ContainerKey(okCid)
 	for _, dir := range []string{
-		containerSocketDir(dataDir, "graphics", okCid),
-		containerSocketDir(dataDir, "tpm", okCid),
-		containerSocketDir(dataDir, "inference", okCid),
+		mountspec.ContainerSocketDir(dataDir, "graphics", okCid),
+		mountspec.ContainerSocketDir(dataDir, "tpm", okCid),
+		mountspec.ContainerSocketDir(dataDir, "inference", okCid),
 	} {
 		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("expected %s removed on Delete, stat err = %v", dir, err)

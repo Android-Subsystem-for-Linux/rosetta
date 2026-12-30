@@ -304,7 +304,7 @@ func start(root, dataDir, apiSocket, platformList string, caCertsPEM []byte, hos
 	committed = true
 	runtime.register(supported)
 	daemon.SetAnnotationLabelFilter(func(key string) bool {
-		return strings.HasPrefix(key, "dev.asl.")
+		return strings.HasPrefix(key, mountspec.AnnotationPrefix)
 	})
 	libnetwork.SetDrivers(net.RegisterDrivers)
 	osl.SetNetwork(net)

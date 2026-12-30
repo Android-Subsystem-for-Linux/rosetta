@@ -6,7 +6,7 @@ import com.github.asl.parcel.process.EmployeeType
 abstract class SingletonContainerDriver(
     final override val id: String,
     private val allowSubcontainer: Boolean = false,
-    private val annotation: String = "dev.asl.$id",
+    private val annotation: String = "${ContainerAnnotations.PREFIX}$id",
     private val type: EmployeeType = EmployeeType(id),
 ) : ContainerDriver {
     override fun plan(

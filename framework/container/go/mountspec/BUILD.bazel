@@ -3,7 +3,10 @@ load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 
 go_library(
     name = "mountspec",
-    srcs = ["paths.go"],
+    srcs = [
+        "annotations.go",
+        "paths.go",
+    ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec",
     visibility = ["//visibility:public"],
 )

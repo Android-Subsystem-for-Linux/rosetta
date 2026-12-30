@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
@@ -27,12 +28,12 @@ func TestSentrySpecVulkanDriverAnnotation(t *testing.T) {
 		out := mustSentrySpec(t, specs.Spec{
 			Version: "1.0.2",
 			Annotations: map[string]string{
-				graphicsAnnotation:             "true",
-				graphicsVulkanDriverAnnotation: driver,
+				mountspec.GraphicsAnnotation:             "true",
+				mountspec.GraphicsVulkanDriverAnnotation: driver,
 			},
 		}, dataDir, container)
-		if got := out.Annotations[graphicsVulkanDriverAnnotation]; got != driver {
-			t.Fatalf("%s = %q, want %q", graphicsVulkanDriverAnnotation, got, driver)
+		if got := out.Annotations[mountspec.GraphicsVulkanDriverAnnotation]; got != driver {
+			t.Fatalf("%s = %q, want %q", mountspec.GraphicsVulkanDriverAnnotation, got, driver)
 		}
 	}
 
@@ -60,15 +61,15 @@ func TestSentrySpecVulkanDriverAnnotation(t *testing.T) {
 		raw, err := json.Marshal(specs.Spec{
 			Version: "1.0.2",
 			Annotations: map[string]string{
-				graphicsAnnotation:             "true",
-				graphicsVulkanDriverAnnotation: driver,
+				mountspec.GraphicsAnnotation:             "true",
+				mountspec.GraphicsVulkanDriverAnnotation: driver,
 			},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := sentrySpec(raw, dataDir, container); err == nil {
-			t.Fatalf("expected error for invalid %s=%q", graphicsVulkanDriverAnnotation, driver)
+			t.Fatalf("expected error for invalid %s=%q", mountspec.GraphicsVulkanDriverAnnotation, driver)
 		}
 	}
 }

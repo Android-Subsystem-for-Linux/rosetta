@@ -249,7 +249,7 @@ func (r *Runtime) mountRootFor(
 	if caCertsOn {
 		for _, mount := range spec.Mounts {
 			if pathOverlaps(path.Clean(mount.Destination), mountspec.SSLRunMount) {
-				return nil, fmt.Errorf("boot: %s 启用时不允许 OCI 挂载覆盖 %q", caCertsAnnotation, mount.Destination)
+				return nil, fmt.Errorf("boot: %s 启用时不允许 OCI 挂载覆盖 %q", mountspec.CACertsAnnotation, mount.Destination)
 			}
 		}
 	}

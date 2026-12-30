@@ -5,6 +5,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
 import com.github.asl.binder.BinderCallbackRegistry
+import com.github.asl.container.ContainerAnnotations
 import com.github.asl.container.ContainerDriver
 import com.github.asl.container.ContainerDriverRegistry
 import com.github.asl.container.HostFontImageRegistry
@@ -389,7 +390,7 @@ class SentryService : EmployeeService<SentryArguments>() {
         val annotations = parseSpecAnnotations(specJson).annotations.orEmpty()
         val caCertsEnabled = parseCaCertsEnabled(annotations)
         require(!parseUsbEnabled(annotations)) {
-            "共享网络子容器不支持单独设置 $USB_ANNOTATION"
+            "共享网络子容器不支持单独设置 ${ContainerAnnotations.USB}"
         }
         require(NetworkBindSpec.ANNOTATION_KEY !in annotations) {
             "共享网络子容器不支持单独设置 ${NetworkBindSpec.ANNOTATION_KEY}"
@@ -488,18 +489,16 @@ class SentryService : EmployeeService<SentryArguments>() {
         private val EXECUTOR_TYPE = EmployeeType("executor")
         private const val TAG = "AslSentry"
         private const val NETWORK_ANNOTATION = "dev.gvisor.flag.network"
-        private const val CA_CERTS_ANNOTATION = "dev.asl.ca-certs"
-        private const val USB_ANNOTATION = "dev.asl.usb"
         private val specJsonFormat = Json { ignoreUnknownKeys = true }
 
         private fun parseSpecAnnotations(specJson: String): SpecAnnotations =
             specJsonFormat.decodeFromString(specJson)
 
         private fun parseCaCertsEnabled(annotations: Map<String, String>): Boolean =
-            parseBoolAnnotation(annotations, CA_CERTS_ANNOTATION)
+            parseBoolAnnotation(annotations, ContainerAnnotations.CA_CERTS)
 
         private fun parseUsbEnabled(annotations: Map<String, String>): Boolean =
-            parseBoolAnnotation(annotations, USB_ANNOTATION)
+            parseBoolAnnotation(annotations, ContainerAnnotations.USB)
 
         private fun parseBoolAnnotation(annotations: Map<String, String>, key: String): Boolean =
             when (val raw = annotations[key]) {

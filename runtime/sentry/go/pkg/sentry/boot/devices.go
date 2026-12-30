@@ -8,6 +8,7 @@ import (
 	"maps"
 	"path/filepath"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/bluetooth"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/internal/hostdev"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/usb"
@@ -51,16 +52,6 @@ func (d *kernelDeviceSet) hasSysfsOrUdev() bool {
 	return d.virtgpuEnabled() || len(d.v4l2Nodes) > 0 || d.tpm != nil || d.bt != nil || d.usb != nil
 }
 
-const (
-	usbAnnotation             = "dev.asl.usb"
-	codecAnnotation           = "dev.asl.codec"
-	codecSocketAnnotation     = "dev.asl.codec.socket"
-	cameraAnnotation          = "dev.asl.camera"
-	cameraSocketAnnotation    = "dev.asl.camera.socket"
-	bluetoothAnnotation       = "dev.asl.bluetooth"
-	bluetoothSocketAnnotation = "dev.asl.bluetooth.socket"
-)
-
 // parseBoolAnnotation parses an optional strict "true"/"false" OCI annotation.
 // It returns (value, present, error).
 func parseBoolAnnotation(spec *specs.Spec, key string) (bool, bool, error) {
@@ -82,7 +73,7 @@ func parseBoolAnnotation(spec *specs.Spec, key string) (bool, bool, error) {
 }
 
 func usbEnabled(spec *specs.Spec) (bool, error) {
-	enabled, _, err := parseBoolAnnotation(spec, usbAnnotation)
+	enabled, _, err := parseBoolAnnotation(spec, mountspec.USBAnnotation)
 	return enabled, err
 }
 
@@ -369,22 +360,22 @@ func validateNonCheckpointableDevices(op string, spec *specs.Spec, hasGPU, hasCo
 	if spec != nil {
 		anns = spec.Annotations
 	}
-	if hasGPU || anns[graphicsAnnotation] == "true" || anns[virtgpuSocketAnnotation] != "" {
+	if hasGPU || anns[mountspec.GraphicsAnnotation] == "true" || anns[mountspec.VirtgpuSocketAnnotation] != "" {
 		return fmt.Errorf("boot: 开启显示或 virtgpu 的容器不支持 %s", op)
 	}
-	if hasCodec || anns[codecAnnotation] == "true" || anns[codecSocketAnnotation] != "" {
+	if hasCodec || anns[mountspec.CodecAnnotation] == "true" || anns[mountspec.CodecSocketAnnotation] != "" {
 		return fmt.Errorf("boot: 开启硬编解码器的容器不支持 %s", op)
 	}
-	if hasCamera || anns[cameraAnnotation] == "true" || anns[cameraSocketAnnotation] != "" {
+	if hasCamera || anns[mountspec.CameraAnnotation] == "true" || anns[mountspec.CameraSocketAnnotation] != "" {
 		return fmt.Errorf("boot: 开启摄像头的容器不支持 %s", op)
 	}
-	if hasBT || anns[bluetoothAnnotation] == "true" || anns[bluetoothSocketAnnotation] != "" {
+	if hasBT || anns[mountspec.BluetoothAnnotation] == "true" || anns[mountspec.BluetoothSocketAnnotation] != "" {
 		return fmt.Errorf("boot: 开启蓝牙的容器不支持 %s", op)
 	}
-	if hasInference || anns[inferenceAnnotation] == "true" || anns[inferenceSocketAnnotation] != "" {
+	if hasInference || anns[mountspec.InferenceAnnotation] == "true" || anns[mountspec.InferenceSocketAnnotation] != "" {
 		return fmt.Errorf("boot: 开启 NPU 推理的容器不支持 %s", op)
 	}
-	if hasUSB || anns[usbAnnotation] == "true" {
+	if hasUSB || anns[mountspec.USBAnnotation] == "true" {
 		return fmt.Errorf("boot: 开启 USB 直通的容器不支持 %s", op)
 	}
 	return nil

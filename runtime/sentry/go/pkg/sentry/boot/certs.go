@@ -20,7 +20,6 @@ import (
 )
 
 const (
-	caCertsAnnotation   = "dev.asl.ca-certs"
 	guestSSLCertFileEnv = "SSL_CERT_FILE=" + mountspec.CACertsFilePath
 	caCertsFileName     = "ca-certificates.crt"
 	caCertsTempFileName = ".ca-certificates.crt.tmp"
@@ -29,7 +28,7 @@ const (
 // caCertsEnabled reports whether the container requests the read-only host CA
 // bundle at /mnt/asl/run/ssl/ca-certificates.crt. Defaults to false.
 func caCertsEnabled(spec *specs.Spec) (bool, error) {
-	enabled, _, err := parseBoolAnnotation(spec, caCertsAnnotation)
+	enabled, _, err := parseBoolAnnotation(spec, mountspec.CACertsAnnotation)
 	return enabled, err
 }
 
@@ -37,7 +36,7 @@ func caCertsEnabled(spec *specs.Spec) (bool, error) {
 func ValidateCACertsPEM(raw []byte) error {
 	block, _ := pem.Decode(raw)
 	if block == nil || block.Type != "CERTIFICATE" || len(block.Bytes) == 0 {
-		return fmt.Errorf("boot: %s 需要有效的宿主机 X.509 PEM 证书束", caCertsAnnotation)
+		return fmt.Errorf("boot: %s 需要有效的宿主机 X.509 PEM 证书束", mountspec.CACertsAnnotation)
 	}
 	return nil
 }

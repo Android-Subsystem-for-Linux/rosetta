@@ -18,6 +18,7 @@ prost = "=0.14.6"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "process", "time"] }
 thiserror = "2"
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }
+zip = { version = "9.10", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

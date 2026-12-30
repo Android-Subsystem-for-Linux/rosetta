@@ -54,6 +54,7 @@ uniffi = { version = "=0.33.0", default-features = false, features = ["macro-sca
 
 [build-dependencies]
 cxx-build = "1.0"
+rust-build-support = { workspace = true }
 
 # 让 rules_rust crate_universe（默认只解算非可选依赖）暴露 dict-tool 所需的 @crates//:{clap,goblin}。
 [dev-dependencies]

@@ -1,8 +1,6 @@
 package engine
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -17,27 +15,10 @@ import (
 
 const (
 	// hostUDSAnnotation is the runsc flag --host-uds as an annotation.
-	hostUDSAnnotation = "dev.gvisor.flag.host-uds"
-	// multiContainerAnnotation mirrors boot.MultiContainerAnnotation so this
-	// package builds without importing linux-only boot code.
-	multiContainerAnnotation       = "dev.asl.sandbox.multi-container"
-	audioAnnotation                = "dev.asl.audio"
-	guestPulseServerEnv            = "PULSE_SERVER=unix:" + mountspec.PulseRunMount + "/native"
-	graphicsAnnotation             = "dev.asl.graphics"
-	graphicsVulkanDriverAnnotation = "dev.asl.graphics.vulkan-driver"
-	fontsAnnotation                = "dev.asl.fonts"
-	caCertsAnnotation              = "dev.asl.ca-certs"
-	virtgpuSocketAnnotation        = "dev.asl.virtgpu.socket"
-	tpmAnnotation                  = "dev.asl.tpm"
-	tpmNameAnnotation              = "dev.asl.tpm.name"
-	tpmSocketAnnotation            = "dev.asl.tpm.socket"
-	bluetoothAnnotation            = "dev.asl.bluetooth"
-	bluetoothSocketAnnotation      = "dev.asl.bluetooth.socket"
-	usbAnnotation                  = "dev.asl.usb"
-	inferenceAnnotation            = "dev.asl.inference"
-	inferenceSocketAnnotation      = "dev.asl.inference.socket"
-	guestXdgRuntimeDirEnv          = "XDG_RUNTIME_DIR=" + mountspec.XDGRuntimeMount
-	guestGraphicsLibraryDir        = mountspec.OptMountPath + "/graphics/lib"
+	hostUDSAnnotation       = "dev.gvisor.flag.host-uds"
+	guestPulseServerEnv     = "PULSE_SERVER=unix:" + mountspec.PulseRunMount + "/native"
+	guestXdgRuntimeDirEnv   = "XDG_RUNTIME_DIR=" + mountspec.XDGRuntimeMount
+	guestGraphicsLibraryDir = mountspec.OptMountPath + "/graphics/lib"
 )
 
 type featureDirSpec struct {
@@ -115,8 +96,8 @@ func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNames
 		if _, ok := spec.Annotations[gateway.NetworkAnnotation]; !ok {
 			spec.Annotations[gateway.NetworkAnnotation] = sentryNetwork(&spec)
 		}
-		if _, ok := spec.Annotations[multiContainerAnnotation]; !ok {
-			spec.Annotations[multiContainerAnnotation] = "true"
+		if _, ok := spec.Annotations[mountspec.MultiContainerAnnotation]; !ok {
+			spec.Annotations[mountspec.MultiContainerAnnotation] = "true"
 		}
 	}
 	if rawBind, ok := spec.Annotations[gateway.NetworkBindAnnotation]; ok {
@@ -134,10 +115,10 @@ func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNames
 	if err := configureAudio(&spec, dataDir); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
-	if err := validateBoolAnnotation(&spec, fontsAnnotation); err != nil {
+	if err := validateBoolAnnotation(&spec, mountspec.FontsAnnotation); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
-	if err := validateBoolAnnotation(&spec, caCertsAnnotation); err != nil {
+	if err := validateBoolAnnotation(&spec, mountspec.CACertsAnnotation); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
 	if err := configureGraphics(&spec, dataDir, container, isSubcontainer); err != nil {
@@ -146,16 +127,16 @@ func sentrySpec(raw []byte, dataDir, container string) (*specs.Spec, sharedNames
 	if err := configureCodec(&spec, dataDir, isSubcontainer); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
-	if err := configureSingletonSocket(&spec, dataDir, isSubcontainer, cameraAnnotation, cameraSocketAnnotation, "camera", "camera"); err != nil {
+	if err := configureSingletonSocket(&spec, dataDir, isSubcontainer, mountspec.CameraAnnotation, mountspec.CameraSocketAnnotation, "camera", "camera"); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
 	if err := configureTpm(&spec, dataDir, container, isSubcontainer); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
-	if err := configureSingletonSocket(&spec, dataDir, isSubcontainer, bluetoothAnnotation, bluetoothSocketAnnotation, "bluetooth", "bt.sock"); err != nil {
+	if err := configureSingletonSocket(&spec, dataDir, isSubcontainer, mountspec.BluetoothAnnotation, mountspec.BluetoothSocketAnnotation, "bluetooth", "bt.sock"); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
-	if err := validateStandaloneBoolAnnotation(&spec, usbAnnotation, isSubcontainer); err != nil {
+	if err := validateStandaloneBoolAnnotation(&spec, mountspec.USBAnnotation, isSubcontainer); err != nil {
 		return nil, sharedNamespaces{}, err
 	}
 	if err := configureInference(&spec, dataDir, container, isSubcontainer); err != nil {
@@ -228,7 +209,7 @@ func prepareContainerFeatureDirs(
 	}
 	out.baseDir = out.runDir
 	if cfg.perContainer {
-		out.baseDir = containerSocketDir(dataDir, cfg.dirName, container)
+		out.baseDir = mountspec.ContainerSocketDir(dataDir, cfg.dirName, container)
 		if err := prepareDirWithMode(out.baseDir, 0o700, false, cfg.dirName+" directory"); err != nil {
 			return preparedFeatureDirs{}, false, err
 		}
@@ -260,7 +241,7 @@ func prepareContainerFeatureDirs(
 
 func configureAudio(spec *specs.Spec, dataDir string) error {
 	dirs, enabled, err := prepareContainerFeatureDirs(spec, dataDir, "", false, featureDirSpec{
-		annotation:   audioAnnotation,
+		annotation:   mountspec.AudioAnnotation,
 		dirName:      "audio",
 		extraSubdir:  "pulse",
 		extraSubMode: 0o755,
@@ -317,14 +298,6 @@ func ensureXDGRuntimeMount(spec *specs.Spec) {
 	})
 }
 
-// containerSocketDir derives the deterministic short host directory matching
-// sys.graphics.GraphicsSockets.socketDirectory and sys.tpm.TpmPaths.socketDirectory
-// so socket paths stay well below Linux's 108-byte sun_path limit.
-func containerSocketDir(dataDir, kind, container string) string {
-	sum := sha256.Sum256([]byte(container))
-	return filepath.Join(dataDir, "run", kind, hex.EncodeToString(sum[:8]))
-}
-
 // cleanupContainerSocketDirs removes per-container socket directories created
 // by sentrySpec. Delete keeps inference models/<hex16> until docker rm triggers
 // InferenceDriver.onContainerRemoved; failed Create removes it immediately.
@@ -332,37 +305,37 @@ func cleanupContainerSocketDirs(dataDir, container string, removeModels bool) {
 	if dataDir == "" {
 		return
 	}
-	_ = os.RemoveAll(containerSocketDir(dataDir, "graphics", container))
-	_ = os.RemoveAll(containerSocketDir(dataDir, "inference", container))
-	_ = os.RemoveAll(containerSocketDir(dataDir, "tpm", container))
+	_ = os.RemoveAll(mountspec.ContainerSocketDir(dataDir, "graphics", container))
+	_ = os.RemoveAll(mountspec.ContainerSocketDir(dataDir, "inference", container))
+	_ = os.RemoveAll(mountspec.ContainerSocketDir(dataDir, "tpm", container))
 	if removeModels {
-		key := filepath.Base(containerSocketDir(dataDir, "inference", container))
+		key := mountspec.ContainerKey(container)
 		_ = os.RemoveAll(filepath.Join(dataDir, "run", "inference", "models", key))
 	}
 }
 
 func configureGraphics(spec *specs.Spec, dataDir, container string, isSubcontainer bool) error {
-	driverPath, hasDriver := spec.Annotations[graphicsVulkanDriverAnnotation]
-	value, ok := spec.Annotations[graphicsAnnotation]
+	driverPath, hasDriver := spec.Annotations[mountspec.GraphicsVulkanDriverAnnotation]
+	value, ok := spec.Annotations[mountspec.GraphicsAnnotation]
 	if !ok || value == "false" {
 		if hasDriver {
-			return fmt.Errorf("%s requires %s=true", graphicsVulkanDriverAnnotation, graphicsAnnotation)
+			return fmt.Errorf("%s requires %s=true", mountspec.GraphicsVulkanDriverAnnotation, mountspec.GraphicsAnnotation)
 		}
 		return nil
 	}
 	if hasDriver {
 		if err := validateVulkanDriverSpec(driverPath); err != nil {
-			return fmt.Errorf("invalid %s annotation %q: %w", graphicsVulkanDriverAnnotation, driverPath, err)
+			return fmt.Errorf("invalid %s annotation %q: %w", mountspec.GraphicsVulkanDriverAnnotation, driverPath, err)
 		}
 	}
 	dirs, enabled, err := prepareContainerFeatureDirs(spec, dataDir, container, isSubcontainer, featureDirSpec{
-		annotation:     graphicsAnnotation,
+		annotation:     mountspec.GraphicsAnnotation,
 		dirName:        "graphics",
 		rejectSub:      true,
 		perContainer:   true,
 		extraSubdir:    "s",
 		extraSubMode:   0o755,
-		socketAnnotKey: virtgpuSocketAnnotation,
+		socketAnnotKey: mountspec.VirtgpuSocketAnnotation,
 		socketFile:     "gpu",
 	})
 	if err != nil || !enabled {
@@ -449,25 +422,25 @@ func isLowerHex16(s string) bool {
 }
 
 func configureTpm(spec *specs.Spec, dataDir, container string, isSubcontainer bool) error {
-	stateName, hasName := spec.Annotations[tpmNameAnnotation]
-	value, ok := spec.Annotations[tpmAnnotation]
+	stateName, hasName := spec.Annotations[mountspec.TpmNameAnnotation]
+	value, ok := spec.Annotations[mountspec.TpmAnnotation]
 	if !ok || value == "false" {
 		if hasName {
-			return fmt.Errorf("%s requires %s=true", tpmNameAnnotation, tpmAnnotation)
+			return fmt.Errorf("%s requires %s=true", mountspec.TpmNameAnnotation, mountspec.TpmAnnotation)
 		}
 		return nil
 	}
 	if hasName {
 		if err := validateTpmName(stateName); err != nil {
-			return fmt.Errorf("invalid %s annotation %q: %w", tpmNameAnnotation, stateName, err)
+			return fmt.Errorf("invalid %s annotation %q: %w", mountspec.TpmNameAnnotation, stateName, err)
 		}
 	}
 	_, _, err := prepareContainerFeatureDirs(spec, dataDir, container, isSubcontainer, featureDirSpec{
-		annotation:     tpmAnnotation,
+		annotation:     mountspec.TpmAnnotation,
 		dirName:        "tpm",
 		rejectSub:      true,
 		perContainer:   true,
-		socketAnnotKey: tpmSocketAnnotation,
+		socketAnnotKey: mountspec.TpmSocketAnnotation,
 		socketFile:     "tpm",
 	})
 	return err
@@ -475,14 +448,14 @@ func configureTpm(spec *specs.Spec, dataDir, container string, isSubcontainer bo
 
 func configureInference(spec *specs.Spec, dataDir, container string, isSubcontainer bool) error {
 	dirs, enabled, err := prepareContainerFeatureDirs(spec, dataDir, container, isSubcontainer, featureDirSpec{
-		annotation:     inferenceAnnotation,
+		annotation:     mountspec.InferenceAnnotation,
 		dirName:        "inference",
 		rejectSub:      true,
 		perContainer:   true,
 		extraSubdir:    "s",
 		extraSubMode:   0o755,
 		modelsParent:   true,
-		socketAnnotKey: inferenceSocketAnnotation,
+		socketAnnotKey: mountspec.InferenceSocketAnnotation,
 		socketFile:     "dbus.sock",
 	})
 	if err != nil || !enabled {

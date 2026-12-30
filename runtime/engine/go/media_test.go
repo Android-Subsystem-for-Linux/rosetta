@@ -7,201 +7,187 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
 	"github.com/containerd/errdefs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
-func TestSentrySpecCodecAnnotation(t *testing.T) {
-	dataDir := t.TempDir()
-	container := "moby:abcdef0123456789"
-	wantSock := filepath.Join(dataDir, "run", "codec", "video")
+func TestSentrySpecMediaAndPolicyAnnotations(t *testing.T) {
+	const container = "moby:abcdef0123456789"
 
-	// Standalone headless dev.asl.codec=true.
-	spec := mustSentrySpec(t, specs.Spec{
-		Version:     "1.0.2",
-		Annotations: map[string]string{codecAnnotation: "true"},
-	}, dataDir, container)
-	if _, err := os.Stat(filepath.Dir(wantSock)); err != nil {
-		t.Fatalf("codec directory not created: %v", err)
-	}
-	if got := spec.Annotations[codecSocketAnnotation]; got != wantSock {
-		t.Fatalf("%s = %q, want %q", codecSocketAnnotation, got, wantSock)
-	}
-
-	// dev.asl.graphics=true prepares codec socket without overwriting dev.asl.codec="true".
-	gfxSpec := mustSentrySpec(t, specs.Spec{
-		Version:     "1.0.2",
-		Annotations: map[string]string{graphicsAnnotation: "true"},
-	}, dataDir, container)
-	if got, ok := gfxSpec.Annotations[codecAnnotation]; ok {
-		t.Fatalf("graphics auto-enable must not set %s, got %q", codecAnnotation, got)
-	}
-	if got := gfxSpec.Annotations[codecSocketAnnotation]; got != wantSock {
-		t.Fatalf("graphics auto-enable %s = %q, want %q", codecSocketAnnotation, got, wantSock)
+	type featureCase struct {
+		name              string
+		annotation        string
+		socketAnnotation  string
+		socketRelPath     string
+		allowSubcontainer bool
+		enableCases       []struct {
+			name        string
+			annotations map[string]string
+			wantAbsent  bool
+		}
+		unchangedCases []map[string]string
+		invalidCases   []map[string]string
 	}
 
-	// Explicit dev.asl.codec=false opts out even when dev.asl.graphics=true.
-	optOutSpec := mustSentrySpec(t, specs.Spec{
-		Version: "1.0.2",
-		Annotations: map[string]string{
-			graphicsAnnotation: "true",
-			codecAnnotation:    "false",
+	cases := []featureCase{
+		{
+			name:             "codec",
+			annotation:       mountspec.CodecAnnotation,
+			socketAnnotation: mountspec.CodecSocketAnnotation,
+			socketRelPath:    filepath.Join("run", "codec", "video"),
+			enableCases: []struct {
+				name        string
+				annotations map[string]string
+				wantAbsent  bool
+			}{
+				{
+					name:        "standalone",
+					annotations: map[string]string{mountspec.CodecAnnotation: "true"},
+				},
+				{
+					name:        "graphics_auto_enable",
+					annotations: map[string]string{mountspec.GraphicsAnnotation: "true"},
+					wantAbsent:  true,
+				},
+			},
+			unchangedCases: []map[string]string{
+				{mountspec.GraphicsAnnotation: "true", mountspec.CodecAnnotation: "false"},
+				{mountspec.CodecAnnotation: "false"},
+			},
+			invalidCases: []map[string]string{
+				{mountspec.CodecAnnotation: "yes"},
+				{mountspec.GraphicsAnnotation: "true", mountspec.CodecAnnotation: "auto"},
+			},
 		},
-	}, dataDir, container)
-	if _, ok := optOutSpec.Annotations[codecSocketAnnotation]; ok {
-		t.Fatalf("unexpected %s annotation when explicitly opted out", codecSocketAnnotation)
-	}
-
-	// Disabled/omitted standalone leaves dev.asl.codec.socket unset.
-	offSpec := mustSentrySpec(t, specs.Spec{
-		Version:     "1.0.2",
-		Annotations: map[string]string{codecAnnotation: "false"},
-	}, dataDir, container)
-	if _, ok := offSpec.Annotations[codecSocketAnnotation]; ok {
-		t.Fatalf("unexpected %s annotation when disabled", codecSocketAnnotation)
-	}
-
-	// Unknown annotation value must be rejected even with graphics=true.
-	for _, anns := range []map[string]string{
-		{codecAnnotation: "yes"},
-		{graphicsAnnotation: "true", codecAnnotation: "auto"},
-	} {
-		raw, err := json.Marshal(specs.Spec{Version: "1.0.2", Annotations: anns})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := sentrySpec(raw, dataDir, container); err == nil {
-			t.Fatalf("expected error for invalid codec annotations %v", anns)
-		}
-	}
-
-	// Shared-network subcontainers cannot declare dev.asl.codec=true.
-	assertSubcontainerRejected(t, codecAnnotation, dataDir)
-}
-
-func TestSentrySpecCameraAnnotation(t *testing.T) {
-	dataDir := t.TempDir()
-	container := "moby:abcdef0123456789"
-	wantSock := filepath.Join(dataDir, "run", "camera", "camera")
-
-	spec := mustSentrySpec(t, specs.Spec{
-		Version:     "1.0.2",
-		Annotations: map[string]string{cameraAnnotation: "true"},
-	}, dataDir, container)
-	if _, err := os.Stat(filepath.Dir(wantSock)); err != nil {
-		t.Fatalf("camera directory not created: %v", err)
-	}
-	if got := spec.Annotations[cameraSocketAnnotation]; got != wantSock {
-		t.Fatalf("%s = %q, want %q", cameraSocketAnnotation, got, wantSock)
-	}
-
-	// Disabled or omitted leaves dev.asl.camera.socket unset (and graphics=true
-	// must NOT auto-enable camera).
-	for _, anns := range []map[string]string{
-		{cameraAnnotation: "false"},
-		{graphicsAnnotation: "true"},
-	} {
-		s := mustSentrySpec(t, specs.Spec{Version: "1.0.2", Annotations: anns}, dataDir, container)
-		if _, ok := s.Annotations[cameraSocketAnnotation]; ok {
-			t.Fatalf("unexpected %s annotation for %v", cameraSocketAnnotation, anns)
-		}
-	}
-
-	// Invalid annotation value must be rejected.
-	badRaw, err := json.Marshal(specs.Spec{
-		Version:     "1.0.2",
-		Annotations: map[string]string{cameraAnnotation: "1"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := sentrySpec(badRaw, dataDir, container); err == nil {
-		t.Fatalf("expected error for invalid %s annotation", cameraAnnotation)
-	}
-
-	// Shared-network subcontainers cannot declare dev.asl.camera=true.
-	assertSubcontainerRejected(t, cameraAnnotation, dataDir)
-}
-
-func TestSentrySpecFontsAnnotation(t *testing.T) {
-	dataDir := t.TempDir()
-	container := "moby:abcdef0123456789"
-
-	// Valid values ("true", "false", unset) pass unchanged without injecting annotations or env.
-	for _, anns := range []map[string]string{
-		nil,
-		{fontsAnnotation: "true"},
-		{fontsAnnotation: "false"},
-		{graphicsAnnotation: "true"},
-		{graphicsAnnotation: "true", fontsAnnotation: "false"},
-	} {
-		out := mustSentrySpec(t, specs.Spec{Version: "1.0.2", Annotations: anns}, dataDir, container)
-		wantVal, wantOK := anns[fontsAnnotation]
-		gotVal, gotOK := out.Annotations[fontsAnnotation]
-		if gotOK != wantOK || gotVal != wantVal {
-			t.Fatalf("fonts annotation mutated for %v: got (%q, %t), want (%q, %t)", anns, gotVal, gotOK, wantVal, wantOK)
-		}
-	}
-
-	// Shared-network subcontainers may opt into dev.asl.fonts=true.
-	subRaw, err := json.Marshal(specs.Spec{
-		Version:     "1.0.2",
-		Annotations: map[string]string{fontsAnnotation: "true"},
-		Linux: &specs.Linux{
-			Namespaces: []specs.LinuxNamespace{{Type: specs.NetworkNamespace, Path: "/proc/4242/ns/net"}},
+		{
+			name:             "camera",
+			annotation:       mountspec.CameraAnnotation,
+			socketAnnotation: mountspec.CameraSocketAnnotation,
+			socketRelPath:    filepath.Join("run", "camera", "camera"),
+			enableCases: []struct {
+				name        string
+				annotations map[string]string
+				wantAbsent  bool
+			}{
+				{
+					name:        "standalone",
+					annotations: map[string]string{mountspec.CameraAnnotation: "true"},
+				},
+			},
+			unchangedCases: []map[string]string{
+				{mountspec.CameraAnnotation: "false"},
+				{mountspec.GraphicsAnnotation: "true"},
+			},
+			invalidCases: []map[string]string{
+				{mountspec.CameraAnnotation: "1"},
+			},
 		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := sentrySpec(subRaw, dataDir, "moby:sub"); err != nil {
-		t.Fatalf("subcontainer %s=true unexpectedly rejected: %v", fontsAnnotation, err)
+		{
+			name:              "fonts",
+			annotation:        mountspec.FontsAnnotation,
+			allowSubcontainer: true,
+			unchangedCases: []map[string]string{
+				nil,
+				{mountspec.FontsAnnotation: "true"},
+				{mountspec.FontsAnnotation: "false"},
+				{mountspec.GraphicsAnnotation: "true"},
+				{mountspec.GraphicsAnnotation: "true", mountspec.FontsAnnotation: "false"},
+			},
+			invalidCases: []map[string]string{
+				{mountspec.FontsAnnotation: ""},
+				{mountspec.FontsAnnotation: "yes"},
+				{mountspec.FontsAnnotation: "1"},
+				{mountspec.FontsAnnotation: "auto"},
+			},
+		},
+		{
+			name:              "ca-certs",
+			annotation:        mountspec.CACertsAnnotation,
+			allowSubcontainer: true,
+			unchangedCases: []map[string]string{
+				nil,
+				{mountspec.CACertsAnnotation: "true"},
+				{mountspec.CACertsAnnotation: "false"},
+			},
+			invalidCases: []map[string]string{
+				{mountspec.CACertsAnnotation: "yes"},
+			},
+		},
 	}
 
-	// Invalid values fail fast.
-	for _, bad := range []string{"", "yes", "1", "auto"} {
-		badRaw, err := json.Marshal(specs.Spec{
-			Version:     "1.0.2",
-			Annotations: map[string]string{fontsAnnotation: bad},
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			wantSock := ""
+			if tc.socketRelPath != "" {
+				wantSock = filepath.Join(dataDir, tc.socketRelPath)
+			}
+
+			for _, ec := range tc.enableCases {
+				out := mustSentrySpec(t, specs.Spec{
+					Version:     "1.0.2",
+					Annotations: ec.annotations,
+				}, dataDir, container)
+				if _, err := os.Stat(filepath.Dir(wantSock)); err != nil {
+					t.Fatalf("%s (%s): directory not created: %v", tc.name, ec.name, err)
+				}
+				if got := out.Annotations[tc.socketAnnotation]; got != wantSock {
+					t.Fatalf("%s (%s): %s = %q, want %q", tc.name, ec.name, tc.socketAnnotation, got, wantSock)
+				}
+				if ec.wantAbsent {
+					if got, ok := out.Annotations[tc.annotation]; ok {
+						t.Fatalf("%s (%s): must not set %s, got %q", tc.name, ec.name, tc.annotation, got)
+					}
+				}
+			}
+
+			for _, anns := range tc.unchangedCases {
+				out := mustSentrySpec(t, specs.Spec{
+					Version:     "1.0.2",
+					Annotations: anns,
+				}, dataDir, container)
+				if tc.socketAnnotation != "" {
+					if _, ok := out.Annotations[tc.socketAnnotation]; ok {
+						t.Fatalf("%s: unexpected %s annotation for %v", tc.name, tc.socketAnnotation, anns)
+					}
+				} else {
+					wantVal, wantOK := anns[tc.annotation]
+					gotVal, gotOK := out.Annotations[tc.annotation]
+					if gotOK != wantOK || gotVal != wantVal {
+						t.Fatalf("%s: annotation mutated for %v: got (%q, %t), want (%q, %t)", tc.name, anns, gotVal, gotOK, wantVal, wantOK)
+					}
+				}
+			}
+
+			for _, anns := range tc.invalidCases {
+				raw, err := json.Marshal(specs.Spec{Version: "1.0.2", Annotations: anns})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := sentrySpec(raw, dataDir, container); err == nil {
+					t.Fatalf("%s: expected error for invalid annotations %v", tc.name, anns)
+				}
+			}
+
+			if tc.allowSubcontainer {
+				subRaw, err := json.Marshal(specs.Spec{
+					Version:     "1.0.2",
+					Annotations: map[string]string{tc.annotation: "true"},
+					Linux: &specs.Linux{
+						Namespaces: []specs.LinuxNamespace{{Type: specs.NetworkNamespace, Path: "/proc/4242/ns/net"}},
+					},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := sentrySpec(subRaw, dataDir, "moby:sub"); err != nil {
+					t.Fatalf("%s: subcontainer %s=true unexpectedly rejected: %v", tc.name, tc.annotation, err)
+				}
+			} else {
+				assertSubcontainerRejected(t, tc.annotation, dataDir)
+			}
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := sentrySpec(badRaw, dataDir, container); err == nil {
-			t.Fatalf("expected error for invalid %s=%q", fontsAnnotation, bad)
-		}
-	}
-}
-
-func TestSentrySpecCACertsAnnotation(t *testing.T) {
-	dataDir := t.TempDir()
-	container := "moby:abcdef0123456789"
-
-	for _, anns := range []map[string]string{nil, {caCertsAnnotation: "true"}, {caCertsAnnotation: "false"}} {
-		out := mustSentrySpec(t, specs.Spec{Version: "1.0.2", Annotations: anns}, dataDir, container)
-		if got, ok := out.Annotations[caCertsAnnotation]; ok != (anns != nil) || got != anns[caCertsAnnotation] {
-			t.Fatalf("ca-certs annotation mutated for %v: got (%q, %t)", anns, got, ok)
-		}
-	}
-
-	subRaw, err := json.Marshal(specs.Spec{
-		Version:     "1.0.2",
-		Annotations: map[string]string{caCertsAnnotation: "true"},
-		Linux:       &specs.Linux{Namespaces: []specs.LinuxNamespace{{Type: specs.NetworkNamespace, Path: "/proc/4242/ns/net"}}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := sentrySpec(subRaw, dataDir, "moby:sub"); err != nil {
-		t.Fatalf("subcontainer %s=true unexpectedly rejected: %v", caCertsAnnotation, err)
-	}
-
-	badRaw, err := json.Marshal(specs.Spec{Version: "1.0.2", Annotations: map[string]string{caCertsAnnotation: "yes"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := sentrySpec(badRaw, dataDir, container); err == nil {
-		t.Fatalf("expected error for invalid %s", caCertsAnnotation)
 	}
 }
 

@@ -48,7 +48,7 @@ func stageCACertsRuntime(t *testing.T, id string, enabled bool, pemData []byte) 
 	t.Helper()
 	spec := multiContainerSpec(t.TempDir(), id)
 	if enabled {
-		spec.Annotations[caCertsAnnotation] = "true"
+		spec.Annotations[mountspec.CACertsAnnotation] = "true"
 	}
 	src, err := SourcesForSpec(spec, nil)
 	if err != nil {
@@ -71,14 +71,14 @@ func TestCACertsMountReadOnlyEnvAndValidation(t *testing.T) {
 	pemV1 := testPEMBundle("ROOTV1", 2)
 
 	// Invalid annotation or PEM fails fast.
-	if _, err := caCertsEnabled(&specs.Spec{Annotations: map[string]string{caCertsAnnotation: "yes"}}); err == nil {
+	if _, err := caCertsEnabled(&specs.Spec{Annotations: map[string]string{mountspec.CACertsAnnotation: "yes"}}); err == nil {
 		t.Fatal("invalid dev.asl.ca-certs unexpectedly accepted")
 	}
 	if err := ValidateCACertsPEM([]byte("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n")); err == nil {
 		t.Fatal("non-CERTIFICATE PEM unexpectedly accepted")
 	}
 	specMissingPEM := multiContainerSpec(t.TempDir(), "ca-no-pem")
-	specMissingPEM.Annotations[caCertsAnnotation] = "true"
+	specMissingPEM.Annotations[mountspec.CACertsAnnotation] = "true"
 	srcMissing, err := SourcesForSpec(specMissingPEM, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +144,7 @@ func TestCACertsMountReadOnlyEnvAndValidation(t *testing.T) {
 	// Ancestor (/mnt) and target (/mnt/asl/run/ssl, /mnt/asl/run/ssl/ca-certificates.crt) mounts rejected.
 	for _, dest := range []string{"/mnt", mountspec.SSLRunMount, mountspec.CACertsFilePath} {
 		conflictSpec := multiContainerSpec(t.TempDir(), "ca-conflict")
-		conflictSpec.Annotations[caCertsAnnotation] = "true"
+		conflictSpec.Annotations[mountspec.CACertsAnnotation] = "true"
 		conflictSpec.Mounts = append(conflictSpec.Mounts, specs.Mount{Destination: dest, Type: "tmpfs", Source: "tmpfs"})
 		conflictSrc, err := SourcesForSpec(conflictSpec, nil)
 		if err != nil {
@@ -196,7 +196,7 @@ func TestCACertsAtomicUpdateOpenFDIsolationAndMultiContainerSharing(t *testing.T
 		t.Helper()
 		s := multiContainerSpec(t.TempDir(), id)
 		if enabled {
-			s.Annotations[caCertsAnnotation] = "true"
+			s.Annotations[mountspec.CACertsAnnotation] = "true"
 		}
 		src, err := SourcesForSpec(s, nil)
 		if err != nil {
@@ -306,7 +306,7 @@ func TestCACertsCheckpointRestoreRefreshAndPostRestoreSubcontainer(t *testing.T)
 		spec := multiContainerSpec(rootfs, id)
 		spec.Process.Args = []string{mountspec.MountPath + "/" + mountspec.InitResourcePath}
 		if enabled {
-			spec.Annotations[caCertsAnnotation] = "true"
+			spec.Annotations[mountspec.CACertsAnnotation] = "true"
 		}
 		sources, err := SourcesForSpec(spec, nil)
 		if err != nil {
@@ -456,7 +456,7 @@ func TestCACertsCheckpointRestoreRefreshAndPostRestoreSubcontainer(t *testing.T)
 		t.Fatal(err)
 	}
 	subSpec := multiContainerSpec(t.TempDir(), "post-restore-ca")
-	subSpec.Annotations[caCertsAnnotation] = "true"
+	subSpec.Annotations[mountspec.CACertsAnnotation] = "true"
 	subSrc, err := SourcesForSpec(subSpec, nil)
 	if err != nil {
 		t.Fatal(err)

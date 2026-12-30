@@ -184,6 +184,7 @@ version = "0.1.0"
 dependencies = [
  "cxx",
  "cxx-build",
+ "rust-build-support",
 ]
 
 [[package]]
@@ -232,7 +233,6 @@ dependencies = [
  "asl-ndk-compat",
  "async-trait",
  "futures-core",
- "libc",
  "log",
  "ndk-sys",
  "rustix",
@@ -331,6 +331,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "uniffi",
+ "zip",
 ]
 
 [[package]]
@@ -433,6 +434,7 @@ dependencies = [
  "libc",
  "log",
  "memmap2",
+ "ndk-sys",
  "ort",
  "prost",
  "prost-reflect",
@@ -504,6 +506,7 @@ version = "0.1.0"
 dependencies = [
  "cxx",
  "cxx-build",
+ "rust-build-support",
 ]
 
 [[package]]
@@ -2257,6 +2260,7 @@ dependencies = [
  "ndk-sys",
  "postcard",
  "prost",
+ "rust-build-support",
  "rustix",
  "serde",
  "thiserror 2.0.21",

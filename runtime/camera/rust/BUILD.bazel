@@ -19,17 +19,24 @@ _ANDROID_ARM64 = [
     "@platforms//cpu:aarch64",
 ]
 
-_COMMON_DEPS = [
+_COMMON_BASE_DEPS = [
     "//contracts/dbus:asl_dbus_contracts",
     "//framework/dbus:asl_dbus",
     "//framework/foundation/rust/core:asl_foundation",
     "//bindings/libyuv:asl_libyuv",
-    "//framework/media:asl_media",
     "@crates//:log",
     "@crates//:rustix",
     "@crates//:thiserror",
     "@crates//:tokio",
     "@crates//:zbus",
+]
+
+_COMMON_DEPS = _COMMON_BASE_DEPS + [
+    "//framework/media:asl_media",
+]
+
+_COMMON_TEST_DEPS = _COMMON_BASE_DEPS + [
+    "//framework/media:asl_media_test_support",
 ]
 
 _COMMON_PROC_MACRO_DEPS = [
@@ -82,20 +89,20 @@ uniffi_kotlin_bindings(
 
 rust_library(
     name = "asl_camera_host",
+    testonly = True,
     srcs = _LIB_SRCS,
     crate_name = "asl_camera",
     edition = "2024",
     proc_macro_deps = _COMMON_PROC_MACRO_DEPS,
-    deps = _COMMON_DEPS,
+    deps = _COMMON_TEST_DEPS,
 )
 
 rust_test(
     name = "camera_host_test",
     crate = ":asl_camera_host",
     proc_macro_deps = _COMMON_PROC_MACRO_DEPS,
-    deps = _COMMON_DEPS + [
+    deps = _COMMON_TEST_DEPS + [
         "@crates//:futures-core",
-        "@crates//:libc",
     ],
 )
 
@@ -109,7 +116,7 @@ rust_binary(
     deps = [
         ":asl_camera_host",
         "//contracts/dbus:asl_dbus_contracts",
-        "//framework/media:asl_media",
+        "//framework/media:asl_media_test_support",
         "@crates//:tokio",
     ],
 )

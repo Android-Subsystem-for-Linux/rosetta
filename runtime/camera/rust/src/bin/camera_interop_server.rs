@@ -11,39 +11,16 @@ use asl_camera::server::{
     CameraServer, HwFrameSink, HwStartParams, HwStreamFactory, HwStreamHandle,
 };
 use asl_dbus_contracts::camera::CAM_FACING_BACK;
-use asl_media::ahb_pool::{AhbBufferMeta, AhbPoolSender, AhbTransport};
-
-struct InteropAhbTransport;
-
-impl AhbTransport for InteropAhbTransport {
-    type Handle = u64;
-
-    fn describe(&self, _handle: &Self::Handle) -> AhbBufferMeta {
-        AhbBufferMeta {
-            width: 640,
-            height: 480,
-            format: 1,
-            usage: 0x300,
-        }
-    }
-
-    fn send_handle(&self, _side_fd: std::os::fd::RawFd, _handle: &Self::Handle) -> io::Result<()> {
-        Ok(())
-    }
-
-    fn recv_handle(&self, _side_fd: std::os::fd::RawFd) -> io::Result<Self::Handle> {
-        Ok(0)
-    }
-}
+use asl_media::ahb_pool::{AhbPoolSender, MockAhbTransport};
 
 struct InteropHwFactory;
 
-impl HwStreamFactory<InteropAhbTransport> for InteropHwFactory {
+impl HwStreamFactory<MockAhbTransport> for InteropHwFactory {
     fn start_hw_stream(
         &self,
         _params: HwStartParams,
-        _ahb_sender: Arc<AhbPoolSender<InteropAhbTransport>>,
-        _on_frame: HwFrameSink<InteropAhbTransport>,
+        _ahb_sender: Arc<AhbPoolSender<MockAhbTransport>>,
+        _on_frame: HwFrameSink<MockAhbTransport>,
     ) -> Result<Box<dyn HwStreamHandle>, String> {
         Err("HW AHB unsupported in host interop test".to_owned())
     }
@@ -96,7 +73,7 @@ fn default_interop_devices() -> Vec<NativeCameraDeviceInfo> {
     }]
 }
 
-fn run_command_loop(srv: &CameraServer<InteropAhbTransport>) {
+fn run_command_loop(srv: &CameraServer<MockAhbTransport>) {
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         match line.trim() {
             "PUSH_CPU_FRAME" => {
@@ -144,7 +121,7 @@ async fn main() {
             sock_path,
             default_interop_devices(),
             Arc::new(InteropCameraHost),
-            Arc::new(InteropAhbTransport),
+            Arc::new(MockAhbTransport::default()),
             Arc::new(InteropHwFactory),
         )
         .expect("start camera interop server"),

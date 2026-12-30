@@ -243,7 +243,7 @@ class UpstreamRun:
             for cap_field in ("bounding", "effective", "inheritable", "permitted", "ambient")
         }
         annotations = {
-            "dev.gvisor.flag.allow-suid": "true",
+            "dev.asl.allow-suid": "true",
             "dev.gvisor.flag.allow-packet-socket-write": "true",
             "dev.gvisor.flag.network": "none",
         }

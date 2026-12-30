@@ -1,5 +1,6 @@
 package com.github.asl.sys.codec
 
+import com.github.asl.container.ContainerAnnotations
 import com.github.asl.container.ContainerDriver
 import com.github.asl.container.DriverPlan
 import com.github.asl.parcel.process.EmployeeType
@@ -13,24 +14,25 @@ class CodecDriver : ContainerDriver {
         containerId: String,
         annotations: Map<String, String>,
         isSubcontainer: Boolean,
-    ): DriverPlan? = when (ContainerDriver.parseBooleanFlag(annotations, ANNOTATION)) {
-        true -> {
-            require(!isSubcontainer) { "Subcontainers cannot enable $ANNOTATION" }
-            DriverPlan.SharedSingleton(EMPLOYEE_TYPE, optional = false)
-        }
+    ): DriverPlan? =
+        when (ContainerDriver.parseBooleanFlag(annotations, ContainerAnnotations.CODEC)) {
+            true -> {
+                require(!isSubcontainer) {
+                    "Subcontainers cannot enable ${ContainerAnnotations.CODEC}"
+                }
+                DriverPlan.SharedSingleton(EMPLOYEE_TYPE, optional = false)
+            }
 
-        false -> null
+            false -> null
 
-        null -> if (!isSubcontainer && annotations[GRAPHICS_ANNOTATION] == "true") {
-            DriverPlan.SharedSingleton(EMPLOYEE_TYPE, optional = true)
-        } else {
-            null
+            null -> if (!isSubcontainer && annotations[ContainerAnnotations.GRAPHICS] == "true") {
+                DriverPlan.SharedSingleton(EMPLOYEE_TYPE, optional = true)
+            } else {
+                null
+            }
         }
-    }
 
     private companion object {
-        const val ANNOTATION = "dev.asl.codec"
-        const val GRAPHICS_ANNOTATION = "dev.asl.graphics"
         val EMPLOYEE_TYPE = EmployeeType("codec")
     }
 }

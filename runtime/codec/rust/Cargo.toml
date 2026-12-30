@@ -29,3 +29,6 @@ ndk-sys = { version = "0.6", features = ["media", "nativewindow"] }
 thiserror = "2"
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding", "tokio"] }
 zbus = { version = "=6.7.0", default-features = false, features = ["tokio", "p2p", "service"] }
+
+[dev-dependencies]
+asl-media = { workspace = true, features = ["test-support"] }

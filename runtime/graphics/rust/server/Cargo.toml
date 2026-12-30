@@ -54,6 +54,7 @@ ndk-sys = { version = "0.6", features = ["media", "nativewindow"], optional = tr
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding", "tokio"], optional = true }
 
 [dev-dependencies]
+asl-media = { workspace = true, features = ["test-support"] }
 futures-core = "0.3"
 
 [build-dependencies]

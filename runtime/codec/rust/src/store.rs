@@ -370,50 +370,15 @@ fn io_err_to_errno(err: &io::Error) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Read, Write};
-    use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+    use std::os::fd::AsRawFd;
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use asl_media::ahb_pool::{AhbBufferMeta, AhbPoolReceiver, AhbTransport};
+    use asl_media::ahb_pool::{AhbBufferMeta, AhbPoolReceiver, MockAhbHandle, MockAhbTransport};
     use asl_media::seqpacket::{create_seqpacket_pair, create_stream_pair};
     use rustix::pipe::pipe;
 
     use super::*;
-
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    struct MockHandle(u64);
-
-    struct MockTransport;
-
-    impl AhbTransport for MockTransport {
-        type Handle = MockHandle;
-
-        fn describe(&self, _handle: &Self::Handle) -> AhbBufferMeta {
-            AhbBufferMeta {
-                width: 1280,
-                height: 720,
-                format: 0x23,
-                usage: 0x100,
-            }
-        }
-
-        fn send_handle(&self, side_fd: RawFd, handle: &Self::Handle) -> io::Result<()> {
-            // SAFETY: Borrowing open `side_fd` temporarily via `ManuallyDrop` for mock transport.
-            let mut file =
-                std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(side_fd) });
-            file.write_all(&handle.0.to_le_bytes())
-        }
-
-        fn recv_handle(&self, side_fd: RawFd) -> io::Result<Self::Handle> {
-            // SAFETY: Borrowing open `side_fd` temporarily via `ManuallyDrop` for mock transport.
-            let mut file =
-                std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(side_fd) });
-            let mut buf = [0u8; 8];
-            file.read_exact(&mut buf)?;
-            Ok(MockHandle(u64::from_le_bytes(buf)))
-        }
-    }
 
     fn test_meta(pool_id: u64, buf_id: u64, generation: u64) -> StoredFrameMeta {
         StoredFrameMeta {
@@ -461,7 +426,7 @@ mod tests {
 
     #[test]
     fn ahb_lease_broker_keeps_frame_alive_until_receiver_releases_with_fence() {
-        let transport = Arc::new(MockTransport);
+        let transport = Arc::new(MockAhbTransport::default());
         let broker = AhbLeaseBroker::new(Arc::clone(&transport));
 
         let (frame_tx, frame_rx) = mpsc::channel();
@@ -490,8 +455,17 @@ mod tests {
             }),
         ));
 
+        let handle = MockAhbHandle::with_meta(
+            0xABCD,
+            AhbBufferMeta {
+                width: 1280,
+                height: 720,
+                format: 0x23,
+                usage: 0x100,
+            },
+        );
         let (pool_id, buf_id, lease_gen) = broker
-            .lease_with_handle(peer_id, &frame, MockHandle(0xABCD), None)
+            .lease_with_handle(peer_id, &frame, handle, None)
             .expect("lease_with_handle");
         assert_eq!((pool_id, buf_id), (7, 3));
         assert_eq!(broker.active_keepalives(), 1);
@@ -505,7 +479,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("receiver got frame");
         assert_eq!(got.peer_channel_id, chan_id);
-        assert_eq!(got.handle, MockHandle(0xABCD));
+        assert_eq!(got.handle, handle);
         assert_eq!((got.pool_id, got.buf_id, got.generation), (7, 3, lease_gen));
 
         let (rel_r, _rel_w) = pipe().expect("release fence pipe");

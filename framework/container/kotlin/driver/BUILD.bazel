@@ -47,6 +47,12 @@ java_test(
 )
 
 java_test(
+    name = "container_paths_test",
+    test_class = "com.github.asl.container.ContainerPathsTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+java_test(
     name = "host_font_image_registry_test",
     test_class = "com.github.asl.container.HostFontImageRegistryTest",
     runtime_deps = [":unit_tests_lib"],

@@ -21,7 +21,6 @@ import (
 )
 
 const (
-	fontsAnnotation           = "dev.asl.fonts"
 	guestFontconfigFileEnv    = "FONTCONFIG_FILE=" + mountspec.FontsConfigPath
 	androidUpdatedFontsPrefix = "/data/fonts/files/"
 )
@@ -99,11 +98,11 @@ func validFontAssetName(name string) bool {
 // configured for spec. Explicit dev.asl.fonts=("true"|"false") takes
 // precedence; when unset, graphics containers auto-enable fonts.
 func fontsEnabled(spec *specs.Spec) (bool, error) {
-	enabled, ok, err := parseBoolAnnotation(spec, fontsAnnotation)
+	enabled, ok, err := parseBoolAnnotation(spec, mountspec.FontsAnnotation)
 	if err != nil || ok {
 		return enabled, err
 	}
-	return spec != nil && (spec.Annotations[graphicsAnnotation] == "true" || spec.Annotations[virtgpuSocketAnnotation] != ""), nil
+	return spec != nil && (spec.Annotations[mountspec.GraphicsAnnotation] == "true" || spec.Annotations[mountspec.VirtgpuSocketAnnotation] != ""), nil
 }
 
 type hostDevIno struct {

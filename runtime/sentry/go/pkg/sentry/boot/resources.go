@@ -22,14 +22,6 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
-const (
-	graphicsAnnotation        = "dev.asl.graphics"
-	virtgpuSocketAnnotation   = "dev.asl.virtgpu.socket"
-	audioAnnotation           = "dev.asl.audio"
-	inferenceAnnotation       = "dev.asl.inference"
-	inferenceSocketAnnotation = "dev.asl.inference.socket"
-)
-
 var coreResourceSubdirs = [...]string{"glibc", "init", "xta64"}
 
 type featureImageSpec struct {
@@ -95,16 +87,16 @@ func (r *Runtime) ensureErofsMountLocked(imageName string) (*vfs.Mount, error) {
 
 func (r *Runtime) enabledFeatureImages(spec *specs.Spec, isRoot bool) []featureImageSpec {
 	var enabled []featureImageSpec
-	if spec != nil && (spec.Annotations[graphicsAnnotation] == "true" || spec.Annotations[virtgpuSocketAnnotation] != "") {
+	if spec != nil && (spec.Annotations[mountspec.GraphicsAnnotation] == "true" || spec.Annotations[mountspec.VirtgpuSocketAnnotation] != "") {
 		enabled = append(enabled, featureImageSpec{featureName: "graphics", mountSubdir: "graphics"})
 	}
 	if isRoot && r.devices.codecActive {
 		enabled = append(enabled, featureImageSpec{featureName: "codec", mountSubdir: "codec"})
 	}
-	if spec != nil && spec.Annotations[audioAnnotation] == "true" {
+	if spec != nil && spec.Annotations[mountspec.AudioAnnotation] == "true" {
 		enabled = append(enabled, featureImageSpec{featureName: "audio", mountSubdir: "audio"})
 	}
-	if spec != nil && (spec.Annotations[inferenceAnnotation] == "true" || spec.Annotations[inferenceSocketAnnotation] != "") {
+	if spec != nil && (spec.Annotations[mountspec.InferenceAnnotation] == "true" || spec.Annotations[mountspec.InferenceSocketAnnotation] != "") {
 		enabled = append(enabled, featureImageSpec{featureName: "inference", mountSubdir: "inference"})
 	}
 	return enabled

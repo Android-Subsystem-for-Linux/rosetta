@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
 	eventstypes "github.com/containerd/containerd/api/events"
 	"github.com/containerd/containerd/v2/core/events"
 	"github.com/containerd/containerd/v2/core/runtime"
@@ -99,8 +100,8 @@ func (rt *taskRuntime) Create(ctx context.Context, taskID string, opts runtime.C
 		checkpoint:       opts.Checkpoint,
 		removeCheckpoint: opts.Checkpoint != "" && !opts.RestoreFromPath,
 		limits:           specLimits(spec),
-		audioEnabled:     spec.Annotations[audioAnnotation] == "true",
-		graphicsEnabled:  spec.Annotations[graphicsAnnotation] == "true",
+		audioEnabled:     spec.Annotations[mountspec.AudioAnnotation] == "true",
+		graphicsEnabled:  spec.Annotations[mountspec.GraphicsAnnotation] == "true",
 		status:           runtime.CreatedStatus,
 		creating:         true,
 		exited:           make(chan struct{}),

@@ -1,26 +1,27 @@
 package com.github.asl.sys.inference
 
-import com.github.asl.foundation.io.HexIds
+import com.github.asl.container.ContainerPaths
 import java.io.File
 
 /**
  * Shared path derivations for per-container inference runtime directories, matching
- * `runtime/engine/go/runtime.go` (`SHA-256(containerId)` first 8 bytes = 16 lowercase hex chars).
+ * `framework/container/go/mountspec.ContainerSocketDir` (`SHA-256(containerId)` first 8 bytes =
+ * 16 lowercase hex chars).
  */
 object InferencePaths {
     private val HEX_KEY_REGEX = Regex("^[0-9a-f]{16}$")
 
-    fun containerKey(containerId: String): String = HexIds.sha256Hex16(containerId)
+    fun containerKey(containerId: String): String = ContainerPaths.containerKey(containerId)
 
-    fun runRoot(dataDir: File): File = File(dataDir, "run/inference")
+    fun runRoot(dataDir: File): File = ContainerPaths.runDirectory(dataDir, "inference")
 
     fun modelsRoot(dataDir: File): File = File(runRoot(dataDir), "models")
 
     fun socketDirectory(dataDir: File, containerId: String): File =
-        socketDirectoryForKey(dataDir, containerKey(containerId))
+        ContainerPaths.containerSocketDirectory(dataDir, "inference", containerId)
 
     fun socketDirectoryForKey(dataDir: File, containerKey: String): File =
-        File(runRoot(dataDir), containerKey)
+        ContainerPaths.containerSocketDirectoryForKey(dataDir, "inference", containerKey)
 
     fun grpcSocketFileForKey(dataDir: File, containerKey: String): File =
         File(File(socketDirectoryForKey(dataDir, containerKey), "s"), "grpc.sock")

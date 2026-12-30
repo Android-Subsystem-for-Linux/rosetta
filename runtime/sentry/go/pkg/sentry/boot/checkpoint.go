@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/binfmt"
@@ -293,7 +294,7 @@ func RestoreWithOptions(plat platform.Platform, spec *specs.Spec, memory *pgallo
 		return nil, fmt.Errorf("boot: checkpoint %s 元数据非法 %q: %w", metadataCACerts, image.Metadata[metadataCACerts], err)
 	}
 	if savedCACerts != opts.caCertsEnabled {
-		return nil, fmt.Errorf("boot: %s 与 checkpoint 不一致: 镜像 %t，当前 %t", caCertsAnnotation, savedCACerts, opts.caCertsEnabled)
+		return nil, fmt.Errorf("boot: %s 与 checkpoint 不一致: 镜像 %t，当前 %t", mountspec.CACertsAnnotation, savedCACerts, opts.caCertsEnabled)
 	}
 	caCertsPEM, err := cloneValidatedCACertsPEM(opts.caCertsEnabled, runtimeOpts.CACertsPEM)
 	if err != nil {

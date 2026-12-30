@@ -8,8 +8,12 @@ publish = false
 [lib]
 name = "asl_media"
 
+[features]
+test-support = []
+
 [dependencies]
 asl-foundation = { workspace = true }
+asl-ndk-compat = { workspace = true }
 libc = "0.2"
 log = "0.4"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "pipe"] }
@@ -17,5 +21,4 @@ tokio = { version = "1", default-features = false, features = ["macros", "net", 
 
 [target.'cfg(target_os = "android")'.dependencies]
 asl-libyuv = { workspace = true }
-asl-ndk-compat = { workspace = true }
 ndk-sys = { version = "0.6", features = ["media", "nativewindow"] }

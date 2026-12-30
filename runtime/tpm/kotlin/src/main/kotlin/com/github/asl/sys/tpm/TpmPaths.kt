@@ -1,15 +1,15 @@
 package com.github.asl.sys.tpm
 
 import android.content.Context
+import com.github.asl.container.ContainerPaths
 import com.github.asl.foundation.io.HexIds
 import java.io.File
-import java.security.MessageDigest
 
 /**
  * Deterministic host socket, persistent encrypted NVRAM directory, and AndroidKeyStore alias
  * derivation shared by [TpmService] and [TpmDriver].
  *
- * Socket path matches `runtime/engine/go/runtime.go`:
+ * Socket path matches `framework/container/go/mountspec.ContainerSocketDir`:
  * `<dataDir>/run/tpm/<sha256(containerId)[0..16]>/tpm`.
  */
 object TpmPaths {
@@ -20,13 +20,9 @@ object TpmPaths {
 
     private const val BUCKET_CONTAINER = "c"
     private const val BUCKET_NAMED = "n"
-    private const val STATE_HASH_BYTES = 16
 
-    fun socketDirectory(dataDir: File, containerId: String): File {
-        require(containerId.isNotEmpty()) { "containerId must not be empty" }
-        val shortHash = HexIds.sha256Hex16(containerId)
-        return File(dataDir, "run/tpm/$shortHash")
-    }
+    fun socketDirectory(dataDir: File, containerId: String): File =
+        ContainerPaths.containerSocketDirectory(dataDir, "tpm", containerId)
 
     fun socketFile(context: Context, containerId: String): File =
         File(socketDirectory(context.dataDir, containerId), "tpm")
@@ -36,7 +32,7 @@ object TpmPaths {
         return if (stateName == null) {
             containerPersistentTarget(dataDir, arguments.containerId)
         } else {
-            val hash = sha256Hex(stateName, STATE_HASH_BYTES)
+            val hash = HexIds.sha256Hex32(stateName)
             PersistentTarget(
                 stateDir = File(dataDir, "tpm/$BUCKET_NAMED/$hash"),
                 keyAlias = "asl.tpm.$BUCKET_NAMED.$hash",
@@ -47,16 +43,11 @@ object TpmPaths {
 
     fun containerPersistentTarget(dataDir: File, containerId: String): PersistentTarget {
         require(containerId.isNotEmpty()) { "containerId must not be empty" }
-        val hash = sha256Hex(containerId, STATE_HASH_BYTES)
+        val hash = HexIds.sha256Hex32(containerId)
         return PersistentTarget(
             stateDir = File(dataDir, "tpm/$BUCKET_CONTAINER/$hash"),
             keyAlias = "asl.tpm.$BUCKET_CONTAINER.$hash",
             aadPrefix = "$BUCKET_CONTAINER:$hash",
         )
     }
-
-    private fun sha256Hex(input: String, numBytes: Int): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(input.toByteArray(Charsets.UTF_8))
-            .toHexString(0, numBytes)
 }

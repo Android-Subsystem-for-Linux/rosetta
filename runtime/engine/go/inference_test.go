@@ -18,17 +18,17 @@ func TestSentrySpecInferenceAnnotation(t *testing.T) {
 	spec := mustSentrySpec(t, specs.Spec{
 		Version: "1.0.2",
 		Annotations: map[string]string{
-			inferenceAnnotation: "true",
+			mountspec.InferenceAnnotation: "true",
 		},
 	}, dataDir, container)
 
-	wantDir := containerSocketDir(dataDir, "inference", container)
+	wantDir := mountspec.ContainerSocketDir(dataDir, "inference", container)
 	wantSockDir := filepath.Join(wantDir, "s")
 	wantModelsDir := filepath.Join(dataDir, "run", "inference", "models", filepath.Base(wantDir))
 	wantDbusSock := filepath.Join(wantDir, "dbus.sock")
 
-	if got := spec.Annotations[inferenceSocketAnnotation]; got != wantDbusSock {
-		t.Fatalf("%s = %q, want %q", inferenceSocketAnnotation, got, wantDbusSock)
+	if got := spec.Annotations[mountspec.InferenceSocketAnnotation]; got != wantDbusSock {
+		t.Fatalf("%s = %q, want %q", mountspec.InferenceSocketAnnotation, got, wantDbusSock)
 	}
 	for _, tc := range []struct {
 		path string
@@ -73,15 +73,15 @@ func TestSentrySpecInferenceAnnotation(t *testing.T) {
 	// Invalid value rejected.
 	badRaw, err := json.Marshal(specs.Spec{
 		Version:     "1.0.2",
-		Annotations: map[string]string{inferenceAnnotation: "maybe"},
+		Annotations: map[string]string{mountspec.InferenceAnnotation: "maybe"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := sentrySpec(badRaw, dataDir, container); err == nil {
-		t.Fatalf("expected error for invalid %s value", inferenceAnnotation)
+		t.Fatalf("expected error for invalid %s value", mountspec.InferenceAnnotation)
 	}
 
 	// Subcontainers rejected with ErrNotImplemented.
-	assertSubcontainerRejected(t, inferenceAnnotation, dataDir)
+	assertSubcontainerRejected(t, mountspec.InferenceAnnotation, dataDir)
 }
