@@ -1,6 +1,6 @@
 # Rosetta 文档中心
 
-**Rosetta（Android Subsystem for Linux，ASL）在普通现代 Android 应用里运行未修改的 `arm64`、`x86`、`x86_64` Linux 容器、硬件加速桌面和原生 ARM64 Wine 程序，无需 Root、KVM 或 ADB。** 全仓共 **63 篇**六层工程文档（外加看板娘视觉规范附录和 `docs/todo/` 两份待办上下文），遵循“同一事实只在最权威的一处维护，其余页面链接引用”的原则；遇到陌生缩写可随时查阅[术语表](guide/glossary.md)。
+**Rosetta（Android Subsystem for Linux，ASL）在普通现代 Android 应用里运行未修改的 `arm64`、`x86`、`x86_64` Linux 容器、硬件加速桌面和原生 ARM64 Wine 程序，无需 Root、KVM 或 ADB。** 全仓共 **62 篇**六层工程文档（外加看板娘视觉规范附录和 `docs/todo/` 两份待办上下文），遵循“同一事实只在最权威的一处维护，其余页面链接引用”的原则；遇到陌生缩写可随时查阅[术语表](guide/glossary.md)。
 
 ```mermaid
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
 | **上手跑容器、桌面与硬件扩展** | [快速上手](guide/running.md) → [能力标签字典](guide/labels.md) → [排查问题](guide/troubleshooting.md) |
 | **建立全局架构心智（核心 5 篇）** | [总体架构](architecture/overview.md) → [模块职责](architecture/modules.md) → [存储布局](architecture/storage-layout.md) → [安全模型](architecture/security.md) → [子页虚拟化](subsystems/execution/subpage-virtualization.md) |
 | **拉源码、构建、提 PR 与排错** | [构建指南](development/building.md) → [质量检查](development/quality.md) → [测试索引](testing/overview.md) → [验收契约](testing/validation.md) |
-| **评估选型与真机性能** | [方案对比](architecture/comparison.md) → [验收结果](results/acceptance.md) → [执行](results/shim.md) · [GPU](results/gpu.md) · [桌面](results/desktop.md) · [编解码](results/codec.md) |
+| **评估选型与真机性能** | [方案对比](../README.zh-CN.md#与其他-android-linux-方案对比) → [验收结果](results/acceptance.md) → [执行](results/shim.md) · [GPU](results/gpu.md) · [桌面](results/desktop.md) · [编解码](results/codec.md) |
 
 ---
 
@@ -44,7 +44,6 @@ flowchart LR
 |---|---|
 | [总体架构](architecture/overview.md) | **权威 10 类角色与 14 模块（`base` + 13 Split）**、指令执行链路、跨语言边界、ASL/Rosetta 命名边界与已知限制 |
 | [模块职责](architecture/modules.md) | **权威 12 顶层目录与依赖 DAG**、语言目录规范、单目录单模块 AST 门禁与 512 槽清单 |
-| [方案对比](architecture/comparison.md) | Rosetta 与 Oronix / Droidspaces / Termux·proot·Winlator / AVF 五路线工程取舍对照 |
 | [应用界面与启动](architecture/app-ui.md) | `SplitComponentFactory`、三层视图栈、`:webui`、外接屏 OLED 伴侣界面与并发冷启动 DAG |
 | [存储布局](architecture/storage-layout.md) | **权威 `<dataDir>` 唯一所有权**、`run/` 端点、`supervisor.db` 事务与崩溃清理行为 |
 | [安全模型](architecture/security.md) | 同 UID 信任边界、执行线程轻量 seccomp、`PR_SET_DUMPABLE` 与 `:webui` Gate Cookie 隔离 |

@@ -5,7 +5,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0%20%2B%20%C2%A77-2563EB?style=flat-square" alt="AGPL-3.0 with Section 7 Exception"></a>
   <img src="https://img.shields.io/badge/Android-minSdk%2029%20%C2%B7%20targetSdk%2037-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android minSdk 29 targetSdk 37">
   <img src="https://img.shields.io/badge/Zero%20Root-No%20ADB%20%C2%B7%20No%20Phantom%20Kills-0F172A?style=flat-square" alt="Zero Root, No ADB, Immune to Phantom Process Killer">
-  <a href="docs/README.md"><img src="https://img.shields.io/badge/docs-63%20guides%20(zh--CN)-C93474?style=flat-square" alt="63 Engineering Docs (Simplified Chinese)"></a>
+  <a href="docs/README.md"><img src="https://img.shields.io/badge/docs-62%20guides%20(zh--CN)-C93474?style=flat-square" alt="62 Engineering Docs (Simplified Chinese)"></a>
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@
 - **User-space Linux kernel (`Sentry`) & storage (`decorfs`)**: Each container runs an isolated gVisor `Sentry` kernel with an in-process `decorfs` storage layer (`AFS2`/`AFM2` v3 256-bucket metadata + `Exclusive` VFS cache), built-in `/dev/ntsync`, direct `usbdevfs` passthrough with no user-space relay, and uncompressed 16 KiB EROFS guest images mapped straight from APK/Split `lib/arm64-v8a/libasl.erofs.*.so`. On Android devices with 16 KiB kernel pages, three-layer [sub-page virtualization](docs/subsystems/execution/subpage-virtualization.md) keeps standard 4 KiB Linux and Wine binaries working transparently.
 - **10 SPI roles across 14 App Bundle modules**: A single `:supervisor` foreground service orchestrates the core processes — `engine` (`dockerd` + embedded `containerd` + BuildKit + flat L2 bridge), `sentry`, and `executor` — plus 7 on-demand hardware splits (`graphics` + 3 native-only Vulkan driver splits `graphics_{turnip,panvk,radv}`, `audio`, `codec`, `camera`, `bluetooth`, `tpm`, `inference` + `inference_{qnn,neuropilot}`) and `split_devtools`. A separate `:webui` process serves the built-in management UI on a random loopback port protected by a 256-bit `rosetta_gate` cookie.
 - **Single-source cross-language contracts (`contracts/`)**: Every cross-language boundary shares one canonical schema in `contracts/`: Kotlin↔Kotlin uses `@BinderService` coroutine RPC and brokerless `BinderDiscovery`; Kotlin↔Go uses dual-action `gobind` (JNA + KotlinPoet); Kotlin↔Rust uses `UniFFI 0.33`; Sentry↔Executor uses `IExecutor` NDK Binder plus the `platform/asl` shared-memory doorbell; and non-realtime extensions use peer-to-peer D-Bus without a daemon (`zbus` ↔ `godbus` with `SCM_RIGHTS` FD passing).
-- **Comparison & security boundaries**: See the [5-way comparison below](#comparison-with-other-linux-on-android-approaches) ([Chinese extended notes](docs/architecture/comparison.md)) and [Limitations](#limitations). All Employee processes share the app's unprivileged UID — **only run trusted images** ([security model](docs/architecture/security.md)).
+- **Comparison & security boundaries**: See the [5-way comparison below](#comparison-with-other-linux-on-android-approaches) and [Limitations](#limitations). All Employee processes share the app's unprivileged UID — **only run trusted images** ([security model](docs/architecture/security.md)).
 
 ## Quick start
 
@@ -179,6 +179,6 @@ bazel test --build_tests_only //...
 bazel run --config=local //bazel/lint:format
 ```
 
-See [building guide](docs/development/building.md), [quality gates](docs/development/quality.md), [AGENTS.md](AGENTS.md), and the **63-document, 6-layer engineering reference** in [docs/README.md](docs/README.md) *(authored in Simplified Chinese)*.
+See [building guide](docs/development/building.md), [quality gates](docs/development/quality.md), [AGENTS.md](AGENTS.md), and the **62-document, 6-layer engineering reference** in [docs/README.md](docs/README.md) *(authored in Simplified Chinese)*.
 
 Released under **[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE)** with an **[AGPL-3.0 §7 Additional Permission](LICENSE-EXCEPTION)** for linking unmodified proprietary hardware acceleration runtimes (Qualcomm QNN / Hexagon HTP, MediaTek NeuroPilot, vendor GPU/Vulkan/NPU user-space drivers). Built on [gVisor](https://gvisor.dev/), [Moby / Docker](https://github.com/moby/moby), [containerd](https://containerd.io/), [BuildKit](https://github.com/moby/buildkit), [Arcane](https://github.com/getarcaneapp/arcane) (BSD-3-Clause upstream of `app/webui`), [Box64](https://github.com/ptitSeb/box64), [gfxstream](https://android.googlesource.com/platform/hardware/google/gfxstream), [MobileGlues](https://github.com/MobileGL-Dev/MobileGlues), [Mesa](https://www.mesa3d.org/), [PulseAudio](https://www.freedesktop.org/wiki/Software/PulseAudio/), [Oboe](https://github.com/google/oboe), [BlueZ](https://www.bluez.org/), [libtpms](https://github.com/stefanberger/libtpms), [ONNX Runtime](https://onnxruntime.ai/), and [Cosmopolitan](https://github.com/jart/cosmopolitan).
