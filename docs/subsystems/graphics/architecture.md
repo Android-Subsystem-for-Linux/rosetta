@@ -1,6 +1,6 @@
 # 显示与图形总体架构
 
-[文档目录](../../README.md) · [原生桌面与输入法接入](desktop.md) · [客体渲染栈](rendering.md) · [硬件视频编解码](../media/codec.md) · [摄像头](../media/camera.md) · [真机性能](../../results/graphics-and-desktop.md)
+[文档目录](../../README.md) · [输入与外接投屏](input-and-external.md) · [桌面集成与代理](desktop-integration.md) · [客体渲染栈](rendering.md) · [硬件视频编解码](../media/codec.md) · [GPU 基准](../../results/gpu.md) · [桌面实测](../../results/desktop.md)
 
 > 对应代码：`runtime/graphics/` · `runtime/graphics/assets/` · `app/graphics/` · `contracts/parcel/graphics/` · `contracts/abi/rust/kms/` · `contracts/abi/rust/input/` · `runtime/sentry/go/pkg/sentry/extensions/virtgpu/`
 
@@ -46,11 +46,11 @@ flowchart TB
 - **虚拟硬件与无头渲染（`GraphicsService`）**：按容器派生具名子进程 `graphics:{containerId}`，集中承载 4 平面 Atomic KMS（`KmsServer`，支持 `kms_w/h` 与 `surface_w/h` 解耦及运行期 `configureDisplay` 热切模）、7 节点 `evdev` 输入集线器（`InputHub`）、客体会话代理桥（`AgentBridge`）、多线程 Kumquat GPU 服务、外部 AHB 注册表（`ImportedAhbStore`）与 `VsyncPresenter`。
 - **单输出外接屏投屏与 OLED 伴侣**：插入 USB-C DP / HDMI 外接屏时，保留现有单输出虚拟 KMS（`DSI-1`），前台客户端将唯一呈现 `Surface` 在手机 `mSurfaceView` 与外接 `Presentation` 之间原子切换，手机端同步切入纯黑 OLED 触控板 / 压感数位板伴侣模式；外接屏分辨率预设经 Tier 1 HWC 硬件缩放与 `configureDisplay` 热切换，无需重建 `ASurfaceControl` 或重启容器。
 - **独立媒体服务零拷贝互通**：硬件编解码与摄像头解耦至独立单例 `CodecService` 与 `CameraService`，经 `framework/media` 持久 `AhbPool` 与 `GraphicsService` 交换 `AHardwareBuffer`，详见[跨进程 AHB 缓冲池](../media/codec.md#跨进程-ahb-缓冲池ahbpool)。
-- **子专题分工**：本文覆盖宿主总架构、分层呈现与 HWC 外接缩放、外接 `latchTime` VBlank、显式同步、Kumquat 共享环与前台客户端层；DRM 热插拔、7 节点 `evdev`、OLED 伴侣触控板/数位板、Pointer Capture、全面屏、输入法与原生桌面接入见[原生桌面与输入法接入](desktop.md)；Vulkan / 桌面 OpenGL / EGL / GBM / Box64 见[客体渲染栈](rendering.md)。
+- **子专题分工**：本文覆盖宿主总架构、分层呈现与 HWC 外接缩放、外接 `latchTime` VBlank、显式同步、Kumquat 共享环与前台客户端层；7 节点 `evdev`、OLED 伴侣触控板/数位板、Pointer Capture 与全面屏适配见[输入与外接投屏](input-and-external.md)；DRM 热插拔、软键盘避让、`asl-guest-agent` 与原生桌面接入见[桌面集成与代理](desktop-integration.md)；Vulkan / 桌面 OpenGL / EGL / GBM / Box64 见[客体渲染栈](rendering.md)。
 
 ## 容器接入与接口契约
 
-完整 `dev.asl.*` 标签目录见[运行指南](../../guide/running.md#容器能力开关devasl-标签)，Employee 进程树与 Split 分包机制见[服务、进程树与管理链](../process/architecture.md)，宿主机运行时目录布局见[应用数据目录](../../architecture/storage-layout.md)。
+完整 `dev.asl.*` 标签目录见[能力标签字典](../../guide/labels.md)，Employee 进程树与 Split 分包机制见[服务、进程树与管理链](../process/architecture.md)，宿主机运行时目录布局见[应用数据目录](../../architecture/storage-layout.md)。
 
 | 维度 | 契约说明 |
 | --- | --- |
@@ -117,4 +117,4 @@ flowchart TB
 | **全屏 3D 不强行切 `DRM_FORMAT_MOD_LINEAR` 走合成器 Direct Scanout** | 虚拟 KMS `IN_FORMATS` 按 DRM 规范声明 `DRM_FORMAT_MOD_LINEAR`，而 3D `ColorBuffer` 保持 `DRM_FORMAT_MOD_INVALID` 以保留宿主 GPU（如 Adreno UBWC）硬件压缩；强切 `LINEAR` 会关闭 3D 渲染目标的带宽压缩，因此保持经合成器零拷贝采样后由宿主 Tier 1 HWC 直扫 |
 | **严格隔离与错误语义** | 未声明 `dev.asl.graphics=true` 的容器不暴露 DRM/输入节点与图形环境变量；缺失 `split_graphics` 抛出 `FeatureNotInstalledException`；启用图形的容器拒绝 Checkpoint / Restore |
 
-真机实测与桌面渲染数据见[图形、桌面渲染与硬件解码性能](../../results/graphics-and-desktop.md)。
+真机实测与桌面渲染数据见[GPU 基准](../../results/gpu.md)与[原生桌面与长稳实测](../../results/desktop.md)。

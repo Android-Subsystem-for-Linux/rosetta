@@ -42,7 +42,7 @@ flowchart TB
 | 工程基础设施 | `tools/` | 20 个离线构建期代码生成、打包与 Android Studio 桥接工具 | 仅 `contracts/` |
 | 工程基础设施 | `tests/` | 15 个独立测试与真机编排套件（`tests/build/` 为被忽略报告目录） | 按需消费被测层 |
 | 外部与文档 | `3rdparty/` | 8 个只读组织 fork 子模块（分支 `rosetta`），构建期零写入 | — |
-| 外部与文档 | `docs/` | 六层读者文档、文档静态资产（`docs/assets/`）与临时 `todo/`，禁放 `BUILD.bazel` / `.bzl` | — |
+| 外部与文档 | `docs/` | 六层读者文档、文档静态资产（`docs/assets/`）与远期路线图，禁放 `BUILD.bazel` / `.bzl` | — |
 
 ### 2. 模块内语言目录与归属规则（Level 1 → Level 2）
 
@@ -63,7 +63,7 @@ flowchart TB
 | `app/base/` | Kotlin | `base.apk` 产品壳（零可选扩展代码依赖）：`MainShellActivity`、`MainFragment`、常驻 WebView、同源 gRPC 宿主与统一权限弹窗，见[App 与启动架构](app-ui.md) |
 | `app/webui/` | Go、Kotlin、TS | 宿主原生管理界面（BSD-3-Clause 上游 Arcane）：独立 `:webui` `LifecycleService`（非 `EmployeeService`）、`gobind` `libasl.webui.so` 与压缩至 `assets/webui/` 的 SvelteKit 前端，见 [app/webui/AGENTS.md](../../app/webui/AGENTS.md) |
 | `app/devtools/` · `app/graphics/` | Kotlin | 分属 `split_devtools`（`DevToolsFragmentContributor`）与 `split_graphics`（`DisplayActivityOverride`、`DisplayShellActivity`、转场与 HUD，资源 ID `0x81`）的 UI 桥接分包 |
-| `app/fonts/` · `app/artwork/` · `app/benchmark/` | Bazel / PNG / Kotlin | 16 KiB `libasl.erofs.fonts.so` 共享字体、启动页构建期原图（[看板娘设定](../guide/mascot.md)）与 Macrobenchmark Profile 采集 |
+| `app/fonts/` · `app/artwork/` · `app/benchmark/` | Bazel / PNG / Kotlin | 16 KiB `libasl.erofs.fonts.so` 共享字体、启动页构建期原图（[看板娘设定](../assets/mascot.md)）与 Macrobenchmark Profile 采集 |
 | `devtools/python/{common,cli}/` · `devtools/kotlin/` | Python、Kotlin | 宿主跨平台 Fat APE `assets/host/devtools` 与 `:supervisor` `DevToolsProvider`（归属 `split_devtools`，资源 ID `0x80`，零 `runtime/` 依赖） |
 
 ### 2. 通用框架与契约（`framework/`、`bindings/`、`contracts/`）

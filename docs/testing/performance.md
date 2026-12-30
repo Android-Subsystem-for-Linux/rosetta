@@ -32,7 +32,7 @@ flowchart TB
 | **系统调用** | 工作量明确的 `getpid`、`futex`、`pipe`、`stat`、`socket`、`fork` 微基准 | 桥接、Sentry 处理、等待与唤醒的完整往返成本 | [执行成本](../results/shim.md#系统调用往返) |
 | **x64 对照** | 同一源码编译为 ARM64 与 x86_64，对照原生 ARM64、原版 Box64 与 shim x64 前端 | Box64 自身开销及 shim 相对同机原版 Box64 的开销；Box64 成绩不代表 shim | [执行成本](../results/shim.md#公开基准) |
 | **文件系统** | `decorfs` 宿主存储层 Go 微基准与 Sentry VFS `Shared`/`Exclusive` 路径对照，辅以完整容器遍历 | 桶/锁/写能力检查耗时、`Exclusive` 缓存收益与端到端遍历成本 | [文件系统成本](../results/filesystem.md) |
-| **图形与桌面** | 真机前台 `DisplayScreen`（`top-app`）：`graphics` 9 项回归门禁、`gpubench`（GFXBench 4.0/5.0 与 `vkmark`），以及实屏桌面 FPS、帧时间分位、HWC 图层、PSS 与 `EGL mtrack` | 桌面流畅度、离屏 GLES3/Vulkan 相对原生比例、Tier 1/2 差异与显存/CPU 开销 | [图形与桌面实测](../results/graphics-and-desktop.md) |
+| **图形与桌面** | 真机前台 `DisplayScreen`（`top-app`）：`graphics` 9 项回归门禁、`gpubench`（GFXBench 4.0/5.0 与 `vkmark`），以及实屏桌面 FPS、帧时间分位、HWC 图层、PSS 与 `EGL mtrack` | 桌面流畅度、离屏 GLES3/Vulkan 相对原生比例、Tier 1/2 差异与显存/CPU 开销 | [GPU 基准](../results/gpu.md) · [桌面实测](../results/desktop.md) · [编解码实测](../results/codec.md) |
 | **音频** | `//tests/device -- audio-oboe` 与容器内 `pacat` 播放回归，记录空闲与活跃态 CPU%、PSS、FD、硬件延迟、`memfd + srbchannel` A/B 与 Rewind | AAudio MMAP 通路延迟、零拷贝收益、多流混音开销与空闲归零回收 | [音频实测](../results/audio.md) |
 | **网络** | `//tests/device -- netbench`（预编译 ARM64 `iperf3` + `netperf`），覆盖 `native_lo`、`guest_lo`、`host`、`sandbox`、`bridge`、`bridge_c2c` 与 `-p` 发布 7 路径及分进程 CPU% | 各路径吞吐、PPS、RR/CRR 延迟与 `dockerd`/Sentry/执行端单位 CPU 效率 | [网络实测](../results/network.md) |
 | **端到端** | 完整 APK 与真实应用负载，保留进程分配、系统调用与多阶段交互 | 用户真实等待时间与整体资源占用是否回退 | 各专题结果页 |

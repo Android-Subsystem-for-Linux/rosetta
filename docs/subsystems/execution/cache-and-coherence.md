@@ -78,7 +78,7 @@ flowchart TB
 | 兼容身份与重定位 | 编译器指纹（含离线训练字典 `//runtime/executor/rust:shim_cache_dict`）与完整 `Target` 共同决定 group。流式 `Cache::key` 覆盖 `isa`、`entry & 0xfff`、各段相对偏移与字节及 `deferred` 相对偏移；4 KiB 对齐跨页重定位平移入口、原子续点、常数出口槽与指令相对数据，位置无关恢复表无需重定位，普通绝对数据地址仍要求精确 PC。`CachedPackage` 保留 `has_a64_exclusive` 标志 |
 | 缓存豁免 | JIT 改写页、执行映像入口、含 `Source.reads()` 折叠数据的产物、非默认浮点选项（`FASTNAN`/`FASTROUND`）及含 Soft-MMU 的去优化产物均不查也不写持久缓存；目录不可用时记一条告警并继续本地编译 |
 
-冷启收益见[图形与桌面性能](../../results/graphics-and-desktop.md)与[普通程序指令执行成本](../../results/shim.md)。
+冷启收益见[桌面与长稳实测](../../results/desktop.md)与[普通程序指令执行成本](../../results/shim.md)。
 
 ---
 

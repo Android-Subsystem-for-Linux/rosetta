@@ -40,7 +40,7 @@ flowchart LR
 
 ## 容器接入与接口契约
 
-完整 `dev.asl.*` 标签目录见[运行指南](../../guide/running.md#容器能力开关devasl-标签)，动态 FGS 清单聚合与重放机制见[服务、进程树与管理链](../process/architecture.md)。
+完整 `dev.asl.*` 标签目录见[能力标签字典](../../guide/labels.md)，动态 FGS 清单聚合与重放机制见[服务、进程树与管理链](../process/architecture.md)。
 
 | 维度 | 契约说明 |
 | --- | --- |

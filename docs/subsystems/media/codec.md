@@ -1,6 +1,6 @@
 # 硬件视频编解码（V4L2 M2M / VA-API）
 
-[文档目录](../../README.md) · [显示与图形总体架构](../graphics/architecture.md) · [摄像头子系统](camera.md) · [服务、进程树与管理链](../process/architecture.md) · [真机性能](../../results/graphics-and-desktop.md)
+[文档目录](../../README.md) · [显示与图形总体架构](../graphics/architecture.md) · [摄像头子系统](camera.md) · [服务、进程树与管理链](../process/architecture.md) · [编解码实测](../../results/codec.md)
 
 > 对应代码：`runtime/codec/` · `guest/codec/vaapi/` · `framework/media/` · `framework/ndk/` · `bindings/libyuv/` · `contracts/dbus/` · `runtime/sentry/go/pkg/sentry/extensions/v4l2/`
 
@@ -46,7 +46,7 @@ flowchart TB
 
 ## 容器接入与接口契约
 
-完整 `dev.asl.*` 标签目录见[运行指南](../../guide/running.md#容器能力开关devasl-标签)，`SharedSingleton` 与 `ContainerDriver` SPI 机制见[服务、进程树与管理链](../process/architecture.md)。
+完整 `dev.asl.*` 标签目录见[能力标签字典](../../guide/labels.md)，`SharedSingleton` 与 `ContainerDriver` SPI 机制见[服务、进程树与管理链](../process/architecture.md)。
 
 | 维度 | 契约说明 |
 | --- | --- |

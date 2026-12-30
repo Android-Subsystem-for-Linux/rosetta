@@ -75,7 +75,7 @@ Sentry 公共层 `extensions/internal/hostdev/` 统一提供 P2P D-Bus 拨号与
 | `/dev/xta64` | 始终注册；A64 -> x86/x64 执行映像设备，同时服务 Linux ELF（Box64/Box32）与原生 ARM64 Wine PE DLL | [`/dev/xta64` 接口](../execution/x64-compat.md#devxta64-执行接口) · [Wine 仿真器](../execution/wine-compat.md) |
 | `/dev/ntsync` | 始终注册；内置 Linux NT 同步原语设备，供 Wine/Proton 使用 | [NT 同步设备](#nt-同步设备) |
 | `/dev/dri/card0` · `renderD128` | `dev.asl.virtgpu.socket`；VirtIO-GPU DRM 主/渲染节点（`226:0`/`226:128`），支持 KMS、page-flip、EDID 与热插拔 | [图形架构](../graphics/architecture.md) |
-| `/dev/input/event0..6` | 随 `dev.asl.virtgpu.socket`；7 节点 `evdev` 虚拟输入设备（触摸屏、键盘、相对/绝对鼠标、直触手写笔、外接数位板、虚拟触控板） | [原生桌面与输入法](../graphics/desktop.md) |
+| `/dev/input/event0..6` | 随 `dev.asl.virtgpu.socket`；7 节点 `evdev` 虚拟输入设备（触摸屏、键盘、相对/绝对鼠标、直触手写笔、外接数位板、虚拟触控板） | [输入与外接投屏](../graphics/input-and-external.md) |
 | `/dev/video0..N` | `dev.asl.camera.socket`；V4L2 Capture 虚拟摄像头（`81:0..N`，后摄/前摄/外接） | [摄像头子系统](../media/camera.md) |
 | `/dev/video32` · `video33` | `dev.asl.codec.socket`；V4L2 M2M 硬件视频解码（`81:32`）与编码（`81:33`） | [硬件视频编解码](../media/codec.md) |
 | `/dev/tpm0` · `tpmrm0` | `dev.asl.tpm.socket`；虚拟 TPM 2.0 原始帧（`10:224`）与内核资源管理器（`{dyn}:65536`） | [虚拟 TPM 2.0](../devices/tpm.md) |

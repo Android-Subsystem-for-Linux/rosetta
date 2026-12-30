@@ -1,6 +1,6 @@
 # Rosetta 看板娘与视觉设定
 
-[文档目录](../README.md) · [应用界面与启动](../architecture/app-ui.md) · [模块职责](../architecture/modules.md) · [首页横幅](../assets/rosetta.webp)
+[文档目录](../README.md) · [应用界面与启动](../architecture/app-ui.md) · [模块职责](../architecture/modules.md) · [首页横幅](rosetta.webp)
 
 **本页为 Rosetta 旗舰 App 看板娘官方角色设定、视觉色板及仓库内原画与启动页素材归属的唯一权威说明。** 看板娘仅用于对外旗舰产品 **Rosetta** 的视觉形象，不向容器客体（`/mnt/asl/`）或内部 `ASL` 框架层暴露，遵守[内部与对外命名边界](../architecture/overview.md#内部与对外命名边界)。
 
@@ -10,11 +10,11 @@
 
 | 官方头像（眨眼比耶） | 官方肖像（异色瞳特写） |
 | :---: | :---: |
-| <img src="../assets/mascot/mascot-avatar.png" alt="Rosetta 看板娘官方头像" width="320" /> | <img src="../assets/mascot/mascot-portrait.png" alt="Rosetta 看板娘官方肖像" width="320" /> |
+| <img src="mascot/mascot-avatar.png" alt="Rosetta 看板娘官方头像" width="320" /> | <img src="mascot/mascot-portrait.png" alt="Rosetta 看板娘官方肖像" width="320" /> |
 
 ### 角色设定总图（三视图、表情、配件与色板）
 
-[![Rosetta 看板娘角色设定三视图与配件细节](../assets/mascot/mascot-character-sheet.png)](../assets/mascot/mascot-character-sheet.png)
+[![Rosetta 看板娘角色设定三视图与配件细节](mascot/mascot-character-sheet.png)](mascot/mascot-character-sheet.png)
 
 ---
 
@@ -29,7 +29,7 @@
 
 | 色板角色 | 工程应用 |
 |---|---|
-| **深梅紫** | 首页横幅 [rosetta.webp](../assets/rosetta.webp)、架构图核心容器与暗色展示卡基底 |
+| **深梅紫** | 首页横幅 [rosetta.webp](rosetta.webp)、架构图核心容器与暗色展示卡基底 |
 | **玫红 / 樱花粉** | 主强调色、重点按钮与卡片强调条 |
 | **浅粉底色（`#FAD2E8`）** | 启动窗口 `mascot_splash_background`（明暗统一浅粉配深色系统栏图标）与 `RosettaTheme` 玻璃边框微光 |
 | **琥珀金 / 熏衣草紫** | 钥匙瞳/发卡与关键性能高亮 / 架构图次级强调色 |
@@ -44,9 +44,9 @@
 |---|---|---|
 | [`app/artwork/mascot-splash-still.png`](../../app/artwork/mascot-splash-still.png) | 唯一构建期静态原图（2048×2048 透明 PNG），由 `//app/base:splash_portraits` 生成 API 29–30 六档密度 PNG 并复用于启动覆盖层与状态胶囊 | **是**（`//app/base`） |
 | [`app/base/src/main/res/drawable-anydpi-v31/mascot_splash.xml`](../../app/base/src/main/res/drawable-anydpi-v31/mascot_splash.xml) | API 31+ AndroidX SplashScreen 原生动画矢量（AVD） | **是**（`//app/base`） |
-| [`docs/assets/mascot/mascot-character-sheet.png`](../assets/mascot/mascot-character-sheet.png) | 角色三视图、表情、配件与色板设定总图 | 否 |
-| [`docs/assets/mascot/mascot-portrait.png`](../assets/mascot/mascot-portrait.png) | 高清肖像立绘原图（异色瞳特写） | 否 |
-| [`docs/assets/mascot/mascot-avatar.png`](../assets/mascot/mascot-avatar.png) | 官方头像原图（761×761） | 否 |
-| [`docs/assets/rosetta.webp`](../assets/rosetta.webp) | 仓库首页透明圆角横幅（1920×960 WebP） | 否 |
+| [`docs/assets/mascot/mascot-character-sheet.png`](mascot/mascot-character-sheet.png) | 角色三视图、表情、配件与色板设定总图 | 否 |
+| [`docs/assets/mascot/mascot-portrait.png`](mascot/mascot-portrait.png) | 高清肖像立绘原图（异色瞳特写） | 否 |
+| [`docs/assets/mascot/mascot-avatar.png`](mascot/mascot-avatar.png) | 官方头像原图（761×761） | 否 |
+| [`docs/assets/rosetta.webp`](rosetta.webp) | 仓库首页透明圆角横幅（1920×960 WebP） | 否 |
 
 运行时启动页与渲染衔接详见[App 与启动架构 — 启动页素材管线](../architecture/app-ui.md#启动页素材管线)。

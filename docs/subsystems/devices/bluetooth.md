@@ -38,7 +38,7 @@ flowchart LR
 
 ## 容器接入与接口契约
 
-完整 `dev.asl.*` 标签目录见[运行指南](../../guide/running.md#容器能力开关devasl-标签)，`SharedSingleton` 生命周期机制见[服务、进程树与管理链](../process/architecture.md)。
+完整 `dev.asl.*` 标签目录见[能力标签字典](../../guide/labels.md)，`SharedSingleton` 生命周期机制见[服务、进程树与管理链](../process/architecture.md)。
 
 | 维度 | 契约说明 |
 | --- | --- |
@@ -84,7 +84,7 @@ flowchart LR
 
 ## 能力边界与快速示例
 
-- **不支持的接口**：`HCI_CHANNEL_RAW` / `HCI_CHANNEL_USER`、A2DP/HFP、经典 HID/PAN、固定 Classic L2CAP PSM 一律返回 `EOPNOTSUPP` 或 MGMT `NOT_SUPPORTED`（音频走 [AudioService](../media/audio.md)，外接键鼠/手柄经 Android 与 [GraphicsService](../graphics/desktop.md) 虚拟 `evdev` 透传）。
+- **不支持的接口**：`HCI_CHANNEL_RAW` / `HCI_CHANNEL_USER`、A2DP/HFP、经典 HID/PAN、固定 Classic L2CAP PSM 一律返回 `EOPNOTSUPP` 或 MGMT `NOT_SUPPORTED`（音频走 [AudioService](../media/audio.md)，外接键鼠/手柄经 Android 与 [GraphicsService](../graphics/input-and-external.md) 虚拟 `evdev` 透传）。
 
 ```sh
 # 通过主机 Docker CLI 启用容器虚拟蓝牙

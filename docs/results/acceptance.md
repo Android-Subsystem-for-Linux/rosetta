@@ -1,6 +1,6 @@
 # 验收结果
 
-[文档目录](../README.md) · [验收契约](../testing/validation.md) · [一致性套件](../testing/conformance.md) · [执行成本](shim.md) · [图形与桌面](graphics-and-desktop.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [验收契约](../testing/validation.md) · [一致性套件](../testing/conformance.md) · [执行成本](shim.md) · [GPU 基准](gpu.md) · [桌面实测](desktop.md) · [编解码实测](codec.md) · [术语表](../guide/glossary.md)
 
 **本页汇总各验收域当前最新有效轮次的实测结果与覆盖边界。** ARM64 gVisor 基线通过 **255/259** 项（461/465 分片、14,231 测试体，与真机参考轮逐项零回退）；Box64 官方测试通过 **34/34** 项；`02eb7304` 完成 API 36 `16 KB Page Size` 模拟器全链路验证（`box64 --arch all` 57/58、定向 `upstream` 14/15 + `mmap_test` 119/120、Wine 11.16 无图形 E2E 全通）及 Redmi 4 KiB 真机零回退验证；Wine 11.16 图形 E2E 在 Mali-G76 真机经 `builtin:panvk-bifrost` 零拷贝全通。
 

@@ -1,6 +1,6 @@
 # 客体渲染栈（Vulkan / 桌面 OpenGL / EGL / GBM / Box64）
 
-[文档目录](../../README.md) · [显示与图形总体架构](architecture.md) · [原生桌面与输入法接入](desktop.md) · [第三方依赖](../../development/third-party.md) · [真机性能](../../results/graphics-and-desktop.md)
+[文档目录](../../README.md) · [显示与图形总体架构](architecture.md) · [桌面集成与代理](desktop-integration.md) · [第三方依赖](../../development/third-party.md) · [GPU 基准](../../results/gpu.md)
 
 > 对应代码：`guest/graphics/` · `runtime/graphics/rust/server/` · `runtime/graphics/kotlin/api/` · `runtime/graphics/kotlin/server/` · `runtime/graphics/assets/` · `bindings/adrenotools/`
 
@@ -101,4 +101,4 @@ flowchart LR
   - **客体库（`guest/graphics/pack_bundle.py`）**：AArch64 ELF64、GLIBC 上限 ≤ `2.38`、零 `DF_STATIC_TLS`、仅用 `DT_RPATH`、准确 `DT_SONAME` 与符号隔离（`libmobileglues.so` 零 `egl*`、`libasl.graphics.egl.so` 零 `gl*`、`libasl.graphics.vulkan.so` 仅导出 `vk_icd*`）；`libEGL_emulation.so` 与 `libGLESv{1_CM,2}_emulation.so` 以 `-Wl,-Bsymbolic-functions` 链接并在门禁中禁止内部 `egl*`/`gl*` 产生可介入 `R_AARCH64_JUMP_SLOT` 重定位，运行时仅以 `RTLD_NOW | RTLD_LOCAL`（无 `RTLD_DEEPBIND`）加载以兼容 `mozjemalloc`/`PartitionAlloc` 等进程全局分配器；Zink 库零动态 C11 线程符号且 `libgallium_zink.so` 必带 `NT_GNU_BUILD_ID`。客体 VA-API 驱动独立归属 `guest/codec/` 单独审计。
   - **宿主库与可选驱动分包（`android_elf_audit` + `apk_audit_test`）**：`split_graphics` 携带的 7 个宿主库与 `base` 共享的 `libyuv.so` 全部满足 16 KiB `PT_LOAD` 对齐与 API 29 符号闭包；分属 `graphics_{turnip,panvk,radv}` 的 4 份预编译开源 Vulkan 驱动同样经私有 `vendor_native_stub` 逐一通过 16 KiB 对齐、无 `DF_STATIC_TLS` 与 `HMI`/`vk_icdGetInstanceProcAddr` 导出审计，并满足 `ZIP_STORED` 16 KiB 数据偏移直映要求。
 
-图形基准与真机实测见[图形、桌面渲染与硬件解码性能](../../results/graphics-and-desktop.md)，构建与单测入口见[测试与工具索引](../../testing/overview.md)。
+图形基准与真机实测见[GPU 基准](../../results/gpu.md)与[桌面实测](../../results/desktop.md)，构建与单测入口见[测试与工具索引](../../testing/overview.md)。

@@ -20,7 +20,7 @@ flowchart TB
 |---|---|---|
 | **Rosetta / ASL** | `ASL` 为组织及内部框架、子系统、契约与 guest 表面的统一名称；`Rosetta` 仅作对外旗舰 App 产品名与分发产物前缀 | [设计原则](../architecture/overview.md#设计原则) |
 | **guest / host** | guest 是容器内运行的 Linux 程序及其视图；host 是承载它的 Android 系统 | [运行指南](running.md) |
-| **rootfs / OCI bundle** | rootfs 是设备上的容器根目录内容；OCI bundle 是宿主机上含 `config.json` 的配置目录 | [写 OCI bundle](running.md#写-oci-bundle) |
+| **rootfs / OCI bundle** | rootfs 是设备上的容器根目录内容；OCI bundle 是宿主机上含 `config.json` 的配置目录 | [写 OCI bundle](cli-and-oci.md#写-oci-bundle) |
 | **ISA / A64 / x86 / x64** | 指令集简称：A64 = ARM64/AArch64，x86 = 32 位 i386，x64 = 64 位 x86_64 | [执行引擎概览](../subsystems/execution/overview.md) |
 | **`xta64`** | X86/X64 to A64 兼容层：Linux 侧含 Box64/Box32 加载器，Wine 侧含 `asl.xtajit{64,}.dll` 仿真 DLL | [x64 兼容层](../subsystems/execution/x64-compat.md) · [Wine 仿真器](../subsystems/execution/wine-compat.md) |
 | **4 KiB / 16 KiB 子页虚拟化** | 16 KiB 宿主页内核上透明运行 4 KiB 客体页的三层方案（gVisor 相位对齐 + Executor 子页 PTE/`AliasPool` + DBT Soft-MMU） | [子页虚拟化](../subsystems/execution/subpage-virtualization.md) |

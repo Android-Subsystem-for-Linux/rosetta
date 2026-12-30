@@ -46,7 +46,7 @@ flowchart LR
 
 ## 容器接入与接口契约
 
-完整 `dev.asl.*` 标签目录见[运行指南](../../guide/running.md#容器能力开关devasl-标签)，模型暂存与编译缓存目录布局见[应用数据目录](../../architecture/storage-layout.md)。
+完整 `dev.asl.*` 标签目录见[能力标签字典](../../guide/labels.md)，模型暂存与编译缓存目录布局见[应用数据目录](../../architecture/storage-layout.md)。
 
 | 维度 | 契约说明 |
 | --- | --- |

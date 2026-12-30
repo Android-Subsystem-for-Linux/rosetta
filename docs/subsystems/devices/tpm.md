@@ -38,7 +38,7 @@ flowchart LR
 
 ## 容器接入与接口契约
 
-完整 `dev.asl.*` 标签目录见[运行指南](../../guide/running.md#容器能力开关devasl-标签)，宿主机目录归属与清理语义见[应用数据目录](../../architecture/storage-layout.md)。
+完整 `dev.asl.*` 标签目录见[能力标签字典](../../guide/labels.md)，宿主机目录归属与清理语义见[应用数据目录](../../architecture/storage-layout.md)。
 
 | 维度 | 契约说明 |
 | --- | --- |

@@ -1,6 +1,6 @@
 # 音频子系统性能与开销
 
-[文档目录](../README.md) · [音频子系统架构](../subsystems/media/audio.md) · [图形与桌面实测](graphics-and-desktop.md) · [测量方法](../testing/performance.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [音频子系统架构](../subsystems/media/audio.md) · [硬件编解码实测](codec.md) · [测量方法](../testing/performance.md) · [术语表](../guide/glossary.md)
 
 **按需单例 `AudioService` 在空闲态占 13.6 MiB PSS、0 条活跃音轨与 0.00% CPU；活跃播放自动协商 `shared memfd` 零拷贝与 AAudio MMAP Exclusive 直通，实测 Sink 延迟 25.9–27.9 ms，4 路并发低延迟播放下较纯 socket 降低总 CPU 2.23×。**
 

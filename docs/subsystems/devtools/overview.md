@@ -1,6 +1,6 @@
 # 宿主 DevTools CLI 与 Android 接入
 
-[文档目录](../../README.md) · [启动握手与流协议](protocol.md) · [容器引擎](../engine/overview.md) · [运行指南](../../guide/running.md#使用-devtools-runsc) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [启动握手与流协议](protocol.md) · [容器引擎](../engine/overview.md) · [进阶 CLI 与 OCI](../../guide/cli-and-oci.md#使用-devtools-runsc) · [术语表](../../guide/glossary.md)
 
 > 对应代码：`devtools/python/cli/` · `devtools/python/common/` · `devtools/kotlin/` · `app/devtools/`
 

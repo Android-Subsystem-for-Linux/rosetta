@@ -1,6 +1,6 @@
 # 应用界面、显示控制与启动管线
 
-[文档目录](../README.md) · [总体架构](overview.md) · [模块职责](modules.md) · [看板娘设定](../guide/mascot.md) · [运行指南](../guide/running.md)
+[文档目录](../README.md) · [总体架构](overview.md) · [模块职责](modules.md) · [看板娘设定](../assets/mascot.md) · [运行指南](../guide/running.md)
 
 **`app/` 是建立在通用框架之上的原生 Android 客户端（Jetpack Compose + Hilt + DataStore）。** 它通过 `SplitComponentFactory` 零跳转适配可选 `split_graphics` 分包，集成独立 `:webui` 宿主原生管理界面（`app/webui/`）与全屏虚拟显示器（`DisplayScreen`），并经 `StartupEngine` 并发冷启动 DAG 缩短首屏时间。
 
@@ -65,7 +65,7 @@ flowchart LR
 | **退出显示页** | 硬件层预热 `dashboardContainer` → 等 `postVisualStateCallback` 与 1 帧 VSync → 220 ms 缩放淡入 → 再等 2 帧 VSync 后关闭显示表面（容器继续运行） |
 | **返回与输入法** | `BackHandler` 优先关抽屉/软键盘并按偏好发送 `Esc`/`Alt+←`/`Super` 防误退；`libasl.graphics.client.so` 在 `ALooper` 线程处理多点触控、缩放平移、`GameTextInput` 中文/Emoji 与双向剪贴板；软键盘展开时合并 `WindowInsets.ime` 与辅助键栏高度，通知客体独占区并平滑抬升视口 |
 
-全面屏挖孔、手势区与旋转策略见[原生桌面 — 全面屏适配](../subsystems/graphics/desktop.md#全面屏挖孔系统手势与旋转)。
+全面屏挖孔、手势区与旋转策略见[输入与外接投屏 — 全面屏适配](../subsystems/graphics/input-and-external.md#3-全面屏挖孔系统手势与旋转)。
 
 ### 外接屏投屏引导与 OLED 伴侣界面（`app/graphics`）
 
@@ -126,6 +126,6 @@ flowchart TB
 
 ## 启动页素材管线
 
-看板娘官方视觉设定与构建/非构建资产边界单一维护于[看板娘与视觉设定](../guide/mascot.md)。构建期 `//app/base:splash_portraits` 将 `app/artwork/mascot-splash-still.png` 采样为 API 29–30 六档密度 PNG，API 31+ 播放原生 `AnimatedVectorDrawable`（1000 ms）；[App Lint 配置](../../app/base/lint.xml)对动画矢量豁免 `VectorPath`/`VectorRaster`，并对 Split `dist:title` 资源豁免 `UnusedResources`。
+看板娘官方视觉设定与构建/非构建资产边界单一维护于[看板娘与视觉设定](../assets/mascot.md)。构建期 `//app/base:splash_portraits` 将 `app/artwork/mascot-splash-still.png` 采样为 API 29–30 六档密度 PNG，API 31+ 播放原生 `AnimatedVectorDrawable`（1000 ms）；[App Lint 配置](../../app/base/lint.xml)对动画矢量豁免 `VectorPath`/`VectorRaster`，并对 Split `dist:title` 资源豁免 `UnusedResources`。
 
 官方参考：[AndroidX SplashScreen](https://developer.android.com/reference/kotlin/androidx/core/splashscreen/SplashScreen) · [启动主题迁移](https://developer.android.com/develop/ui/views/launch/splash-screen/migrate)。
