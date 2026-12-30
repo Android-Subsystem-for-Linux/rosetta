@@ -135,10 +135,10 @@
 								<button
 									{...props}
 									type="button"
-									class="flex w-full items-center justify-between rounded-lg border border-border/60 px-3 py-2 text-sm font-medium hover:bg-muted/30"
+									class="flex w-full items-center justify-between gap-2 rounded-lg border border-border/60 px-3 py-2 text-sm font-medium hover:bg-muted/30"
 								>
-									{d.label}
-									<ArrowDownIcon class={cn('size-4 transition-transform', dumpOpen[d.id] && '-rotate-180')} />
+									<span>{d.label}</span>
+									<ArrowDownIcon class={cn('size-4 shrink-0 transition-transform', dumpOpen[d.id] && '-rotate-180')} />
 								</button>
 							{/snippet}
 						</Collapsible.Trigger>

@@ -22,5 +22,5 @@
 	{:else}
 		<Icon class="size-4" />
 	{/if}
-	{label}
+	<span>{label}</span>
 </DropdownMenu.Item>

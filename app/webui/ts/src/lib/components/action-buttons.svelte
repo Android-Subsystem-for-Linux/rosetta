@@ -706,7 +706,7 @@
 {#snippet watchItem(onWatch: () => void, disabled: boolean, label = m.watch_output())}
 	<DropdownMenu.Item onclick={onWatch} {disabled}>
 		<TerminalIcon class="size-4" />
-		{label}
+		<span>{label}</span>
 	</DropdownMenu.Item>
 {/snippet}
 

@@ -26,6 +26,8 @@
 	const isSubPage = $derived(page.url.pathname !== rootUrl);
 	const pageTitle = $derived(getNavigationTitleForPath(page.url.pathname) ?? rootTitle);
 	const isReadOnly = $derived(settingsStore.readOnly);
+	let scrollY = $state(0);
+	const showStickyTitle = $derived(scrollY > 44);
 
 	let formState = $state.raw<SettingsFormState>();
 	let registeredForm: SettingsFormState | undefined;
@@ -57,12 +59,14 @@
 	}
 </script>
 
+<svelte:window bind:scrollY />
+
 <div class="flex h-full min-h-full flex-col">
 	<div class="min-w-0 flex-1">
 		{#if isSubPage}
 			<nav
 				aria-label={rootTitle}
-				class="sticky top-(--rosetta-inset-top) z-(--webui-z-sticky) -mx-3 mb-4 border-b border-border/60 bg-background/95 px-3 py-1.5 backdrop-blur-sm desktop-layout:hidden"
+				class="sticky top-(--rosetta-inset-top) z-(--webui-z-sticky) -mx-3 -mt-4 mb-4 border-b border-border/60 bg-background/95 px-3 py-1.5 backdrop-blur-sm desktop-layout:hidden"
 			>
 				<div class="flex min-w-0 items-center gap-2">
 					<WebuiButton
@@ -74,8 +78,10 @@
 						icon={ArrowLeftIcon}
 						customLabel={m.common_back_to({ resource: rootTitle })}
 					/>
-					<span class="h-4 w-px shrink-0 bg-border/70" aria-hidden="true"></span>
-					<span class="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{pageTitle}</span>
+					{#if showStickyTitle}
+						<span class="h-4 w-px shrink-0 bg-border/70" aria-hidden="true"></span>
+						<span class="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{pageTitle}</span>
+					{/if}
 				</div>
 			</nav>
 		{/if}

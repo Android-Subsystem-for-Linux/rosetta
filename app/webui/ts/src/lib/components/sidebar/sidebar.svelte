@@ -84,7 +84,8 @@
 			<SidebarItemGroup label={m.sidebar_overview()} items={overviewItems} />
 		{/if}
 		{#if adminItems.length > 0}
-			<SidebarItemGroup label={m.sidebar_administration()} items={adminItems} />
+			<Sidebar.Separator class="mx-auto my-1 w-[calc(100%-1rem)]" />
+			<SidebarItemGroup items={adminItems} />
 		{/if}
 	</Sidebar.Content>
 	<Sidebar.Footer collapsed={isCollapsed}>

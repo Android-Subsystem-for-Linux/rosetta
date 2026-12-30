@@ -282,7 +282,7 @@
 								<Alert.Title>{m.diagnostics_leaks_count({ count: diag.runtime.leakedGoroutines })}</Alert.Title>
 								<Alert.Description>
 									<div class="flex flex-wrap items-center gap-3">
-										{m.diagnostics_leaks_hint()}
+										<span>{m.diagnostics_leaks_hint()}</span>
 										<WebuiButton
 											action="base"
 											tone="outline"
@@ -434,11 +434,11 @@
 										</div>
 										<dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
 											<dt class="text-muted-foreground">{m.resource()}</dt>
-											<dd class="font-mono break-all text-foreground">{c.resourceId || '—'}</dd>
+											<dd class="font-mono break-words wrap-anywhere text-foreground">{c.resourceId || '—'}</dd>
 											<dt class="text-muted-foreground">{m.diagnostics_conn_client_ip()}</dt>
-											<dd class="font-mono break-all text-foreground">{c.clientIp || '—'}</dd>
+											<dd class="font-mono break-words wrap-anywhere text-foreground">{c.clientIp || '—'}</dd>
 											<dt class="text-muted-foreground">{m.common_user()}</dt>
-											<dd class="break-all text-foreground">{c.userId || '—'}</dd>
+											<dd class="break-words wrap-anywhere text-foreground">{c.userId || '—'}</dd>
 										</dl>
 									</div>
 								{/each}

@@ -54,6 +54,19 @@ export function rgba([r, g, b, a]) {
 	return alpha === 1 ? `rgb(${r},${g},${b})` : `rgba(${r},${g},${b},${alpha})`;
 }
 
+const COLOR_FN_RE = /\b(?:lab|lch|oklch|oklab|color)\([^()]*\)/gi;
+const HAS_COLOR_FN_RE = /\b(?:lab|lch|oklch|oklab|color)\(/i;
+export const HAS_UNSUPPORTED_COLOR_RE = /\b(?:lab|lch|oklch|oklab|color|color-mix)\(/i;
+
+/** Lowers static CSS Color 4 functions (`oklch`/`oklab`/`lab`/`lch`/`color()`) in `value` to sRGB. */
+export function lowerColorFunctionsInValue(value) {
+	if (!HAS_COLOR_FN_RE.test(value)) return value;
+	return value.replace(COLOR_FN_RE, (match) => {
+		const color = parseColor(match);
+		return color ? rgba(color) : match;
+	});
+}
+
 /** Companion property name for `name` at `alpha`. */
 export function companion(name, alpha) {
 	return `${name}-a${Math.round(clamp01(alpha) * 1000)}`;
@@ -101,8 +114,12 @@ function lowerMix(args, need) {
 	if (first === undefined || second === undefined) return null;
 	const parsePart = (part) => {
 		const tokens = splitTop(part, /\s/);
-		const last = tokens[tokens.length - 1];
-		if (tokens.length > 1 && /%$/.test(last)) return { color: tokens.slice(0, -1).join(' '), pct: last };
+		if (tokens.length > 1 && /%$/.test(tokens[tokens.length - 1])) {
+			return { color: tokens.slice(0, -1).join(' '), pct: tokens[tokens.length - 1] };
+		}
+		if (tokens.length > 1 && /%$/.test(tokens[0])) {
+			return { color: tokens.slice(1).join(' '), pct: tokens[0] };
+		}
 		return { color: part, pct: null };
 	};
 	const a = parsePart(first);
@@ -115,16 +132,21 @@ function lowerMix(args, need) {
 	const aLower = a.color.toLowerCase();
 	const bLower = b.color.toLowerCase();
 	if (bLower === 'transparent') {
+		if (p <= 0) return 'rgba(0,0,0,0)';
+		if (p >= 1) return a.color;
 		if (aLower === 'currentcolor') return 'currentcolor';
 		return varAtAlpha(a.color, p, need) ?? staticAtAlpha(a.color, p) ?? a.color;
 	}
 	if (aLower === 'transparent') {
+		if (q <= 0) return 'rgba(0,0,0,0)';
+		if (q >= 1) return b.color;
 		if (bLower === 'currentcolor') return 'currentcolor';
 		return varAtAlpha(b.color, q, need) ?? staticAtAlpha(b.color, q) ?? b.color;
 	}
 	const ca = parseColor(a.color);
 	const cb = parseColor(b.color);
 	if (ca && cb) {
+		if (p + q <= 0) return 'rgba(0,0,0,0)';
 		const t = p / (p + q);
 		return rgba(ca.map((v, i) => (i < 3 ? Math.round(v * t + cb[i] * (1 - t)) : v * t + cb[i] * (1 - t))));
 	}
@@ -139,7 +161,7 @@ function lowerMix(args, need) {
 export function lowerColorMix(value, need) {
 	let out = value;
 	for (;;) {
-		const start = out.lastIndexOf('color-mix(');
+		const start = out.toLowerCase().lastIndexOf('color-mix(');
 		if (start < 0) return out;
 		let depth = 0;
 		let end = start + 'color-mix'.length;
@@ -147,10 +169,19 @@ export function lowerColorMix(value, need) {
 			if (out[end] === '(') depth++;
 			if (out[end] === ')' && --depth === 0) break;
 		}
+		if (depth !== 0) return out;
 		const args = out.slice(start + 'color-mix('.length, end);
 		const lowered = lowerMix(args, need) ?? 'transparent';
 		out = out.slice(0, start) + lowered + out.slice(end + 1);
 	}
+}
+
+/** Lowers CSS Color 4 functions and `color-mix()` in a runtime CSS value or stylesheet string. */
+export function lowerRuntimeColorValue(value, need = () => {}) {
+	if (!value || !HAS_UNSUPPORTED_COLOR_RE.test(value)) return value;
+	let out = lowerColorFunctionsInValue(value);
+	if (out.toLowerCase().includes('color-mix(')) out = lowerColorMix(out, need);
+	return out;
 }
 
 /**
@@ -159,7 +190,7 @@ export function lowerColorMix(value, need) {
  * `need`.
  */
 export function companionsFor(name, value, alphas, need) {
-	const trimmed = value.trim();
+	const trimmed = value.replace(/\s*!important\s*$/i, '').trim();
 	const color = parseColor(trimmed);
 	if (color) return alphas.map((a) => [companion(name, a), rgba([color[0], color[1], color[2], color[3] * a])]);
 	const alias = trimmed.match(VAR);
@@ -175,4 +206,65 @@ export function companionsFor(name, value, alphas, need) {
 		});
 	}
 	return null;
+}
+
+/**
+ * Rewrites a runtime theme `<style>` stylesheet for Chromium 74-110: emits sRGB overrides for
+ * unsupported color functions (`oklch`/`oklab`/`lab`/`lch`/`color()`/`color-mix()`) and emits
+ * alpha companion variables (`--foo-a500`) for every referenced token, including aliases.
+ */
+export function lowerThemeStyleCss(css, colorNeeds) {
+	return (css ?? '').replace(/([^{}]+)\{([^{}]*)\}/g, (_, selector, body) => {
+		const lowered = [];
+		const byProp = new Map();
+		for (const raw of body.split(';')) {
+			const colon = raw.indexOf(':');
+			if (colon < 0) continue;
+			const prop = raw.slice(0, colon).trim();
+			const rawValue = raw.slice(colon + 1).trim();
+			if (!prop || !rawValue) continue;
+			const value = lowerRuntimeColorValue(rawValue);
+			if (value !== rawValue) lowered.push(`${prop}:${value}`);
+			if (prop.startsWith('--')) byProp.set(prop, value);
+		}
+		const needed = new Map();
+		const need = (name, alpha) => {
+			const rounded = Math.round(alpha * 1000) / 1000;
+			const set = needed.get(name) ?? new Set();
+			const before = set.size;
+			set.add(rounded);
+			needed.set(name, set);
+			return set.size !== before;
+		};
+		for (const prop of byProp.keys()) {
+			for (const alpha of colorNeeds[prop] ?? []) need(prop, alpha);
+		}
+		const emitted = new Map();
+		let progress = true;
+		while (progress) {
+			progress = false;
+			for (const [name, alphas] of needed) {
+				const value = byProp.get(name);
+				if (value === undefined) continue;
+				const done = emitted.get(name) ?? new Set();
+				const pending = [...alphas].filter((a) => !done.has(a));
+				if (pending.length === 0) continue;
+				const pairs = companionsFor(name, value, pending, (n, a) => {
+					if (need(n, a)) progress = true;
+				});
+				pending.forEach((a) => done.add(a));
+				emitted.set(name, done);
+				for (const [cProp, cVal] of pairs ?? []) lowered.push(`${cProp}:${cVal}`);
+				progress = true;
+			}
+		}
+		return lowered.length ? `${selector}{${lowered.join(';')}}` : '';
+	});
+}
+
+/** Lowers runtime-injected `<style>` CSS (e.g. CodeMirror themes) containing unsupported colors. */
+export function lowerDynamicStyleCss(css, need) {
+	if (!css || !HAS_UNSUPPORTED_COLOR_RE.test(css)) return '';
+	const next = lowerRuntimeColorValue(css, need);
+	return next === css ? '' : next;
 }

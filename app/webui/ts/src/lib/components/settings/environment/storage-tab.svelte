@@ -45,11 +45,11 @@
 	label: string,
 	info: string
 )}
-	<SettingsRow for={id} {label} layout="switch" {info} error={formInputs[key].error} lock={lock(key)}>
+	<SettingsRow for={id} {label} {info} error={formInputs[key].error} lock={lock(key)}>
 		{#snippet children({ describedBy, errorId })}
 			<Input
 				{id}
-				class="w-28"
+				class="w-full md:w-28"
 				type="number"
 				min={0}
 				max={100}
@@ -236,7 +236,6 @@
 		<SettingsRow
 			for="max-upload-size"
 			label={m.docker_max_upload_size_label()}
-			layout="switch"
 			info={m.docker_max_upload_size_description()}
 			error={formInputs.maxImageUploadSize.error}
 		>
@@ -255,7 +254,6 @@
 		<SettingsRow
 			for="git-sync-max-files"
 			label={m.git_sync_max_files_label()}
-			layout="switch"
 			info={m.git_sync_max_files_help()}
 			error={formInputs.gitSyncMaxFiles.error}
 		>
@@ -273,7 +271,6 @@
 		<SettingsRow
 			for="git-sync-max-total-size"
 			label={m.git_sync_max_total_size_label()}
-			layout="switch"
 			info={m.git_sync_max_total_size_help()}
 			error={formInputs.gitSyncMaxTotalSizeMb.error}
 		>
@@ -291,7 +288,6 @@
 		<SettingsRow
 			for="git-sync-max-binary-size"
 			label={m.git_sync_max_binary_size_label()}
-			layout="switch"
 			info={m.git_sync_max_binary_size_help()}
 			error={formInputs.gitSyncMaxBinarySizeMb.error}
 		>

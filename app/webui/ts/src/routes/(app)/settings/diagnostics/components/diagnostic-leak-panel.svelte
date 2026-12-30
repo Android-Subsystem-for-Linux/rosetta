@@ -91,8 +91,8 @@
 				{m.diagnostics_leaks_not_scanned()}
 			{:else if count > 0}
 				<span class="inline-flex items-center gap-1.5 font-medium">
-					<AlertIcon class="size-4" />
-					{m.diagnostics_leaks_count({ count })}
+					<AlertIcon class="size-4 shrink-0" />
+					<span>{m.diagnostics_leaks_count({ count })}</span>
 				</span>
 			{:else}
 				{m.diagnostics_leaks_none()}

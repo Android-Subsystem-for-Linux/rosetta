@@ -274,7 +274,7 @@
 		{#if canBrowseRegistry}
 			<DropdownMenu.Item onclick={() => goto(resolve('/(app)/images/registries/[id]', { id: item.id }))}>
 				<FolderOpenIcon class="size-4" />
-				{m.registries_browse()}
+				<span>{m.registries_browse()}</span>
 			</DropdownMenu.Item>
 		{/if}
 
@@ -290,7 +290,7 @@
 		<IfPermitted perm="registries:update">
 			<DropdownMenu.Item onclick={() => onEditRegistry(item)}>
 				<EditIcon class="size-4" />
-				{m.common_edit()}
+				<span>{m.common_edit()}</span>
 			</DropdownMenu.Item>
 		</IfPermitted>
 

@@ -472,20 +472,20 @@
 						</Alert.Root>
 					{/if}
 				</Tabs.Content>
-				<Tabs.Content value="vulnerabilities" class="mt-4">
+				<Tabs.Content value="vulnerabilities" class="mt-3 sm:mt-4">
 					{#if overview}
-						<div class="mb-3 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-muted-foreground">
-							<span>
+						<div class="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground sm:mb-3 sm:gap-x-5">
+							<span class="whitespace-nowrap">
 								{m.security_images_scanned()}:
 								<span class="font-medium text-foreground tabular-nums">
 									{overview.drivers.imagesScanned}/{overview.drivers.imagesTotal}
 								</span>
 							</span>
 							{#each severityItems as item (item.key)}
-								<span class="flex items-center gap-1.5">
+								<span class="flex items-center gap-1 whitespace-nowrap sm:gap-1.5">
 									<span class="{item.barClass} size-1.5 shrink-0 rounded-full" aria-hidden="true"></span>
 									<span class="font-semibold text-foreground tabular-nums">{item.count}</span>
-									{item.label}
+									<span>{item.label}</span>
 								</span>
 							{/each}
 						</div>

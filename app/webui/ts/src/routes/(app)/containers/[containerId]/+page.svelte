@@ -617,19 +617,19 @@
 </script>
 
 {#snippet containerHeader(container: ContainerDetails)}
-	<div class="flex min-w-0 items-start gap-3">
+	<div class="flex min-w-0 items-start gap-2 sm:gap-3">
 		<IconImage
 			src={containerIconUrl}
 			alt={containerDisplayName}
 			fallback={ContainersIcon}
-			class="size-5"
-			containerClass="mt-0.5 size-9 shrink-0"
+			class="size-4.5 sm:size-5"
+			containerClass="mt-0.5 size-8 shrink-0 sm:size-9"
 		/>
 		<div class="flex min-w-0 flex-1 flex-col gap-1">
 			<div class="flex min-w-0 items-center gap-1">
 				<EnvironmentDestinationSelect value={currentEnvId} variant="prefix" readonly />
 				<h1
-					class="min-w-0 truncate text-lg font-semibold sm:text-xl"
+					class="min-w-0 truncate text-base font-semibold sm:text-xl"
 					title={containerDisplayName}
 				>
 					{containerDisplayName}
@@ -637,14 +637,14 @@
 			</div>
 			<div class="flex flex-wrap items-center gap-1.5">
 				{#if container?.state}
-					<Badge variant={getStateBadgeVariant(container.state.status)} minWidth="20"
-						>{getContainerStatusLabel(container.state.status)}</Badge
-					>
+					<Badge variant={getStateBadgeVariant(container.state.status)} size="sm" class="whitespace-nowrap">
+						{getContainerStatusLabel(container.state.status)}
+					</Badge>
 				{/if}
 				{#if blockedTitle}
-					<Badge variant="amber" minWidth="20" title={blockedTitle}>{m.blocked()}</Badge>
+					<Badge variant="amber" size="sm" class="whitespace-nowrap" title={blockedTitle}>{m.blocked()}</Badge>
 				{:else if updateInfo?.hasUpdate}
-					<Badge variant="amber" minWidth="20">{m.sidebar_update_available()}</Badge>
+					<Badge variant="amber" size="sm" class="whitespace-nowrap">{m.sidebar_update_available()}</Badge>
 				{/if}
 				{#if project && composeInfo}
 					<Badge

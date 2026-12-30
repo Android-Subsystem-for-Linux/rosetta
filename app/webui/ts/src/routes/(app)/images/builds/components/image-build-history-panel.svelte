@@ -252,12 +252,12 @@
 		<DropdownMenu.Content align="end">
 			<DropdownMenu.Item onclick={() => openDetails(item)}>
 				<InfoIcon class="size-4" />
-				{m.common_view_details()}
+				<span>{m.common_view_details()}</span>
 			</DropdownMenu.Item>
 			{#if hasPermission('images:build', item.environmentId)}
 				<DropdownMenu.Item onclick={() => onApplyBuild(item, item.environmentId)}>
 					<RedeployIcon class="size-4" />
-					{m.build_rebuild()}
+					<span>{m.build_rebuild()}</span>
 				</DropdownMenu.Item>
 			{/if}
 		</DropdownMenu.Content>

@@ -753,10 +753,15 @@
 {/snippet}
 
 <div class="flex flex-col gap-4 pb-6">
-	<header class="flex flex-wrap items-start justify-between gap-4">
+	<header class="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
 		<h1 class="min-w-0 text-2xl font-semibold tracking-tight">{heroGreeting}</h1>
 
-		<div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
+		<div
+			class={cn(
+				'flex min-w-0 max-w-full flex-wrap items-center gap-2',
+				editingLayout ? 'w-full justify-start sm:w-auto sm:justify-end' : 'shrink-0 justify-end'
+			)}
+		>
 			{#if editingLayout}
 				<DropdownMenu.Root>
 					<DropdownMenu.Trigger>

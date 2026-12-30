@@ -43,43 +43,51 @@
 </script>
 
 <div
-	class="grid min-w-0 grid-cols-icon-content-action items-center gap-x-1.5 gap-y-0.5 rounded-md border px-2 py-1"
+	class="flex min-w-0 flex-col gap-2 rounded-md border px-2.5 py-2"
 	data-testid={resourceType ? `backup-policy-${resourceType}-${policy.id}` : undefined}
 >
-	<Badge variant={policy.enabled ? 'green' : 'gray'}>{policy.enabled ? m.common_enabled() : m.common_disabled()}</Badge>
-	<code class="truncate">{policy.schedule}</code>
-	<div class="flex items-center gap-1.5 justify-self-end">
-		{#if resourceType}
-			<Badge variant="purple">{backupManagementLabel(resourceType)}</Badge>
-		{/if}
-		<Badge variant="blue">{backupDestinationLabel(backupDestinationFromFlags(policy.localEnabled, policy.s3Enabled))}</Badge>
-		{#if onRun}
-			<WebuiButton
-				action="start"
-				size="icon"
-				icon={PlayIcon}
-				showLabel={false}
-				customLabel={m.system_volume_backups_run_now()}
-				onclick={onRun}
-				loading={running}
-				class="size-7"
-				disabled={runDisabled || running}
-			/>
-		{/if}
-		{#if onEdit}
-			<WebuiButton
-				action="edit"
-				size="icon"
-				icon={EditIcon}
-				showLabel={false}
-				customLabel={m.jobs_edit_schedule()}
-				onclick={onEdit}
-				class="size-7"
-				disabled={editDisabled}
-			/>
-		{/if}
+	<div class="flex min-w-0 items-center justify-between gap-2">
+		<div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+			<Badge variant={policy.enabled ? 'green' : 'gray'} class="shrink-0 whitespace-nowrap">
+				{policy.enabled ? m.common_enabled() : m.common_disabled()}
+			</Badge>
+			<code class="text-xs font-medium whitespace-nowrap text-foreground">{policy.schedule}</code>
+		</div>
+		<div class="flex shrink-0 items-center gap-1.5">
+			{#if onRun}
+				<WebuiButton
+					action="start"
+					size="icon"
+					icon={PlayIcon}
+					showLabel={false}
+					customLabel={m.system_volume_backups_run_now()}
+					onclick={onRun}
+					loading={running}
+					class="touch-hit relative size-8"
+					disabled={runDisabled || running}
+				/>
+			{/if}
+			{#if onEdit}
+				<WebuiButton
+					action="edit"
+					size="icon"
+					icon={EditIcon}
+					showLabel={false}
+					customLabel={m.jobs_edit_schedule()}
+					onclick={onEdit}
+					class="touch-hit relative size-8"
+					disabled={editDisabled}
+				/>
+			{/if}
+		</div>
 	</div>
-	<div class="col-span-full flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+	<div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground">
+		{#if resourceType}
+			<Badge variant="purple" size="sm" class="shrink-0 whitespace-nowrap">{backupManagementLabel(resourceType)}</Badge>
+		{/if}
+		<Badge variant="blue" size="sm" class="shrink-0 whitespace-nowrap">
+			{backupDestinationLabel(backupDestinationFromFlags(policy.localEnabled, policy.s3Enabled))}
+		</Badge>
 		<span class="whitespace-nowrap">
 			{policy.retentionCount === 0
 				? m.volume_backup_retention_all()
@@ -97,8 +105,9 @@
 				{backupStatusLabel(policy.lastRun.status)} · {formatDateTimeShort(policy.lastRun.createdAt)}
 			</span>
 		{/if}
+		{#if policy.s3Enabled && s3Name}
+			<span>·</span>
+			<span class="min-w-0 truncate" title={s3Name}>{s3Name}</span>
+		{/if}
 	</div>
-	{#if policy.s3Enabled && s3Name}
-		<span class="max-w-28 justify-self-end truncate" title={s3Name}>{s3Name}</span>
-	{/if}
 </div>

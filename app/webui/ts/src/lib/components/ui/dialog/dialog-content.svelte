@@ -48,7 +48,8 @@
 		{@render children?.()}
 		{#if showCloseButton}
 			<DialogPrimitive.Close
-				class="touch-hit absolute top-3.5 right-3.5 rounded-lg p-1.5 text-muted-foreground ring-offset-background transition-colors outline-none hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-hidden disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+				data-slot="dialog-close"
+				class="touch-hit absolute top-3.5 right-3.5 m-0 rounded-lg p-1.5 text-muted-foreground ring-offset-background transition-colors outline-none hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-hidden disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
 			>
 				<CloseIcon />
 				<span class="sr-only">{m.common_close()}</span>

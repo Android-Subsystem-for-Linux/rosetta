@@ -462,19 +462,19 @@
 					onclick={() => openRestore(item)}
 				>
 					<RestartIcon class="size-4" />
-					{m.volumes_backups_restore()}
+					<span>{m.volumes_backups_restore()}</span>
 				</DropdownMenu.Item>
 			{/if}
 			{#if canRestoreAsNew && item.files}
 				<DropdownMenu.Item disabled={item.status !== 'succeeded'} onclick={() => openRestoreAsNew(item)}>
 					<CopyIcon class="size-4" />
-					{m.restore_as_new_project()}
+					<span>{m.restore_as_new_project()}</span>
 				</DropdownMenu.Item>
 			{/if}
 			{#if canBackup}
 				<DropdownMenu.Item variant="destructive" disabled={item.status === 'running'} onclick={() => handleDelete(item)}>
 					<TrashIcon class="size-4" />
-					{m.common_remove()}
+					<span>{m.common_remove()}</span>
 				</DropdownMenu.Item>
 			{/if}
 		</RowActionsMenu>

@@ -98,7 +98,7 @@
 							aria-hidden="true"
 						/>
 						<span class="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-xs font-semibold tabular-nums">{group.count}</span>
-						<span class="min-w-0 flex-1 font-mono text-xs break-all text-foreground">{group.label}</span>
+						<span class="min-w-0 flex-1 font-mono text-xs break-words wrap-anywhere text-foreground">{group.label}</span>
 					</button>
 					{#if open}
 						<ol
@@ -107,8 +107,8 @@
 						>
 							{#each group.frames as frame, index (`${index}:${frame.file}:${frame.line}`)}
 								<li>
-									<div class="break-all">{frame.function}</div>
-									<div class="break-all text-muted-foreground">{frame.file}:{frame.line}</div>
+									<div class="break-words wrap-anywhere">{frame.function}</div>
+									<div class="break-words wrap-anywhere text-muted-foreground">{frame.file}:{frame.line}</div>
 								</li>
 							{/each}
 						</ol>
@@ -137,7 +137,7 @@
 								/>
 							</Table.Cell>
 							<Table.Cell><span class="font-semibold tabular-nums">{group.count}</span></Table.Cell>
-							<Table.Cell><span class="font-mono text-xs break-all">{group.label}</span></Table.Cell>
+							<Table.Cell><span class="font-mono text-xs break-words wrap-anywhere">{group.label}</span></Table.Cell>
 						</Table.Row>
 						{#if open}
 							<Table.Row variant="detail">
@@ -145,8 +145,8 @@
 									<ol transition:slide={{ duration: 200 }} class="space-y-1.5 px-6 py-4 font-mono text-2xs">
 										{#each group.frames as frame, index (`${index}:${frame.file}:${frame.line}`)}
 											<li>
-												<div class="break-all">{frame.function}</div>
-												<div class="break-all text-muted-foreground">{frame.file}:{frame.line}</div>
+												<div class="break-words wrap-anywhere">{frame.function}</div>
+												<div class="break-words wrap-anywhere text-muted-foreground">{frame.file}:{frame.line}</div>
 											</li>
 										{/each}
 									</ol>

@@ -9,7 +9,7 @@
 	import * as Drawer from '#lib/components/ui/drawer/index.js';
 	import { navigationItems, filterByPermissions } from '#lib/config/navigation-config.js';
 	import type { NavigationItem } from '#lib/config/navigation-config.js';
-	import { SearchIcon } from '#lib/icons/index.js';
+	import { ArrowRightIcon, SearchIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import userStore from '#lib/stores/user-store.svelte.js';
 	import type { PermissionsManifest } from '#lib/types/role.js';
@@ -32,21 +32,22 @@
 	const permitted = (items: NavigationItem[]) => filterByPermissions(items, currentUser ?? null, permissionsManifest);
 	const withChildren = (items: NavigationItem[]) => items.flatMap((item) => [item, ...(item.items ?? [])]);
 
-	// Resource pages come first, as in Docker Desktop; settings stay one tap away instead of listing every category.
+	// Resource pages come first, as in Docker Desktop; Settings sits in the fixed footer bar below.
 	const sections = $derived(
 		[
 			{ title: m.resources(), items: withChildren(permitted(navigationItems.resourceItems)) },
 			{ title: m.deploy(), items: withChildren(permitted(navigationItems.deployItems)) },
-			{ title: m.sidebar_overview(), items: permitted(navigationItems.overviewItems) },
-			{ title: m.sidebar_administration(), items: permitted(navigationItems.adminItems) }
+			{ title: m.sidebar_overview(), items: permitted(navigationItems.overviewItems) }
 		].filter((section) => section.items.length > 0)
 	);
+	const settingsItem = $derived(permitted(navigationItems.adminItems)[0] ?? null);
 
 	// Sub-pages share a URL prefix with their parent, so only the longest match is highlighted.
 	const activeUrl = $derived.by(() => {
 		const path = page.url.pathname;
+		const allItems = [...sections.flatMap((section) => section.items), ...(settingsItem ? [settingsItem] : [])];
 		let best = '';
-		for (const item of sections.flatMap((section) => section.items)) {
+		for (const item of allItems) {
 			if ((path === item.url || path.startsWith(item.url + '/')) && item.url.length > best.length) best = item.url;
 		}
 		return best;
@@ -111,7 +112,7 @@
 			<ActivityCenterTrigger mobile onOpen={close} />
 		</div>
 
-		<div {@attach yieldTopDragToDrawer} class="scrollbar-hide flex-1 overflow-y-auto overscroll-contain px-4 pt-2 pb-3">
+		<div {@attach yieldTopDragToDrawer} class="scrollbar-hide flex-1 overflow-y-auto overscroll-contain px-4 pt-2 pb-6">
 			{#each sections as section (section.title)}
 				<section class="pt-3">
 					<h4 class="mb-1.5 px-2 text-2xs font-semibold tracking-widest text-muted-foreground/70 uppercase">
@@ -152,14 +153,33 @@
 			{/each}
 		</div>
 
-		<div class="border-t border-border/60 px-4 pt-3 pb-(--rosetta-sheet-bottom)">
+		<div class="border-t border-border/60 px-4 pt-2.5 pb-(--rosetta-sheet-bottom)">
+			{#if settingsItem}
+				{@const SettingsNavIcon = settingsItem.icon}
+				{@const settingsActive = settingsItem.url === activeUrl}
+				<a
+					href={settingsItem.url}
+					onclick={close}
+					aria-current={settingsActive ? 'page' : undefined}
+					class={cn(
+						'mb-2.5 flex min-h-touch-target w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors active:scale-[0.99]',
+						settingsActive
+							? 'border-primary/50 bg-primary/10 text-primary'
+							: 'border-border/60 bg-muted/40 text-foreground active:bg-muted/70'
+					)}
+				>
+					<SettingsNavIcon class="size-4.5 shrink-0" aria-hidden="true" />
+					<span class="min-w-0 flex-1 truncate">{settingsItem.title}</span>
+					<ArrowRightIcon class="size-4 shrink-0 text-muted-foreground/70" aria-hidden="true" />
+				</a>
+			{/if}
 			<div class="flex items-center gap-2">
 				<ThemeModeSelector class="grid h-11 min-w-0 flex-1 grid-cols-3" />
 				<LocalePicker
 					inline={true}
 					id="mobileLocalePicker"
 					class="shrink-0"
-					triggerClass="h-11 w-28 px-2.5 text-xs"
+					triggerClass="h-11 w-auto min-w-22 max-w-28 px-2 text-xs"
 				/>
 			</div>
 		</div>

@@ -40,7 +40,7 @@
 </script>
 
 <Card.Root class="h-full min-w-0">
-	<dl class="flex h-full w-full items-start justify-center p-3 lg:px-5">
+	<dl class="flex h-full w-full items-start justify-center p-2 sm:p-3 lg:px-5">
 		{#if id === 'healthy'}
 			<StatStrip.Item
 				label={m.online_environments()}
@@ -80,7 +80,7 @@
 					{ value: updates.upToDate, tone: 'muted' }
 				]}
 			>
-				{updatesContext}
+				<span class="text-balance">{updatesContext}</span>
 			</StatStrip.Item>
 		{:else if id === 'risk'}
 			<StatStrip.Item
@@ -90,19 +90,21 @@
 				href={resolve('/(app)/security')}
 				loading={risk.loading}
 			>
-				<span class="inline-flex items-center gap-1.5">
+				<span class="inline-flex flex-wrap items-center justify-center gap-x-1 gap-y-0.5">
 					{#if risk.delta !== undefined && risk.delta !== 0}
-						<span class="inline-flex items-center gap-0.5">
+						<span class="inline-flex items-center gap-0.5 whitespace-nowrap">
 							{#if risk.delta > 0}
-								<ArrowUpIcon class="size-3.5 text-destructive" aria-hidden="true" />
+								<ArrowUpIcon class="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
 							{:else}
-								<ArrowDownIcon class="size-3.5 text-success" aria-hidden="true" />
+								<ArrowDownIcon class="size-3.5 shrink-0 text-success" aria-hidden="true" />
 							{/if}
-							{Math.abs(risk.delta)}
+							<span>{Math.abs(risk.delta)}</span>
 						</span>
-						<span>·</span>
+						<span aria-hidden="true">·</span>
 					{/if}
-					{risk.score === null ? m.vuln_no_scan() : m.vuln_known_exploited_count({ count: risk.knownExploited })}
+					<span class="whitespace-nowrap">
+						{risk.score === null ? m.vuln_no_scan() : m.vuln_known_exploited_count({ count: risk.knownExploited })}
+					</span>
 				</span>
 			</StatStrip.Item>
 		{:else}

@@ -138,7 +138,7 @@
 
 <ResourcePageLayout title={m.git_repositories_title()} {actionButtons}>
 	{#snippet mainContent()}
-		<Tabs.Root bind:value={tab}>
+		<Tabs.Root bind:value={tab} class="space-y-3">
 			{#if hasShownPermission('git-repositories:read')}
 				<Tabs.List>
 					<Tabs.Trigger value="repositories">{m.registries_repositories()}</Tabs.Trigger><Tabs.Trigger value="credentials">

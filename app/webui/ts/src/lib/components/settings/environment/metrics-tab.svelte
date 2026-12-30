@@ -30,11 +30,11 @@
 {/snippet}
 
 {#snippet numberRow(key: MetricsNumberKey, id: string, label: string, description: string, min: number, max: number)}
-	<SettingsRow for={id} {label} layout="switch" info={description} error={formInputs[key].error} lock={lock(key)}>
+	<SettingsRow for={id} {label} info={description} error={formInputs[key].error} lock={lock(key)}>
 		{#snippet children({ describedBy, errorId })}
 			<Input
 				{id}
-				class="w-28"
+				class="w-full md:w-28"
 				type="number"
 				{min}
 				{max}

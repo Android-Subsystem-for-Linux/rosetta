@@ -20,8 +20,14 @@ import postcss from 'postcss';
 import selectorNot from 'postcss-selector-not';
 import selectorParser from 'postcss-selector-parser';
 
-import { companionsFor, lowerColorMix, parseColor, rgba } from './css-color.mjs';
-import { flexGapSheet, lowerComparisons, lowerLogicalAndModernProps, splitTopLevel } from './css-modern.mjs';
+import { companionsFor, lowerColorFunctionsInValue, lowerColorMix } from './css-color.mjs';
+import {
+	collectContentsSelectors,
+	flexGapSheet,
+	lowerComparisons,
+	lowerLogicalAndModernProps,
+	splitTopLevel
+} from './css-modern.mjs';
 
 const TARGETS = { chrome: 74 << 16 };
 
@@ -295,36 +301,38 @@ function lowerColorFunctions(root) {
 		}
 	});
 	root.walkDecls((decl) => {
-		if (!/\b(lab|lch|oklch|oklab|color)\(/.test(decl.value)) return;
-		decl.value = decl.value.replace(/\b(?:lab|lch|oklch|oklab|color)\([^()]*\)/g, (match) => {
-			const color = parseColor(match);
-			return color ? rgba(color) : match;
-		});
+		decl.value = lowerColorFunctionsInValue(decl.value);
 	});
 }
 
-function lowerColors(root) {
-	const needs = new Map();
-	const need = (name, alpha) => {
-		const set = needs.get(name) ?? new Set();
-		const size = set.size;
-		set.add(Math.round(alpha * 1000) / 1000);
-		needs.set(name, set);
-		return set.size !== size;
-	};
+function recordColorNeed(needs, name, alpha) {
+	const set = needs.get(name) ?? new Set();
+	const size = set.size;
+	set.add(Math.round(alpha * 1000) / 1000);
+	needs.set(name, set);
+	return set.size !== size;
+}
+
+function rewriteColorMix(root, needs) {
+	const need = (name, alpha) => recordColorNeed(needs, name, alpha);
 	// Tailwind pairs each color-mix() rule with an opaque fallback before it; the lowered rule replaces it.
 	root.walkAtRules('supports', (rule) => {
 		if (rule.params.includes('color-mix(') || rule.params.includes('lab(')) rule.replaceWith(rule.nodes);
 	});
 	root.walkDecls((decl) => {
-		if (decl.value.includes('color-mix(')) decl.value = lowerColorMix(decl.value, need);
+		if (decl.value.toLowerCase().includes('color-mix(')) decl.value = lowerColorMix(decl.value, need);
 	});
+}
+
+function emitColorCompanions(roots, needs) {
 	const declarations = new Map();
-	root.walkDecls(/^--/, (decl) => {
-		const list = declarations.get(decl.prop) ?? [];
-		list.push(decl);
-		declarations.set(decl.prop, list);
-	});
+	for (const root of roots) {
+		root.walkDecls(/^--/, (decl) => {
+			const list = declarations.get(decl.prop) ?? [];
+			list.push(decl);
+			declarations.set(decl.prop, list);
+		});
+	}
 	const emitted = new Map();
 	let progress = true;
 	while (progress) {
@@ -335,7 +343,7 @@ function lowerColors(root) {
 				const pending = [...alphas].filter((a) => !done.has(a));
 				if (pending.length === 0) continue;
 				const pairs = companionsFor(name, decl.value, pending, (n, a) => {
-					if (need(n, a)) progress = true;
+					if (recordColorNeed(needs, n, a)) progress = true;
 				});
 				pending.forEach((a) => done.add(a));
 				emitted.set(decl, done);
@@ -344,7 +352,6 @@ function lowerColors(root) {
 			}
 		}
 	}
-	return needs;
 }
 
 const COMPOSED_TRANSFORM =
@@ -404,25 +411,54 @@ function lower(css, filename) {
 }
 
 /**
+ * Lowers a set of stylesheets together for Chromium 74-110 so `color-mix()` alpha companions
+ * referenced in lazy route/component chunks (e.g. `network-diagram`, `editor`) are emitted next to
+ * their base custom property declarations in the root theme sheet, and `display: contents`
+ * selectors are shared across flex-gap lowering.
+ */
+export function legacyStylesheets(entries) {
+	const colorNeeds = new Map();
+	const contentsSet = new Set();
+	const warnings = [];
+	const parsed = entries.map(({ css, filename }) => {
+		const warn = (message) => warnings.push(`${filename}: ${message}`);
+		const root = postcss.parse(css, { from: filename });
+		unwrapPropertyFallback(root);
+		flattenLayers(root);
+		lowerSelectors(root, warn);
+		lowerColorFunctions(root);
+		rewriteColorMix(root, colorNeeds);
+		for (const sel of collectContentsSelectors(root)) contentsSet.add(sel);
+		return { filename, root };
+	});
+	emitColorCompanions(
+		parsed.map((p) => p.root),
+		colorNeeds
+	);
+	const contentsSelectors = [...contentsSet];
+	let emittedReset = false;
+	const sheets = parsed.map(({ filename, root }) => {
+		lowerIndividualTransforms(root);
+		lowerLogicalAndModernProps(root);
+		lowerComparisons(root);
+		const gaps = flexGapSheet(root, { contentsSelectors, includeReset: !emittedReset });
+		lowerComparisons(gaps);
+		const minNodes = emittedReset ? 0 : 1;
+		const hasFlexGap = gaps.nodes.length > minNodes;
+		if (hasFlexGap) emittedReset = true;
+		const legacy = lower(root.toString(), filename);
+		const flexGap = hasFlexGap ? lower(gaps.toString(), filename) : '';
+		return { filename, legacy, flexGap };
+	});
+	return { sheets, colorNeeds, warnings };
+}
+
+/**
  * Lowers one stylesheet for Chromium 74-110. Returns the legacy stylesheet, its flex-gap
  * companion sheet (empty when the sheet has no flex or gap rules), the color variables mixed
  * with alpha, and any selector-approximation warnings.
  */
 export function legacyStylesheet(css, filename) {
-	const warnings = [];
-	const warn = (message) => warnings.push(`${filename}: ${message}`);
-	const root = postcss.parse(css, { from: filename });
-	unwrapPropertyFallback(root);
-	flattenLayers(root);
-	lowerSelectors(root, warn);
-	lowerColorFunctions(root);
-	const colorNeeds = lowerColors(root);
-	lowerIndividualTransforms(root);
-	lowerLogicalAndModernProps(root);
-	lowerComparisons(root);
-	const gaps = flexGapSheet(root);
-	lowerComparisons(gaps);
-	const legacy = lower(root.toString(), filename);
-	const flexGap = gaps.nodes.length > 1 ? lower(gaps.toString(), filename) : '';
-	return { legacy, flexGap, colorNeeds, warnings };
+	const { sheets, colorNeeds, warnings } = legacyStylesheets([{ css, filename }]);
+	return { legacy: sheets[0].legacy, flexGap: sheets[0].flexGap, colorNeeds, warnings };
 }

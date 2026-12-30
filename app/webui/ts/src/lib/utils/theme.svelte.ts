@@ -1,5 +1,6 @@
 import type { ThemeDefinition } from '#lib/types/ui/theme.js';
 import type { ApplicationTheme, ThemePalette } from '#lib/types/user.js';
+import { colorWithAlpha, parseSrgbColor, toSrgbColor } from '#lib/utils/color.js';
 import { trySync } from '#lib/utils/try-catch.js';
 
 type ThemePreview = Pick<ThemePalette, 'background' | 'sidebar' | 'card' | 'border' | 'foreground' | 'primary'>;
@@ -55,7 +56,7 @@ function buildThemeCss(theme: ThemeDefinition): string {
 			'glass-base': 'var(--surface)',
 			'glass-tint': 'var(--primary)'
 		})
-			.map(([token, value]) => `--${token}: ${value};`)
+			.map(([token, value]) => `--${token}: ${toSrgbColor(value)};`)
 			.join(' ')} }`;
 
 	return [
@@ -123,12 +124,12 @@ export function resolveThemePrimary(isDarkMode: boolean): string {
 		return isDarkMode ? DEFAULT_ACCENT_COLOR_DARK : DEFAULT_ACCENT_COLOR;
 	}
 
-	return isDarkMode ? theme.dark.primary : theme.light.primary;
+	return toSrgbColor(isDarkMode ? theme.dark.primary : theme.light.primary);
 }
 
 export function resolveLogoColor(isDarkMode: boolean): string {
 	if (appearanceState.accent !== 'default' && appearanceState.accent !== 'theme') {
-		return appearanceState.accent;
+		return toSrgbColor(appearanceState.accent);
 	}
 
 	return resolveThemePrimary(isDarkMode);
@@ -218,7 +219,7 @@ function syncBrowserThemeColor(): void {
 
 export function applyAccentColor(accentValue: string) {
 	const normalizedAccent = accentValue === 'theme' ? 'default' : accentValue;
-	const resolvedAccent = normalizedAccent === 'default' ? DEFAULT_ACCENT_COLOR : normalizedAccent;
+	const resolvedAccent = toSrgbColor(normalizedAccent === 'default' ? DEFAULT_ACCENT_COLOR : normalizedAccent);
 	appearanceState.accent = normalizedAccent;
 
 	if (typeof document === 'undefined') {
@@ -239,7 +240,7 @@ export function applyAccentColor(accentValue: string) {
 	const foregroundColor = getContrastingForeground(resolvedAccent);
 	document.documentElement.style.setProperty('--primary-foreground', foregroundColor);
 
-	const ringColor = `color-mix(in srgb, ${resolvedAccent} 50%, transparent)`;
+	const ringColor = colorWithAlpha(resolvedAccent, 0.5);
 	document.documentElement.style.setProperty('--ring', ringColor);
 	document.documentElement.style.setProperty('--sidebar-ring', ringColor);
 
@@ -248,25 +249,33 @@ export function applyAccentColor(accentValue: string) {
 
 function getContrastingForeground(color: string): string {
 	const brightness = getColorBrightness(color);
-	return brightness < 0.55 ? 'oklch(0.98 0 0)' : 'oklch(0.09 0 0)';
+	return brightness < 0.55 ? '#fafafa' : '#171717';
 }
 
 function getColorBrightness(color: string): number {
-	const tempElement = document.createElement('div');
-	tempElement.style.color = color;
-	document.body.appendChild(tempElement);
+	const parsed = parseSrgbColor(color);
+	let r: number;
+	let g: number;
+	let b: number;
 
-	const computedColor = window.getComputedStyle(tempElement).color;
-	document.body.removeChild(tempElement);
+	if (parsed) {
+		[r, g, b] = parsed;
+	} else {
+		const tempElement = document.createElement('div');
+		tempElement.style.color = color;
+		document.body.appendChild(tempElement);
 
-	const rgbMatch = computedColor.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
-	if (!rgbMatch) {
-		return 0.5;
+		const computedColor = window.getComputedStyle(tempElement).color;
+		document.body.removeChild(tempElement);
+
+		const rgbMatch = computedColor.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+		if (!rgbMatch) {
+			return 0.5;
+		}
+		r = Number.parseInt(rgbMatch[1] ?? '0', 10);
+		g = Number.parseInt(rgbMatch[2] ?? '0', 10);
+		b = Number.parseInt(rgbMatch[3] ?? '0', 10);
 	}
-
-	const r = Number.parseInt(rgbMatch[1] ?? '0', 10);
-	const g = Number.parseInt(rgbMatch[2] ?? '0', 10);
-	const b = Number.parseInt(rgbMatch[3] ?? '0', 10);
 
 	const sR = r / 255;
 	const sG = g / 255;

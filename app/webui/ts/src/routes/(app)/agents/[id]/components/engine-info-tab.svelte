@@ -47,7 +47,7 @@
 	{:else if entry.kind === 'block'}
 		<div class="space-y-1.5 py-2.5">
 			<div class="text-sm text-muted-foreground">{entry.label}</div>
-			<div class="max-h-48 overflow-y-auto rounded-md bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed break-all">
+			<div class="max-h-48 overflow-y-auto rounded-md bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed break-words wrap-anywhere">
 				{entry.value}
 			</div>
 		</div>
@@ -78,14 +78,16 @@
 			</Alert.Root>
 		{/if}
 
-		<div class="flex flex-wrap items-end gap-x-8 gap-y-3 border-b border-border/50 pb-4">
+		<div
+			class="grid grid-cols-2 gap-x-4 gap-y-3 border-b border-border/50 pb-4 sm:grid-cols-4 lg:flex lg:flex-wrap lg:items-end lg:gap-x-8"
+		>
 			{#each view.stats as stat (stat.label)}
-				<div class="flex flex-col gap-0.5">
+				<div class="flex min-w-0 flex-col gap-0.5">
 					<div class="flex items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground">
 						{#if stat.dot}
 							<span class="size-2 shrink-0 rounded-full {stat.dot}"></span>
 						{/if}
-						{stat.label}
+						<span>{stat.label}</span>
 					</div>
 					<span class="text-xl font-semibold tabular-nums">{stat.value ?? '-'}</span>
 				</div>

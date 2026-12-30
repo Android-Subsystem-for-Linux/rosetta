@@ -91,7 +91,7 @@
 	import { createDashboardWidget, pinDashboardAction } from '#lib/utils/dashboard-layout.js';
 	import { getStatusVariant, getThemedIconUrl } from '#lib/utils/docker.js';
 	import { environmentName, listScopes } from '#lib/utils/environments.js';
-	import { capitalizeFirstLetter, withOccurrenceKeys } from '#lib/utils/formatting.js';
+	import { withOccurrenceKeys } from '#lib/utils/formatting.js';
 	import { gitOpsComposeEditUrl, gitOpsFileEditUrl, gitOpsProjectUrl } from '#lib/utils/gitops.js';
 	import { toGitRouteUrl, toSafeHref } from '#lib/utils/navigation.js';
 	import { changedFields } from '#lib/utils/payload.js';
@@ -122,6 +122,7 @@
 	import ProjectJobsPanel from '../components/project-jobs-panel.svelte';
 	import ProjectsLogsPanel from '../components/project-logs-panel.svelte';
 	import ProjectServicesPanel from '../components/project-services-panel.svelte';
+	import { getProjectStatusLabel } from '../projects-table.helpers';
 	import {
 		planProjectWorkspaceFileCreate,
 		planProjectWorkspaceFileRename,
@@ -2096,8 +2097,8 @@
 		{#if showTooltip}
 			<WebuiTooltip.Root>
 				<WebuiTooltip.Trigger>
-					<Badge variant={getStatusVariant(project.status)} minWidth="20">
-						{capitalizeFirstLetter(project.status)}
+					<Badge variant={getStatusVariant(project.status)} size="sm" class="whitespace-nowrap">
+						{getProjectStatusLabel(project.status)}
 					</Badge>
 				</WebuiTooltip.Trigger>
 				<WebuiTooltip.Content>
@@ -2105,8 +2106,8 @@
 				</WebuiTooltip.Content>
 			</WebuiTooltip.Root>
 		{:else}
-			<Badge variant={getStatusVariant(project.status)} minWidth="20">
-				{capitalizeFirstLetter(project.status)}
+			<Badge variant={getStatusVariant(project.status)} size="sm" class="whitespace-nowrap">
+				{getProjectStatusLabel(project.status)}
 			</Badge>
 		{/if}
 	{/if}
@@ -2580,16 +2581,16 @@
 {/snippet}
 
 {#snippet projectHeader(project: Project)}
-	<div class="flex min-w-0 items-start gap-2.5">
+	<div class="flex min-w-0 items-start gap-2 sm:gap-2.5">
 		<IconImage
 			src={getThemedIconUrl(project, mode.current)}
 			alt={project.name}
 			fallback={ProjectsIcon}
-			class="size-6"
-			containerClass="size-9 bg-transparent ring-0"
+			class="size-5 sm:size-6"
+			containerClass="size-8 bg-transparent ring-0 sm:size-9"
 		/>
 		<div class="min-w-0 flex-1">
-			<div class="flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+			<div class="flex min-h-8 min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 sm:min-h-9 sm:gap-x-2">
 				<div class="flex min-w-0 items-center">
 					<EnvironmentDestinationSelect value={envId} variant="prefix" readonly />
 					<ProjectDirectorySelect value={project.projectsRoot} environmentId={envId} readonly />
@@ -2603,19 +2604,13 @@
 						canEdit={canEditName}
 						disabledMessage={nameDisabledMessage}
 						onCommit={saveNameIfChanged}
-						class="max-w-40 min-w-0 sm:max-w-56 md:max-w-72 lg:max-w-88"
+						class="max-w-48 min-w-0 sm:max-w-56 md:max-w-72 lg:max-w-88"
 					/>
 				</div>
 				{@render projectStatus(project)}
 				{#if project.isArchived}
-					<Badge variant="gray" minWidth="20">{m.projects_archived_badge()}</Badge>
+					<Badge variant="gray" size="sm" class="whitespace-nowrap">{m.projects_archived_badge()}</Badge>
 				{/if}
-				<ProjectTagEditor
-					tags={project.tags ?? []}
-					availableTags={availableProjectTags}
-					canEdit={canUpdateProject}
-					onToggle={handleProjectTagToggle}
-				/>
 				<ProjectUpdateItem
 					updateInfo={project.updateInfo}
 					environmentId={envId}
@@ -2625,9 +2620,15 @@
 				/>
 			</div>
 
-			{#if project.urls && project.urls.length > 0}
+			{#if (project.tags && project.tags.length > 0) || canUpdateProject || (project.urls && project.urls.length > 0)}
 				<div class="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
-					{#each project.urls as { url, label } (url)}
+					<ProjectTagEditor
+						tags={project.tags ?? []}
+						availableTags={availableProjectTags}
+						canEdit={canUpdateProject}
+						onToggle={handleProjectTagToggle}
+					/>
+					{#each project.urls ?? [] as { url, label } (url)}
 						<a
 							class="inline-flex h-6 max-w-40 min-w-0 items-center gap-1.5 rounded-lg border border-info/20 bg-background/70 px-2.5 text-xs font-semibold ring-offset-background transition-colors hover:border-info/40 hover:bg-info/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none sm:max-w-56 md:max-w-72 dark:bg-info/20 dark:hover:bg-info/30"
 							href={toSafeHref(url)}
@@ -2635,7 +2636,7 @@
 							rel="external noopener noreferrer"
 							title={url}
 						>
-							<GlobeIcon class="size-3 text-info" />
+							<GlobeIcon class="size-3 shrink-0 text-info" />
 							<span class="truncate">{label || formatUrlLabel(url)}</span>
 						</a>
 					{/each}

@@ -17,7 +17,7 @@
 		items,
 		label
 	}: {
-		label: string;
+		label?: string;
 		items: {
 			title: string;
 			url: ResolvedPathname;
@@ -100,7 +100,9 @@
 {/snippet}
 
 <Sidebar.Group>
-	<Sidebar.GroupLabel>{label}</Sidebar.GroupLabel>
+	{#if label}
+		<Sidebar.GroupLabel>{label}</Sidebar.GroupLabel>
+	{/if}
 	<Sidebar.Menu>
 		{#each enhancedItems as item (item.url)}
 			{#if (item.items?.length ?? 0) > 0}

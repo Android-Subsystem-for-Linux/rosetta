@@ -203,7 +203,7 @@
 		{#if item.injectIntoContainers}
 			<Badge variant="blue" size="sm" title={m.inject_into_all_containers()}>
 				<ContainersIcon class="size-3" />
-				{m.injected()}
+				<span>{m.injected()}</span>
 			</Badge>
 		{/if}
 	</div>
@@ -213,14 +213,14 @@
 	{#if item.origin === 'manual'}
 		<Badge variant="amber" size="sm">
 			<LockIcon class="size-3" />
-			{m.manual()}
+			<span>{m.manual()}</span>
 		</Badge>
 	{:else}
 		<WebuiTooltip.Root>
 			<WebuiTooltip.Trigger>
 				<Badge variant="gray" size="sm">
 					<ApiKeyIcon class="size-3" />
-					{item.providerName}
+					<span>{item.providerName}</span>
 				</Badge>
 			</WebuiTooltip.Trigger>
 			<WebuiTooltip.Content>{item.presetLabel}</WebuiTooltip.Content>
@@ -288,7 +288,7 @@
 				<IfPermitted perm="variables:update" envId={GLOBAL_SCOPE}>
 					<DropdownMenu.Item onclick={() => onEditVariable(item.variable)}>
 						<EditIcon class="size-4" />
-						{m.common_edit()}
+						<span>{m.common_edit()}</span>
 					</DropdownMenu.Item>
 				</IfPermitted>
 				<IfPermitted perm="variables:delete" envId={GLOBAL_SCOPE}>
@@ -298,7 +298,7 @@
 				<IfPermitted perm="variables:providers:update" envId={GLOBAL_SCOPE}>
 					<DropdownMenu.Item onclick={() => onEditProvider(item.provider)}>
 						<EditIcon class="size-4" />
-						{m.edit_provider()}
+						<span>{m.edit_provider()}</span>
 					</DropdownMenu.Item>
 				</IfPermitted>
 				<IfPermitted perm="variables:providers:refresh" envId={GLOBAL_SCOPE}>

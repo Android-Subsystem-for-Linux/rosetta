@@ -65,10 +65,10 @@
 	</div>
 {/if}
 
-<div class={cn('space-y-6 pb-8', className)}>
+<div class={cn('space-y-6 pb-20 desktop-layout:pb-8', className)}>
 	<div class="space-y-3">
 		<div class="flex flex-wrap items-start justify-between gap-3">
-			<div class="flex min-w-0 flex-1 items-start gap-2">
+			<div class="flex min-w-48 flex-1 items-start gap-2">
 				{#if backUrl}
 					<WebuiButton action="base" tone="ghost" size="icon" href={backUrl} class="size-8 shrink-0" title={backLabel}>
 						<ArrowLeftIcon class="size-4" />
@@ -90,7 +90,7 @@
 				</div>
 			</div>
 
-			<ActionButtonGroup buttons={actions} class="shrink-0" />
+			<ActionButtonGroup buttons={actions} class="ml-auto shrink-0" />
 		</div>
 
 		{@render headerExtra?.()}

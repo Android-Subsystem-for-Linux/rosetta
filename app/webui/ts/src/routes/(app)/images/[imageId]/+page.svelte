@@ -402,15 +402,15 @@
 						{#if hasPinnedRefs}
 							<div class="space-y-2">
 								<span class="inline-flex items-center gap-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-									<TagIcon class="size-4" />
-									{m.images_pinned_references()}
+									<TagIcon class="size-4 shrink-0" />
+									<span>{m.images_pinned_references()}</span>
 								</span>
 								<div class="flex flex-col gap-2">
 									{#each pinnedRefs as pin (pin)}
 										<div
 											class="flex max-w-2xl items-center justify-between gap-2 rounded-lg border border-border/50 bg-muted/40 p-2.5"
 										>
-											<span class="font-mono text-xs break-all text-foreground select-all" title={m.common_click_to_select()}>
+											<span class="font-mono text-xs break-words wrap-anywhere text-foreground select-all" title={m.common_click_to_select()}>
 												{pin}
 											</span>
 											<CopyButton text={pin} size="icon" class="size-7 shrink-0" />
@@ -423,8 +423,8 @@
 						{#if hasTags}
 							<div class="flex flex-wrap items-center gap-2">
 								<span class="inline-flex items-center gap-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-									<TagIcon class="size-4" />
-									{m.common_tags()}
+									<TagIcon class="size-4 shrink-0" />
+									<span>{m.common_tags()}</span>
 								</span>
 								{#each repoTags as tag (tag)}
 									<Badge variant="secondary" class="cursor-pointer select-all" title={m.common_click_to_select()}>

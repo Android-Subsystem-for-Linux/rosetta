@@ -233,14 +233,14 @@
 		<IfPermitted perm="git-repositories:test">
 			<DropdownMenu.Item onclick={() => handleTest(item.id, item.name)} disabled={isLoading.testing}>
 				<TestTubeIcon class="size-4" />
-				{m.test_connection()}
+				<span>{m.test_connection()}</span>
 			</DropdownMenu.Item>
 		</IfPermitted>
 
 		<IfPermitted perm="git-repositories:update">
 			<DropdownMenu.Item onclick={() => onEditRepository(item)}>
 				<PencilIcon class="size-4" />
-				{m.common_edit()}
+				<span>{m.common_edit()}</span>
 			</DropdownMenu.Item>
 		</IfPermitted>
 

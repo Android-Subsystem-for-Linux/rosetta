@@ -182,7 +182,7 @@
 									</div>
 									<div>
 										<dt class="text-muted-foreground">{m.common_mountpoint()}</dt>
-										<dd class="font-mono break-all">{inspectedVolume.mountpoint}</dd>
+										<dd class="font-mono break-words wrap-anywhere">{inspectedVolume.mountpoint}</dd>
 									</div>
 									<div>
 										<dt class="text-muted-foreground">{m.common_status()}</dt>

@@ -79,7 +79,7 @@
 			title={band.label}
 		>
 			<span class="size-2 shrink-0 rounded-full {band.barClass}"></span>
-			{risk.status === 'unavailable' ? '–' : risk.score}
+			<span>{risk.status === 'unavailable' ? '–' : risk.score}</span>
 		</a>
 	{:else}
 		<span class="text-xs text-muted-foreground">—</span>

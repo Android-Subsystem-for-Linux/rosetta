@@ -57,12 +57,12 @@
 		getProjectUpdateVariant
 	} from '#lib/utils/docker.js';
 	import { type EnvironmentPage, type EnvironmentRow, hasShownPermission, rowKey } from '#lib/utils/environments.js';
-	import { capitalizeFirstLetter, formatDateTimeShort } from '#lib/utils/formatting.js';
+	import { formatDateTimeShort } from '#lib/utils/formatting.js';
 	import { tryCatch } from '#lib/utils/try-catch.js';
 	import { summarizeUpdateCheckResult } from '#lib/utils/update-actions.js';
 
 	import { createProjectActions } from '../projects-table.actions';
-	import type { ActionStatus } from '../projects-table.helpers';
+	import { getProjectStatusLabel, type ActionStatus } from '../projects-table.helpers';
 
 	type ProjectRow = EnvironmentRow<Project>;
 
@@ -407,7 +407,7 @@
 		<WebuiTooltip.Root>
 			<WebuiTooltip.Trigger>
 				<span class="inline-flex items-center gap-1.5">
-					<Badge variant={getStatusVariant(item.status)} minWidth="20">{capitalizeFirstLetter(item.status)}</Badge>
+					<Badge variant={getStatusVariant(item.status)} minWidth="20">{getProjectStatusLabel(item.status)}</Badge>
 					{#if item.configurationError}
 						<AlertIcon class="size-4 text-warning" aria-hidden={false} aria-label={m.env_file_unreadable_title()} />
 					{/if}
@@ -418,7 +418,7 @@
 			</WebuiTooltip.Content>
 		</WebuiTooltip.Root>
 	{:else}
-		<Badge variant={getStatusVariant(item.status)} minWidth="20">{capitalizeFirstLetter(item.status)}</Badge>
+		<Badge variant={getStatusVariant(item.status)} minWidth="20">{getProjectStatusLabel(item.status)}</Badge>
 	{/if}
 {/snippet}
 
@@ -459,7 +459,7 @@
 				(mobileFieldVisibility['status'] ?? true)
 					? {
 							variant: getStatusVariant(item.status),
-							text: capitalizeFirstLetter(item.status),
+							text: getProjectStatusLabel(item.status),
 							tooltip: getStatusTooltip(item)
 						}
 					: null,
@@ -540,7 +540,7 @@
 			disabled={isBulkActionRunning || !!status}
 		>
 			<EditIcon class="size-4" />
-			{m.common_edit()}
+			<span>{m.common_edit()}</span>
 		</DropdownMenu.Item>
 
 		{#if item.gitOpsManagedBy && hasPermission('projects:update', envId)}
@@ -594,7 +594,7 @@
 			{#if item.redeployDisabled}
 				<DropdownMenu.Item disabled title={m.common_redeploy_disabled_self()}>
 					<RedeployIcon class="size-4 opacity-50" />
-					{m.compose_pull_redeploy()}
+					<span>{m.compose_pull_redeploy()}</span>
 				</DropdownMenu.Item>
 			{:else}
 				<ActionMenuItem

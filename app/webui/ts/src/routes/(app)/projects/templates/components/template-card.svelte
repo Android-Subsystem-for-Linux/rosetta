@@ -63,13 +63,13 @@
 			<RowActionsMenu name={template.name}>
 				<DropdownMenu.Item onclick={() => goto(resolve('/(app)/projects/templates/[id]', { id: template.id }))}>
 					<InspectIcon class="size-4" />
-					{m.common_view_details()}
+					<span>{m.common_view_details()}</span>
 				</DropdownMenu.Item>
 
 				<IfPermitted perm="projects:create">
 					<DropdownMenu.Item onclick={() => goto(resolve(`/(app)/projects/new?templateId=${encodeURIComponent(template.id)}`))}>
 						<MoveToFolderIcon class="size-4" />
-						{m.compose_create_project()}
+						<span>{m.compose_create_project()}</span>
 					</DropdownMenu.Item>
 				</IfPermitted>
 

@@ -23,9 +23,9 @@
 </script>
 
 <Card.Root>
-	<Card.Header icon={CodeIcon} class="flex-wrap">
-		<div class="flex min-w-0 flex-1 flex-col space-y-1.5">
-			<Card.Title>
+	<Card.Header icon={CodeIcon} class="flex-wrap items-start">
+		<div class="flex min-w-44 flex-1 flex-col space-y-1">
+			<Card.Title class="text-base sm:text-lg">
 				<h2>{m.containers_inspect_title()}</h2>
 			</Card.Title>
 			<Card.Description>{description}</Card.Description>

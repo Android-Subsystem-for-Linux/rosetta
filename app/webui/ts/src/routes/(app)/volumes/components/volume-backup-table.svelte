@@ -478,17 +478,17 @@
 		{#if canBackupVolume}
 			<DropdownMenu.Item onclick={() => handleRestore(item)}>
 				<RestartIcon class="size-4" />
-				{m.volumes_backups_restore()}
+				<span>{m.volumes_backups_restore()}</span>
 			</DropdownMenu.Item>
 			<DropdownMenu.Item onclick={() => openRestoreFilesDialog(item)}>
 				<FileTextIcon class="size-4" />
-				{m.volume_restore_files()}
+				<span>{m.volume_restore_files()}</span>
 			</DropdownMenu.Item>
 		{/if}
 		{#if item.format === 'archive' || item.localSnapshotId}
 			<DropdownMenu.Item onclick={() => volumeBackupService.downloadBackup(item.id, currentEnvId)}>
 				<DownloadIcon class="size-4" />
-				{m.templates_download()}
+				<span>{m.templates_download()}</span>
 			</DropdownMenu.Item>
 		{/if}
 		{#if canBackupVolume && s3Destinations.length}
@@ -498,7 +498,7 @@
 					onclick={() => handleUpload(item, destination.id)}
 				>
 					<UploadIcon class="size-4" />
-					{m.backups_upload_s3()} · {destination.name}
+					<span>{m.backups_upload_s3()} · {destination.name}</span>
 				</DropdownMenu.Item>
 			{/each}
 		{/if}
@@ -506,7 +506,7 @@
 			<DropdownMenu.Separator />
 			<DropdownMenu.Item variant="destructive" onclick={() => handleDelete(item)}>
 				<TrashIcon class="size-4" />
-				{m.common_remove()}
+				<span>{m.common_remove()}</span>
 			</DropdownMenu.Item>
 		</IfPermitted>
 	</RowActionsMenu>

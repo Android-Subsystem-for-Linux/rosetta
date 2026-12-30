@@ -205,7 +205,7 @@
 								disabled={isAnyLoading}
 							>
 								<InspectIcon class="size-4" />
-								{m.common_inspect()}
+								<span>{m.common_inspect()}</span>
 							</DropdownMenu.Item>
 							<DropdownMenu.Separator />
 							{#if running}

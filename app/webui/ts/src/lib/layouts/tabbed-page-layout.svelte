@@ -47,9 +47,9 @@
 		inert={floatingHeaderVisible || undefined}
 		aria-hidden={floatingHeaderVisible || undefined}
 	>
-		<div class="max-w-full px-0 pt-2 desktop-layout:px-4 desktop-layout:pt-3">
+		<div class="max-w-full px-0 pt-1 desktop-layout:px-4 desktop-layout:pt-3">
 			<div class="flex flex-wrap items-start justify-between gap-2 sm:flex-nowrap sm:gap-3">
-				<div class="flex min-w-0 flex-1 items-start gap-2 sm:max-w-7-10">
+				<div class="flex min-w-48 flex-1 items-start gap-2 sm:max-w-7-10">
 					{#if backUrl}
 						<WebuiButton
 							action="base"
@@ -65,12 +65,12 @@
 							{/if}
 						</WebuiButton>
 					{/if}
-					<div class="min-w-0">
+					<div class="min-w-0 flex-1">
 						{@render headerInfo()}
 					</div>
 				</div>
 				{#if headerActions}
-					<div class="flex flex-wrap items-center justify-end gap-2 sm:min-w-9 sm:flex-1 sm:basis-0">
+					<div class="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2 sm:min-w-9 sm:flex-1 sm:basis-0">
 						{@render headerActions()}
 					</div>
 				{/if}
@@ -80,7 +80,7 @@
 				{@render subHeader()}
 			{/if}
 
-			<div class="mt-4 -mb-px">
+			<div class="mt-2 -mb-px sm:mt-4">
 				<TabBar items={tabItems} onValueChange={onTabChange} />
 			</div>
 		</div>
@@ -121,7 +121,7 @@
 			{#if showFloatingHeader !== false}
 				{@render fullHeader()}
 			{/if}
-			<div class="flex min-h-0 flex-1 flex-col px-0 py-4 desktop-layout:px-4">
+			<div class="flex min-h-0 flex-1 flex-col px-0 pt-3 pb-6 desktop-layout:px-4 desktop-layout:py-4">
 				{@render tabContent(selectedTab)}
 			</div>
 		</div>

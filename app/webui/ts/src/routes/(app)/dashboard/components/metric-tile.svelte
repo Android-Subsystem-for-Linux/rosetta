@@ -34,8 +34,8 @@
 <div class="min-w-0 px-2.5 py-2.5">
 	<div class="flex items-start justify-between gap-2">
 		<p class="flex items-center gap-1 text-xs-plus font-medium text-foreground">
-			<Icon class="size-3.5 text-muted-foreground" />
-			{title}
+			<Icon class="size-3.5 shrink-0 text-muted-foreground" />
+			<span>{title}</span>
 		</p>
 		<p class="text-base font-semibold tracking-tight tabular-nums">{value}</p>
 	</div>

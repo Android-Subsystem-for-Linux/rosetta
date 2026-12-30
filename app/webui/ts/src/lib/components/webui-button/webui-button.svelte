@@ -178,7 +178,7 @@
 					<IconComponent class="size-4" />
 				{/if}
 				{#if !isIconOnlyButton && displayLabel}
-					{displayLabel}
+					<span>{displayLabel}</span>
 				{/if}
 				{@render children?.()}
 			</span>

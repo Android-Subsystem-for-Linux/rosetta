@@ -52,7 +52,7 @@
 			{#if IconComponent}
 				<IconComponent class="size-4" />
 			{/if}
-			{item.label}
+			<span>{item.label}</span>
 			{#if item.badge !== undefined}
 				<span
 					class="ml-0.5 inline-flex min-w-4.5 items-center justify-center rounded-full bg-primary/15 px-1.5 text-2xs font-semibold text-primary-text tabular-nums"

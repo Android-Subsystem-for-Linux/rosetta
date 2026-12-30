@@ -101,7 +101,7 @@
 				{#if report && (repositories.length > 0 || failures.length > 0)}
 					<button
 						type="button"
-						class="pressable rounded-sm text-xs-plus font-medium text-primary-text hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+						class="touch-hit pressable relative rounded-sm text-xs-plus font-medium text-primary-text hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 						onclick={() => (breakdownOpen = true)}
 						data-testid="backup-storage-breakdown"
 					>
@@ -114,7 +114,7 @@
 					loading={refreshing}
 					disabled={environments.length === 0}
 					onclick={refresh}
-					class="size-8"
+					class="touch-hit relative size-8"
 					data-testid="backup-storage-refresh"
 				/>
 			</div>
@@ -140,7 +140,7 @@
 			<BackupStorageBar segments={metrics} />
 			<p class="mt-3 flex items-start gap-2 text-sm text-muted-foreground">
 				<InfoIcon class="mt-0.5 size-4 shrink-0" />
-				{m.storage_figures_recorded_after_backup()}
+				<span>{m.storage_figures_recorded_after_backup()}</span>
 			</p>
 		{:else}
 			<div class="mt-4 mb-3 flex flex-wrap items-baseline gap-x-2.5 gap-y-1.5">
@@ -153,7 +153,7 @@
 				{#if metrics.totalBytes > metrics.storedBytes}
 					<Badge variant="green" size="sm" class="self-center @lg:ml-auto">
 						<ArrowDownIcon />
-						{m.size_saved({ size: bytes.format(metrics.totalBytes - metrics.storedBytes) ?? '-' })}
+						<span>{m.size_saved({ size: bytes.format(metrics.totalBytes - metrics.storedBytes) ?? '-' })}</span>
 					</Badge>
 				{/if}
 			</div>

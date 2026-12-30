@@ -8,6 +8,7 @@
 	import userStore from '#lib/stores/user-store.svelte.js';
 	import type { ApplicationTheme, CustomTheme } from '#lib/types/user.js';
 	import { cn } from '#lib/utils.js';
+	import { toSrgbColor } from '#lib/utils/color.js';
 	import {
 		type ApplicationThemeOption,
 		applyApplicationTheme,
@@ -145,7 +146,7 @@
 					>
 						<div
 							class="flex h-11 gap-1 rounded-md border border-(color:--preview-border) bg-(--preview-bg) p-1.5"
-							style={`--preview-bg: ${preview.background}; --preview-border: ${preview.border}; --preview-sidebar: ${preview.sidebar}; --preview-fg: ${preview.foreground}; --preview-card: ${preview.card};`}
+							style={`--preview-bg: ${toSrgbColor(preview.background)}; --preview-border: ${toSrgbColor(preview.border)}; --preview-sidebar: ${toSrgbColor(preview.sidebar)}; --preview-fg: ${toSrgbColor(preview.foreground)}; --preview-card: ${toSrgbColor(preview.card)};`}
 						>
 							<div class="w-1.5 rounded-xs bg-(--preview-sidebar)"></div>
 							<div class="flex min-w-0 flex-1 flex-col gap-1">
@@ -159,7 +160,7 @@
 						<div class="flex items-center gap-1.5 px-0.5 text-xs font-medium">
 							<span
 								class="size-1.5 shrink-0 rounded-full bg-(--preview-accent)"
-								style={`--preview-accent: ${customAccent ?? preview.primary}`}
+								style={`--preview-accent: ${toSrgbColor(customAccent ?? preview.primary)}`}
 							></span>
 							<span class="truncate">{themeLabel(theme)}</span>
 						</div>
@@ -186,7 +187,7 @@
 			onclick={() => (importOpen = true)}
 		>
 			<AddIcon class="size-4" />
-			{m.import_theme()}
+			<span>{m.import_theme()}</span>
 		</button>
 	</div>
 	<p class="text-xs text-muted-foreground">{selectedDescription}</p>

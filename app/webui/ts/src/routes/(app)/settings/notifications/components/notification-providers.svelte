@@ -172,7 +172,10 @@
 
 <Tabs.Root bind:value={providerTab} orientation="vertical" class="flex w-full min-w-0 flex-col gap-6 xl:flex-row xl:items-start">
 	<SettingsSidebar label={m.notifications_title()}>
-		<Tabs.List class="contents" aria-label={m.notifications_title()}>
+		<Tabs.List
+			class="flex shrink-0 flex-nowrap items-center gap-2 xl:w-full xl:flex-col xl:items-stretch xl:gap-0 xl:divide-y xl:divide-border/50"
+			aria-label={m.notifications_title()}
+		>
 			<Tabs.Trigger value="general" class={sidebarItem} aria-current={providerTab === 'general' ? 'location' : undefined}>
 				<span class="text-sm font-semibold">{m.common_general()}</span>
 			</Tabs.Trigger>

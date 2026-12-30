@@ -15,10 +15,10 @@
 	import { runContainerLifecycleAction } from '#lib/utils/container-actions.js';
 	import type { DashboardWidget } from '#lib/utils/dashboard-layout.js';
 	import { getStatusVariant, getThemedIconUrl } from '#lib/utils/docker.js';
-	import { capitalizeFirstLetter } from '#lib/utils/formatting.js';
 
 	import { getContainerStatusLabel, getStateBadgeVariant } from '../../../containers/container-table.helpers';
 	import { runProjectAction } from '../../../projects/projects-table.actions';
+	import { getProjectStatusLabel } from '../../../projects/projects-table.helpers';
 	import DashboardPanel from '../dashboard-panel.svelte';
 	import WidgetStatus from './widget-status.svelte';
 	import { resolveWidgetTarget } from './widget-target';
@@ -138,7 +138,7 @@
 						project.name,
 						getThemedIconUrl(project, mode.current),
 						resolve(`/(app)/projects/[projectId]?env=${encodeURIComponent(environmentId)}`, { projectId: project.id }),
-						capitalizeFirstLetter(project.status),
+						getProjectStatusLabel(project.status),
 						getStatusVariant(project.status)
 					)}
 					{@render actions(project.status === 'running', !!project.isArchived)}

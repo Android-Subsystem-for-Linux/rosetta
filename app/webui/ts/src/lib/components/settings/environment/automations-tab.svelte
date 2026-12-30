@@ -78,7 +78,7 @@
 			description: m.image_update_watcher_description(),
 			schedule: 'pollingInterval',
 			options: pollingOptions,
-			error: formInputs.githubToken.error
+			error: formInputs.githubToken?.error
 		},
 		{
 			key: 'autoUpdate',
@@ -87,7 +87,7 @@
 			description: m.auto_update_description(),
 			schedule: 'autoUpdateInterval',
 			options: autoUpdateOptions,
-			error: formInputs.autoUpdateDelay.error
+			error: formInputs.autoUpdateDelay?.error
 		},
 		{
 			key: 'scheduledPruneEnabled',
@@ -120,7 +120,7 @@
 			description: m.auto_heal_description(),
 			schedule: 'autoHealInterval',
 			options: autoHealOptions,
-			error: formInputs.autoHealMaxRestarts.error || formInputs.autoHealRestartWindow.error
+			error: formInputs.autoHealMaxRestarts?.error || formInputs.autoHealRestartWindow?.error
 		}
 	]);
 	const visibleJobs = $derived(jobs.filter((job) => job.visible !== false));
@@ -164,7 +164,7 @@
 		<button
 			type="button"
 			title={value}
-			class="inline-flex min-w-0 items-center gap-1.5 rounded-sm text-xs-plus text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+			class="touch-hit relative inline-flex min-w-0 items-center gap-1.5 rounded-sm text-xs-plus text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 			disabled={!canEditSchedules}
 			onclick={() => openSchedule(key, name, value)}
 		>
@@ -181,23 +181,25 @@
 {/snippet}
 
 {#snippet pollingOptions()}
-	<SettingsRow
-		for="image-event-watcher-enabled"
-		label={m.jobs_image_event_watcher_label()}
-		description={m.jobs_image_event_watcher_description()}
-		warningText={m.jobs_image_event_watcher_warning()}
-		layout="switch"
-		class="p-0"
-		lock={lock('imageEventWatcherEnabled')}
-	>
-		{#snippet children({ describedBy })}
-			<Switch
-				id="image-event-watcher-enabled"
-				bind:checked={formInputs.imageEventWatcherEnabled.value}
-				aria-describedby={describedBy}
-			/>
-		{/snippet}
-	</SettingsRow>
+	{#if formInputs.imageEventWatcherEnabled}
+		<SettingsRow
+			for="image-event-watcher-enabled"
+			label={m.jobs_image_event_watcher_label()}
+			description={m.jobs_image_event_watcher_description()}
+			warningText={m.jobs_image_event_watcher_warning()}
+			layout="switch"
+			class="p-0"
+			lock={lock('imageEventWatcherEnabled')}
+		>
+			{#snippet children({ describedBy })}
+				<Switch
+					id="image-event-watcher-enabled"
+					bind:checked={formInputs.imageEventWatcherEnabled.value}
+					aria-describedby={describedBy}
+				/>
+			{/snippet}
+		</SettingsRow>
+	{/if}
 {/snippet}
 
 {#snippet autoUpdateOptions()}
@@ -229,25 +231,27 @@
 {/snippet}
 
 {#snippet githubToken()}
-	<SettingsRow
-		for="github-token"
-		label={m.github_token()}
-		description={m.github_token_description()}
-		error={formInputs.githubToken.error}
-		lock={lock('githubToken')}
-	>
-		{#snippet children({ describedBy, errorId })}
-			<Input
-				id="github-token"
-				type="password"
-				autocomplete="new-password"
-				bind:value={formInputs.githubToken.value}
-				aria-invalid={!!formInputs.githubToken.error}
-				aria-describedby={describedBy}
-				aria-errormessage={errorId}
-			/>
-		{/snippet}
-	</SettingsRow>
+	{#if formInputs.githubToken}
+		<SettingsRow
+			for="github-token"
+			label={m.github_token()}
+			description={m.github_token_description()}
+			error={formInputs.githubToken.error}
+			lock={lock('githubToken')}
+		>
+			{#snippet children({ describedBy, errorId })}
+				<Input
+					id="github-token"
+					type="password"
+					autocomplete="new-password"
+					bind:value={formInputs.githubToken.value}
+					aria-invalid={!!formInputs.githubToken.error}
+					aria-describedby={describedBy}
+					aria-errormessage={errorId}
+				/>
+			{/snippet}
+		</SettingsRow>
+	{/if}
 {/snippet}
 
 <div class="flex w-full flex-col gap-6 xl:flex-row xl:items-start">
@@ -263,7 +267,7 @@
 							? 'size-2 shrink-0 rounded-full bg-primary'
 							: 'size-2 shrink-0 rounded-full border border-muted-foreground'}
 					></span>
-					{enabled ? m.on() : m.off()}
+					<span>{enabled ? m.on() : m.off()}</span>
 					{#if value}
 						<span aria-hidden="true" class="hidden sm:inline">·</span>
 						<span class="hidden truncate sm:inline">{scheduleLabel(value)}</span>

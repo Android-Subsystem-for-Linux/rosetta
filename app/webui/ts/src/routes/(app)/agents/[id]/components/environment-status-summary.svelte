@@ -62,11 +62,11 @@
 	});
 </script>
 
-<div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-	<Badge variant={statusBadge.variant} minWidth="20">
+<div class="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+	<Badge variant={statusBadge.variant} size="sm" class="shrink-0 whitespace-nowrap">
 		{statusBadge.text}
 	</Badge>
-	<div class="flex items-center gap-1.5 text-xs text-muted-foreground">
+	<div class="flex shrink-0 items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground">
 		<TagIcon class="size-3.5 shrink-0" />
 		{#if environment.id === '0'}
 			<span class="font-mono">{localDisplayVersion}</span>

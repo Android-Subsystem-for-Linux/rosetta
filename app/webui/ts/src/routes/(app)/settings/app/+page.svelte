@@ -82,10 +82,17 @@
 				<Card.Header>
 					<div class="flex flex-wrap items-center justify-between gap-3">
 						<div>
-							<Card.Title>{m.rosetta_permissions()}</Card.Title>
+							<Card.Title class="text-base sm:text-lg">{m.rosetta_permissions()}</Card.Title>
 							<Card.Description>{m.rosetta_permissions_description()}</Card.Description>
 						</div>
-						<Button type="button" variant="outline" size="sm" disabled={!bridgeAvailable} onclick={() => void openPermissions()}>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							class="touch-hit relative"
+							disabled={!bridgeAvailable}
+							onclick={() => void openPermissions()}
+						>
 							{m.rosetta_permissions_manage()}
 						</Button>
 					</div>

@@ -128,11 +128,11 @@
 	{#if value !== null && value !== undefined && value !== 0}
 		<span class="inline-flex items-center gap-0.5 text-xs text-muted-foreground tabular-nums">
 			{#if value > 0}
-				<ArrowUpIcon class="size-3.5 text-destructive" aria-hidden="true" />
+				<ArrowUpIcon class="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
 			{:else}
-				<ArrowDownIcon class="size-3.5 text-success" aria-hidden="true" />
+				<ArrowDownIcon class="size-3.5 shrink-0 text-success" aria-hidden="true" />
 			{/if}
-			{Math.abs(value)}
+			<span>{Math.abs(value)}</span>
 		</span>
 	{/if}
 {/snippet}
@@ -170,8 +170,8 @@
 {#if overview.drivers.imagesScanned === 0}
 	<EmptyState icon={SearchIcon} title={m.security_not_scanned_title()} description={m.security_not_scanned_description()} />
 {:else}
-	<div class="space-y-12 py-6">
-		<section class="grid items-center gap-10 lg:grid-cols-4 lg:gap-12">
+	<div class="space-y-8 py-4 sm:space-y-12 sm:py-6">
+		<section class="grid items-center gap-8 sm:gap-10 lg:grid-cols-4 lg:gap-12">
 			<div
 				class="flex flex-col items-center gap-3 lg:col-span-2 lg:justify-center lg:self-stretch lg:border-r lg:border-border/50 lg:pr-12"
 			>
@@ -191,7 +191,7 @@
 						onclick={() => onSelectVulnerability(driver.vulnerabilityId)}
 					>
 						<span class="flex flex-wrap items-center justify-center gap-1.5">
-							{m.security_score_driver({ cve: driver.vulnerabilityId, image: driver.imageName })}
+							<span>{m.security_score_driver({ cve: driver.vulnerabilityId, image: driver.imageName })}</span>
 							{#if driver.knownExploited}
 								<Badge variant="red" size="xs">{m.vuln_kev_badge()}</Badge>
 							{/if}
@@ -207,10 +207,10 @@
 						{#if overview.delta7d !== undefined}
 							<p class="flex items-center gap-1.5 text-xs text-muted-foreground">
 								{#if overview.delta7d === 0}
-									{m.security_risk_delta_unchanged()}
+									<span>{m.security_risk_delta_unchanged()}</span>
 								{:else}
 									{@render Delta(overview.delta7d)}
-									{m.security_risk_delta_7d()}
+									<span>{m.security_risk_delta_7d()}</span>
 								{/if}
 							</p>
 						{/if}
@@ -241,7 +241,7 @@
 					</div>
 					<div class="min-w-0">
 						<h4 class="mb-3 flex items-center gap-1.5 text-sm text-muted-foreground">
-							{m.security_exposure_breakdown()}
+							<span>{m.security_exposure_breakdown()}</span>
 							{@render HelpTip(m.security_exposure_breakdown(), m.security_exposure_breakdown_help())}
 						</h4>
 						<ShareBar segments={exposureSegments} />
@@ -251,7 +251,7 @@
 			</div>
 		</section>
 
-		<StatStrip.Root class="sm:grid-cols-3 lg:grid-cols-5">
+		<StatStrip.Root class="sm:grid-cols-3 lg:grid-cols-5 [&>*:last-child]:col-span-2 sm:[&>*:last-child]:col-span-1">
 			{#each drivers as driver (driver.key)}
 				<StatStrip.Item
 					label={driver.label}
@@ -272,7 +272,7 @@
 			<section class="min-w-0">
 				<div class="mb-3 flex flex-wrap items-center justify-between gap-3">
 					<h3 class="flex items-center gap-1.5 text-sm font-medium">
-						{m.security_top_vulnerabilities()}
+						<span>{m.security_top_vulnerabilities()}</span>
 						{@render HelpTip(
 							m.security_top_vulnerabilities(),
 							findingRank === 'risk'

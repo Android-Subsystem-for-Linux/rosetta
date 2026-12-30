@@ -152,9 +152,14 @@
 				<p class="text-xs text-muted-foreground">{driver.description}</p>
 			{/if}
 			{#if driverMetaParts(driver).length > 0}
-				<p class="font-mono text-xs break-all text-muted-foreground">
-					{driverMetaParts(driver).join(' · ')}
-				</p>
+				<div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-xs text-muted-foreground">
+					{#each driverMetaParts(driver) as part, index (`${index}:${part}`)}
+						{#if index > 0}
+							<span aria-hidden="true">·</span>
+						{/if}
+						<span class={part.length <= 16 ? 'whitespace-nowrap' : 'wrap-anywhere'}>{part}</span>
+					{/each}
+				</div>
 			{/if}
 		</div>
 
@@ -163,19 +168,21 @@
 				type="button"
 				size="sm"
 				variant={selected ? 'secondary' : 'outline'}
+				class="touch-hit relative"
 				disabled={selected || !driver.installed || incompatible || busy}
 				onclick={() => void selectDefault(driver)}
 			>
 				{#if switchingId === driver.id}
 					<LoadingSpinnerIcon class="size-3.5" />
 				{/if}
-				{selected ? m.rosetta_vulkan_selected() : m.rosetta_vulkan_set_default()}
+				<span>{selected ? m.rosetta_vulkan_selected() : m.rosetta_vulkan_set_default()}</span>
 			</Button>
 			{#if driver.kind === 'custom'}
 				<Button
 					type="button"
 					size="sm"
 					variant="ghost"
+					class="touch-hit relative"
 					disabled={busy}
 					aria-label={m.common_delete()}
 					onclick={() => (pendingDelete = driver)}
@@ -190,18 +197,25 @@
 <Card.Root>
 	<Card.Header>
 		<div class="flex flex-wrap items-start justify-between gap-3">
-			<div>
-				<Card.Title>{m.rosetta_vulkan_title()}</Card.Title>
+			<div class="min-w-48 flex-1">
+				<Card.Title class="text-base sm:text-lg">{m.rosetta_vulkan_title()}</Card.Title>
 				<Card.Description>{m.rosetta_vulkan_description()}</Card.Description>
 			</div>
 			{#if bridgeAvailable && graphicsInstalled === true}
-				<Button type="button" variant="outline" size="sm" disabled={busy || loading} onclick={() => void importDriver()}>
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					class="touch-hit relative shrink-0"
+					disabled={busy || loading}
+					onclick={() => void importDriver()}
+				>
 					{#if importing}
 						<LoadingSpinnerIcon class="size-4" />
-						{m.rosetta_vulkan_importing()}
+						<span>{m.rosetta_vulkan_importing()}</span>
 					{:else}
 						<UploadIcon class="size-4" />
-						{m.rosetta_vulkan_import()}
+						<span>{m.rosetta_vulkan_import()}</span>
 					{/if}
 				</Button>
 			{/if}
@@ -308,7 +322,7 @@
 				{#if deletingId !== null}
 					<LoadingSpinnerIcon class="size-4" />
 				{/if}
-				{m.common_delete()}
+				<span>{m.common_delete()}</span>
 			</Button>
 		</AlertDialog.Footer>
 	</AlertDialog.Content>

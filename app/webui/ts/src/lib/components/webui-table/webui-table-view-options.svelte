@@ -7,10 +7,13 @@
 	import { EyeOnIcon, ArrowUpIcon, ArrowDownIcon, ArrowsUpDownIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 
+	import type { SortState } from './webui-table.types.svelte';
 	import type { WebuiSvelteTable } from './table-features';
 
 	let {
 		table,
+		defaultSort,
+		defaultColumnVisibility,
 		fields,
 		onToggleField,
 		customViewOptions,
@@ -22,7 +25,9 @@
 		onPageSizeChange
 	}: {
 		table?: WebuiSvelteTable<TData>;
-		fields?: { id: string; label: string; visible: boolean }[];
+		defaultSort?: SortState;
+		defaultColumnVisibility?: Record<string, boolean>;
+		fields?: { id: string; label: string; visible: boolean; defaultVisible?: boolean }[];
 		onToggleField?: (fieldId: string) => void;
 		customViewOptions?: Snippet;
 		wrapText?: boolean;
@@ -50,15 +55,25 @@
 		if (activeSort?.desc) return 'desc';
 		return 'asc';
 	});
+	const hasCustomSort = $derived.by(() => {
+		if (!activeSortColumn || !activeSort) return false;
+		if (!defaultSort) return true;
+		return String(activeSort.id) !== defaultSort.column || (activeSort.desc ? 'desc' : 'asc') !== defaultSort.direction;
+	});
 
-	const hasHiddenColumns = $derived.by(() => {
-		if (fields) return fields.some((field) => !field.visible);
+	const hasCustomColumns = $derived.by(() => {
+		if (fields) return fields.some((field) => field.visible !== (field.defaultVisible ?? true));
 		if (!table) return false;
 		return table
 			.getAllColumns()
-			.some((col) => typeof col.accessorFn !== 'undefined' && col.getCanHide() && !col.getIsVisible());
+			.some(
+				(col) =>
+					typeof col.accessorFn !== 'undefined' &&
+					col.getCanHide() &&
+					col.getIsVisible() !== (defaultColumnVisibility?.[col.id] ?? true)
+			);
 	});
-	const hasActiveViewOptions = $derived(hasHiddenColumns || wrapText);
+	const hasActiveViewOptions = $derived(hasCustomColumns || wrapText);
 
 	function selectSortColumn(columnId: string) {
 		const column = sortableColumns.find((col) => col.id === columnId);
@@ -83,7 +98,7 @@
 						aria-label={m.common_sort_by()}
 						class="border border-input hover:bg-card/60 hover:text-inherit"
 					>
-						{#if compact && activeSortColumn}
+						{#if compact && hasCustomSort}
 							<span class="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary" aria-hidden="true"></span>
 						{/if}
 					</WebuiButton>
@@ -107,11 +122,11 @@
 					>
 						<DropdownMenu.RadioItem value="asc" disabled={!activeSortColumn} closeOnSelect={false}>
 							<ArrowUpIcon class="size-4 text-muted-foreground/70" />
-							{m.common_sort_asc()}
+							<span>{m.common_sort_asc()}</span>
 						</DropdownMenu.RadioItem>
 						<DropdownMenu.RadioItem value="desc" disabled={!activeSortColumn} closeOnSelect={false}>
 							<ArrowDownIcon class="size-4 text-muted-foreground/70" />
-							{m.common_sort_desc()}
+							<span>{m.common_sort_desc()}</span>
 						</DropdownMenu.RadioItem>
 					</DropdownMenu.RadioGroup>
 				</DropdownMenu.Group>

@@ -134,7 +134,7 @@
 			{#if item.injectIntoContainers}
 				<Badge variant="blue" size="sm" title={m.inject_into_all_containers()}>
 					<ContainersIcon class="size-3" />
-					{m.injected()}
+					<span>{m.injected()}</span>
 				</Badge>
 			{/if}
 		</div>
@@ -228,7 +228,7 @@
 		<IfPermitted perm="variables:providers:update" envId={GLOBAL_SCOPE}>
 			<DropdownMenu.Item onclick={() => onEdit(item)}>
 				<EditIcon class="size-4" />
-				{m.common_edit()}
+				<span>{m.common_edit()}</span>
 			</DropdownMenu.Item>
 		</IfPermitted>
 		<IfPermitted perm="variables:providers:refresh" envId={GLOBAL_SCOPE}>

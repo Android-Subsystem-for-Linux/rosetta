@@ -46,8 +46,8 @@
 	<Card.Content>
 		{#if loading}
 			<div class="flex items-center gap-2 py-8 text-sm text-muted-foreground">
-				<Spinner class="size-4" />
-				{m.images_history_loading()}
+				<Spinner class="size-4 shrink-0" />
+				<span>{m.images_history_loading()}</span>
 			</div>
 		{:else if error}
 			<p class="py-8 text-sm text-destructive">{error}</p>

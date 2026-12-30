@@ -166,16 +166,18 @@
 		<RowActionsMenu name={item.workload}>
 			{#if item.status === 'pending'}
 				<DropdownMenu.Item disabled={busy} onclick={() => decide([item], 'approve')}>
-					<CheckIcon />{m.approve_and_deploy()}
+					<CheckIcon /><span>{m.approve_and_deploy()}</span>
 				</DropdownMenu.Item>
-				<DropdownMenu.Item disabled={busy} onclick={() => decide([item], 'reject')}><CloseIcon />{m.reject()}</DropdownMenu.Item>
+				<DropdownMenu.Item disabled={busy} onclick={() => decide([item], 'reject')}>
+					<CloseIcon /><span>{m.reject()}</span>
+				</DropdownMenu.Item>
 			{:else if item.status === 'failed' && !item.rollbackRef}
 				<DropdownMenu.Item disabled={busy} onclick={() => decide([item], 'approve')}>
-					<RefreshIcon />{m.common_retry()}
+					<RefreshIcon /><span>{m.common_retry()}</span>
 				</DropdownMenu.Item>
 			{:else}
 				<DropdownMenu.Item disabled={busy} onclick={() => decide([item], 'rollback')}>
-					<RefreshIcon />{m.roll_back()}
+					<RefreshIcon /><span>{m.roll_back()}</span>
 				</DropdownMenu.Item>
 			{/if}
 		</RowActionsMenu>

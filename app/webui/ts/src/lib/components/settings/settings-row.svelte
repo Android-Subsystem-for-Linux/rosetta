@@ -91,7 +91,7 @@
 						<Popover.Trigger
 							type="button"
 							aria-label={m.more_about({ label })}
-							class="touch-hit relative -m-1 inline-flex size-6 items-center justify-center"
+							class="touch-hit relative inline-flex size-5 shrink-0 items-center justify-center rounded-sm"
 						>
 							<InfoIcon class="size-4 text-muted-foreground" />
 						</Popover.Trigger>
@@ -113,9 +113,6 @@
 			{#if labelExtra}
 				{@render labelExtra()}
 			{/if}
-			{#if layout === 'switch'}
-				{@render notes()}
-			{/if}
 		</div>
 		<div class={cn('min-w-0', layout === 'switch' && 'flex justify-end', contentClass)}>
 			<fieldset disabled={isReadOnly?.() || lock?.locked} class="contents">
@@ -125,6 +122,11 @@
 				{@render notes()}
 			{/if}
 		</div>
+		{#if layout === 'switch' && (error || helpText || warningText)}
+			<div class="col-span-full min-w-0">
+				{@render notes()}
+			</div>
+		{/if}
 	</div>
 	{#if expanded}
 		<div class="flex flex-col gap-4 border-l-2 border-border/60 pl-5">

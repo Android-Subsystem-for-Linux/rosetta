@@ -849,18 +849,18 @@
 			<div class="divide-y rounded-lg border">
 				{#each containersDetailed as c (c.id)}
 					<div class="flex flex-col p-3 sm:flex-row sm:items-center">
-						<div class="mb-2 w-full font-medium break-all sm:mb-0 sm:w-1/3">
+						<div class="mb-2 w-full font-medium break-words wrap-anywhere sm:mb-0 sm:w-1/3">
 							<a
 								href={resolve(`/(app)/containers/[containerId]?env=${encodeURIComponent(currentEnvId)}`, { containerId: c.id })}
-								class="flex items-center text-primary-text hover:underline"
+								class="flex items-center gap-1.5 text-primary-text hover:underline"
 							>
-								<ContainersIcon class="mr-1.5 size-3.5 text-muted-foreground" />
-								{c.name}
+								<ContainersIcon class="size-3.5 shrink-0 text-muted-foreground" />
+								<span>{c.name}</span>
 							</a>
 						</div>
 						<div class="w-full pl-0 sm:w-2/3 sm:pl-4">
 							<code
-								class="cursor-pointer rounded-xl bg-muted px-1.5 py-0.5 font-mono text-xs break-all text-muted-foreground select-all sm:text-sm"
+								class="cursor-pointer rounded-xl bg-muted px-1.5 py-0.5 font-mono text-xs break-words wrap-anywhere text-muted-foreground select-all sm:text-sm"
 								title={m.common_click_to_select()}
 							>
 								{truncateString(c.id, 48)}
@@ -873,7 +873,7 @@
 			<div class="divide-y rounded-lg border">
 				{#each volume.containers as id (id)}
 					<div class="flex items-center justify-between gap-3 p-3">
-						<code class="font-mono text-sm break-all">{truncateString(id, 48)}</code>
+						<code class="font-mono text-sm break-words wrap-anywhere">{truncateString(id, 48)}</code>
 						<a
 							href={resolve(`/(app)/containers/[containerId]?env=${encodeURIComponent(currentEnvId)}`, { containerId: id })}
 							class="text-sm text-primary-text hover:underline"
@@ -972,12 +972,12 @@
 			<Alert.Description>{m.volumes_backup_safety_info()}</Alert.Description>
 		</Alert.Root>
 		{#if workspaceRestorePath}
-			<code class="block rounded-xl bg-muted/40 px-2 py-1 font-mono text-xs break-all">/{workspaceRestorePath}</code>
+			<code class="block rounded-xl bg-muted/40 px-2 py-1 font-mono text-xs break-words wrap-anywhere">/{workspaceRestorePath}</code>
 		{/if}
 		{#if loadingWorkspaceBackups}
 			<div class="flex items-center gap-2 text-sm text-muted-foreground">
-				<Spinner class="size-4" />
-				{m.common_loading()}
+				<Spinner class="size-4 shrink-0" />
+				<span>{m.common_loading()}</span>
 			</div>
 		{:else if workspaceBackups.length === 0}
 			<div class="text-sm text-muted-foreground">{m.volumes_workspace_no_backups()}</div>
@@ -1007,8 +1007,8 @@
 			</div>
 			{#if checkingWorkspaceBackup}
 				<div class="flex items-center gap-2 text-xs text-muted-foreground">
-					<Spinner class="size-3" />
-					{m.common_loading()}
+					<Spinner class="size-3 shrink-0" />
+					<span>{m.common_loading()}</span>
 				</div>
 			{:else if workspaceBackupHasPath === false}
 				<div class="text-xs text-destructive">{m.volumes_workspace_backup_missing_file()}</div>
@@ -1080,10 +1080,19 @@
 		items={[
 			{ icon: VolumesIcon, label: m.common_driver(), value: volume.driver ?? m.common_unknown() },
 			{ icon: GlobeIcon, label: m.common_scope(), value: volume.scope ?? m.common_unknown() },
-			{ icon: ClockIcon, value: createdDate },
-			{ icon: LayersIcon, label: m.common_mountpoint(), value: volume.mountpoint ?? m.common_unknown(), mono: true }
+			{ icon: ClockIcon, value: createdDate }
 		]}
-	/>
+	>
+		<div class="flex min-w-0 items-start gap-1.5 text-sm text-muted-foreground">
+			<LayersIcon class="mt-0.5 size-4 shrink-0" />
+			<span class="shrink-0 pt-0.5 text-xs font-medium whitespace-nowrap text-muted-foreground">
+				{m.common_mountpoint()}
+			</span>
+			<span class="min-w-0 font-mono break-words wrap-anywhere select-all">
+				{volume.mountpoint ?? m.common_unknown()}
+			</span>
+		</div>
+	</DetailMetaStrip>
 
 	{@render volumeContainers(volume)}
 

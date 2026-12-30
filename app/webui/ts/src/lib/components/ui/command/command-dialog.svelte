@@ -30,7 +30,7 @@
 		<Dialog.Title>{title}</Dialog.Title>
 		<Dialog.Description>{description}</Dialog.Description>
 	</Dialog.Header>
-	<Dialog.Content class="flex flex-col overflow-hidden p-0" {portalProps}>
+	<Dialog.Content class="flex flex-col gap-0 overflow-hidden p-0 [&>[data-slot=dialog-close]]:top-2.5" {portalProps}>
 		<Command
 			class="min-h-0 flex-1 **:data-[slot=command-input-wrapper]:h-12 **:data-[slot=command-list]:min-h-0 **:data-[slot=command-list]:flex-1 [&_[data-command-group]]:px-2 [&_[data-command-group]:not([hidden])_~[data-command-group]]:pt-0 [&_[data-command-input-wrapper]_svg]:h-5 [&_[data-command-input-wrapper]_svg]:w-5 [&_[data-command-input]]:h-12 [&_[data-command-item]]:px-2 [&_[data-command-item]]:py-3 [&_[data-command-item]_svg]:h-5 [&_[data-command-item]_svg]:w-5"
 			{...restProps}

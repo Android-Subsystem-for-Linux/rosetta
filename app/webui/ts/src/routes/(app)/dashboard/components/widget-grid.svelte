@@ -172,6 +172,7 @@
 		{@const moving = active && pointer?.mode === 'move'}
 		{@const bucket = mobileBuckets.get(mobileBucketKey(item.type)) ?? []}
 		{@const bucketIndex = bucket.findIndex((entry) => entry.id === item.id)}
+		{@const compactPill = !!DASHBOARD_WIDGET_TYPES[item.type].summary}
 		<div
 			data-widget-id={item.id}
 			data-moving={moving || undefined}
@@ -179,7 +180,7 @@
 			class={cn(
 				'dashboard-widget flex min-w-0 flex-col max-lg:relative',
 				MOBILE_ORDER[item.type] ?? (!DASHBOARD_WIDGET_TYPES[item.type].summary && 'max-lg:order-3'),
-				editing && 'rounded-xl p-3 outline-2 outline-border/70 outline-dashed',
+				editing && 'rounded-xl p-1.5 pt-3 outline-2 outline-border/70 outline-dashed sm:p-3',
 				active && 'outline-primary',
 				moving && 'z-30 bg-background/80 shadow-xl'
 			)}
@@ -209,11 +210,21 @@
 					onpointerdown={(event) => start(event, item, 'move')}
 					onkeydown={(event) => step(event, item, 'move')}
 				></button>
-				<div class="pointer-events-none absolute inset-x-4 -top-3.5 z-20 flex justify-center">
+				<div class={cn('pointer-events-none absolute -top-3.5 z-20 flex justify-center', compactPill ? 'inset-x-2 sm:inset-x-4' : 'inset-x-4')}>
 					<div
-						class="pointer-events-auto flex h-7 min-w-0 items-center gap-0.5 rounded-full border border-border/70 bg-background pr-0.5 pl-3 shadow-sm"
+						class={cn(
+							'pointer-events-auto flex h-7 min-w-0 items-center gap-0.5 rounded-full border border-border/70 bg-background pr-0.5 shadow-sm',
+							compactPill ? 'pl-1 sm:pl-3' : 'pl-3'
+						)}
 					>
-						<span class="mr-1 min-w-0 truncate text-xs font-medium text-muted-foreground">{name}</span>
+						<span
+							class={cn(
+								'mr-1 min-w-0 truncate text-xs font-medium text-muted-foreground',
+								compactPill && 'max-sm:hidden'
+							)}
+						>
+							{name}
+						</span>
 						{#if bucket.length > 1}
 							<button
 								type="button"

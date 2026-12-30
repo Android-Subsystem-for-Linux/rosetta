@@ -1168,7 +1168,7 @@
 					disabled={isBulkActionRunning || !!status}
 				>
 					<MonitorIcon class="size-4" />
-					{m.rosetta_display()}
+					<span>{m.rosetta_display()}</span>
 				</DropdownMenu.Item>
 			{/if}
 			<DropdownMenu.Item
@@ -1177,7 +1177,7 @@
 				disabled={isBulkActionRunning || !!status}
 			>
 				<InspectIcon class="size-4" />
-				{m.common_inspect()}
+				<span>{m.common_inspect()}</span>
 			</DropdownMenu.Item>
 
 			{#if hasPermission('containers:update', envId) && !item.redeployDisabled && !item.labels?.[COMPOSE_PROJECT_LABEL]}
@@ -1187,7 +1187,7 @@
 					disabled={isBulkActionRunning || !!status}
 				>
 					<EditIcon class="size-4" />
-					{m.common_edit()}
+					<span>{m.common_edit()}</span>
 				</DropdownMenu.Item>
 			{/if}
 
@@ -1197,7 +1197,7 @@
 					disabled={isBulkActionRunning || !!status}
 				>
 					<ProjectsIcon class="size-4" />
-					{m.compose_convert_action()}
+					<span>{m.compose_convert_action()}</span>
 				</DropdownMenu.Item>
 			{/if}
 
@@ -1273,7 +1273,7 @@
 					title={item.redeployDisabled ? m.common_redeploy_disabled_self() : undefined}
 				>
 					<ZapIcon class="size-4" />
-					{m.common_kill()}
+					<span>{m.common_kill()}</span>
 				</DropdownMenu.Item>
 			{/if}
 
@@ -1281,7 +1281,7 @@
 				{#if item.redeployDisabled}
 					<DropdownMenu.Item disabled title={m.common_redeploy_disabled_self()}>
 						<RedeployIcon class="size-4 opacity-50" />
-						{m.common_redeploy()}
+						<span>{m.common_redeploy()}</span>
 					</DropdownMenu.Item>
 				{:else}
 					<ActionMenuItem

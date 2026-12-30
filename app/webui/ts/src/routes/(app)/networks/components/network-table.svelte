@@ -306,7 +306,7 @@
 			disabled={isAnyLoading}
 		>
 			<InspectIcon class="size-4" />
-			{m.common_inspect()}
+			<span>{m.common_inspect()}</span>
 		</DropdownMenu.Item>
 
 		{#if hasPermission('networks:delete', item.environmentId)}
@@ -318,7 +318,7 @@
 				disabled={isAnyLoading || item.isDefault || DEFAULT_NETWORK_NAMES.has(item.name)}
 			>
 				<TrashIcon class="size-4" />
-				{m.common_delete()}
+				<span>{m.common_delete()}</span>
 			</DropdownMenu.Item>
 		{/if}
 	</RowActionsMenu>

@@ -125,7 +125,7 @@
 {/snippet}
 
 {#snippet cardTitle()}
-	<div class="flex min-w-0 items-center gap-3">
+	<div class="flex min-w-0 items-start gap-3">
 		{#if resolvedIcon}
 			{@const IconComponent = resolvedIcon.component}
 			<div
@@ -149,7 +149,7 @@
 				{/if}
 			</div>
 		{/if}
-		<div class="min-w-0 flex-1">
+		<div class="flex min-h-8 min-w-0 flex-1 flex-col justify-center">
 			{#if titleContent}
 				<h3 class="flex min-w-0 text-sm-plus leading-tight font-semibold">
 					{#if hrefValue}

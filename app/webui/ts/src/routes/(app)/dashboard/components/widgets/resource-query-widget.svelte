@@ -23,13 +23,13 @@
 	import type { DashboardWidget } from '#lib/utils/dashboard-layout.js';
 	import { getStatusVariant } from '#lib/utils/docker.js';
 	import type { EnvironmentFailure, EnvironmentRow } from '#lib/utils/environments.js';
-	import { capitalizeFirstLetter } from '#lib/utils/formatting.js';
 
 	import {
 		getContainerDisplayName,
 		getContainerStatusLabel,
 		getStateBadgeVariant
 	} from '../../../containers/container-table.helpers';
+	import { getProjectStatusLabel } from '../../../projects/projects-table.helpers';
 	import { shouldLoadEnvironment } from '../../overview.helpers';
 	import DashboardPanel from '../dashboard-panel.svelte';
 	import { DEFAULT_RESOURCE_LIMIT, RESOURCE_KINDS } from './resource-kinds';
@@ -100,7 +100,7 @@
 			case 'projects':
 				return toResult(await queryClient.fetchQuery(projectListQuery(scope, targets, options)), (project) => ({
 					name: project.name,
-					status: capitalizeFirstLetter(project.status),
+					status: getProjectStatusLabel(project.status),
 					variant: getStatusVariant(project.status),
 					href: resolve(`/(app)/projects/[projectId]?env=${encodeURIComponent(project.environmentId)}`, {
 						projectId: project.id

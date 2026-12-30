@@ -5,6 +5,7 @@
 	import { Label } from '#lib/components/ui/label/index.js';
 	import * as RadioGroup from '#lib/components/ui/radio-group/index.js';
 	import { CheckIcon, AddIcon } from '#lib/icons/index.js';
+	import { toSrgbColor } from '#lib/utils/color.js';
 	import { resolveThemePrimary } from '#lib/utils/theme.svelte.js';
 
 	import CustomColorDialog from './custom-color.svelte';
@@ -12,13 +13,13 @@
 	type Swatch = { label: string; color: string };
 
 	const defaultColors: Swatch[] = [
-		{ label: 'Purple', color: 'oklch(0.606 0.25 292.717)' },
-		{ label: 'Rose', color: 'oklch(0.63 0.2 15)' },
-		{ label: 'Orange', color: 'oklch(0.68 0.2 50)' },
-		{ label: 'Amber', color: 'oklch(0.75 0.18 80)' },
-		{ label: 'Green', color: 'oklch(0.65 0.2 150)' },
-		{ label: 'Teal', color: 'oklch(0.6 0.15 180)' },
-		{ label: 'Blue', color: 'oklch(0.6 0.2 240)' }
+		{ label: 'Purple', color: '#8e51ff' },
+		{ label: 'Rose', color: '#e84461' },
+		{ label: 'Orange', color: '#f46800' },
+		{ label: 'Amber', color: '#e89d00' },
+		{ label: 'Green', color: '#00af44' },
+		{ label: 'Teal', color: '#009c84' },
+		{ label: 'Blue', color: '#0089e9' }
 	];
 
 	let {
@@ -109,7 +110,7 @@
 								'group-hover/item:z-(--webui-z-sticky) group-hover/item:scale-110': !isDisabled,
 								'opacity-30': isDisabled
 							}}
-							style={`--swatch: ${color === 'theme' ? themePrimary : color}`}
+							style={`--swatch: ${toSrgbColor(color === 'theme' ? themePrimary : color)}`}
 						>
 							{#if isCustomColorSelection}
 								<div

@@ -2,40 +2,12 @@
 	import EnvironmentSettingsPage from '#lib/components/settings/environment/environment-settings-page.svelte';
 	import ImagePatchSettings from '#lib/components/settings/image-patch-settings.svelte';
 	import LifecycleSecuritySettings from '#lib/components/settings/lifecycle-security-settings.svelte';
+	import SettingsPanels from '#lib/components/settings/settings-panels.svelte';
 	import TrivySecuritySettings from '#lib/components/settings/trivy-security-settings.svelte';
 	import VulnerabilityUpdateGateSettings from '#lib/components/settings/vulnerability-update-gate-settings.svelte';
-	import { TabBar, type TabItem } from '#lib/components/tab-bar/index.js';
-	import * as Tabs from '#lib/components/ui/tabs/index.js';
-	import { CodeIcon, SearchIcon, ShieldCheckIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import { featureStore } from '#lib/stores/features.store.svelte.js';
 	import { hasPermission } from '#lib/utils/auth.js';
-
-	let securitySubTab = $state('trivy');
-
-	function securityTabItems(vulnerabilityManagementEnabled: boolean): TabItem[] {
-		const items: TabItem[] = [];
-		if (vulnerabilityManagementEnabled) {
-			items.push({
-				value: 'trivy',
-				label: m.security_vulnerability_scanning_heading(),
-				icon: SearchIcon
-			});
-		}
-		return [
-			...items,
-			{
-				value: 'patching',
-				label: m.security_image_patching_heading(),
-				icon: ShieldCheckIcon
-			},
-			{
-				value: 'lifecycle',
-				label: m.security_lifecycle_hooks_heading(),
-				icon: CodeIcon
-			}
-		];
-	}
 </script>
 
 <EnvironmentSettingsPage
@@ -74,39 +46,33 @@
 		{@const trivyEnvironmentId = scope.entries.find(({ environment }) =>
 			featureStore.isEnabled('vulnerabilityManagement', environment.id)
 		)?.environment.id}
-		{@const activeTab = !trivyEnvironmentId && securitySubTab === 'trivy' ? 'patching' : securitySubTab}
-		<Tabs.Root value={activeTab} class="w-full">
-			<div class="mb-4">
-				<TabBar
-					items={securityTabItems(trivyEnvironmentId !== undefined)}
-					onValueChange={(value) => {
-						securitySubTab = value;
-					}}
-				/>
-			</div>
-			{#if trivyEnvironmentId}
-				{#snippet updateGate()}
-					<VulnerabilityUpdateGateSettings {formInputs} />
-				{/snippet}
-				<Tabs.Content value="trivy">
-					<TrivySecuritySettings
-						{formInputs}
-						environmentId={trivyEnvironmentId}
-						updateGate={settings.values.vulnerabilityUpdateGateEnabled !== undefined ? updateGate : undefined}
-					/>
-				</Tabs.Content>
-			{/if}
-			<Tabs.Content value="patching">
-				<ImagePatchSettings
-					{formInputs}
-					scheduleEnvironmentId={trivyEnvironmentId && hasPermission('jobs:read', trivyEnvironmentId)
-						? trivyEnvironmentId
-						: undefined}
-				/>
-			</Tabs.Content>
-			<Tabs.Content value="lifecycle">
-				<LifecycleSecuritySettings {formInputs} />
-			</Tabs.Content>
-		</Tabs.Root>
+		{#snippet patchingPanel()}
+			<ImagePatchSettings
+				{formInputs}
+				scheduleEnvironmentId={trivyEnvironmentId && hasPermission('jobs:read', trivyEnvironmentId)
+					? trivyEnvironmentId
+					: undefined}
+			/>
+		{/snippet}
+		{#snippet lifecyclePanel()}
+			<LifecycleSecuritySettings {formInputs} />
+		{/snippet}
+		{@const sharedPanels = [
+			{ title: m.security_image_patching_heading(), content: patchingPanel },
+			{ title: m.security_lifecycle_hooks_heading(), content: lifecyclePanel }
+		]}
+		{#if trivyEnvironmentId}
+			{#snippet updateGate()}
+				<VulnerabilityUpdateGateSettings {formInputs} />
+			{/snippet}
+			<TrivySecuritySettings
+				{formInputs}
+				environmentId={trivyEnvironmentId}
+				updateGate={settings.values.vulnerabilityUpdateGateEnabled !== undefined ? updateGate : undefined}
+				extraPanels={sharedPanels}
+			/>
+		{:else}
+			<SettingsPanels panels={sharedPanels} />
+		{/if}
 	{/snippet}
 </EnvironmentSettingsPage>

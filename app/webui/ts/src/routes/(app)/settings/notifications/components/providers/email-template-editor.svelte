@@ -114,7 +114,7 @@
 				</div>
 				<p class="text-xs text-muted-foreground">
 					{m.available_variables()}
-					<code class="font-mono break-all">{TEMPLATE_VARIABLES}</code>
+					<code class="font-mono break-words wrap-anywhere">{TEMPLATE_VARIABLES}</code>
 				</p>
 			</div>
 
@@ -151,7 +151,7 @@
 				<div class="overflow-hidden rounded-md border border-border/60">
 					<div class="border-b border-border/60 px-4 py-2 text-sm">
 						<span class="text-muted-foreground">{m.subject()}:</span>
-						<span class="ml-2 font-medium break-all">{preview.subject}</span>
+						<span class="ml-2 font-medium break-words wrap-anywhere">{preview.subject}</span>
 					</div>
 					<!-- Sandboxed with no permissions, so the rendered HTML cannot run scripts or reach the app. -->
 					<iframe title={m.preview()} sandbox="" srcdoc={preview.html} class="h-96 w-full bg-white"></iframe>

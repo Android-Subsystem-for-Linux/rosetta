@@ -25,20 +25,23 @@
 
 <section
 	class={cn(
-		'grid min-w-0 gap-2 rounded-lg border border-border/70 bg-card/10 px-3 py-2.5',
+		'grid min-w-0 gap-1.5 rounded-lg border border-border/70 bg-card/10 px-2.5 py-2 sm:gap-2 sm:px-3 sm:py-2.5',
 		disabled && 'bg-muted/25 text-muted-foreground'
 	)}
 	data-testid={testId}
 >
-	<div class="grid grid-cols-content-action items-start gap-x-3">
-		<div class="flex min-w-0 items-center gap-2">
-			<div class="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/60 bg-background/70">
+	<div class="grid grid-cols-content-action items-start gap-x-2 sm:gap-x-3">
+		<div class="flex min-w-0 items-center gap-1.5 sm:gap-2">
+			<div class="hidden size-7 shrink-0 items-center justify-center rounded-md border border-border/60 bg-background/70 sm:flex">
 				<Icon class={cn('size-4', disabled ? 'text-muted-foreground' : iconColorClass)} />
 			</div>
 			<div class="min-w-0">
-				<div class="text-2xs font-medium tracking-normal text-muted-foreground">{label}</div>
+				<div class="flex items-center gap-1 text-2xs font-medium tracking-normal text-muted-foreground">
+					<Icon class={cn('size-3 shrink-0 sm:hidden', disabled ? 'text-muted-foreground' : iconColorClass)} />
+					<span class="truncate">{label}</span>
+				</div>
 				{#if loading}
-					<Skeleton class="mt-1 h-5 w-20" />
+					<Skeleton class="mt-1 h-5 w-16 sm:w-20" />
 				{:else}
 					<div class={cn('truncate text-sm font-semibold tabular-nums', disabled ? 'text-muted-foreground' : 'text-foreground')}>
 						{value}
@@ -48,16 +51,18 @@
 		</div>
 
 		{#if loading}
-			<Skeleton class="mt-0.5 h-4 w-16 justify-self-end" />
+			<Skeleton class="mt-0.5 h-4 w-12 justify-self-end sm:w-16" />
 		{:else}
-			<div class="shrink-0 justify-self-end pl-2 text-right text-2xs text-muted-foreground tabular-nums">{detail}</div>
+			<div class="shrink-0 justify-self-end pl-1 text-right text-2xs whitespace-nowrap text-muted-foreground tabular-nums sm:pl-2">
+				{detail}
+			</div>
 		{/if}
 	</div>
 
 	{#if loading}
-		<Skeleton class="h-8 w-full" />
+		<Skeleton class="h-6 w-full sm:h-8" />
 	{:else}
-		<div class="flex h-8 items-end gap-0.75 overflow-hidden rounded-md border border-border/60 bg-background/60 px-1.5 py-1">
+		<div class="flex h-6 items-end gap-0.75 overflow-hidden rounded-md border border-border/60 bg-background/60 px-1.5 py-1 sm:h-8">
 			{#each history as sample, index (`${tone}-${index}`)}
 				<WebuiTooltip.Root>
 					<WebuiTooltip.Trigger class="flex h-full min-w-0 flex-1 items-end self-stretch">

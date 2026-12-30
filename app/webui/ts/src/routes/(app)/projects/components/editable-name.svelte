@@ -95,15 +95,15 @@
 		{#if canEdit}
 			<div class="flex items-center px-1">
 				<span class="flex items-center gap-0.5 text-4xs whitespace-nowrap text-muted-foreground opacity-50">
-					<EditIcon class="size-2" />
-					{m.tap_to_edit()}
+					<EditIcon class="size-2 shrink-0" />
+					<span>{m.tap_to_edit()}</span>
 				</span>
 			</div>
 		{:else}
 			<div class="flex items-center px-1">
 				<span class="inline-flex cursor-help items-center gap-0.5 text-4xs whitespace-nowrap text-muted-foreground opacity-50">
-					<InfoIcon class="size-2" />
-					{m.cannot_edit()}
+					<InfoIcon class="size-2 shrink-0" />
+					<span>{m.cannot_edit()}</span>
 				</span>
 			</div>
 		{/if}

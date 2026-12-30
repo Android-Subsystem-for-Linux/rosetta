@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 import * as esbuild from 'esbuild';
 
-import { legacyStylesheet } from './css.mjs';
+import { legacyStylesheets } from './css.mjs';
 import { rewriteIndexHtml } from './html.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -85,23 +85,30 @@ export async function emitLegacyWebView(distDir, { themeStyleId = '' } = {}) {
 
 	await inParallel(chunks, ensureLegacyEsm);
 
+	const entries = await Promise.all(
+		sheets.map(async (file) => ({
+			file,
+			filename: path.relative(distDir, file),
+			css: await fs.readFile(file, 'utf8')
+		}))
+	);
+	const lowered = legacyStylesheets(entries);
 	const colorNeeds = {};
 	const legacyCssMap = {};
 	const flexGap = [];
-	const warnings = [];
-	for (const file of sheets) {
-		const rel = path.relative(distDir, file);
-		const result = legacyStylesheet(await fs.readFile(file, 'utf8'), rel);
+	for (let i = 0; i < entries.length; i++) {
+		const { file, filename } = entries[i];
+		const result = lowered.sheets[i];
 		const legacyFile = file.replace(/\.css$/, `.${contentHash(result.legacy)}.legacy.css`);
 		await emit(legacyFile, result.legacy);
-		legacyCssMap[`/${rel.split(path.sep).join('/')}`] = `/${path.relative(distDir, legacyFile).split(path.sep).join('/')}`;
+		legacyCssMap[`/${filename.split(path.sep).join('/')}`] =
+			`/${path.relative(distDir, legacyFile).split(path.sep).join('/')}`;
 		if (result.flexGap) flexGap.push(result.flexGap);
-		warnings.push(...result.warnings);
-		for (const [name, alphas] of result.colorNeeds) {
-			colorNeeds[name] = [...new Set([...(colorNeeds[name] ?? []), ...alphas])].sort();
-		}
 	}
-	for (const warning of warnings) console.warn(`legacy-webview: ${warning}`);
+	for (const [name, alphas] of lowered.colorNeeds) {
+		colorNeeds[name] = [...new Set(alphas)].sort();
+	}
+	for (const warning of lowered.warnings) console.warn(`legacy-webview: ${warning}`);
 
 	const sortedColorNeeds = Object.fromEntries(
 		Object.entries(colorNeeds).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))

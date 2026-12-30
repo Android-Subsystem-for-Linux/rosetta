@@ -92,12 +92,12 @@
 
 <Card.Root>
 	<Card.Header>
-		<div class="flex flex-wrap items-start justify-between gap-2">
+		<div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
 			<div class="min-w-0 flex-1">
-				<Card.Title>{m.rosetta_modules_title()}</Card.Title>
+				<Card.Title class="text-base sm:text-lg">{m.rosetta_modules_title()}</Card.Title>
 				<Card.Description>{m.rosetta_modules_description()}</Card.Description>
 			</div>
-			<Badge variant={packageInfo ? 'secondary' : 'outline'} class="max-w-full shrink-0">
+			<Badge variant={packageInfo ? 'secondary' : 'outline'} class="max-w-full shrink-0 self-start">
 				{#if !bridgeAvailable}
 					{m.common_unavailable()}
 				{:else if !packageInfo && loading}
@@ -119,7 +119,7 @@
 	</Card.Header>
 	<Card.Content>
 		{#if packageInfo}
-			<p class="mb-4 font-mono text-xs leading-relaxed break-all text-muted-foreground sm:wrap-break-word">
+			<p class="mb-4 font-mono text-xs leading-relaxed wrap-anywhere text-muted-foreground">
 				{m.rosetta_package_summary({
 					pkg: packageInfo.packageName,
 					version: packageInfo.versionName,
@@ -178,7 +178,7 @@
 								class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/75 bg-muted/30 px-3 py-2"
 							>
 								<div class="flex min-w-0 flex-wrap items-center gap-2">
-									<span class="font-mono text-xs break-all">{split.name}</span>
+									<span class="font-mono text-xs wrap-anywhere">{split.name}</span>
 									<Badge variant={splitCategoryVariant(split.category)} size="xs">
 										{splitCategoryLabel(split.category)}
 									</Badge>

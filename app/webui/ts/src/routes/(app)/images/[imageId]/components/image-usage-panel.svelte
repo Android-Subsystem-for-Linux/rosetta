@@ -118,8 +118,8 @@
 	<DetailSection title={m.projects_title()} icon={LayersIcon}>
 		{#if containersQuery.isPending}
 			<p class="flex items-center gap-2 text-sm text-muted-foreground">
-				<Spinner class="size-4" />
-				{m.common_loading()}
+				<Spinner class="size-4 shrink-0" />
+				<span>{m.common_loading()}</span>
 			</p>
 		{:else if containersQuery.isError}
 			<p class="text-sm text-destructive">{extractApiErrorMessage(containersQuery.error)}</p>
@@ -132,10 +132,10 @@
 					{@const href = groupHref(projectId)}
 					<div role="group" aria-label={group.name} class="rounded-lg border">
 						<div class="flex flex-wrap items-center gap-x-3 gap-y-2 border-b bg-muted/40 px-6 py-3">
-							<h4 class="min-w-0 font-semibold break-all">
+							<h4 class="min-w-0 font-semibold break-words wrap-anywhere">
 								{#if href}
 									<a {href} class="inline-flex items-center gap-1.5 text-primary-text hover:underline">
-										{group.name}
+										<span>{group.name}</span>
 										<ArrowRightIcon class="size-4 shrink-0" aria-hidden="true" />
 									</a>
 								{:else}
@@ -154,7 +154,7 @@
 							<Table.Body>
 								{#each group.containers as container (container.id)}
 									<Table.Row>
-										<Table.Cell class="break-all whitespace-normal">
+										<Table.Cell class="break-words wrap-anywhere whitespace-normal">
 											{@const name = getContainerDisplayName(container)}
 											{#if canReadContainer(container)}
 												<ResourceName

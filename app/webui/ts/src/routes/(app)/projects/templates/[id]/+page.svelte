@@ -351,7 +351,7 @@
 					<IfPermitted perm="projects:create">
 						<DropdownMenu.Item onclick={() => goto(resolve(`/(app)/projects/new?templateId=${encodeURIComponent(template.id)}`))}>
 							<MoveToFolderIcon class="size-4" />
-							{m.compose_create_project()}
+							<span>{m.compose_create_project()}</span>
 						</DropdownMenu.Item>
 						<DropdownMenu.Separator />
 					</IfPermitted>
@@ -361,7 +361,7 @@
 						{:else}
 							<TrashIcon class="size-4" />
 						{/if}
-						{m.templates_delete_template()}
+						<span>{m.templates_delete_template()}</span>
 					</DropdownMenu.Item>
 				</DropdownMenu.Content>
 			</DropdownMenu.Root>
@@ -378,12 +378,12 @@
 		{#snippet badges()}
 			<Badge variant="secondary">
 				<GlobeIcon class="size-3" />
-				{m.templates_remote()}
+				<span>{m.templates_remote()}</span>
 			</Badge>
 			{#if template.registry?.name}
 				<Badge variant="outline">
 					<RegistryIcon class="size-3" />
-					{template.registry.name}
+					<span>{template.registry.name}</span>
 				</Badge>
 			{/if}
 		{/snippet}
@@ -403,9 +403,9 @@
 											href={template.metadata.documentationUrl}
 											target="_blank"
 											rel="external noopener noreferrer"
-											class="inline-flex items-center gap-1 font-medium break-all text-primary-text hover:underline"
+											class="inline-flex items-center gap-1 font-medium break-words wrap-anywhere text-primary-text hover:underline"
 										>
-											{documentationHost}
+											<span>{documentationHost}</span>
 											<ExternalLinkIcon class="size-3.5 shrink-0" />
 										</a>
 									</div>

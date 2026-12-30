@@ -58,10 +58,6 @@
 	let hoverIndex = $state<number | null>(null);
 	let tooltipWidth = $state(0);
 
-	const padLeft = $derived(width > 0 && width < 420 ? 44 : 64);
-	const plotWidth = $derived(Math.max(width - padLeft - PAD_RIGHT, 0));
-	const plotBottom = $derived(height - PAD_BOTTOM);
-
 	// Round the data maximum up to 1, 2, 2.5 or 5 times a power of ten so tick labels stay readable.
 	const yMax = $derived.by(() => {
 		if (max !== undefined) return max;
@@ -75,6 +71,15 @@
 		return step * magnitude * unit;
 	});
 	const yTicks = $derived([0, yMax / 2, yMax]);
+	const maxYLabelChars = $derived(Math.max(...yTicks.map((tick) => formatValue(tick).length), 4));
+	const padLeft = $derived(
+		Math.min(
+			Math.max(width > 0 && width < 420 ? 48 : 60, Math.ceil(maxYLabelChars * 6.5) + 12),
+			width > 0 && width < 420 ? 76 : 92
+		)
+	);
+	const plotWidth = $derived(Math.max(width - padLeft - PAD_RIGHT, 0));
+	const plotBottom = $derived(height - PAD_BOTTOM);
 	const xTickCount = $derived(Math.min(Math.max(Math.floor(plotWidth / X_TICK_SPACING) + 1, 2), 7));
 	// Ticks are keyed by time, so an empty window gets one tick rather than repeats.
 	const xTicks = $derived(
@@ -284,7 +289,7 @@
 		{#each series as s (s.key)}
 			<span class="inline-flex items-center gap-1.5">
 				<span class="size-2 rounded-full bg-current {s.colorClass}"></span>
-				{s.label}
+				<span>{s.label}</span>
 			</span>
 		{/each}
 	</div>

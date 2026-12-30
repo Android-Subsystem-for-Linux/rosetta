@@ -84,7 +84,7 @@
 	>
 		<Select.Trigger
 			{id}
-			class={cn(compact ? 'h-9 w-32' : 'w-full', triggerClass)}
+			class={cn(compact ? 'h-9 w-full sm:w-44' : 'w-full', triggerClass)}
 			aria-label={ariaLabel}
 			aria-describedby={ariaDescribedby}
 		>

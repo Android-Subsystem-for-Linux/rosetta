@@ -223,7 +223,8 @@
 					{#each [{ label: m.updates_applied(), count: totals.updated, color: 'bg-primary', help: undefined }, { label: m.common_failed(), count: totals.failed, color: 'bg-destructive', help: undefined }, { label: m.blocked(), count: totals.blocked, color: 'bg-warning', help: m.blocked_by_vulnerability_gate() }] as outcome (outcome.label)}
 						<div title={outcome.help}>
 							<dt class="flex items-center gap-2 text-xs text-muted-foreground">
-								<span class={['size-2 rounded-sm', outcome.color]}></span>{outcome.label}
+								<span class={['size-2 shrink-0 rounded-sm', outcome.color]}></span>
+								<span>{outcome.label}</span>
 							</dt>
 							<dd class="mt-1 text-3xl font-semibold">{outcome.count}</dd>
 						</div>
@@ -247,15 +248,15 @@
 		{#if overview.failures.length}
 			<details class="group text-sm">
 				<summary class="flex cursor-pointer list-none items-center gap-2 font-medium text-destructive">
-					<AlertIcon class="size-4" />{m.recent_failures()} ({overview.failures.length})<ArrowDownIcon
-						class="size-4 group-open:rotate-180"
-					/>
+					<AlertIcon class="size-4 shrink-0" />
+					<span>{m.recent_failures()} ({overview.failures.length})</span>
+					<ArrowDownIcon class="size-4 shrink-0 group-open:rotate-180" />
 				</summary>
 				<ul class="divide-y divide-border/50">
 					{#each overview.failures as failure (`${failure.environmentId}:${failure.name}:${failure.failedAt}`)}
 						<li class="space-y-1 py-3 wrap-anywhere">
 							<div class="flex flex-wrap items-center gap-3 font-medium">
-								{failure.name}
+								<span>{failure.name}</span>
 								<EnvironmentCell value={failure.environmentId} />
 								<time datetime={failure.failedAt} class="text-xs text-muted-foreground">{formatDateTime(failure.failedAt)}</time>
 							</div>

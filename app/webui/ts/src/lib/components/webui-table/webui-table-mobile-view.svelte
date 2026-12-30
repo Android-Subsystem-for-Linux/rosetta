@@ -185,31 +185,33 @@
 	{#if entry.kind === 'group'}
 		{@const group = entry.group}
 		{@const expanded = !collapsedGroups[group.groupName]}
-		<Card.Root>
-			<Card.Header
-				icon={groupIcon?.(group.groupName)}
-				enableHover
-				class="cursor-pointer select-none"
-				role="button"
-				tabindex={0}
-				aria-expanded={expanded}
-				onclick={() => toggleGroup(group.groupName)}
-				onkeydown={(event) => {
-					if (event.key === 'Enter' || event.key === ' ') {
-						event.preventDefault();
-						toggleGroup(group.groupName);
-					}
-				}}
-			>
-				<div>
-					<Card.Title>{group.label ?? group.groupName}</Card.Title>
-					<Card.Description class="mt-1">{m.table_group_items({ count: group.items.length })}</Card.Description>
-				</div>
-				<Card.Action class="ml-auto">
-					<ArrowDownIcon class={cn('size-5', expanded && 'rotate-180')} />
-				</Card.Action>
-			</Card.Header>
-		</Card.Root>
+		<div class="w-full px-2 py-1.5">
+			<Card.Root>
+				<Card.Header
+					icon={groupIcon?.(group.groupName)}
+					enableHover
+					class="cursor-pointer select-none"
+					role="button"
+					tabindex={0}
+					aria-expanded={expanded}
+					onclick={() => toggleGroup(group.groupName)}
+					onkeydown={(event) => {
+						if (event.key === 'Enter' || event.key === ' ') {
+							event.preventDefault();
+							toggleGroup(group.groupName);
+						}
+					}}
+				>
+					<div>
+						<Card.Title>{group.label ?? group.groupName}</Card.Title>
+						<Card.Description class="mt-1">{m.table_group_items({ count: group.items.length })}</Card.Description>
+					</div>
+					<Card.Action class="ml-auto">
+						<ArrowDownIcon class={cn('size-5', expanded && 'rotate-180')} />
+					</Card.Action>
+				</Card.Header>
+			</Card.Root>
+		</div>
 	{:else}
 		{@render mobileRow(entry.row)}
 	{/if}

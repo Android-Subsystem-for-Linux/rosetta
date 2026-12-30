@@ -322,7 +322,7 @@
 				<div class="min-w-0">
 					<h3 class="mb-3 flex items-center gap-2 text-sm font-medium">
 						<chart.icon class="size-4 text-muted-foreground" />
-						{chart.title}
+						<span>{chart.title}</span>
 					</h3>
 					<TimeSeriesChart
 						{timestamps}

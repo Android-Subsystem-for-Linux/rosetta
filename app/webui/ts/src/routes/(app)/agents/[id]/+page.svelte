@@ -302,7 +302,7 @@
 
 {#snippet environmentHeader()}
 	<div class="flex min-w-0 flex-col gap-1">
-		<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+		<div class="flex min-w-0 flex-col gap-1 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-2">
 			<EditableName
 				bind:value={formInputs.name.value}
 				bind:ref={nameInputRef}
@@ -310,7 +310,7 @@
 				error={formInputs.name.error ?? undefined}
 				originalValue={environment.name}
 				placeholder={m.environments_name_placeholder()}
-				class="max-w-56 min-w-0 sm:max-w-80 md:max-w-104"
+				class="max-w-full min-w-0 sm:max-w-80 md:max-w-104"
 			/>
 			<EnvironmentStatusSummary
 				{environment}

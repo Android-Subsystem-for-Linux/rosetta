@@ -9,6 +9,7 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { THEME_TOKENS, type ThemeDefinition } from '#lib/types/ui/theme.js';
 	import type { CustomTheme, ThemePalette } from '#lib/types/user.js';
+	import { toSrgbColor } from '#lib/utils/color.js';
 	import { isRecord } from '#lib/utils/payload.js';
 	import { trySync } from '#lib/utils/try-catch.js';
 
@@ -56,7 +57,11 @@
 	}
 
 	function isSafeColor(value: unknown): value is string {
-		if (typeof value !== 'string' || !CSS.supports('color', value)) {
+		if (typeof value !== 'string') {
+			return false;
+		}
+		const normalized = toSrgbColor(value);
+		if (!CSS.supports('color', normalized)) {
 			return false;
 		}
 		if (value.startsWith('#')) {
@@ -86,7 +91,7 @@
 	}
 
 	function pickPalette(value: Record<string, unknown>): ThemePalette {
-		return Object.fromEntries(THEME_TOKENS.map((token) => [token, String(value[token])])) as ThemePalette;
+		return Object.fromEntries(THEME_TOKENS.map((token) => [token, toSrgbColor(String(value[token]))])) as ThemePalette;
 	}
 
 	function parseTheme(): CustomTheme | null {
@@ -227,9 +232,9 @@
 			{#snippet primary()}
 				<Button onclick={handleSubmit} class="flex-1" disabled={atLimit || isLoading}>
 					{#if isLoading}
-						<Spinner class="mr-2 size-4" />
+						<Spinner class="size-4" />
 					{/if}
-					{m.import()}
+					<span>{m.import()}</span>
 				</Button>
 			{/snippet}
 		</GitopsDialogFooter>

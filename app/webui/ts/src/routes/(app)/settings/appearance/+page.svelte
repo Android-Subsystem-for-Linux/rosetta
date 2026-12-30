@@ -214,11 +214,22 @@
 
 {#snippet typographyPanel()}
 	<SettingsSection title={m.text_and_fonts()}>
-		<div class="space-y-2 bg-muted/30 px-5 py-4">
-			<p class="text-xs font-semibold text-muted-foreground">{m.preview()}</p>
-			<p>{m.font_preview_sample()}</p>
-			<p class="font-mono">{m.font_preview_sample()}</p>
-			<p class="font-code">{m.font_preview_sample()}</p>
+		<div class="space-y-3 bg-muted/30 px-5 py-4">
+			<p class="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{m.preview()}</p>
+			<dl class="space-y-2.5">
+				<div class="space-y-0.5">
+					<dt class="text-2xs font-medium text-muted-foreground">{m.interface_font()}</dt>
+					<dd class="text-sm">{m.font_preview_sample()}</dd>
+				</div>
+				<div class="space-y-0.5">
+					<dt class="text-2xs font-medium text-muted-foreground">{m.monospace_font()}</dt>
+					<dd class="font-mono text-sm">{m.font_preview_sample()}</dd>
+				</div>
+				<div class="space-y-0.5">
+					<dt class="text-2xs font-medium text-muted-foreground">{m.code_font()}</dt>
+					<dd class="font-code text-sm">{m.font_preview_sample()}</dd>
+				</div>
+			</dl>
 		</div>
 		<SettingsRow label={m.font_size()} info={m.font_size_description()}>
 			{#snippet children({ describedBy })}

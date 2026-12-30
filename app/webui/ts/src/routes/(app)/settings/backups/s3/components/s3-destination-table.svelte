@@ -141,7 +141,7 @@
 		<IfPermitted perm="s3-destinations:update">
 			<DropdownMenu.Item onclick={() => onEdit(item)}>
 				<EditIcon class="size-4" />
-				{m.common_edit()}
+				<span>{m.common_edit()}</span>
 			</DropdownMenu.Item>
 		</IfPermitted>
 		<IfPermitted perm="s3-destinations:delete">

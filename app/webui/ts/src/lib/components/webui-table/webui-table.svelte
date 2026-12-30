@@ -166,6 +166,7 @@
 			(filter) => showEnvironmentColumn || filter.id !== ENVIRONMENT_FILTER
 		)
 	);
+	const defaultSort = untrack(() => (requestOptions?.sort ? { ...requestOptions.sort } : undefined));
 	const serverSort = $derived(requestOptions?.sort);
 	let clientSortOverride = $state.raw<{
 		serverSort: SearchPaginationSortRequest['sort'];
@@ -626,7 +627,8 @@
 		mobileFields.map((field) => ({
 			id: field.id,
 			label: field.label,
-			visible: mobileFieldVisibility[field.id] ?? true
+			visible: mobileFieldVisibility[field.id] ?? true,
+			defaultVisible: field.defaultVisible ?? true
 		}))
 	);
 
@@ -908,6 +910,8 @@
 					{bulkActions}
 					onClearSelection={() => (selectedIds = [])}
 					{withoutFilters}
+					{defaultSort}
+					{defaultColumnVisibility}
 					mobileFields={mobileFieldsForOptions}
 					{onToggleMobileField}
 					{customViewOptions}

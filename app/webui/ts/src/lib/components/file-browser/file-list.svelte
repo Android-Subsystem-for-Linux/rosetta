@@ -201,16 +201,16 @@
 		{#if !item.isDirectory}
 			<DropdownMenu.Item onclick={() => onPreview(item)}>
 				<EyeOnIcon class="size-4" />
-				{m.common_view()}
+				<span>{m.common_view()}</span>
 			</DropdownMenu.Item>
 			<DropdownMenu.Item onclick={() => handleDownload(item)}>
 				<DownloadIcon class="size-4" />
-				{m.templates_download()}
+				<span>{m.templates_download()}</span>
 			</DropdownMenu.Item>
 			{#if onRestoreFromBackup && !item.isSymlink}
 				<DropdownMenu.Item onclick={() => onRestoreFromBackup(item)}>
 					<RestartIcon class="size-4" />
-					{m.restore_from_backup()}
+					<span>{m.restore_from_backup()}</span>
 				</DropdownMenu.Item>
 			{/if}
 			<DropdownMenu.Separator />
@@ -218,7 +218,7 @@
 		{#if onDelete}
 			<DropdownMenu.Item variant="destructive" onclick={() => handleDelete(item)}>
 				<TrashIcon class="size-4" />
-				{m.common_delete()}
+				<span>{m.common_delete()}</span>
 			</DropdownMenu.Item>
 		{/if}
 	</RowActionsMenu>

@@ -198,7 +198,7 @@
 												: m.common_unavailable()}
 							</Badge>
 							{#if bridgeAvailable}
-								<Button variant="outline" size="sm" disabled={loading || saving} onclick={() => loadAll()}>
+								<Button variant="outline" size="sm" class="touch-hit relative" disabled={loading || saving} onclick={() => loadAll()}>
 									{loading ? m.common_loading() : m.common_refresh()}
 								</Button>
 							{/if}
@@ -228,10 +228,14 @@
 						</div>
 					</div>
 					{#if status?.socketPath}
+						{@const socketLabel = m.rosetta_socket({ path: '' }).replace(/[:：]\s*$/, '')}
 						<div class="mt-3 flex items-start justify-between gap-2 rounded-md border border-border/60 bg-muted/30 px-2.5 py-2">
-							<p class="min-w-0 flex-1 font-mono text-xs break-all text-muted-foreground">
-								{m.rosetta_socket({ path: status.socketPath })}
-							</p>
+							<div class="min-w-0 flex-1 space-y-0.5">
+								<div class="text-xs font-medium whitespace-nowrap text-muted-foreground">{socketLabel}</div>
+								<p class="font-mono text-xs break-words wrap-anywhere text-muted-foreground">
+									{status.socketPath}
+								</p>
+							</div>
 							<Button
 								type="button"
 								variant="ghost"
@@ -259,7 +263,7 @@
 							<Card.Title>{m.rosetta_mirrors_title()}</Card.Title>
 							<Card.Description>{m.rosetta_mirrors_description()}</Card.Description>
 						</div>
-						<Button variant="outline" size="sm" href={resolve('/(app)/images/registries')}>
+						<Button variant="outline" size="sm" class="touch-hit relative" href={resolve('/(app)/images/registries')}>
 							{m.rosetta_registry_credentials()}
 						</Button>
 					</div>
@@ -286,12 +290,13 @@
 									<li
 										class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/75 bg-muted/35 px-3 py-2"
 									>
-										<span class="min-w-0 flex-1 font-mono text-xs break-all">{mirror}</span>
-										<div class="flex items-center gap-1.5">
+										<span class="min-w-44 flex-1 font-mono text-xs break-words wrap-anywhere">{mirror}</span>
+										<div class="ml-auto flex shrink-0 items-center gap-1.5">
 											<Button
 												type="button"
 												variant="outline"
 												size="sm"
+												class="touch-hit relative"
 												disabled={!bridgeAvailable || probing}
 												onclick={() => runProbe(mirror)}
 											>
@@ -301,6 +306,7 @@
 												type="button"
 												variant="ghost"
 												size="sm"
+												class="touch-hit relative"
 												disabled={!bridgeAvailable}
 												onclick={() => removeMirror(mirror)}
 											>
@@ -341,6 +347,7 @@
 											type="button"
 											variant="ghost"
 											size="sm"
+											class="touch-hit relative"
 											disabled={!bridgeAvailable}
 											onclick={() => removeInsecure(entry)}
 										>
@@ -364,6 +371,7 @@
 						<Button
 							type="button"
 							size="sm"
+							class="touch-hit relative"
 							variant={config.ip === '127.0.0.1' || config.ip === '' ? 'default' : 'outline'}
 							disabled={!bridgeAvailable}
 							onclick={() => (config = { ...config, ip: '127.0.0.1' })}
@@ -373,6 +381,7 @@
 						<Button
 							type="button"
 							size="sm"
+							class="touch-hit relative"
 							variant={config.ip === '0.0.0.0' ? 'default' : 'outline'}
 							disabled={!bridgeAvailable}
 							onclick={() => (config = { ...config, ip: '0.0.0.0' })}
@@ -393,16 +402,16 @@
 					<Card.Description>{m.rosetta_probe_description()}</Card.Description>
 				</Card.Header>
 				<Card.Content>
-					<div class="flex flex-wrap gap-2">
+					<div class="flex flex-col gap-2 sm:flex-row">
 						<Input
-							class="min-w-0 flex-1 basis-48"
+							class="min-w-0 flex-1"
 							mono
 							placeholder="https://registry-1.docker.io"
 							bind:value={probeTarget}
 							disabled={!bridgeAvailable || probing}
 							onkeydown={(e) => e.key === 'Enter' && (e.preventDefault(), runProbe())}
 						/>
-						<Button type="button" class="shrink-0" disabled={!bridgeAvailable || probing} onclick={() => runProbe()}>
+						<Button type="button" class="w-full shrink-0 sm:w-auto" disabled={!bridgeAvailable || probing} onclick={() => runProbe()}>
 							{probing ? m.rosetta_probe_running() : m.rosetta_probe_run()}
 						</Button>
 					</div>
@@ -412,7 +421,7 @@
 							type="button"
 							variant="outline"
 							size="sm"
-							class="h-auto max-w-full py-1.5 text-left break-all whitespace-normal"
+							class="touch-hit relative h-auto max-w-full py-1.5 text-left break-words wrap-anywhere whitespace-normal"
 							disabled={!bridgeAvailable || probing}
 							onclick={() => runProbe('https://registry-1.docker.io')}
 						>
@@ -423,7 +432,7 @@
 								type="button"
 								variant="outline"
 								size="sm"
-								class="h-auto max-w-full py-1.5 text-left font-mono text-xs break-all whitespace-normal"
+								class="touch-hit relative h-auto max-w-full py-1.5 text-left font-mono text-xs break-words wrap-anywhere whitespace-normal"
 								disabled={!bridgeAvailable || probing}
 								onclick={() => runProbe(mirror)}
 							>
@@ -441,7 +450,7 @@
 											? m.rosetta_probe_reachable()
 											: m.rosetta_probe_failed_at({ step: probeResult.failedStep || 'probe' })}
 									</Badge>
-									<span class="min-w-0 font-mono text-xs break-all">{probeResult.target}</span>
+									<span class="min-w-0 font-mono text-xs break-words wrap-anywhere">{probeResult.target}</span>
 								</div>
 								<span class="shrink-0 font-mono text-xs text-muted-foreground">
 									{m.rosetta_probe_total({ ms: probeResult.totalMs })}
@@ -475,7 +484,7 @@
 											</div>
 											<div
 												class={[
-													'mt-1 font-mono text-2xs break-all whitespace-normal text-muted-foreground',
+													'mt-1 font-mono text-2xs break-words wrap-anywhere whitespace-normal text-muted-foreground',
 													!isExpanded && 'line-clamp-2'
 												]}
 											>

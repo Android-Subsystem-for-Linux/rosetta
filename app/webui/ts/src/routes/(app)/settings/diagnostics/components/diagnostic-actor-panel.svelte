@@ -37,13 +37,13 @@
 <div class="divide-y divide-border/60">
 	{#each environments as env (env.environmentId)}
 		<div class="space-y-3 py-4 first:pt-0 last:pb-0">
-			<div class="flex flex-wrap items-center gap-2">
+			<div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
 				<h3 class="text-sm font-semibold">{env.environmentName || env.environmentId}</h3>
 				{#if !env.error && !env.ready}
 					<span class="text-xs text-warning">{m.jobs_status_starting()}</span>
 				{/if}
 				{#each env.hosts ?? [] as host (host.hostId)}
-					<span class="font-mono text-xs text-muted-foreground">
+					<span class="font-mono text-xs whitespace-nowrap text-muted-foreground">
 						{host.address} · {m.last_check()}
 						{formatTime(host.lastHealthCheck) || '—'}
 					</span>
@@ -74,7 +74,7 @@
 							<div class="rounded-lg border border-border/60 bg-card/10 p-3 text-xs">
 								<div class="flex items-start justify-between gap-2">
 									<div class="min-w-0 flex-1">
-										<div class="font-mono font-semibold break-all text-foreground">{t.actorType}</div>
+										<div class="font-mono font-semibold break-words wrap-anywhere text-foreground">{t.actorType}</div>
 										<div class="mt-0.5 text-2xs text-muted-foreground tabular-nums">
 											{m.common_active()}: {t.activeActors}{#if t.concurrencyLimit > 0}
 												/ {m.common_limit()} {t.concurrencyLimit}
@@ -255,7 +255,7 @@
 				<li class="space-y-1 py-1.5 pl-3 text-xs">
 					<div class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
 						<span class="font-medium">{failure.name || failure.actorId.slice(0, 12)}</span>
-						<span class="font-mono text-2xs break-all text-muted-foreground">{failure.method}</span>
+						<span class="font-mono text-2xs break-words wrap-anywhere text-muted-foreground">{failure.method}</span>
 						<span class="ml-auto shrink-0 text-2xs text-muted-foreground tabular-nums">
 							{m.jobs_run_attempts()} <span class="text-foreground">{failure.attempts}</span> ·
 							<span class="text-foreground">{formatTime(failure.failedAt)}</span>

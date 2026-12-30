@@ -46,7 +46,6 @@
 			for={id}
 			{label}
 			info={`${description}\n${m.timeouts_seconds_help({ range })}`}
-			layout="switch"
 			error={formInputs[key].error}
 			lock={lock(key)}
 		>
@@ -56,12 +55,13 @@
 					</ul>{/if}
 			{/snippet}
 			{#snippet children({ describedBy, errorId })}
-				<div class="flex flex-wrap items-center justify-end gap-2">
+				<div class="flex flex-wrap items-center justify-start gap-2 md:justify-end">
 					{#if formInputs[key].value !== seconds}
 						<Button
 							type="button"
 							size="sm"
 							variant="ghost"
+							class="touch-hit relative"
 							title={m.timeout_default({ seconds })}
 							aria-label={`${m.reset_to_default()}: ${label} (${seconds} ${m.seconds_unit()})`}
 							onclick={() => (formInputs[key].value = seconds)}
@@ -74,6 +74,7 @@
 							type="button"
 							variant="outline"
 							size="icon"
+							class="touch-hit relative pointer-coarse:min-h-touch-target pointer-coarse:min-w-touch-target"
 							aria-label={m.decrease_timeout({ label })}
 							disabled={!Number.isFinite(value) || value <= min!}
 							onclick={() => (formInputs[key].value = value - 1)}
@@ -82,7 +83,7 @@
 						</Button>
 						<Input
 							{id}
-							class="appearance-none text-center [&::-webkit-inner-spin-button]:appearance-none"
+							class="appearance-none text-center pointer-coarse:min-h-touch-target [&::-webkit-inner-spin-button]:appearance-none"
 							{min}
 							{max}
 							type="number"
@@ -96,6 +97,7 @@
 							type="button"
 							variant="outline"
 							size="icon"
+							class="touch-hit relative pointer-coarse:min-h-touch-target pointer-coarse:min-w-touch-target"
 							aria-label={m.increase_timeout({ label })}
 							disabled={!Number.isFinite(value) || value >= max!}
 							onclick={() => (formInputs[key].value = value + 1)}

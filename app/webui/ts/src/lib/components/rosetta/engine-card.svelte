@@ -13,6 +13,7 @@
 </script>
 
 {#snippet metric(label: string, value: EngineUsage)}
+	{@const subtext = value.compactDetail ?? (value.detail && value.detail !== value.text ? value.detail : undefined)}
 	<div class="min-w-0" title={value.detail}>
 		<div class="flex items-baseline justify-between gap-1 text-xs">
 			<span class="truncate font-medium text-muted-foreground">{label}</span>
@@ -21,9 +22,9 @@
 		<div class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
 			<div class="meter h-full rounded-full bg-primary" style:--fill={(value.percent ?? 0) / 100}></div>
 		</div>
-		{#if value.detail && value.detail !== value.text}
-			<p class="mt-1 truncate font-mono text-3xs text-muted-foreground tabular-nums">{value.detail}</p>
-		{/if}
+		<p class="mt-1 min-h-3.5 truncate font-mono text-3xs text-muted-foreground tabular-nums">
+			{subtext ?? '\u00a0'}
+		</p>
 	</div>
 {/snippet}
 

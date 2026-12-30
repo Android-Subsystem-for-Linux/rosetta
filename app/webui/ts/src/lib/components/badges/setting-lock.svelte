@@ -22,7 +22,7 @@
 			<WebuiTooltip.Trigger>
 				<Badge variant="amber">
 					<LockIcon />
-					{m.read_only_label()}
+					<span>{m.read_only_label()}</span>
 				</Badge>
 			</WebuiTooltip.Trigger>
 		{/if}

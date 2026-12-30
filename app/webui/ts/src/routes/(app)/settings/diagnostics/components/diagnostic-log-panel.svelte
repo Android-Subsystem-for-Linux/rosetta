@@ -86,14 +86,39 @@
 	onDestroy(() => ws?.close());
 </script>
 
-<div class="overflow-hidden rounded-xl border border-border/60">
-	<div class="flex flex-wrap items-center gap-2 border-b border-border/60 bg-muted/30 px-3 py-2">
-		<span class="text-xs text-muted-foreground tabular-nums">{m.diagnostics_logs_count({ count: filtered.length })}</span>
+{#snippet logUtilityControls()}
+	<label class="touch-hit relative flex items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground">
+		<input type="checkbox" bind:checked={autoScroll} class="size-4 sm:size-3.5" />
+		<span>{m.common_autoscroll()}</span>
+	</label>
+	<WebuiButton
+		action="base"
+		tone="ghost"
+		size="sm"
+		class="touch-hit relative"
+		icon={TrashIcon}
+		customLabel={m.common_clear()}
+		onclick={() => (logs = [])}
+	/>
+{/snippet}
 
-		<div class="ml-auto flex flex-wrap items-center gap-2">
+<div class="overflow-hidden rounded-xl border border-border/60">
+	<div
+		class="flex flex-col gap-2 border-b border-border/60 bg-muted/30 px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
+	>
+		<div class="flex items-center justify-between gap-2">
+			<span class="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+				{m.diagnostics_logs_count({ count: filtered.length })}
+			</span>
+			<div class="flex items-center gap-2 sm:hidden">
+				{@render logUtilityControls()}
+			</div>
+		</div>
+
+		<div class="flex items-center gap-2">
 			<select
 				bind:value={levelFilter}
-				class="h-7 rounded-md border border-border/60 bg-background px-2 text-xs"
+				class="h-9 shrink-0 rounded-md border border-border/60 bg-background px-2 text-xs sm:h-7"
 				aria-label={m.diagnostics_logs_all_levels()}
 			>
 				<option value="all">{m.diagnostics_logs_all_levels()}</option>
@@ -105,13 +130,11 @@
 			<input
 				bind:value={filterText}
 				placeholder={m.diagnostics_logs_filter_placeholder()}
-				class="h-7 min-w-28 flex-1 rounded-md border border-border/60 bg-background px-2 text-xs sm:w-32 sm:flex-none"
+				class="h-9 min-w-0 flex-1 rounded-md border border-border/60 bg-background px-2 text-xs sm:h-7 sm:w-36 sm:flex-none"
 			/>
-			<label class="flex items-center gap-1 text-xs text-muted-foreground">
-				<input type="checkbox" bind:checked={autoScroll} class="size-3.5" />
-				{m.common_autoscroll()}
-			</label>
-			<WebuiButton action="base" tone="ghost" icon={TrashIcon} customLabel={m.common_clear()} onclick={() => (logs = [])} />
+			<div class="hidden items-center gap-2 sm:flex">
+				{@render logUtilityControls()}
+			</div>
 		</div>
 	</div>
 

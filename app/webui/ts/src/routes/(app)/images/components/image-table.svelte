@@ -679,7 +679,7 @@
 			onclick={() => goto(resolve(`/(app)/images/[imageId]?env=${encodeURIComponent(envId)}`, { imageId: item.id }))}
 		>
 			<InspectIcon class="size-4" />
-			{m.common_inspect()}
+			<span>{m.common_inspect()}</span>
 		</DropdownMenu.Item>
 
 		{#if canPullImage || canScanImage || canTagImage || canReadImage}
@@ -689,14 +689,14 @@
 		{#if canTagImage && hasPermission('images:tag', envId)}
 			<DropdownMenu.Item onclick={() => (tagDialogImage = item)}>
 				<TagIcon class="size-4" />
-				{m.images_tag_image()}
+				<span>{m.images_tag_image()}</span>
 			</DropdownMenu.Item>
 		{/if}
 
 		{#if canReadImage && hasPermission('images:read', envId)}
 			<DropdownMenu.Item onclick={() => handleExportImage(item.id, envId)}>
 				<DownloadIcon class="size-4" />
-				{m.images_export()}
+				<span>{m.images_export()}</span>
 			</DropdownMenu.Item>
 		{/if}
 
@@ -705,14 +705,14 @@
 		{#if canPullImage && hasPermission('images:pull', envId)}
 			<DropdownMenu.Item onclick={() => handleInlineImagePull(usableTag || '', envId)} disabled={!usableTag}>
 				<DownloadIcon class="size-4" />
-				{m.pull()}
+				<span>{m.pull()}</span>
 			</DropdownMenu.Item>
 		{/if}
 
 		{#if canScanImage && featureStore.isEnabled('vulnerabilityManagement', envId) && hasPermission('vulnerabilities:scan', envId)}
 			<DropdownMenu.Item onclick={() => handleInlineVulnerabilityScan(item)}>
 				<SearchIcon class="size-4" />
-				{m.vuln_scan()}
+				<span>{m.vuln_scan()}</span>
 			</DropdownMenu.Item>
 		{/if}
 

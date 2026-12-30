@@ -144,8 +144,8 @@
 	});
 </script>
 
-<div class="rosetta-tabletop-logs flex h-full min-h-0 flex-col gap-3">
-	<div class="rosetta-tabletop-logs-stats grid shrink-0 gap-3 md:grid-cols-2" data-testid="container-log-stats">
+<div class="rosetta-tabletop-logs flex h-full min-h-0 flex-col gap-2 sm:gap-3">
+	<div class="rosetta-tabletop-logs-stats grid shrink-0 grid-cols-2 gap-2 sm:gap-3" data-testid="container-log-stats">
 		<ContainerLogStatMonitor
 			icon={CpuIcon}
 			label={m.cpu_usage()}

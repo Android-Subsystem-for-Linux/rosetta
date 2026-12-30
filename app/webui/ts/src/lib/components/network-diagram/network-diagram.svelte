@@ -581,7 +581,7 @@
 			radial-gradient(circle at top left, rgba(125, 211, 252, 0.18), transparent 28%),
 			radial-gradient(circle at top right, rgba(196, 181, 253, 0.2), transparent 24%),
 			linear-gradient(180deg, rgba(248, 250, 252, 0.96), rgba(255, 255, 255, 0.98));
-		--diagram-shell-border: color-mix(in srgb, var(--border) 72%, transparent);
+		--diagram-shell-border: rgba(148, 163, 184, 0.36);
 		--diagram-shell-shadow: 0 20px 60px rgba(15, 23, 42, 0.08);
 		--diagram-node-hover-shadow: 0 24px 56px rgba(15, 23, 42, 0.12);
 		--diagram-node-selected-shadow: 0 0 0 3px rgba(56, 189, 248, 0.2);
@@ -610,7 +610,7 @@
 			radial-gradient(circle at top left, rgba(14, 165, 233, 0.14), transparent 28%),
 			radial-gradient(circle at top right, rgba(124, 58, 237, 0.16), transparent 24%),
 			linear-gradient(180deg, rgba(12, 18, 32, 0.96), rgba(8, 12, 24, 0.98));
-		--diagram-shell-border: color-mix(in srgb, var(--border) 82%, transparent);
+		--diagram-shell-border: rgba(148, 163, 184, 0.24);
 		--diagram-shell-shadow: 0 24px 72px rgba(2, 6, 23, 0.5);
 		--diagram-node-hover-shadow: 0 28px 64px rgba(2, 6, 23, 0.54);
 		--diagram-node-selected-shadow: 0 0 0 3px rgba(56, 189, 248, 0.22);
@@ -622,6 +622,16 @@
 		--diagram-edge-label-background: rgba(15, 23, 42, 0.92);
 		--diagram-minimap-border: rgba(148, 163, 184, 0.18);
 		--diagram-minimap-shadow: 0 14px 32px rgba(2, 6, 23, 0.36);
+	}
+
+	@supports (color: color-mix(in srgb, red 50%, transparent)) {
+		.network-diagram-shell {
+			--diagram-shell-border: color-mix(in srgb, var(--border) 72%, transparent);
+		}
+
+		:global(.dark) .network-diagram-shell {
+			--diagram-shell-border: color-mix(in srgb, var(--border) 82%, transparent);
+		}
 	}
 
 	:global(.network-diagram-flow .svelte-flow__renderer) {

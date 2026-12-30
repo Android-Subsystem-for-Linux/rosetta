@@ -40,7 +40,7 @@
 </script>
 
 <div
-	class={cn('inline-flex rounded-lg bg-muted/40 p-0.5', className)}
+	class={cn('inline-flex min-h-9 rounded-lg bg-muted/40 p-0.5', className)}
 	role="group"
 	aria-label={m.common_toggle_theme()}
 	aria-describedby={ariaDescribedby}
@@ -53,12 +53,12 @@
 			aria-pressed={current === option.value}
 			onclick={() => void selectMode(option.value)}
 			class={cn(
-				'inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
+				'touch-hit relative inline-flex min-h-8 items-center justify-center gap-1 rounded-md px-1.5 py-1.5 text-xs font-medium transition-colors sm:px-2.5',
 				current === option.value ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
 			)}
 		>
-			<Icon class="size-3.5" />
-			{option.label}
+			<Icon class="size-3.5 shrink-0" />
+			<span class="whitespace-nowrap">{option.label}</span>
 		</button>
 	{/each}
 </div>

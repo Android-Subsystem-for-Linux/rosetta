@@ -196,15 +196,15 @@
 		{#if item.resourceType === 'system'}
 			{#if canRestoreBackups}
 				<DropdownMenu.Item onclick={() => onRestore(item)} disabled={localDockerDisabled || item.status !== 'succeeded'}>
-					<RestartIcon class="size-4" />{m.volumes_backups_restore()}
+					<RestartIcon class="size-4" /><span>{m.volumes_backups_restore()}</span>
 				</DropdownMenu.Item>
 				<DropdownMenu.Item onclick={() => onRestoreFiles(item)} disabled={localDockerDisabled || item.status !== 'succeeded'}>
-					<FileTextIcon class="size-4" />{m.volume_restore_files()}
+					<FileTextIcon class="size-4" /><span>{m.volume_restore_files()}</span>
 				</DropdownMenu.Item>
 			{/if}
 			{#if canUploadBackups && item.localSnapshotId && !item.remoteSnapshotId}
 				<DropdownMenu.Item onclick={() => onUpload(item)} disabled={localDockerDisabled}>
-					<UploadIcon class="size-4" />{m.backups_upload_s3()}
+					<UploadIcon class="size-4" /><span>{m.backups_upload_s3()}</span>
 				</DropdownMenu.Item>
 			{/if}
 			{#if canDeleteBackups}
@@ -218,7 +218,7 @@
 					onclick={() => onRestoreProjectAsNew(item)}
 					disabled={localDockerDisabled || item.status !== 'succeeded'}
 				>
-					<CopyIcon class="size-4" />{m.restore_as_new_project()}
+					<CopyIcon class="size-4" /><span>{m.restore_as_new_project()}</span>
 				</DropdownMenu.Item>
 			{/if}
 			{#if hasPermission('projects:backup', LOCAL_DOCKER_ENVIRONMENT_ID)}
@@ -231,16 +231,16 @@
 			{/if}
 		{:else if item.resourceType === 'project'}
 			<DropdownMenu.Item onclick={() => onOpenProject(item)}>
-				<ProjectsIcon class="size-4" />{m.open_project_backups()}
+				<ProjectsIcon class="size-4" /><span>{m.open_project_backups()}</span>
 			</DropdownMenu.Item>
 		{:else}
 			{#if onRestoreVolume && hasPermission('volumes:backup', LOCAL_DOCKER_ENVIRONMENT_ID)}
 				<DropdownMenu.Item onclick={() => onRestoreVolume(item)} disabled={localDockerDisabled || item.status !== 'succeeded'}>
-					<RestartIcon class="size-4" />{m.volumes_backups_restore()}
+					<RestartIcon class="size-4" /><span>{m.volumes_backups_restore()}</span>
 				</DropdownMenu.Item>
 			{/if}
 			<DropdownMenu.Item onclick={() => onOpenVolume(item)} disabled={localDockerDisabled}>
-				<VolumesIcon class="size-4" />{m.backups_open_volume()}
+				<VolumesIcon class="size-4" /><span>{m.backups_open_volume()}</span>
 			</DropdownMenu.Item>
 		{/if}
 	</RowActionsMenu>

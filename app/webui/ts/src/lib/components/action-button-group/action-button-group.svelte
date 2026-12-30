@@ -50,7 +50,13 @@
 			items: promoted.length > 0 ? [] : menuOnly.filter((b) => (b.group ?? 'manage') === key)
 		})).filter((g) => g.items.length > 0)
 	);
-	const showMenu = $derived(secondary.length > 0 || menuGroups.length > 0);
+	const loneSecondary = $derived.by(() => {
+		if (menuGroups.length > 0 || secondary.length !== 1) return undefined;
+		const only = secondary[0]!;
+		if (only.iconOnly || primary.length === 0 || iconFor(only) !== null) return only;
+		return undefined;
+	});
+	const showMenu = $derived(!loneSecondary && (secondary.length > 0 || menuGroups.length > 0));
 	const menuIsMobileOnly = $derived(menuGroups.length === 0 && !(compact && secondaryLabelled.length > 0));
 	const foldBreakpoint = $derived(secondaryLabelled.length > 0 ? 'lg' : 'sm');
 	const secondariesInline = $derived(!compact);
@@ -159,7 +165,7 @@
 			{#if ItemIcon}
 				<ItemIcon class="size-4" />
 			{/if}
-			{item.label}
+			<span>{item.label}</span>
 		</DropdownMenu.Item>
 	{/each}
 	{@render button.menuContent?.(parentDisabled)}
@@ -251,7 +257,18 @@
 				{@render inlineButton(button)}
 			{/each}
 
-			{#if secondaryLabelled.length > 0 && secondariesInline}
+			{#if loneSecondary}
+				{#if loneSecondary.iconOnly || primary.length === 0}
+					{@render inlineButton(loneSecondary)}
+				{:else}
+					<div class="hidden items-center gap-2 lg:flex">
+						{@render inlineButton(loneSecondary)}
+					</div>
+					<div class="flex items-center gap-2 lg:hidden">
+						{@render inlineButton({ ...loneSecondary, iconOnly: !hasMenu(loneSecondary) })}
+					</div>
+				{/if}
+			{:else if secondaryLabelled.length > 0 && secondariesInline}
 				<div class="hidden items-center gap-2 lg:flex">
 					{#each secondaryLabelled as button (button.id)}
 						{@render inlineButton(button)}
@@ -321,7 +338,7 @@
 				</DropdownMenu.Root>
 			{/if}
 
-			{#if secondaryIcons.length > 0}
+			{#if !loneSecondary && secondaryIcons.length > 0}
 				<div class="hidden items-center gap-2 sm:flex">
 					{#each secondaryIcons as button (button.id)}
 						{@render inlineButton(button)}

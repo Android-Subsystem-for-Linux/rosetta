@@ -17,9 +17,9 @@
 <div class={cn('space-y-4 border-t pt-6', className)}>
 	<h3 class="flex items-center gap-2 text-sm font-medium">
 		{#if Icon}
-			<Icon class="size-4" />
+			<Icon class="size-4 shrink-0" />
 		{/if}
-		{title}
+		<span>{title}</span>
 	</h3>
 	{@render children()}
 </div>

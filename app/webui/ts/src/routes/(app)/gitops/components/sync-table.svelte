@@ -525,24 +525,24 @@
 		{#if isBackup(item)}
 			<DropdownMenu.Item onclick={() => handlePerformSync(item)} disabled={isLoading.syncing || !canRunPush(item)}>
 				<UploadIcon class="size-4" />
-				{m.back_up_now()}
+				<span>{m.back_up_now()}</span>
 			</DropdownMenu.Item>
 
 			<DropdownMenu.Item onclick={() => openBackupHistory(item)} disabled={!canPush(item)}>
 				<ClockIcon class="size-4" />
-				{m.history()}
+				<span>{m.history()}</span>
 			</DropdownMenu.Item>
 
 			{#if item.backupState === 'needs_attention' && canPush(item)}
 				<DropdownMenu.Item onclick={() => openBackupResolve(item)}>
 					<AlertIcon class="size-4" />
-					{m.resolve()}
+					<span>{m.resolve()}</span>
 				</DropdownMenu.Item>
 			{/if}
 
 			<DropdownMenu.Item onclick={() => onEditSync(item)} disabled={!canEditPush(item)}>
 				<SettingsIcon class="size-4" />
-				{m.settings()}
+				<span>{m.settings()}</span>
 			</DropdownMenu.Item>
 
 			{#if canDelete(item) && canPush(item)}
@@ -559,30 +559,30 @@
 			>
 				{#if pushesToGit(item)}
 					<RefreshCwIcon class="size-4" />
-					{m.git_sync_perform()}
+					<span>{m.git_sync_perform()}</span>
 				{:else}
 					<PlayIcon class="size-4" />
-					{m.pull_from_git()}
+					<span>{m.pull_from_git()}</span>
 				{/if}
 			</DropdownMenu.Item>
 
 			{#if pushesToGit(item)}
 				<DropdownMenu.Item onclick={() => openBackupHistory(item)} disabled={!canPush(item)}>
 					<ClockIcon class="size-4" />
-					{m.history()}
+					<span>{m.history()}</span>
 				</DropdownMenu.Item>
 
 				{#if item.backupState === 'needs_attention' && canResolve(item)}
 					<DropdownMenu.Item onclick={() => openBackupResolve(item)}>
 						<AlertIcon class="size-4" />
-						{m.resolve()}
+						<span>{m.resolve()}</span>
 					</DropdownMenu.Item>
 				{/if}
 			{/if}
 
 			<DropdownMenu.Item onclick={() => onEditSync(item)} disabled={pushesToGit(item) && !canEditPush(item)}>
 				<PencilIcon class="size-4" />
-				{m.common_edit()}
+				<span>{m.common_edit()}</span>
 			</DropdownMenu.Item>
 
 			{#if canDelete(item) && !pushesToGit(item)}

@@ -319,7 +319,7 @@
 				disabled={isLoading.removing}
 			>
 				<TrashIcon class="size-4" />
-				{m.common_delete()}
+				<span>{m.common_delete()}</span>
 			</DropdownMenu.Item>
 		</RowActionsMenu>
 	</IfPermitted>

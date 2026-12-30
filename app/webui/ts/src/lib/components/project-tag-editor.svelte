@@ -139,7 +139,7 @@
 						title={isComposeTag(tag) ? m.project_tags_defined_in_compose() : undefined}
 					>
 						<span class="size-2 shrink-0 rounded-full {tagColorClass(tag.color)}"></span>
-						{tag.name}
+						<span>{tag.name}</span>
 						{#if isComposeTag(tag)}<LockIcon class="size-3" />{/if}
 					</Badge>
 				{/each}
@@ -167,13 +167,13 @@
 								<Select.Root type="single" bind:value={selectedColor}>
 									<Select.Trigger class="h-9 min-w-28">
 										<span class="block size-2.5 shrink-0 rounded-full {tagColorClass(selectedColor)}"></span>
-										{colorOptions.find((option) => option.value === selectedColor)?.label}
+										<span>{colorOptions.find((option) => option.value === selectedColor)?.label}</span>
 									</Select.Trigger>
 									<Select.Content>
 										{#each colorOptions as option (option.value)}
 											<Select.Item value={option.value}>
 												<span class="block size-2.5 shrink-0 rounded-full {tagColorClass(option.value)}"></span>
-												{option.label}
+												<span>{option.label}</span>
 											</Select.Item>
 										{/each}
 									</Select.Content>

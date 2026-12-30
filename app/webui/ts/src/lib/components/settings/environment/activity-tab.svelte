@@ -15,7 +15,6 @@
 		<SettingsRow
 			for="activity-history-retention-days"
 			label={m.activity_history_retention_days()}
-			layout="switch"
 			info={m.activity_history_retention_days_description()}
 			helpText={m.activity_history_retention_days_help()}
 			error={formInputs.activityHistoryRetentionDays.error}
@@ -36,7 +35,6 @@
 		<SettingsRow
 			for="activity-history-max-entries"
 			label={m.activity_history_max_entries()}
-			layout="switch"
 			info={m.activity_history_max_entries_description()}
 			helpText={m.activity_history_max_entries_help()}
 			error={formInputs.activityHistoryMaxEntries.error}
@@ -57,7 +55,6 @@
 		<SettingsRow
 			for="activity-max-concurrent"
 			label={m.activity_max_concurrent()}
-			layout="switch"
 			info={m.activity_max_concurrent_description()}
 			helpText={m.activity_max_concurrent_help()}
 			error={formInputs.maxConcurrentActivities.error}

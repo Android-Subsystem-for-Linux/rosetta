@@ -112,32 +112,41 @@
 </script>
 
 <Card.Root class="rosetta-tabletop-shell flex flex-col" data-has-accessory={hasAccessoryBar ? 'true' : undefined}>
-	<Card.Header icon={TerminalIcon} class="rosetta-tabletop-shell-controls">
-		<div class="flex flex-1 flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-			<div class="flex flex-col gap-1.5">
-				<div class="flex items-center gap-2">
-					<Card.Title>
-						<h2>
-							{m.common_shell()}
-						</h2>
-					</Card.Title>
-					{#if isConnected}
-						<div class="flex items-center gap-2">
-							<div class="size-2 animate-pulse rounded-full bg-success"></div>
-							<span class="text-xs font-semibold text-success sm:text-sm">{attachMode ? m.attached() : m.common_live()}</span>
-						</div>
-					{/if}
+	<Card.Header class="rosetta-tabletop-shell-controls p-4">
+		<div class="flex flex-1 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+			<div class="flex min-w-0 items-start gap-3">
+				<div
+					class="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary ring-1 ring-primary/20 sm:size-10"
+				>
+					<TerminalIcon class="size-4.5 sm:size-5" />
 				</div>
-				<Card.Description>
-					{#if attachMode}
-						{config.openStdin ? m.shared_console_warning() : m.stdin_closed_description()}
-						{#if config.openStdin && config.stdinOnce}
-							<span class="block text-warning">{m.stdin_once_warning()}</span>
+				<div class="flex min-w-0 flex-1 flex-col gap-1">
+					<div class="flex flex-wrap items-center gap-2">
+						<Card.Title>
+							<h2>
+								{m.common_shell()}
+							</h2>
+						</Card.Title>
+						{#if isConnected}
+							<div class="flex items-center gap-1.5">
+								<div class="size-2 animate-pulse rounded-full bg-success"></div>
+								<span class="text-xs font-semibold text-success sm:text-sm">
+									{attachMode ? m.attached() : m.common_live()}
+								</span>
+							</div>
 						{/if}
-					{:else}
-						{m.shell_interactive_access()}
-					{/if}
-				</Card.Description>
+					</div>
+					<Card.Description>
+						{#if attachMode}
+							{config.openStdin ? m.shared_console_warning() : m.stdin_closed_description()}
+							{#if config.openStdin && config.stdinOnce}
+								<span class="block text-warning">{m.stdin_once_warning()}</span>
+							{/if}
+						{:else}
+							{m.shell_interactive_access()}
+						{/if}
+					</Card.Description>
+				</div>
 			</div>
 			<TerminalControls
 				bind:attachMode

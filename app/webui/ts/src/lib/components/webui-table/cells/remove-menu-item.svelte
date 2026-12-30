@@ -18,5 +18,5 @@
 {/if}
 <DropdownMenu.Item variant="destructive" {onclick} {disabled}>
 	<TrashIcon class="size-4" />
-	{label}
+	<span>{label}</span>
 </DropdownMenu.Item>

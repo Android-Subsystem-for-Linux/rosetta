@@ -113,7 +113,7 @@
 		{/if}
 		<span class="flex-1 truncate">{item.title}</span>
 		{#if item.shortcut && userStore.current?.preferences?.keyboardShortcutsEnabled !== false}
-			<Command.Shortcut>{formatShortcutKeys(item.shortcut).join('+')}</Command.Shortcut>
+			<Command.Shortcut class="hidden desktop-layout:inline">{formatShortcutKeys(item.shortcut).join('+')}</Command.Shortcut>
 		{/if}
 	</Command.LinkItem>
 {/snippet}

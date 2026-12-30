@@ -95,7 +95,9 @@
 				{@render idleIcon()}
 			{/if}
 		</span>
-		{@render children?.()}
+		{#if children}
+			<span>{@render children()}</span>
+		{/if}
 	</WebuiButton>
 {:else}
 	<Tooltip.Root>
@@ -114,7 +116,9 @@
 				<span class="grid place-items-center">
 					{@render idleIcon()}
 				</span>
-				{@render children?.()}
+				{#if children}
+					<span>{@render children()}</span>
+				{/if}
 			</WebuiButton>
 		</Tooltip.Trigger>
 		<Tooltip.Content>

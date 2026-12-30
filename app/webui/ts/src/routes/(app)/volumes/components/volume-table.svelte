@@ -403,7 +403,7 @@
 				goto(resolve(`/(app)/volumes/[volumeName]?env=${encodeURIComponent(item.environmentId)}`, { volumeName: item.id }))}
 		>
 			<InspectIcon class="size-4" />
-			{m.common_inspect()}
+			<span>{m.common_inspect()}</span>
 		</DropdownMenu.Item>
 
 		{#if canRenameVolume || canDeleteVolume}
@@ -416,7 +416,7 @@
 				disabled={item.inUse || isBackupVolume(item) || isLoading.renaming}
 			>
 				<EditIcon class="size-4" />
-				{m.rename()}
+				<span>{m.rename()}</span>
 			</DropdownMenu.Item>
 		{/if}
 
@@ -427,7 +427,7 @@
 				disabled={item.inUse || isBackupVolume(item)}
 			>
 				<TrashIcon class="size-4" />
-				{m.common_remove()}
+				<span>{m.common_remove()}</span>
 			</DropdownMenu.Item>
 		{/if}
 	</RowActionsMenu>

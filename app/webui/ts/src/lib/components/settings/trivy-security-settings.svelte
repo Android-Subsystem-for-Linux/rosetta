@@ -53,11 +53,13 @@
 	let {
 		formInputs = $bindable(),
 		environmentId,
-		updateGate
+		updateGate,
+		extraPanels = []
 	}: {
 		formInputs: TrivySecurityFormInputs;
 		environmentId: string;
 		updateGate?: Snippet;
+		extraPanels?: { title: string; content: Snippet; summary?: string }[];
 	} = $props();
 
 	type TrivyNetworkOption = {
@@ -452,7 +454,8 @@
 			},
 			...(updateGate
 				? [{ title: m.scan_images_before_updating(), content: updateGate, summary: status('vulnerabilityUpdateGateEnabled') }]
-				: [])
+				: []),
+			...extraPanels
 		]}
 	/>
 {:else}

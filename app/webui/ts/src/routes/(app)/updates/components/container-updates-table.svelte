@@ -7,6 +7,7 @@
 	import { WebuiButton } from '#lib/components/webui-button/index.js';
 	import WebuiTable from '#lib/components/webui-table/webui-table.svelte';
 	import type { TableViewMode } from '#lib/components/webui-table/webui-table.types.svelte';
+	import ActionMenuItem from '#lib/components/webui-table/cells/action-menu-item.svelte';
 	import CheckedAtCell from '#lib/components/webui-table/cells/checked-at-cell.svelte';
 	import VersionCellView from '#lib/components/webui-table/cells/version-cell.svelte';
 	import { environmentColumns } from '#lib/components/webui-table/environment-column.js';
@@ -16,6 +17,7 @@
 		type ColumnSpec,
 		type MobileFieldVisibility
 	} from '#lib/components/webui-table/index.js';
+	import RowActionsMenu from '#lib/components/webui-table/row-actions-menu.svelte';
 	import ImageReleaseNotesDialog from '#lib/components/dialogs/image-release-notes-dialog.svelte';
 	import IfPermitted from '#lib/components/if-permitted.svelte';
 	import ResourceName from '#lib/components/resource-name.svelte';
@@ -366,6 +368,45 @@
 	</IfPermitted>
 {/snippet}
 
+{#snippet MobileRowActions({ item }: { item: ContainerUpdateRow })}
+	<IfPermitted perm={['image-updates:read', 'image-updates:apply', 'containers:autoupdate']} envId={item.environmentId}>
+		<RowActionsMenu name={item.name}>
+			{#if item.updateInfo?.hasUpdate}
+				<IfPermitted perm="image-updates:read" envId={item.environmentId}>
+					<ActionMenuItem
+						icon={FileTextIcon}
+						label={m.image_update_release_notes_button()}
+						onclick={() => {
+							releaseNotesTarget = item;
+							releaseNotesOpen = true;
+						}}
+					/>
+				</IfPermitted>
+			{/if}
+
+			<IfPermitted perm="image-updates:apply" envId={item.environmentId}>
+				<ActionMenuItem
+					icon={UpdateIcon}
+					label={m.update_container()}
+					loading={!!updatingContainerIds[rowKey(item)]}
+					onclick={() => handleUpdateContainer(item.container)}
+				/>
+			</IfPermitted>
+
+			<IfPermitted perm="containers:autoupdate" envId={item.environmentId}>
+				<ActionMenuItem
+					icon={item.autoUpdateDisabled ? EyeOnIcon : EyeOffIcon}
+					label={item.autoUpdateDisabled ? m.updates_enable_auto_update() : m.updates_disable_auto_update()}
+					title={item.lockReason ?? item.autoUpdateTitle}
+					disabled={!!item.lockReason}
+					loading={!!togglingAutoUpdateIds[rowKey(item)]}
+					onclick={() => handleToggleAutoUpdate(item)}
+				/>
+			</IfPermitted>
+		</RowActionsMenu>
+	</IfPermitted>
+{/snippet}
+
 {#snippet ContainerUpdatesMobileCard({ item }: { item: ContainerUpdateRow })}
 	<UniversalMobileCard
 		{item}
@@ -394,7 +435,7 @@
 				getValue: (item: ContainerUpdateRow) => formatImageUpdateCheckedAt(item.checkedAt)
 			}
 		]}
-		rowActions={RowActions}
+		rowActions={MobileRowActions}
 		href={(item: ContainerUpdateRow) =>
 			resolve(`/(app)/containers/[containerId]?env=${encodeURIComponent(item.environmentId)}`, {
 				containerId: item.containerId

@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import type { Snippet } from 'svelte';
 
 	import BackupPolicyCard from '#lib/components/backup-policy-card.svelte';
-	import SettingsSection from '#lib/components/settings/settings-section.svelte';
 	import { WebuiButton } from '#lib/components/webui-button/index.js';
 	import { AddIcon } from '#lib/icons/index.js';
 	import * as m from '#lib/paraglide/messages.js';
@@ -46,22 +46,31 @@
 	} = $props();
 </script>
 
-{#snippet addScheduleAction(type: ScheduleType)}
-	{#if canUpdateBackupPolicies && !localDockerDisabled}
-		<WebuiButton
-			action="create"
-			customLabel={m.volume_backup_add_schedule()}
-			icon={AddIcon}
-			onclick={() => onAddSchedule(type)}
-			disabled={isReadOnly}
-			data-testid={`backup-add-schedule-${type}`}
-		/>
-	{/if}
+{#snippet scheduleSection(type: ScheduleType, title: string, description: string, content: Snippet)}
+	<section class="flex flex-col gap-3">
+		<div class="space-y-1">
+			<div class="flex items-center justify-between gap-3">
+				<h2 class="min-w-0 text-base font-semibold">{title}</h2>
+				{#if canUpdateBackupPolicies && !localDockerDisabled}
+					<WebuiButton
+						action="create"
+						class="shrink-0"
+						customLabel={m.volume_backup_add_schedule()}
+						icon={AddIcon}
+						onclick={() => onAddSchedule(type)}
+						disabled={isReadOnly}
+						data-testid={`backup-add-schedule-${type}`}
+					/>
+				{/if}
+			</div>
+			<p class="text-xs-plus leading-5 text-muted-foreground">{description}</p>
+		</div>
+		{@render content()}
+	</section>
 {/snippet}
 
 <div class="space-y-8">
-	<SettingsSection title={m.system()} description={m.local_only_backup_description()} variant="plain">
-		{#snippet actions()}{@render addScheduleAction('system')}{/snippet}
+	{#snippet systemContent()}
 		{#if systemPolicies.length}
 			<div class="grid grid-cols-1 gap-1.5 text-xs text-muted-foreground lg:grid-cols-2">
 				{#each systemPolicies as policy (policy.id)}
@@ -84,10 +93,10 @@
 		{:else}
 			<p class="text-sm text-muted-foreground">{m.system_backups_no_schedules()}</p>
 		{/if}
-	</SettingsSection>
+	{/snippet}
+	{@render scheduleSection('system', m.system(), m.local_only_backup_description(), systemContent)}
 
-	<SettingsSection title={m.projects_title()} description={m.back_up_selected_projects()} variant="plain">
-		{#snippet actions()}{@render addScheduleAction('project')}{/snippet}
+	{#snippet projectContent()}
 		{#if projectPolicies.length}
 			<div class="grid grid-cols-1 gap-1.5 text-xs text-muted-foreground lg:grid-cols-2">
 				{#each projectPolicies as policy (policy.id)}
@@ -106,14 +115,10 @@
 		{:else}
 			<p class="text-sm text-muted-foreground">{m.system_backups_no_schedules()}</p>
 		{/if}
-	</SettingsSection>
+	{/snippet}
+	{@render scheduleSection('project', m.projects_title(), m.back_up_selected_projects(), projectContent)}
 
-	<SettingsSection
-		title={m.resource_volumes_cap()}
-		description={m.system_backups_type_volume_description()}
-		variant="plain"
-	>
-		{#snippet actions()}{@render addScheduleAction('volume')}{/snippet}
+	{#snippet volumeContent()}
 		{#if volumePolicies.length}
 			<div class="grid grid-cols-1 gap-1.5 text-xs text-muted-foreground lg:grid-cols-2">
 				{#each volumePolicies as policy (policy.id)}
@@ -132,7 +137,8 @@
 		{:else}
 			<p class="text-sm text-muted-foreground">{m.system_backups_no_schedules()}</p>
 		{/if}
-	</SettingsSection>
+	{/snippet}
+	{@render scheduleSection('volume', m.resource_volumes_cap(), m.system_backups_type_volume_description(), volumeContent)}
 
 	{#if unmanagedBackupRetentionDays !== undefined}
 		<p class="text-sm text-muted-foreground">
