@@ -288,6 +288,16 @@ class GraphicsService : EmployeeService<GraphicsArguments>() {
             check(!closing.get()) { "Graphics session closing for $containerId" }
             nativeSession = opened
             val info = opened.gpuInfo()
+            try {
+                withContext(Dispatchers.IO) {
+                    VulkanDriverStore.default(applicationContext)
+                        .recordGpuProbe(info.vendor, info.renderer)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Exception) {
+                Log.w(TAG, "Failed to cache GPU probe identity", err)
+            }
             updateState {
                 copy(
                     gpuVendor = info.vendor,
@@ -357,8 +367,16 @@ class GraphicsService : EmployeeService<GraphicsArguments>() {
                 copy(firstFramePresented = event.presented)
             }
 
-            is NativeGraphicsEvent.Clipboard -> broadcast {
-                it.onClipboardChanged(event.mimeType, event.data)
+            is NativeGraphicsEvent.Clipboard -> {
+                if (shouldBroadcastClipboard(event.mimeType, event.data)) {
+                    broadcast { it.onClipboardChanged(event.mimeType, event.data) }
+                } else {
+                    Log.w(
+                        TAG,
+                        "Dropping guest clipboard event (mime=${event.mimeType}, " +
+                            "bytes=${event.data.size}, max=$MAX_CLIPBOARD_BYTES)",
+                    )
+                }
             }
 
             is NativeGraphicsEvent.ImeState -> updateState {
@@ -444,8 +462,12 @@ class GraphicsService : EmployeeService<GraphicsArguments>() {
 
     companion object {
         internal const val TAG = "AslGraphics"
+        internal const val MAX_CLIPBOARD_BYTES = 128 * 1024
         private const val HOOK_LIB_ABI = "arm64-v8a"
         private const val HOOK_LIB_NAME = "libmain_hook.so"
         val TYPE = EmployeeType("graphics")
+
+        internal fun shouldBroadcastClipboard(mimeType: String, data: ByteArray): Boolean =
+            mimeType.startsWith("text/") && data.isNotEmpty() && data.size <= MAX_CLIPBOARD_BYTES
     }
 }

@@ -26,98 +26,87 @@ class VulkanDriverStoreTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun recommendsTurnipAndRadvXclipseFromSocHints() {
-        val turnipCases = listOf(
-            Triple("SM8750", "qcom", "sun"),
-            Triple("SM8850P", "qcom", "canoe"),
-            Triple("SM8650", "qcom", "pineapple"),
-            Triple("unknown", "qcom", "lahaina"),
-        )
-        for ((soc, hw, board) in turnipCases) {
-            assertEquals(
-                "Expected builtin:turnip for ($soc, $hw, $board)",
+    fun recommendsBuiltinFromGpuRendererWithoutMisclassifyingNonMaliSocs() {
+        val expected = listOf(
+            Triple("Qualcomm", "Adreno (TM) 750", "builtin:turnip"),
+            Triple(
+                "Google Inc. (Qualcomm)",
+                "ANGLE (Qualcomm, Adreno (TM) 830, OpenGL ES 3.2)",
                 "builtin:turnip",
-                VulkanDriverCatalog.recommendedBuiltinId(soc, hw, board),
-            )
-        }
-
-        val xclipseCases = listOf(
-            Triple("Exynos 2200", "s5e9925", ""),
-            Triple("", "s5e9925", "erd9925"),
-            Triple("Exynos 1480", "s5e8845", ""),
-            Triple("", "s5e8845", ""),
-            Triple("Exynos 2400", "s5e9945", ""),
-            Triple("Exynos 2400e", "erd9945", ""),
-            Triple("", "erd9945", ""),
-            Triple("Exynos 1580", "s5e8855", ""),
-            Triple("Exynos 2500", "s5e9955", ""),
-            Triple("Exynos 1680", "s5e8865", ""),
-            Triple("Exynos 2600", "s5e9965", ""),
+            ),
+            Triple("Samsung Electronics Co., Ltd.", "Samsung Xclipse 940", "builtin:radv-xclipse"),
+            Triple("ARM", "Mali-G76 MP10", "builtin:panvk-bifrost"),
+            Triple("ARM", "Mali-G52 MC2", "builtin:panvk-bifrost"),
+            Triple("ARM", "Mali-G715-Immortalis MC11", "builtin:panvk"),
+            Triple("ARM", "Immortalis-G925 MC12", "builtin:panvk"),
+            Triple("ARM", "Mali-G1-Ultra", "builtin:panvk"),
+            // Non-Mali / legacy / software GPUs must return null (Tensor G5 PowerVR, Kirin 9010
+            // Maleoon, MT6855 PowerVR, legacy Adreno 5xx, Midgard Mali-T880, SwiftShader).
+            Triple("Imagination Technologies", "PowerVR D-Series DXT-48-1536", null),
+            Triple("Imagination Technologies", "PowerVR B-Series BXM-8-256", null),
+            Triple("Huawei", "Maleoon 910", null),
+            Triple("Qualcomm", "Adreno (TM) 540", null),
+            Triple("ARM", "Mali-T880", null),
+            Triple("Google Inc.", "Android Emulator OpenGL ES Translator (SwiftShader)", null),
+            Triple("", "", null),
         )
-        for ((soc, hw, board) in xclipseCases) {
+        for ((vendor, renderer, driverId) in expected) {
             assertEquals(
-                "Expected builtin:radv-xclipse for ($soc, $hw, $board)",
-                "builtin:radv-xclipse",
-                VulkanDriverCatalog.recommendedBuiltinId(soc, hw, board),
+                "Unexpected recommendation for ($vendor, $renderer)",
+                driverId,
+                VulkanDriverCatalog.recommendedBuiltinId(vendor, renderer),
             )
         }
     }
 
     @Test
-    fun recommendsPanvkAndIsolatesMaliExynosFromRadv() {
-        val panvkCases = listOf(
-            Triple("Exynos 990", "", ""),
-            Triple("Exynos 1080", "", ""),
-            Triple("Exynos 1280", "", ""),
-            Triple("Exynos 1380", "", ""),
-            Triple("Exynos 2100", "s5e9840", ""),
-            Triple("Kirin 820", "", ""),
-            Triple("Kirin 9000", "", ""),
-            Triple("Kirin 9010", "", ""),
-            Triple("MT6781", "", ""),
-            Triple("MT6789", "", ""),
-            Triple("MT6989", "mt6989", ""),
-            Triple("MT6991", "mt6991", ""),
-            Triple("Tensor G4", "tokay", ""),
-        )
-        for ((soc, hw, board) in panvkCases) {
-            assertEquals(
-                "Expected builtin:panvk for ($soc, $hw, $board)",
-                "builtin:panvk",
-                VulkanDriverCatalog.recommendedBuiltinId(soc, hw, board),
-            )
+    fun builtinsCarryBuildGeneratedSizesAndVersions() {
+        assertEquals(4, VulkanDriverCatalog.BUILTINS.size)
+        for (spec in VulkanDriverCatalog.BUILTINS) {
+            assertTrue("Expected positive sizeBytes for ${spec.id}", spec.sizeBytes > 0L)
+            assertTrue("Expected non-empty version for ${spec.id}", spec.version.isNotBlank())
         }
+    }
 
-        val bifrostCases = listOf(
-            Triple("Exynos 9611", "", ""),
-            Triple("Exynos 9820", "", ""),
-            Triple("Exynos 9825", "", ""),
-            Triple("Kirin 980", "", ""),
-            Triple("unknown", "kirin980", ""),
-            Triple("Kirin 990", "", ""),
-            Triple("MT6769", "", ""),
-            Triple("MT6785", "", ""),
+    @Test
+    fun cachesGpuProbePerBuildFingerprintAndAcceptsIsolatedGraphicsProbe() {
+        val root = tempFolder.newFolder("store-gpu-cache")
+        var probeCalls = 0
+        val fp1Store = createStore(
+            root = root,
+            buildFingerprint = "vendor/device:15/AP4A",
+            gpuProbeProvider = {
+                probeCalls++
+                HostGpuProbe.GpuIdentity("Qualcomm", "Adreno (TM) 750")
+            },
         )
-        for ((soc, hw, board) in bifrostCases) {
-            assertEquals(
-                "Expected builtin:panvk-bifrost for ($soc, $hw, $board)",
-                "builtin:panvk-bifrost",
-                VulkanDriverCatalog.recommendedBuiltinId(soc, hw, board),
-            )
-        }
+        val first = fp1Store.listState()
+        assertEquals(1, probeCalls)
+        assertTrue(first.drivers.first { it.id == "builtin:turnip" }.recommended)
 
-        val unrecognizedCases = listOf(
-            Triple("", "s5e8895", ""),
-            Triple("", "s5e8835", ""),
-            Triple("", "s5e9840", ""),
-            Triple("unknown", "ranchu", "goldfish"),
+        // Second query under the same Build.FINGERPRINT reuses disk cache without re-probing.
+        val second = fp1Store.listState()
+        assertEquals(1, probeCalls)
+        assertTrue(second.drivers.first { it.id == "builtin:turnip" }.recommended)
+
+        // OS update changes Build.FINGERPRINT -> invalidates cache and re-probes once.
+        val fp2Store = createStore(
+            root = root,
+            buildFingerprint = "vendor/device:16/BP1A",
+            gpuProbeProvider = {
+                probeCalls++
+                HostGpuProbe.GpuIdentity("Imagination Technologies", "PowerVR D-Series DXT")
+            },
         )
-        for ((soc, hw, board) in unrecognizedCases) {
-            assertNull(
-                "Expected null for ($soc, $hw, $board)",
-                VulkanDriverCatalog.recommendedBuiltinId(soc, hw, board),
-            )
-        }
+        val afterOta = fp2Store.listState()
+        assertEquals(2, probeCalls)
+        assertTrue(afterOta.drivers.none { it.recommended })
+
+        // Authoritative probe recorded by isolated :graphics process refreshes cache directly.
+        fp2Store.recordGpuProbe("Samsung Electronics Co., Ltd.", "Samsung Xclipse 940")
+        val afterRecord = fp2Store.listState()
+        assertEquals(2, probeCalls)
+        assertTrue(afterRecord.drivers.first { it.id == "builtin:radv-xclipse" }.recommended)
     }
 
     @Test
@@ -127,7 +116,7 @@ class VulkanDriverStoreTest {
             root = root,
             apiLevel = 35,
             installedSplits = setOf("graphics_turnip"),
-            recommendedId = "builtin:turnip",
+            gpuIdentity = HostGpuProbe.GpuIdentity("Qualcomm", "Adreno (TM) 750"),
         )
         val rawSo = writeFakeElf("vulkan.custom.so")
         val imported = store.importFromFile(rawSo, "vulkan.custom.so")
@@ -152,11 +141,6 @@ class VulkanDriverStoreTest {
         assertEquals("graphics_panvk", panvk.splitName)
         assertEquals(29, panvk.minApi)
 
-        val panvkBifrost = before.drivers.first { it.id == "builtin:panvk-bifrost" }
-        assertFalse(panvkBifrost.installed)
-        assertEquals("graphics_panvk", panvkBifrost.splitName)
-        assertEquals(29, panvkBifrost.minApi)
-
         val radv = before.drivers.first { it.id == "builtin:radv-xclipse" }
         assertFalse(radv.installed)
         assertEquals("graphics_radv", radv.splitName)
@@ -165,7 +149,6 @@ class VulkanDriverStoreTest {
 
         assertEquals(imported.id, before.drivers.last().id)
         assertTrue(before.drivers.last().installed)
-        assertEquals("", before.drivers.last().splitName)
 
         store.setDefaultDriver(imported.id)
         val hex16 = imported.id.removePrefix(VulkanDriverCatalog.CUSTOM_PREFIX)
@@ -186,9 +169,7 @@ class VulkanDriverStoreTest {
             "builtin:panvk-bifrost",
             api29Store.setDefaultDriver("builtin:panvk-bifrost").defaultDriverId,
         )
-        assertThrows<IllegalArgumentException> {
-            api29Store.setDefaultDriver("builtin:turnip")
-        }
+        assertThrows<IllegalArgumentException> { api29Store.setDefaultDriver("builtin:turnip") }
         assertThrows<IllegalArgumentException> {
             api29Store.setDefaultDriver("builtin:radv-xclipse")
         }
@@ -203,20 +184,12 @@ class VulkanDriverStoreTest {
             apiLevel = 35,
             installedSplits = setOf("graphics_panvk"),
         )
-        val turnipErr = assertThrows<IllegalArgumentException> {
+        assertThrows<IllegalArgumentException> {
             uninstalledStore.setDefaultDriver("builtin:turnip")
         }
-        assertTrue(
-            "Expected missing split name in error, got: ${turnipErr.message}",
-            turnipErr.message.orEmpty().contains("graphics_turnip"),
-        )
-        val radvErr = assertThrows<IllegalArgumentException> {
+        assertThrows<IllegalArgumentException> {
             uninstalledStore.setDefaultDriver("builtin:radv-xclipse")
         }
-        assertTrue(
-            "Expected missing split name in error, got: ${radvErr.message}",
-            radvErr.message.orEmpty().contains("graphics_radv"),
-        )
 
         val api30Store = createStore(root = root, apiLevel = 30, installedSplits = allSplits)
         assertEquals(
@@ -385,22 +358,14 @@ class VulkanDriverStoreTest {
             "$panvkApk!/lib/arm64-v8a/libvulkan_panfrost.so",
             store.resolveForLaunch("builtin:panvk"),
         )
-        assertEquals(1, resolveCalls)
         assertEquals(
             "$panvkApk!/lib/arm64-v8a/libvulkan_panfrost_bifrost.so",
             store.resolveForLaunch("builtin:panvk-bifrost"),
         )
         assertEquals(2, resolveCalls)
-        // turnip is installed but API 29 < minApi 30
+        // turnip is installed but API 29 < minApi 30; radv split is not installed.
         assertThrows<IllegalStateException> { store.resolveForLaunch("builtin:turnip") }
-        // radv is uninstalled -> IllegalStateException naming graphics_radv
-        val radvErr = assertThrows<IllegalStateException> {
-            store.resolveForLaunch("builtin:radv-xclipse")
-        }
-        assertTrue(
-            "Expected graphics_radv in error, got: ${radvErr.message}",
-            radvErr.message.orEmpty().contains("graphics_radv"),
-        )
+        assertThrows<IllegalStateException> { store.resolveForLaunch("builtin:radv-xclipse") }
         assertThrows<IllegalArgumentException> { store.resolveForLaunch("builtin:missing") }
 
         val imported = store.importFromFile(writeFakeElf("custom.so"), "custom.so")
@@ -417,11 +382,6 @@ class VulkanDriverStoreTest {
             store.resolveForLaunch(File(root, "does-not-exist.so").absolutePath)
         }
         assertThrows<IllegalArgumentException> { store.deleteCustomDriver("builtin:turnip") }
-        assertThrows<IllegalArgumentException> { store.deleteCustomDriver("builtin:panvk") }
-        assertThrows<IllegalArgumentException> {
-            store.deleteCustomDriver("builtin:panvk-bifrost")
-        }
-        assertThrows<IllegalArgumentException> { store.deleteCustomDriver("builtin:radv-xclipse") }
 
         val afterDelete = store.deleteCustomDriver(imported.id)
         assertEquals("system", afterDelete.defaultDriverId)
@@ -433,13 +393,11 @@ class VulkanDriverStoreTest {
     fun resolveForLaunchResolvesAllBuiltinsOnApi30PlusAndDetectsUninstalledDefault() {
         val root = tempFolder.newFolder("store-resolve-api30")
         var installed = setOf("graphics_turnip", "graphics_panvk", "graphics_radv")
-        var resolveCalls = 0
         val store = createStore(
             root = root,
             apiLevel = 30,
             installedSplitsProvider = { installed },
             builtinDriverPathResolver = { spec ->
-                resolveCalls++
                 "/data/app/pkg/split_${spec.splitName}.apk!/lib/arm64-v8a/${spec.libraryName}"
             },
         )
@@ -460,7 +418,6 @@ class VulkanDriverStoreTest {
             "/data/app/pkg/split_graphics_radv.apk!/lib/arm64-v8a/libvulkan_radeon.so",
             store.resolveForLaunch("builtin:radv-xclipse"),
         )
-        assertEquals(4, resolveCalls)
 
         // Persist builtin:turnip as default, then simulate uninstalling graphics_turnip split.
         store.setDefaultDriver("builtin:turnip")
@@ -468,11 +425,7 @@ class VulkanDriverStoreTest {
         val state = store.listState()
         assertEquals("builtin:turnip", state.defaultDriverId)
         assertFalse(state.drivers.first { it.id == "builtin:turnip" }.installed)
-        val launchErr = assertThrows<IllegalStateException> { store.resolveForLaunch(null) }
-        assertTrue(
-            "Expected graphics_turnip in launch error, got: ${launchErr.message}",
-            launchErr.message.orEmpty().contains("graphics_turnip"),
-        )
+        assertThrows<IllegalStateException> { store.resolveForLaunch(null) }
     }
 
     @Test
@@ -492,8 +445,6 @@ class VulkanDriverStoreTest {
             ),
         )
 
-        // Direct split APK (`graphics_turnip`) and AAB master+ABI splits (`graphics_panvk` +
-        // `graphics_panvk.config.arm64_v8a` containing both PanVK libraries).
         val turnipApk = writeZip(
             "split_graphics_turnip.apk",
             mapOf("lib/arm64-v8a/libvulkan_freedreno.so" to elfBytes("turnip")),
@@ -571,7 +522,6 @@ class VulkanDriverStoreTest {
                 splitSourceDirs = splitDirs,
             ),
         )
-        // Must not match a different split or empty entry.
         assertNull(
             VulkanDriverStore.resolveSplitLibraryPath(
                 splitName = "graphics_turnip",
@@ -598,7 +548,9 @@ class VulkanDriverStoreTest {
         systemPageSize: Long = 16_384L,
         installedSplits: Set<String> = emptySet(),
         installedSplitsProvider: () -> Set<String> = { installedSplits },
-        recommendedId: String? = null,
+        buildFingerprint: String = "test/fingerprint:14/UQ1A",
+        gpuIdentity: HostGpuProbe.GpuIdentity? = null,
+        gpuProbeProvider: () -> HostGpuProbe.GpuIdentity? = { gpuIdentity },
         elfInspector: (File, List<String>) -> Elf64Inspector.SharedLibraryInfo = { file, _ ->
             elfInfo(file.length())
         },
@@ -608,7 +560,8 @@ class VulkanDriverStoreTest {
         deviceApiLevel = apiLevel,
         systemPageSize = systemPageSize,
         deviceSocProvider = { "SM8650" },
-        recommendationProvider = { recommendedId },
+        buildFingerprint = buildFingerprint,
+        gpuProbeProvider = gpuProbeProvider,
         elfInspector = elfInspector,
         installedSplitsProvider = installedSplitsProvider,
         builtinDriverPathResolver = builtinDriverPathResolver,

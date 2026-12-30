@@ -31,7 +31,8 @@ class VulkanDriverStore internal constructor(
     private val deviceApiLevel: Int,
     private val systemPageSize: Long,
     private val deviceSocProvider: () -> String,
-    private val recommendationProvider: () -> String?,
+    private val buildFingerprint: String,
+    private val gpuProbeProvider: () -> HostGpuProbe.GpuIdentity?,
     private val elfInspector: (File, List<String>) -> Elf64Inspector.SharedLibraryInfo,
     private val installedSplitsProvider: () -> Set<String>,
     private val builtinDriverPathResolver: (VulkanDriverCatalog.BuiltinSpec) -> String?,
@@ -80,9 +81,17 @@ class VulkanDriverStore internal constructor(
     )
 
     @Serializable
+    internal data class CachedGpuProbe(
+        val buildFingerprint: String,
+        val vendor: String,
+        val renderer: String,
+    )
+
+    @Serializable
     private data class PersistedState(
         val defaultDriverId: String = VulkanDriverCatalog.SYSTEM_ID,
         val customDrivers: List<CustomDriverRecord> = emptyList(),
+        val gpuProbe: CachedGpuProbe? = null,
     )
 
     private val stateFile: File = File(rootDir, STATE_FILE_NAME)
@@ -90,18 +99,41 @@ class VulkanDriverStore internal constructor(
     private val customDir: File = File(rootDir, CUSTOM_DIR_NAME)
     private val stagingRoot: File = File(rootDir, STAGING_DIR_NAME)
 
-    /** Returns the current catalog state, pruning any custom records missing from disk. */
+    /** Returns the current catalog state, pruning missing custom drivers and refreshing GPU cache. */
     fun listState(): DriverCatalogState = withStoreLock {
-        val (state, changed) = pruneMissingCustomDrivers(readPersistedState())
-        if (changed) {
+        val (pruned, prunedChanged) = pruneMissingCustomDrivers(readPersistedState())
+        val (state, probeChanged) = ensureGpuProbeCached(pruned)
+        if (prunedChanged || probeChanged) {
             writePersistedState(state)
         }
         buildCatalogState(state)
     }
 
+    /**
+     * Persists GPU identity probed by an isolated `:graphics` process, invalidated automatically
+     * whenever [Build.FINGERPRINT] changes.
+     */
+    fun recordGpuProbe(vendor: String, renderer: String) {
+        val trimmedVendor = vendor.trim()
+        val trimmedRenderer = renderer.trim()
+        if (trimmedVendor.isEmpty() && trimmedRenderer.isEmpty()) return
+        withStoreLock {
+            val state = readPersistedState()
+            val next = CachedGpuProbe(
+                buildFingerprint = buildFingerprint,
+                vendor = trimmedVendor,
+                renderer = trimmedRenderer,
+            )
+            if (state.gpuProbe != next) {
+                writePersistedState(state.copy(gpuProbe = next))
+            }
+        }
+    }
+
     /** Updates the global default driver ID after verifying existence and minimum Android API. */
     fun setDefaultDriver(driverId: String): DriverCatalogState = withStoreLock {
-        val (state, _) = pruneMissingCustomDrivers(readPersistedState())
+        val (pruned, _) = pruneMissingCustomDrivers(readPersistedState())
+        val (state, _) = ensureGpuProbeCached(pruned)
         validateSelectableDriver(driverId, state)
         val updated = state.copy(defaultDriverId = driverId)
         writePersistedState(updated)
@@ -266,8 +298,30 @@ class VulkanDriverStore internal constructor(
         }
     }
 
+    private fun ensureGpuProbeCached(state: PersistedState): Pair<PersistedState, Boolean> {
+        val cached = state.gpuProbe
+        if (cached != null &&
+            cached.buildFingerprint == buildFingerprint &&
+            (cached.vendor.isNotEmpty() || cached.renderer.isNotEmpty())
+        ) {
+            return state to false
+        }
+        val probed = gpuProbeProvider() ?: return state to false
+        val vendor = probed.vendor.trim()
+        val renderer = probed.renderer.trim()
+        if (vendor.isEmpty() && renderer.isEmpty()) return state to false
+        val next = CachedGpuProbe(
+            buildFingerprint = buildFingerprint,
+            vendor = vendor,
+            renderer = renderer,
+        )
+        return state.copy(gpuProbe = next) to (cached != next)
+    }
+
     private fun buildCatalogState(state: PersistedState): DriverCatalogState {
-        val recommendedId = recommendationProvider()
+        val recommendedId = state.gpuProbe
+            ?.takeIf { it.buildFingerprint == buildFingerprint }
+            ?.let { VulkanDriverCatalog.recommendedBuiltinId(it.vendor, it.renderer) }
         val installedSplits = installedSplitsProvider()
         val drivers = buildList {
             add(
@@ -486,17 +540,8 @@ class VulkanDriverStore internal constructor(
                 deviceApiLevel = Build.VERSION.SDK_INT,
                 systemPageSize = Os.sysconf(OsConstants._SC_PAGESIZE),
                 deviceSocProvider = { DeviceSocInfo.socModel() },
-                recommendationProvider = {
-                    VulkanDriverCatalog.recommendedBuiltinId(
-                        socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            Build.SOC_MODEL
-                        } else {
-                            ""
-                        },
-                        hardware = Build.HARDWARE.orEmpty(),
-                        board = Build.BOARD.orEmpty(),
-                    )
-                },
+                buildFingerprint = Build.FINGERPRINT.orEmpty(),
+                gpuProbeProvider = { HostGpuProbe.probeGlesIdentity() },
                 elfInspector = { file, requiredExports ->
                     Elf64Inspector.inspectSharedLibrary(file, requiredExports)
                 },

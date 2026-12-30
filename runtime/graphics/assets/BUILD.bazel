@@ -1,5 +1,7 @@
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
+load("//bazel/rules:file_size_manifest.bzl", "file_size_manifest_srcjar")
 load("//bazel/rules:vendor_stub.bzl", "vendor_native_stub")
+load(":driver_versions.bzl", "driver_version_manifest_srcjar")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -131,4 +133,28 @@ android_elf_audit(
         "HMI",
     ],
     target_compatible_with = _ANDROID_ARM64,
+)
+
+file_size_manifest_srcjar(
+    name = "vulkan_driver_sizes_srcjar",
+    package_name = "com.github.asl.sys.graphics",
+    files = {
+        "@panvk_bifrost_driver//:libvulkan_panfrost.so": "panvk-bifrost",
+        "@panvk_kbase_driver//:libvulkan_panfrost.so": "panvk",
+        "@radv_xclipse_driver//:vulkan.radeon.so": "radv-xclipse",
+        "@turnip_driver//:libvulkan_freedreno.so": "turnip",
+    },
+    object_name = "VulkanDriverSizeManifest",
+)
+
+driver_version_manifest_srcjar(
+    name = "vulkan_driver_versions_srcjar",
+    package_name = "com.github.asl.sys.graphics",
+    meta_files = {
+        "@panvk_bifrost_driver//:meta.json": "panvk-bifrost",
+        "@panvk_kbase_driver//:meta.json": "panvk",
+        "@radv_xclipse_driver//:meta.json": "radv-xclipse",
+        "@turnip_driver//:meta.json": "turnip",
+    },
+    object_name = "VulkanDriverVersionManifest",
 )

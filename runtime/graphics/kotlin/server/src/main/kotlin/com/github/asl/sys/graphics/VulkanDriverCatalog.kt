@@ -1,6 +1,8 @@
 package com.github.asl.sys.graphics
 
-/** Built-in Vulkan driver metadata, spec validation, and advisory SoC recommendations. */
+import java.util.Locale
+
+/** Built-in Vulkan driver metadata, spec validation, and GPU-probed driver recommendations. */
 object VulkanDriverCatalog {
     const val SYSTEM_ID = "system"
     const val BUILTIN_PREFIX = "builtin:"
@@ -36,18 +38,28 @@ object VulkanDriverCatalog {
         val pageAligned16K: Boolean,
     )
 
+    private fun manifestSizeBytes(key: String): Long =
+        requireNotNull(VulkanDriverSizeManifest.SIZES[key]) {
+            "Missing build-time size manifest entry for Vulkan driver '$key'"
+        }
+
+    private fun manifestVersion(key: String): String =
+        requireNotNull(VulkanDriverVersionManifest.VERSIONS[key]) {
+            "Missing build-time version manifest entry for Vulkan driver '$key'"
+        }
+
     val BUILTINS: List<BuiltinSpec> = listOf(
         BuiltinSpec(
             id = "${BUILTIN_PREFIX}turnip",
             splitName = "graphics_turnip",
             libraryName = "libvulkan_freedreno.so",
             name = "Mesa Turnip (Adreno 6xx / 7xx / 8xx)",
-            version = "26.3.0-faux123-1.3.1",
+            version = manifestVersion("turnip"),
             vendor = "Qualcomm (Mesa Turnip / faux123)",
             license = "MIT",
             description = "Open-source Freedreno Turnip Vulkan driver for Adreno 6xx/7xx/8xx GPUs",
             minApi = 30,
-            sizeBytes = 14_312_904L,
+            sizeBytes = manifestSizeBytes("turnip"),
             pageAligned16K = true,
         ),
         BuiltinSpec(
@@ -55,12 +67,12 @@ object VulkanDriverCatalog {
             splitName = "graphics_panvk",
             libraryName = "libvulkan_panfrost.so",
             name = "Mesa PanVK (Arm Mali)",
-            version = "27.0.0",
+            version = manifestVersion("panvk"),
             vendor = "Arm Mali (Mesa PanVK)",
             license = "MIT",
             description = "Open-source PanVK Vulkan driver for Arm Mali v6–v14 (mali_kbase) GPUs",
             minApi = 29,
-            sizeBytes = 31_221_680L,
+            sizeBytes = manifestSizeBytes("panvk"),
             pageAligned16K = true,
         ),
         BuiltinSpec(
@@ -68,12 +80,12 @@ object VulkanDriverCatalog {
             splitName = "graphics_panvk",
             libraryName = "libvulkan_panfrost_bifrost.so",
             name = "Mesa PanVK Bifrost (Arm Mali G76 / G72 / G52)",
-            version = "1.0.004",
+            version = manifestVersion("panvk-bifrost"),
             vendor = "Arm Mali (Mesa PanVK / soulexit)",
             license = "MIT",
             description = "Open-source PanVK driver for Arm Mali Bifrost (mali_kbase JM) GPUs",
             minApi = 29,
-            sizeBytes = 27_937_304L,
+            sizeBytes = manifestSizeBytes("panvk-bifrost"),
             pageAligned16K = true,
         ),
         BuiltinSpec(
@@ -81,12 +93,12 @@ object VulkanDriverCatalog {
             splitName = "graphics_radv",
             libraryName = "libvulkan_radeon.so",
             name = "Mesa RADV (Exynos Xclipse)",
-            version = "27.0.0-1.9.5",
+            version = manifestVersion("radv-xclipse"),
             vendor = "Samsung Exynos (Mesa RADV / JimVulkan)",
             license = "MIT",
             description = "Open-source RADV Vulkan driver for Samsung Exynos Xclipse (sgpu) GPUs",
             minApi = 30,
-            sizeBytes = 19_600_008L,
+            sizeBytes = manifestSizeBytes("radv-xclipse"),
             pageAligned16K = true,
         ),
     )
@@ -94,16 +106,13 @@ object VulkanDriverCatalog {
     private val BUILTINS_BY_ID: Map<String, BuiltinSpec> = BUILTINS.associateBy { it.id }
     private val BUILTIN_ID_REGEX = Regex("^[a-z0-9][a-z0-9-]{0,63}$")
     private val CUSTOM_ID_HEX_REGEX = Regex("^[0-9a-f]{16}$")
-    private val QUALCOMM_REGEX = Regex("""\b(?:(?:SM|QCM|QCS|SDM)\d|QCOM|QUALCOMM)""")
-    private val EXYNOS_XCLIPSE_REGEX = Regex(
-        """\b(?:(?:S5E|ERD)(?:99(?:25|45|55|65)|88(?:45|55|65))|""" +
-            """EXYNOS\s?(?:2(?:200|400E?|500|600)|1[4-6]80))\b""",
-    )
-    private val MALI_BIFROST_REGEX = Regex(
-        """\b(?:KIRIN\s?(?:970|980|990|810)|""" +
-            """EXYNOS\s?(?:9810|9820|9825|9610|9611)|MT67(?:69|85))\b""",
-    )
-    private val MALI_REGEX = Regex("""\b(?:MT\d|EXYNOS|TENSOR|KIRIN)""")
+    private val SOFTWARE_GPU_REGEX =
+        Regex("""\b(?:SWIFTSHADER|LLVMPIPE|LAVAPIPE|SOFTPIPE|EMULATOR)\b""")
+    private val ADRENO_REGEX = Regex("""\bADRENO\b""")
+    private val LEGACY_ADRENO_REGEX = Regex("""\bADRENO(?:\s*\(TM\))?\s*[1-5]\d{2}\b""")
+    private val XCLIPSE_REGEX = Regex("""\bXCLIPSE\b""")
+    private val MALI_BIFROST_REGEX = Regex("""\bMALI[-\s]G(?:31|51|52|71|72|76)\b""")
+    private val MALI_PANVK_REGEX = Regex("""\b(?:MALI[-\s]G\d|IMMORTALIS)""")
 
     fun findBuiltin(driverId: String): BuiltinSpec? = BUILTINS_BY_ID[driverId]
 
@@ -135,20 +144,27 @@ object VulkanDriverCatalog {
     }
 
     /**
-     * Returns an advisory built-in driver ID for the device SoC, or `null` when unrecognized.
-     * Recommendations are UI hints only and never restrict manual driver selection.
+     * Returns an advisory built-in driver ID from probed GPU identity (`GL_VENDOR` / `GL_RENDERER`),
+     * or `null` when unrecognized, software-rendered, or unsupported (e.g. PowerVR on Tensor G5 /
+     * MT6855, Maleoon on Kirin 9010). Recommendations are UI hints only and never restrict manual
+     * driver selection.
      */
-    fun recommendedBuiltinId(socModel: String, hardware: String, board: String): String? {
-        val combined = listOf(socModel, hardware, board)
-            .map { it.trim().uppercase() }
+    fun recommendedBuiltinId(gpuVendor: String, gpuRenderer: String): String? {
+        val combined = listOf(gpuVendor, gpuRenderer)
+            .map { it.trim().uppercase(Locale.ROOT) }
             .filter { it.isNotEmpty() }
             .joinToString(" ")
-        if (combined.isEmpty()) return null
+        if (combined.isEmpty() || SOFTWARE_GPU_REGEX.containsMatchIn(combined)) return null
         return when {
-            QUALCOMM_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}turnip"
-            EXYNOS_XCLIPSE_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}radv-xclipse"
+            ADRENO_REGEX.containsMatchIn(combined) &&
+                !LEGACY_ADRENO_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}turnip"
+
+            XCLIPSE_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}radv-xclipse"
+
             MALI_BIFROST_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}panvk-bifrost"
-            MALI_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}panvk"
+
+            MALI_PANVK_REGEX.containsMatchIn(combined) -> "${BUILTIN_PREFIX}panvk"
+
             else -> null
         }
     }

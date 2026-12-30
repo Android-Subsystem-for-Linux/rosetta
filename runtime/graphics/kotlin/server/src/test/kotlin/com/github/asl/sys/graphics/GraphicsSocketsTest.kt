@@ -1,9 +1,33 @@
 package com.github.asl.sys.graphics
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GraphicsSocketsTest {
+    @Test
+    fun shouldBroadcastClipboardEnforces128KiBLimitAndTextMime() {
+        assertTrue(
+            GraphicsService.shouldBroadcastClipboard(
+                "text/plain;charset=utf-8",
+                ByteArray(GraphicsService.MAX_CLIPBOARD_BYTES) { 'a'.code.toByte() },
+            ),
+        )
+        assertFalse(
+            GraphicsService.shouldBroadcastClipboard(
+                "text/plain;charset=utf-8",
+                ByteArray(GraphicsService.MAX_CLIPBOARD_BYTES + 1) { 'a'.code.toByte() },
+            ),
+        )
+        assertFalse(
+            GraphicsService.shouldBroadcastClipboard("text/plain;charset=utf-8", ByteArray(0)),
+        )
+        assertFalse(
+            GraphicsService.shouldBroadcastClipboard("image/png", byteArrayOf(1, 2, 3)),
+        )
+    }
+
     @Test
     fun employeeNameCandidatesUsesPlainContainerIdByDefault() {
         assertEquals(
