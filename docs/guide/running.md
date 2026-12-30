@@ -70,8 +70,8 @@ chmod +x devtools.new && ./devtools.new runsc --version && mv devtools.new devto
 docker --context asl run --rm alpine uname -m
 docker --context asl run --rm --platform linux/amd64 alpine uname -m
 
-# 2. 启动仓库内置的 Phosh（或 tests/desktop/plasma-mobile）原生 Wayland 桌面
-docker --context asl build -t rosetta-phosh:trixie tests/desktop/phosh
+# 2. 启动仓库内置的 Phosh（或 tests/images/desktop/plasma-mobile）原生 Wayland 桌面；更多参考镜像见 tests/images/README.md
+docker --context asl build -t rosetta-phosh:trixie tests/images/desktop/phosh
 docker --context asl run -d --name rosetta-desktop rosetta-phosh:trixie
 ./devtools --device "$DEVICE_SERIAL" display open rosetta-desktop
 

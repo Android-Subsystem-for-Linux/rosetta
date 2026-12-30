@@ -49,7 +49,7 @@ chmod +x devtools && ./devtools --device "$DEVICE_SERIAL" docker
 
 ```sh
 docker --context asl run --rm --platform linux/amd64 alpine uname -m
-docker --context asl build -t rosetta-phosh:trixie tests/desktop/phosh
+docker --context asl build -t rosetta-phosh:trixie tests/images/desktop/phosh
 docker --context asl run -d --name rosetta-desktop rosetta-phosh:trixie
 ./devtools --device "$DEVICE_SERIAL" display open rosetta-desktop
 ```

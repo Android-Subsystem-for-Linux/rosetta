@@ -14,8 +14,8 @@
 
 | 桌面环境 | 显示与渲染栈 | 实机验收结论 |
 |---|---|---|
-| **Phosh**（`phoc` 0.46 / `wlroots` 0.18.2 / `Xwayland`，[`phosh/Dockerfile`](../../tests/desktop/phosh/Dockerfile)） | Atomic KMS（`/dev/dri/card0`）+ 硬件 GLES2 + Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + `AslLayer-3`，零 `AslFallback`） | **PASS**：120 Hz 首帧直接显示，桌面拖拽 **106.2 FPS**，横竖屏热插拔 ~220 ms，5× 转场零闪烁；全面屏安全区、触控与中文输入法、双向剪贴板以及 `asl-guest-agent` 0.00% 空闲 CPU 全通 |
-| **Plasma Mobile / KWin 6**（`kwin_wayland` 6.3.6 / `Xwayland`，[`plasma-mobile/Dockerfile`](../../tests/desktop/plasma-mobile/Dockerfile)） | Atomic KMS + `KWIN_COMPOSE=O2ES` + 宿主 EGL 共享组隔离 + Tier 1 HWC `DEVICE` 直扫（零 `AslFallback`） | **PASS**：UID 1000 免密 `sudo`，`plasmashell`、`dolphin`、`kalk`、`qmlkonsole`、`kwrite` 并发硬件渲染（QtQuick 走 MobileGlues GL 4.0），`--kwin-im` 中文输入、剪贴板与热插拔全通 |
+| **Phosh**（`phoc` 0.46 / `wlroots` 0.18.2 / `Xwayland`，[`phosh/Dockerfile`](../../tests/images/desktop/phosh/Dockerfile)） | Atomic KMS（`/dev/dri/card0`）+ 硬件 GLES2 + Tier 1 HWC `DEVICE` 直扫（`AslLayer-0` + `AslLayer-3`，零 `AslFallback`） | **PASS**：120 Hz 首帧直接显示，桌面拖拽 **106.2 FPS**，横竖屏热插拔 ~220 ms，5× 转场零闪烁；全面屏安全区、触控与中文输入法、双向剪贴板以及 `asl-guest-agent` 0.00% 空闲 CPU 全通 |
+| **Plasma Mobile / KWin 6**（`kwin_wayland` 6.3.6 / `Xwayland`，[`plasma-mobile/Dockerfile`](../../tests/images/desktop/plasma-mobile/Dockerfile)） | Atomic KMS + `KWIN_COMPOSE=O2ES` + 宿主 EGL 共享组隔离 + Tier 1 HWC `DEVICE` 直扫（零 `AslFallback`） | **PASS**：UID 1000 免密 `sudo`，`plasmashell`、`dolphin`、`kalk`、`qmlkonsole`、`kwrite` 并发硬件渲染（QtQuick 走 MobileGlues GL 4.0），`--kwin-im` 中文输入、剪贴板与热插拔全通 |
 | **GNOME Shell 48.7 / Mutter 16**（`gnome-shell --wayland` / `Xwayland` / `ibus`） | Atomic KMS + 硬件 GBM / `COGL_DRIVER=gles2` + HWC `DEVICE` 直扫 | **PASS**：概览、触控网格、GTK4 `kgx` 与 IBus `asl-ime` 自动装载通过，`login1.User` 零告警 |
 
 ---

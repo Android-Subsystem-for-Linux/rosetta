@@ -83,9 +83,9 @@ bazel run --config=local //tests/device -- runsc --serial "$DEVICE_SERIAL" --roo
 | [tests/upstream](../../tests/upstream/README.md) | gVisor 原版 syscall 测试构建、策略导出与对比工具 |
 | `tests/devtools` | 宿主机 `devtools` CLI 与 Android `DevToolsProvider` 黑盒回归 |
 | `tests/graphics` | 图形堆栈 9 项回归门禁与微探针（48 上下文、跨组 EGLImage/GBM、压缩纹理、MobileGlues、持久映射、KMS 直扫与 `EGL mtrack` 泄漏检查） |
-| `tests/desktop` | Phosh、Plasma Mobile 原生桌面参考镜像与验收夹具 |
+| [tests/images](../../tests/images/README.md) | 按 `desktop/`（Phosh、Plasma Mobile）、`compat/`（ARM64 Wine 11）与 `apps/`（DeepSeek Harness `dsh`）分层的测试与参考容器镜像 |
 | `tests/inference` | KServe v2 / Triton 客体测试 rootfs、QEMU 导入冒烟与设备端端到端套件 |
-| [tests/wine](../../tests/wine/README.md) | 原生 ARM64 Wine 11 参考镜像与 `wine_stack_probe_{x64,x86}` 端到端自检 |
+| `tests/wine` | 原生 ARM64 Wine 11 `wine_stack_probe_{x64,x86}` Win32 端到端探针（对应容器镜像见 [tests/images/compat/wine](../../tests/images/compat/wine/README.md)） |
 | [tests/ntsync](../../tests/ntsync/README.md) | Linux 官方 `ntsync` selftests 以及补充契约和性能探针 |
 | `tests/interop` · `tests/guest-erofs` | Go 侧 Sentry 与 Rust 扩展的互操作测试；`core.erofs` 布局校验与 QEMU ARM64 挂载测试 |
 | `tests/hilt` · `tests/split-smoke` · `tests/gobind` | Split Hilt 2.61 单测、最小 Split APK/AAB 冒烟审计，以及 JVM ↔ Go JNA 集成测试 |

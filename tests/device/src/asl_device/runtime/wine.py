@@ -134,7 +134,7 @@ def _check_image_exists(docker: DockerClient, image: str) -> None:
             f"container image {image!r} is not present on the device.\n"
             "Build it first via:\n"
             "  bazel run --config=rbe_run //devtools/python/cli:devtools -- --device <SERIAL> docker\n"
-            f"  docker --context asl build -t {image} tests/wine"
+            f"  docker --context asl build -t {image} tests/images/compat/wine"
         )
 
 

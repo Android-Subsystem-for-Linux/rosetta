@@ -90,8 +90,8 @@ Sentry `virtgpu` 与宿主 `KmsServer` 共同暴露这套 Atomic KMS 平台设�
 
 - **无 systemd 边界**：`--session-broker` 只提供 DRM 与输入会话必需的最小 `login1` 接口，不模拟完整的 systemd 服务管理。
 - **参考桌面镜像**（均基于未修改的 Debian Trixie ARM64，默认 UID 1000）：
-  - **Phosh**：[`tests/desktop/phosh/Dockerfile`](../../../tests/desktop/phosh/Dockerfile)
-  - **Plasma Mobile**：[`tests/desktop/plasma-mobile/Dockerfile`](../../../tests/desktop/plasma-mobile/Dockerfile)
+  - **Phosh**：[`tests/images/desktop/phosh/Dockerfile`](../../../tests/images/desktop/phosh/Dockerfile)
+  - **Plasma Mobile**：[`tests/images/desktop/plasma-mobile/Dockerfile`](../../../tests/images/desktop/plasma-mobile/Dockerfile)
 
 ```sh
 # 在启用 dev.asl.graphics=true 的容器内启动原生桌面（自动探测或显式指定）

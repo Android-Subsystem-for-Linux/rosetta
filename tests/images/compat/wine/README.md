@@ -1,11 +1,11 @@
 # 原生 ARM64 Wine 11 参考镜像与端到端测试
 
-本目录维护原生 ARM64 Wine 11 参考容器镜像，集成了 Hangover Wine `11.16`、Mono `11.3.0`、Gecko `2.47.4`、DXVK（`3.2.1` / `2.7.1` / `1.10.3` 三档自适应）和 VKD3D-Proton `3.2`。该镜像仅用于端到端测试，不会打进 `framework/`、`runtime/` 或 `core.erofs`。仿真器设计见[Wine 兼容层](../../docs/subsystems/execution/wine-compat.md)，验证流程见[Wine 仿真器验证](../../docs/testing/conformance.md#wine-arm64ec--wow64-仿真器验证)。
+本目录维护原生 ARM64 Wine 11 参考容器镜像，集成了 Hangover Wine `11.16`、Mono `11.3.0`、Gecko `2.47.4`、DXVK（`3.2.1` / `2.7.1` / `1.10.3` 三档自适应）和 VKD3D-Proton `3.2`。该镜像仅用于端到端测试，不会打进 `framework/`、`runtime/` 或 `core.erofs`；配套的 Win32 C 探针目标位于 [`tests/wine/`](../../../wine/)。仿真器设计见[Wine 兼容层](../../../../docs/subsystems/execution/wine-compat.md)，验证流程见[Wine 仿真器验证](../../../../docs/testing/conformance.md#wine-arm64ec--wow64-仿真器验证)。
 
 ```sh
 # 1. 启动 Docker 隧道并构建参考镜像（构建期 sha256sum 校验全部上游归档）
 bazel run --config=rbe_run //devtools/python/cli:devtools -- --device <序列号> docker
-docker --context asl build -t rosetta-wine:latest tests/wine
+docker --context asl build -t rosetta-wine:latest tests/images/compat/wine
 
 # 2. 运行端到端自检（可选 --vulkan-driver 指定 builtin:turnip / builtin:panvk-bifrost 等）
 bazel run --config=rbe_run //tests/device -- wine --serial <序列号>

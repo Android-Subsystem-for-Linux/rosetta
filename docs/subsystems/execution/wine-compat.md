@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [执行端总览](overview.md) · [x86 / x86_64 兼容层](x64-compat.md) · [x86 / x64 前端](x64-frontend.md) · [Wine 验证](../../testing/conformance.md#wine-arm64ec--wow64-仿真器验证) · [术语表](../../guide/glossary.md)
 
-> 对应代码：`guest/xta64/wine/` · `contracts/abi/rust/shim/` · `bazel/rules/pe.bzl` · `bazel/rules/pe_audit.py` · `tests/wine/`
+> 对应代码：`guest/xta64/wine/` · `contracts/abi/rust/shim/` · `bazel/rules/pe.bzl` · `bazel/rules/pe_audit.py` · `tests/wine/` · `tests/images/compat/wine/`
 
 在容器里运行原生 ARM64 Wine 10/11 时，Wine 自身和大部分系统库已经是原生 ARM64 代码，只需要一层“CPU 仿真 DLL”来承接 Windows x86/x64 程序的指令。**`guest/xta64/wine/` 为此提供了两个不依赖 C 运行时库（CRT）、也不带伴生 `.so` 的轻量级 Windows PE 仿真器 DLL**：64 位 ARM64EC 载荷由 `asl.xtajit64.dll` 负责，32 位 WoW64 载荷由 `asl.xtajit.dll` 负责。两者都不依赖 Wine unixlib，只在进程初始化与终止期通过原始 Linux AArch64 `svc #0` 对接 [`/dev/xta64`](x64-compat.md#devxta64-执行接口)，将全部 x86 与 x64 指令交由同一个 `shim` 引擎执行——热路径零 `svc #0`、零双重翻译。
 
@@ -109,7 +109,7 @@ Windows 程序（例如 JIT 引擎或加壳程序）在动态改写代码后会�
 1. 把 `/mnt/asl/opt/xta64/wine/asl.xtajit64.dll` 与 `asl.xtajit.dll` 软链到 `$WINEPREFIX/drive_c/windows/system32/`。
 2. 在注册表中配置 `HKLM\Software\Microsoft\Wow64\amd64 = "asl.xtajit64.dll"` 与 `HKLM\Software\Microsoft\Wow64\x86 = "asl.xtajit.dll"`。
 
-参考容器镜像与前缀初始化脚本位于 `tests/wine/`（详见 [tests/wine/README.md](../../../tests/wine/README.md)）：基于 Ubuntu 26.04 ARM64 安装 `hangover-wine_11.16~resolute_arm64.deb`（剔除 FEX/Box64，配合 `HODLL64`/`HODLL` 与 `WINENTSYNC=1` 接入 `/dev/ntsync`），并预置 Wine Mono `11.3.0` 与 Wine Gecko `2.47.4`（同时含 `x86_64` 与 `x86`）。初始化脚本 `asl-wine-prefix-init` 会根据 `vulkaninfo` 输出自动选择 Direct3D → Vulkan 转换档位：
+参考容器镜像与前缀初始化脚本位于 `tests/images/compat/wine/`（详见 [tests/images/compat/wine/README.md](../../../tests/images/compat/wine/README.md)）：基于 Ubuntu 26.04 ARM64 安装 `hangover-wine_11.16~resolute_arm64.deb`（剔除 FEX/Box64，配合 `HODLL64`/`HODLL` 与 `WINENTSYNC=1` 接入 `/dev/ntsync`），并预置 Wine Mono `11.3.0` 与 Wine Gecko `2.47.4`（同时含 `x86_64` 与 `x86`）。初始化脚本 `asl-wine-prefix-init` 会根据 `vulkaninfo` 输出自动选择 Direct3D → Vulkan 转换档位：
 
 | 档位（`ASL_WINE_DXVK`） | 宿主 Vulkan 条件 | 启用组件 |
 |---|---|---|
