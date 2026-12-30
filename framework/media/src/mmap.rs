@@ -5,30 +5,26 @@ use std::io;
 use std::os::fd::BorrowedFd;
 use std::ptr::{NonNull, null_mut};
 
-use rustix::fs::fstat;
+use rustix::fs::{SealFlags, fcntl_get_seals, fstat};
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 
-/// Validates that `fd` is a kernel-sealed `memfd` (`F_SEAL_SHRINK | F_SEAL_GROW` on
-/// Linux/Android) with an `fstat` byte size of at least `min_size`.
+/// Validates that `fd` is a kernel-sealed `memfd` (`F_SEAL_SHRINK | F_SEAL_GROW`) with an `fstat`
+/// byte size of at least `min_size`.
 ///
 /// Returns the verified file size in bytes.
 pub fn validate_sealed_memfd(fd: BorrowedFd<'_>, min_size: usize) -> io::Result<u64> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        use rustix::fs::{SealFlags, fcntl_get_seals};
-        let seals = fcntl_get_seals(fd).map_err(|err| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("fcntl(F_GET_SEALS) failed: {err}"),
-            )
-        })?;
-        let required = SealFlags::SHRINK | SealFlags::GROW;
-        if !seals.contains(required) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("memfd missing required seals SHRINK|GROW (got {seals:?})"),
-            ));
-        }
+    let seals = fcntl_get_seals(fd).map_err(|err| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("fcntl(F_GET_SEALS) failed: {err}"),
+        )
+    })?;
+    let required = SealFlags::SHRINK | SealFlags::GROW;
+    if !seals.contains(required) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("memfd missing required seals SHRINK|GROW (got {seals:?})"),
+        ));
     }
 
     let st = fstat(fd).map_err(io::Error::from)?;
@@ -65,9 +61,9 @@ impl RawMmap {
     ///
     /// # Safety
     /// `fd` must remain backed by at least `len` addressable bytes for the lifetime of the
-    /// returned `RawMmap` (e.g. sealed with `F_SEAL_SHRINK` on Linux/Android to prevent `SIGBUS`),
-    /// and any slice borrows taken from this mapping must not race with unsynchronized writes from
-    /// other threads or processes.
+    /// returned `RawMmap` (e.g. sealed with `F_SEAL_SHRINK` to prevent `SIGBUS`), and any slice
+    /// borrows taken from this mapping must not race with unsynchronized writes from other threads
+    /// or processes.
     pub unsafe fn map_shared(fd: BorrowedFd<'_>, len: usize, prot: ProtFlags) -> io::Result<Self> {
         if len == 0 {
             return Err(io::Error::new(
@@ -87,8 +83,8 @@ impl RawMmap {
         })
     }
 
-    /// Validates that `fd` is sealed (`F_SEAL_SHRINK | F_SEAL_GROW` on Linux/Android) with size
-    /// `>= len`, then maps `len` bytes at offset 0 via `MAP_SHARED`.
+    /// Validates that `fd` is sealed (`F_SEAL_SHRINK | F_SEAL_GROW`) with size `>= len`, then maps
+    /// `len` bytes at offset 0 via `MAP_SHARED`.
     ///
     /// # Safety
     /// Cross-process accesses to the mapped region must be externally synchronized (for example,
@@ -145,96 +141,54 @@ impl Drop for RawMmap {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    mod linux_tests {
-        use std::os::fd::{AsFd, OwnedFd};
+    use std::os::fd::{AsFd, OwnedFd};
 
-        use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, ftruncate, memfd_create};
-        use rustix::mm::ProtFlags;
+    use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, ftruncate, memfd_create};
+    use rustix::mm::ProtFlags;
 
-        use super::super::{RawMmap, validate_sealed_memfd};
+    use super::{RawMmap, validate_sealed_memfd};
 
-        fn make_memfd(size: u64, seals: Option<SealFlags>) -> OwnedFd {
-            let flags = if seals.is_some() {
-                MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING
-            } else {
-                MemfdFlags::CLOEXEC
-            };
-            let fd = memfd_create("asl-media-mmap", flags).expect("memfd_create");
-            ftruncate(&fd, size).expect("ftruncate");
-            if let Some(s) = seals {
-                fcntl_add_seals(&fd, s).expect("fcntl_add_seals");
-            }
-            fd
+    fn make_memfd(size: u64, seals: Option<SealFlags>) -> OwnedFd {
+        let flags = if seals.is_some() {
+            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING
+        } else {
+            MemfdFlags::CLOEXEC
+        };
+        let fd = memfd_create("asl-media-mmap", flags).expect("memfd_create");
+        ftruncate(&fd, size).expect("ftruncate");
+        if let Some(s) = seals {
+            fcntl_add_seals(&fd, s).expect("fcntl_add_seals");
         }
-
-        #[test]
-        fn validate_sealed_memfd_enforces_shrink_grow_and_size() {
-            let unsealed = make_memfd(4096, None);
-            assert!(validate_sealed_memfd(unsealed.as_fd(), 1024).is_err());
-
-            let shrink_only = make_memfd(4096, Some(SealFlags::SHRINK));
-            assert!(validate_sealed_memfd(shrink_only.as_fd(), 1024).is_err());
-
-            let grow_only = make_memfd(4096, Some(SealFlags::GROW));
-            assert!(validate_sealed_memfd(grow_only.as_fd(), 1024).is_err());
-
-            let too_small = make_memfd(512, Some(SealFlags::SHRINK | SealFlags::GROW));
-            assert!(validate_sealed_memfd(too_small.as_fd(), 1024).is_err());
-
-            let valid = make_memfd(4096, Some(SealFlags::SHRINK | SealFlags::GROW));
-            assert_eq!(
-                validate_sealed_memfd(valid.as_fd(), 1024).expect("valid"),
-                4096
-            );
-
-            // SAFETY: Single-threaded test with exclusive access to `valid`.
-            let mut map = unsafe {
-                RawMmap::map_sealed_memfd(valid.as_fd(), 1024, ProtFlags::READ | ProtFlags::WRITE)
-            }
-            .expect("map_sealed_memfd");
-            assert_eq!(map.len(), 1024);
-            map.as_mut_slice()[..4].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
-            assert_eq!(&map.as_slice()[..4], &[0xde, 0xad, 0xbe, 0xef]);
-        }
+        fd
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     #[test]
-    fn raw_mmap_reads_writes_and_checks_size_on_unix_host() {
-        use std::os::fd::{AsFd, OwnedFd};
-        use std::sync::atomic::{AtomicU64, Ordering};
+    fn validate_sealed_memfd_enforces_shrink_grow_and_size() {
+        let unsealed = make_memfd(4096, None);
+        assert!(validate_sealed_memfd(unsealed.as_fd(), 1024).is_err());
 
-        use rustix::mm::ProtFlags;
+        let shrink_only = make_memfd(4096, Some(SealFlags::SHRINK));
+        assert!(validate_sealed_memfd(shrink_only.as_fd(), 1024).is_err());
 
-        use super::{RawMmap, validate_sealed_memfd};
+        let grow_only = make_memfd(4096, Some(SealFlags::GROW));
+        assert!(validate_sealed_memfd(grow_only.as_fd(), 1024).is_err());
 
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "asl-media-mmap-test-{}-{id}.tmp",
-            std::process::id()
-        ));
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .expect("create temp file");
-        let _ = std::fs::remove_file(&path);
-        file.set_len(2048).expect("set_len");
-        let fd: OwnedFd = file.into();
+        let too_small = make_memfd(512, Some(SealFlags::SHRINK | SealFlags::GROW));
+        assert!(validate_sealed_memfd(too_small.as_fd(), 1024).is_err());
 
-        assert!(validate_sealed_memfd(fd.as_fd(), 4096).is_err());
-        assert_eq!(validate_sealed_memfd(fd.as_fd(), 1024).expect("size"), 2048);
+        let valid = make_memfd(4096, Some(SealFlags::SHRINK | SealFlags::GROW));
+        assert_eq!(
+            validate_sealed_memfd(valid.as_fd(), 1024).expect("valid"),
+            4096
+        );
 
-        // SAFETY: Single-threaded test with exclusive access to `fd`.
+        // SAFETY: Single-threaded test with exclusive access to `valid`.
         let mut map = unsafe {
-            RawMmap::map_sealed_memfd(fd.as_fd(), 1024, ProtFlags::READ | ProtFlags::WRITE)
+            RawMmap::map_sealed_memfd(valid.as_fd(), 1024, ProtFlags::READ | ProtFlags::WRITE)
         }
         .expect("map_sealed_memfd");
         assert_eq!(map.len(), 1024);
-        map.as_mut_slice()[..4].copy_from_slice(&[1, 2, 3, 4]);
-        assert_eq!(&map.as_slice()[..4], &[1, 2, 3, 4]);
+        map.as_mut_slice()[..4].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+        assert_eq!(&map.as_slice()[..4], &[0xde, 0xad, 0xbe, 0xef]);
     }
 }

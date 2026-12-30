@@ -6,14 +6,6 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::net::{RecvFlags, SendFlags, Shutdown, recv, send, shutdown, sockopt};
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly",
-)))]
 use rustix::pipe::{PipeFlags, pipe_with};
 
 use crate::sync_fence::poll_fd_deadline;
@@ -252,31 +244,7 @@ fn read_i32_le(s: &[u8]) -> i32 {
 }
 
 pub(crate) fn make_wakeup_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-    )))]
-    {
-        pipe_with(PipeFlags::CLOEXEC).map_err(io::Error::from)
-    }
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-    ))]
-    {
-        let (r, w) = rustix::pipe::pipe().map_err(io::Error::from)?;
-        rustix::io::ioctl_fioclex(&r).map_err(io::Error::from)?;
-        rustix::io::ioctl_fioclex(&w).map_err(io::Error::from)?;
-        Ok((r, w))
-    }
+    pipe_with(PipeFlags::CLOEXEC).map_err(io::Error::from)
 }
 
 pub(crate) fn shutdown_fd(fd: BorrowedFd<'_>) {
@@ -322,14 +290,10 @@ pub(crate) fn write_all_timeout(
     timeout: Duration,
 ) -> io::Result<()> {
     let deadline = Instant::now() + timeout;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let flags = SendFlags::NOSIGNAL;
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let flags = SendFlags::empty();
     let mut off = 0usize;
     while off < buf.len() {
         poll_fd_deadline(fd, libc::POLLOUT, deadline, "side-channel write timed out")?;
-        match send(fd, &buf[off..], flags) {
+        match send(fd, &buf[off..], SendFlags::NOSIGNAL) {
             Ok(0) => {
                 return Err(io::Error::new(
                     io::ErrorKind::WriteZero,

@@ -13,7 +13,7 @@ pub mod ahb;
 pub mod egl;
 #[cfg(target_os = "android")]
 pub mod surface_control;
-#[cfg(target_os = "android")]
+#[cfg(unix)]
 pub mod sync_file;
 pub mod system;
 pub mod window;

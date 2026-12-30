@@ -1,4 +1,5 @@
-//! Compiled GLES3 single-pass blitter shader programs (external-OES AHB, CPU NV12, CPU 32bpp RGBA).
+//! Compiled GLES3 single-pass blitter shader programs (external-OES AHB, CPU NV12, CPU 32bpp RGBA)
+//! and shared GLSL shader/program compilation helpers.
 
 use std::ffi::{CString, c_int, c_uint};
 
@@ -187,49 +188,9 @@ pub(super) unsafe fn draw_fullscreen_triangle(vao: c_uint, u_fbo_y_flip: c_int, 
     }
 }
 
-fn compile_ext_oes() -> Result<ExtOesProgram, String> {
-    let (program, u_tex_matrix, u_fbo_y_flip) = link_program(EXT_OES_FRAGMENT_SRC, "ext_oes")?;
-    // SAFETY: `program` is linked on the current context.
-    let u_tex = unsafe { glGetUniformLocation(program, c"uTex".as_ptr()) };
-    Ok(ExtOesProgram {
-        program,
-        u_tex_matrix,
-        u_fbo_y_flip,
-        u_tex,
-    })
-}
-
-fn compile_nv12() -> Result<Nv12Program, String> {
-    let (program, u_tex_matrix, u_fbo_y_flip) = link_program(NV12_FRAGMENT_SRC, "nv12")?;
-    // SAFETY: `program` is linked on the current context.
-    unsafe {
-        Ok(Nv12Program {
-            program,
-            u_tex_matrix,
-            u_fbo_y_flip,
-            u_tex_y: glGetUniformLocation(program, c"uTexY".as_ptr()),
-            u_tex_uv: glGetUniformLocation(program, c"uTexUv".as_ptr()),
-            u_yuv_offset: glGetUniformLocation(program, c"uYuvOffset".as_ptr()),
-            u_yuv_matrix: glGetUniformLocation(program, c"uYuvMatrix".as_ptr()),
-        })
-    }
-}
-
-fn compile_rgba() -> Result<RgbaProgram, String> {
-    let (program, u_tex_matrix, u_fbo_y_flip) = link_program(RGBA_FRAGMENT_SRC, "rgba")?;
-    // SAFETY: `program` is linked on the current context.
-    unsafe {
-        Ok(RgbaProgram {
-            program,
-            u_tex_matrix,
-            u_fbo_y_flip,
-            u_tex: glGetUniformLocation(program, c"uTex".as_ptr()),
-            u_swizzle_mode: glGetUniformLocation(program, c"uSwizzleMode".as_ptr()),
-        })
-    }
-}
-
-fn compile_shader(kind: c_uint, src: &str, label: &str) -> Result<c_uint, String> {
+/// Compiles a GLSL shader object (`GL_VERTEX_SHADER` or `GL_FRAGMENT_SHADER`) on the current
+/// GLES context, returning the shader handle or the compiler info log on error.
+pub fn compile_shader(kind: c_uint, src: &str, label: &str) -> Result<c_uint, String> {
     let c_src = CString::new(src).map_err(|_| format!("{label} shader contains NUL"))?;
     let ptr = c_src.as_ptr();
     // SAFETY: Context is current; compiling GLSL source.
@@ -265,8 +226,10 @@ fn compile_shader(kind: c_uint, src: &str, label: &str) -> Result<c_uint, String
     Ok(shader)
 }
 
-fn link_program(frag_src: &str, label: &str) -> Result<(c_uint, c_int, c_int), String> {
-    let vs = compile_shader(GL_VERTEX_SHADER, VERTEX_SHADER_SRC, label)?;
+/// Compiles and links a GLSL vertex + fragment shader pair on the current GLES context, cleaning
+/// up intermediate shader objects automatically and returning the linked program handle.
+pub fn compile_program(vert_src: &str, frag_src: &str, label: &str) -> Result<c_uint, String> {
+    let vs = compile_shader(GL_VERTEX_SHADER, vert_src, label)?;
     let fs = match compile_shader(GL_FRAGMENT_SHADER, frag_src, label) {
         Ok(s) => s,
         Err(err) => {
@@ -313,6 +276,54 @@ fn link_program(frag_src: &str, label: &str) -> Result<(c_uint, c_int, c_int), S
         let msg = String::from_utf8_lossy(&log[..used]).into_owned();
         return Err(format!("{label} program link failed: {msg}"));
     }
+    Ok(program)
+}
+
+fn compile_ext_oes() -> Result<ExtOesProgram, String> {
+    let (program, u_tex_matrix, u_fbo_y_flip) =
+        link_blitter_program(EXT_OES_FRAGMENT_SRC, "ext_oes")?;
+    // SAFETY: `program` is linked on the current context.
+    let u_tex = unsafe { glGetUniformLocation(program, c"uTex".as_ptr()) };
+    Ok(ExtOesProgram {
+        program,
+        u_tex_matrix,
+        u_fbo_y_flip,
+        u_tex,
+    })
+}
+
+fn compile_nv12() -> Result<Nv12Program, String> {
+    let (program, u_tex_matrix, u_fbo_y_flip) = link_blitter_program(NV12_FRAGMENT_SRC, "nv12")?;
+    // SAFETY: `program` is linked on the current context.
+    unsafe {
+        Ok(Nv12Program {
+            program,
+            u_tex_matrix,
+            u_fbo_y_flip,
+            u_tex_y: glGetUniformLocation(program, c"uTexY".as_ptr()),
+            u_tex_uv: glGetUniformLocation(program, c"uTexUv".as_ptr()),
+            u_yuv_offset: glGetUniformLocation(program, c"uYuvOffset".as_ptr()),
+            u_yuv_matrix: glGetUniformLocation(program, c"uYuvMatrix".as_ptr()),
+        })
+    }
+}
+
+fn compile_rgba() -> Result<RgbaProgram, String> {
+    let (program, u_tex_matrix, u_fbo_y_flip) = link_blitter_program(RGBA_FRAGMENT_SRC, "rgba")?;
+    // SAFETY: `program` is linked on the current context.
+    unsafe {
+        Ok(RgbaProgram {
+            program,
+            u_tex_matrix,
+            u_fbo_y_flip,
+            u_tex: glGetUniformLocation(program, c"uTex".as_ptr()),
+            u_swizzle_mode: glGetUniformLocation(program, c"uSwizzleMode".as_ptr()),
+        })
+    }
+}
+
+fn link_blitter_program(frag_src: &str, label: &str) -> Result<(c_uint, c_int, c_int), String> {
+    let program = compile_program(VERTEX_SHADER_SRC, frag_src, label)?;
     // SAFETY: Querying uniform locations on linked program.
     unsafe {
         let u_tex_matrix = glGetUniformLocation(program, c"uTexMatrix".as_ptr());

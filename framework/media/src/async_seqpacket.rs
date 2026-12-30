@@ -1,6 +1,5 @@
-//! Shared Tokio async `AF_UNIX` message-framed socket helpers (`SOCK_SEQPACKET` on Linux/Android,
-//! length-prefixed `SOCK_STREAM` fallback on macOS host tests) with `SCM_RIGHTS` FD passing,
-//! `SO_PEERCRED` owner resolution, and cooperative `SocketTask` lifecycle management.
+//! Shared Tokio async Linux/Android `AF_UNIX` `SOCK_SEQPACKET` helpers with `SCM_RIGHTS` FD
+//! passing, `SO_PEERCRED` owner resolution, and cooperative `SocketTask` lifecycle management.
 
 use std::future::Future;
 use std::io::{self, IoSlice, IoSliceMut};
@@ -12,7 +11,10 @@ use std::time::Duration;
 
 use log::warn;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
+use rustix::net::{
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SocketFlags, accept_with,
+    recvmsg, sockopt,
+};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::watch;
@@ -124,7 +126,7 @@ pub fn set_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
 }
 
 /// Creates parent directories if needed and binds a non-blocking `AF_UNIX` `SOCK_SEQPACKET`
-/// listener (with `SOCK_STREAM` fallback on macOS).
+/// listener.
 pub fn bind_async_listener(path: &Path) -> Result<OwnedFd, String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -138,8 +140,7 @@ pub fn bind_async_listener(path: &Path) -> Result<OwnedFd, String> {
     Ok(fd)
 }
 
-/// Creates a connected pair of non-blocking `AF_UNIX` `SOCK_SEQPACKET` sockets (`SOCK_STREAM`
-/// fallback on macOS).
+/// Creates a connected pair of non-blocking `AF_UNIX` `SOCK_SEQPACKET` sockets.
 pub fn create_async_socketpair() -> Result<(OwnedFd, OwnedFd), String> {
     let (a, b) = create_seqpacket_pair().map_err(|e| format!("socketpair: {e}"))?;
     set_nonblocking(a.as_fd()).map_err(|e| format!("set nonblocking socketpair a: {e}"))?;
@@ -149,35 +150,15 @@ pub fn create_async_socketpair() -> Result<(OwnedFd, OwnedFd), String> {
 
 /// Accepts one connection from a non-blocking listener with `FD_CLOEXEC | O_NONBLOCK`.
 pub fn accept_nonblocking(listener: &OwnedFd) -> io::Result<OwnedFd> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        use rustix::net::{SocketFlags, accept_with};
-        accept_with(listener, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK).map_err(io::Error::from)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        use rustix::net::accept;
-        let conn = accept(listener).map_err(io::Error::from)?;
-        crate::seqpacket::configure_macos_socket(&conn)?;
-        set_nonblocking(conn.as_fd())?;
-        Ok(conn)
-    }
+    accept_with(listener, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK).map_err(io::Error::from)
 }
 
-/// Resolves the peer's process owner ID (`SO_PEERCRED.pid` on Linux/Android), falling back to
-/// `fallback_conn_id` if unavailable.
+/// Resolves the peer's process owner ID (`SO_PEERCRED.pid`), falling back to `fallback_conn_id`
+/// if unavailable.
 pub fn peer_owner_id(fd: BorrowedFd<'_>, fallback_conn_id: u64) -> u64 {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        rustix::net::sockopt::socket_peercred(fd).map_or(fallback_conn_id, |cred| {
-            u64::from(cred.pid.as_raw_nonzero().get() as u32)
-        })
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        let _ = (fd, fallback_conn_id);
-        u64::from(std::process::id())
-    }
+    sockopt::socket_peercred(fd).map_or(fallback_conn_id, |cred| {
+        u64::from(cred.pid.as_raw_nonzero().get() as u32)
+    })
 }
 
 /// Receives one framed packet plus optional `SCM_RIGHTS` FDs asynchronously, returning `None` on
@@ -187,35 +168,20 @@ pub async fn recv_packet_async(
     stop_rx: &mut watch::Receiver<bool>,
     buf: &mut [u8],
 ) -> Option<(usize, Vec<OwnedFd>)> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        loop {
-            if *stop_rx.borrow() {
-                return None;
-            }
-            let mut guard = tokio::select! {
-                biased;
-                _ = stop_rx.changed() => return None,
-                ready = async_conn.readable() => ready.ok()?,
-            };
-            match guard.try_io(|inner| recv_seqpacket_nonblocking(inner.get_ref(), buf)) {
-                Ok(Ok((0, _)) | Err(_)) => return None,
-                Ok(Ok(pkt)) => return Some(pkt),
-                Err(_would_block) => {}
-            }
-        }
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        let mut len_buf = [0u8; 4];
-        let mut fds = Vec::new();
-        read_stream_exact(async_conn, stop_rx, &mut len_buf, &mut fds).await?;
-        let pkt_len = u32::from_le_bytes(len_buf) as usize;
-        if pkt_len == 0 || pkt_len > buf.len() {
+    loop {
+        if *stop_rx.borrow() {
             return None;
         }
-        read_stream_exact(async_conn, stop_rx, &mut buf[..pkt_len], &mut fds).await?;
-        Some((pkt_len, fds))
+        let mut guard = tokio::select! {
+            biased;
+            _ = stop_rx.changed() => return None,
+            ready = async_conn.readable() => ready.ok()?,
+        };
+        match guard.try_io(|inner| recv_seqpacket_nonblocking(inner.get_ref(), buf)) {
+            Ok(Ok((0, _)) | Err(_)) => return None,
+            Ok(Ok(pkt)) => return Some(pkt),
+            Err(_would_block) => {}
+        }
     }
 }
 
@@ -225,7 +191,6 @@ pub async fn send_packet_async(
     payload: &[u8],
     fds: &[BorrowedFd<'_>],
 ) -> Result<(), String> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
     let send_fut = async {
         let iov = [IoSlice::new(payload)];
         loop {
@@ -240,40 +205,12 @@ pub async fn send_packet_async(
             }
         }
     };
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let send_fut = async {
-        let len_hdr = u32::try_from(payload.len())
-            .map_err(|_| "seqpacket payload exceeds u32".to_owned())?
-            .to_le_bytes();
-        let mut framed = Vec::with_capacity(4 + payload.len());
-        framed.extend_from_slice(&len_hdr);
-        framed.extend_from_slice(payload);
-        let mut sent = 0usize;
-        while sent < framed.len() {
-            let mut guard = async_conn
-                .writable()
-                .await
-                .map_err(|e| format!("seqpacket writable: {e}"))?;
-            let chunk_fds = if sent == 0 { fds } else { &[] };
-            let iov = [IoSlice::new(&framed[sent..])];
-            match guard.try_io(|inner| sendmsg_eintr(inner.get_ref().as_fd(), &iov, chunk_fds)) {
-                Ok(Ok(0)) => return Err("short unix sendmsg".to_owned()),
-                Ok(Ok(n)) => sent += n,
-                Ok(Err(err)) => return Err(format!("seqpacket sendmsg: {err}")),
-                Err(_would_block) => {}
-            }
-        }
-        Ok(())
-    };
     tokio::time::timeout(SEND_TIMEOUT, send_fut)
         .await
         .map_err(|_| "seqpacket send timed out".to_owned())?
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
 fn recv_seqpacket_nonblocking(conn: &OwnedFd, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
-    use rustix::net::ReturnFlags;
-
     let mut cmsg_space =
         [MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(MAX_SCM_RIGHTS_FDS))];
     let mut iov = [IoSliceMut::new(buf)];
@@ -294,55 +231,6 @@ fn recv_seqpacket_nonblocking(conn: &OwnedFd, buf: &mut [u8]) -> io::Result<(usi
             io::ErrorKind::InvalidData,
             "seqpacket message or ancillary FD list truncated",
         ));
-    }
-    Ok((msg.bytes, fds))
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-async fn read_stream_exact(
-    async_conn: &AsyncFd<OwnedFd>,
-    stop_rx: &mut watch::Receiver<bool>,
-    dst: &mut [u8],
-    fds_out: &mut Vec<OwnedFd>,
-) -> Option<()> {
-    let mut off = 0usize;
-    while off < dst.len() {
-        if *stop_rx.borrow() {
-            return None;
-        }
-        let mut guard = tokio::select! {
-            biased;
-            _ = stop_rx.changed() => return None,
-            ready = async_conn.readable() => ready.ok()?,
-        };
-        let slice = &mut dst[off..];
-        match guard.try_io(|inner| recv_stream_chunk(inner.get_ref(), slice)) {
-            Ok(Ok((0, _)) | Err(_)) => return None,
-            Ok(Ok((n, chunk_fds))) => {
-                off += n;
-                fds_out.extend(chunk_fds);
-            }
-            Err(_would_block) => {}
-        }
-    }
-    Some(())
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn recv_stream_chunk(conn: &OwnedFd, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
-    let mut cmsg_space =
-        [MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(MAX_SCM_RIGHTS_FDS))];
-    let mut iov = [IoSliceMut::new(buf)];
-    let mut anc = RecvAncillaryBuffer::new(&mut cmsg_space);
-    let msg = recvmsg(conn, &mut iov, &mut anc, RecvFlags::empty()).map_err(io::Error::from)?;
-    let mut fds = Vec::new();
-    for cmsg in anc.drain() {
-        if let RecvAncillaryMessage::ScmRights(iter) = cmsg {
-            for fd in iter {
-                let _ = rustix::io::ioctl_fioclex(&fd);
-                fds.push(fd);
-            }
-        }
     }
     Ok((msg.bytes, fds))
 }

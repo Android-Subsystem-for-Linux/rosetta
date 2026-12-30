@@ -447,4 +447,6 @@ mod android_blitter {
 #[cfg(target_os = "android")]
 pub use android_blitter::{AhbBlitFences, CpuNv12Frame, CpuRgbaFrame, EglBlitter};
 #[cfg(target_os = "android")]
-pub use cache::AhbCacheKey;
+pub use cache::{AhbCacheKey, AhbEglImageCache, AhbFboAttachment, CachedAhbTexture};
+#[cfg(target_os = "android")]
+pub use shaders::{compile_program, compile_shader};

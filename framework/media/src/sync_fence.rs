@@ -1,10 +1,11 @@
 //! Linux/Android `sync_file` fence merging (`SYNC_IOC_MERGE`), inspection (`SYNC_IOC_FILE_INFO`),
-//! and bounded `poll` utilities.
+//! and bounded `poll` utilities backed by [`asl_ndk_compat::sync_file`].
 
-use std::ffi::c_int;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
+
+use asl_ndk_compat::sync_file::poll_fd_revents;
 
 #[cfg(target_os = "linux")]
 mod linux_ioctl {
@@ -102,11 +103,6 @@ pub fn is_sync_file_fd(fd: BorrowedFd<'_>) -> bool {
     {
         linux_ioctl::is_sync_file_fd_impl(fd)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        let _ = fd;
-        false
-    }
 }
 
 /// Merges two Linux `sync_file` FDs via `SYNC_IOC_MERGE` (`_IOWR('>', 3, SyncMergeData)`),
@@ -120,63 +116,6 @@ pub fn sync_merge(name: &str, fd_a: BorrowedFd<'_>, fd_b: BorrowedFd<'_>) -> io:
     #[cfg(target_os = "linux")]
     {
         linux_ioctl::sync_merge_impl(name, fd_a, fd_b)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        let _ = (name, fd_a, fd_b);
-        Err(io::Error::from_raw_os_error(libc::ENOTSUP))
-    }
-}
-
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-
-/// Polls `fd` for `events`, retrying across `EINTR`.
-///
-/// When `deadline` is `Some`, waits up to `deadline`; when `None`, passes `no_deadline_timeout_ms`
-/// directly to `poll(2)` (`0` for non-blocking, `< 0` for indefinite). Returns `Ok(Some(revents))`
-/// when `poll` reports readiness, `Ok(None)` on timeout, or `Err(EBADF)` on `POLLNVAL`.
-pub(crate) fn poll_fd_revents(
-    fd: BorrowedFd<'_>,
-    events: libc::c_short,
-    deadline: Option<Instant>,
-    no_deadline_timeout_ms: c_int,
-) -> io::Result<Option<libc::c_short>> {
-    let poll_flags = PollFlags::from_bits_retain(events as _);
-    loop {
-        let timeout: Option<Timespec> = match deadline {
-            Some(dl) => match dl.checked_duration_since(Instant::now()) {
-                Some(rem) => Some(Timespec {
-                    tv_sec: rem.as_secs().min(i64::MAX as u64) as i64,
-                    tv_nsec: rem.subsec_nanos() as i64,
-                }),
-                None => return Ok(None),
-            },
-            None if no_deadline_timeout_ms >= 0 => {
-                let d = Duration::from_millis(no_deadline_timeout_ms as u64);
-                Some(Timespec {
-                    tv_sec: d.as_secs().min(i64::MAX as u64) as i64,
-                    tv_nsec: d.subsec_nanos() as i64,
-                })
-            }
-            None => None,
-        };
-        let mut pfds = [PollFd::new(&fd, poll_flags)];
-        match poll(&mut pfds, timeout.as_ref()) {
-            Ok(0) => {
-                if deadline.is_none() {
-                    return Ok(None);
-                }
-            }
-            Ok(_) => {
-                let revents = pfds[0].revents();
-                if revents.contains(PollFlags::NVAL) {
-                    return Err(io::Error::from_raw_os_error(libc::EBADF));
-                }
-                return Ok(Some(revents.bits() as libc::c_short));
-            }
-            Err(rustix::io::Errno::INTR) => {}
-            Err(err) => return Err(io::Error::from(err)),
-        }
     }
 }
 

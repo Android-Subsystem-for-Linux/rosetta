@@ -10,6 +10,8 @@
 //!   carrying optional `acquire_fence` FDs and reverse `Release` messages carrying optional
 //!   `release_fence` FDs.
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod mock;
 mod receiver;
 mod sender;
 #[cfg(test)]
@@ -21,6 +23,8 @@ use std::os::fd::RawFd;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use mock::{MockAhbHandle, MockAhbTransport};
 pub use receiver::{AhbPoolReceiver, ReceivedAhbFrame};
 pub use sender::{AhbLeaseRequest, AhbPoolSender};
 pub use wire::{

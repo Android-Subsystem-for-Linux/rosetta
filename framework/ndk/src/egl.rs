@@ -1,11 +1,16 @@
 //! API 29 `libEGL.so` / `libGLESv3.so` bindings generated from NDK headers via `bindgen`,
 //! plus `eglGetProcAddress`-resolved Khronos/Android extension entry points and RAII context wrappers.
 
+mod ahb_fence;
 mod recordable;
 
 use std::ffi::{CStr, c_int, c_uint, c_void};
 use std::sync::OnceLock;
 
+pub use ahb_fence::{
+    DEFAULT_FENCE_FALLBACK_TIMEOUT, EglNativeFence, create_egl_image_from_ahb,
+    create_native_fence_fd, destroy_egl_image, wait_native_fence_fd,
+};
 pub use recordable::EglRecordableContext;
 
 #[allow(

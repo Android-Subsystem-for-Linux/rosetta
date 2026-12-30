@@ -1,6 +1,5 @@
-//! Blocking and timeout-bounded `AF_UNIX` message-framed socket helpers (`SOCK_SEQPACKET` on
-//! Linux/Android, length-prefixed `SOCK_STREAM` fallback on macOS host tests) with `SCM_RIGHTS`
-//! FD passing, `MSG_CMSG_CLOEXEC`, and `MSG_NOSIGNAL`.
+//! Blocking and timeout-bounded Linux/Android `AF_UNIX` `SOCK_SEQPACKET` helpers with
+//! `SCM_RIGHTS` FD passing, `MSG_CMSG_CLOEXEC`, and `MSG_NOSIGNAL`.
 
 use std::io::{self, IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
@@ -8,40 +7,28 @@ use std::os::fd::{BorrowedFd, OwnedFd};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::sync_fence::poll_fd_deadline;
-
 use rustix::net::{
-    AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
-    SendAncillaryMessage, SendFlags, SocketAddrUnix, SocketType, bind, connect, listen, recvmsg,
-    sendmsg,
+    AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
+    SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketAddrUnix, SocketFlags, SocketType,
+    accept_with, bind, connect, listen, recvmsg, sendmsg, socket_with, socketpair,
 };
+
+use crate::sync_fence::poll_fd_deadline;
 
 /// Maximum number of file descriptors transmitted in a single `SCM_RIGHTS` control message.
 pub const MAX_SCM_RIGHTS_FDS: usize = 32;
 
 /// Binds and listens on an `AF_UNIX` `SOCK_SEQPACKET` listener socket at `path` (removing any
-/// stale socket file first). Uses `SOCK_STREAM` fallback on macOS for host tests.
+/// stale socket file first).
 pub fn bind_seqpacket_listener(path: &Path) -> io::Result<OwnedFd> {
     let _ = std::fs::remove_file(path);
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let fd = {
-        use rustix::net::{SocketFlags, socket_with};
-        socket_with(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC,
-            None,
-        )
-        .map_err(io::Error::from)?
-    };
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let fd = {
-        use rustix::net::socket;
-        let sock =
-            socket(AddressFamily::UNIX, SocketType::STREAM, None).map_err(io::Error::from)?;
-        configure_macos_socket(&sock)?;
-        sock
-    };
+    let fd = socket_with(
+        AddressFamily::UNIX,
+        SocketType::SEQPACKET,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .map_err(io::Error::from)?;
 
     let addr = SocketAddrUnix::new(path).map_err(io::Error::from)?;
     bind(&fd, &addr).map_err(io::Error::from)?;
@@ -51,106 +38,50 @@ pub fn bind_seqpacket_listener(path: &Path) -> io::Result<OwnedFd> {
 
 /// Accepts one connection from a listener created by [`bind_seqpacket_listener`].
 pub fn accept_seqpacket(listener: BorrowedFd<'_>) -> io::Result<OwnedFd> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        use rustix::net::{SocketFlags, accept_with};
-        loop {
-            match accept_with(listener, SocketFlags::CLOEXEC) {
-                Ok(fd) => return Ok(fd),
-                Err(rustix::io::Errno::INTR) => {}
-                Err(err) => return Err(io::Error::from(err)),
-            }
-        }
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        use rustix::net::accept;
-        loop {
-            match accept(listener) {
-                Ok(fd) => {
-                    configure_macos_socket(&fd)?;
-                    return Ok(fd);
-                }
-                Err(rustix::io::Errno::INTR) => {}
-                Err(err) => return Err(io::Error::from(err)),
-            }
+    loop {
+        match accept_with(listener, SocketFlags::CLOEXEC) {
+            Ok(fd) => return Ok(fd),
+            Err(rustix::io::Errno::INTR) => {}
+            Err(err) => return Err(io::Error::from(err)),
         }
     }
 }
 
 /// Connects a client socket to a listener bound by [`bind_seqpacket_listener`].
 pub fn connect_seqpacket(path: &Path) -> io::Result<OwnedFd> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let fd = {
-        use rustix::net::{SocketFlags, socket_with};
-        socket_with(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC,
-            None,
-        )
-        .map_err(io::Error::from)?
-    };
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let fd = {
-        use rustix::net::socket;
-        let sock =
-            socket(AddressFamily::UNIX, SocketType::STREAM, None).map_err(io::Error::from)?;
-        configure_macos_socket(&sock)?;
-        sock
-    };
+    let fd = socket_with(
+        AddressFamily::UNIX,
+        SocketType::SEQPACKET,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .map_err(io::Error::from)?;
     let addr = SocketAddrUnix::new(path).map_err(io::Error::from)?;
     connect(&fd, &addr).map_err(io::Error::from)?;
     Ok(fd)
 }
 
-/// Creates a connected `AF_UNIX` `SOCK_SEQPACKET` socket pair (`SOCK_STREAM` fallback on macOS).
+/// Creates a connected `AF_UNIX` `SOCK_SEQPACKET` socket pair with `SOCK_CLOEXEC`.
 pub fn create_seqpacket_pair() -> io::Result<(OwnedFd, OwnedFd)> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        use rustix::net::{SocketFlags, socketpair};
-        socketpair(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC,
-            None,
-        )
-        .map_err(io::Error::from)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        create_stream_pair()
-    }
+    socketpair(
+        AddressFamily::UNIX,
+        SocketType::SEQPACKET,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .map_err(io::Error::from)
 }
 
-/// Creates a connected `AF_UNIX` `SOCK_STREAM` socket pair with `FD_CLOEXEC` (and `SO_NOSIGPIPE`
-/// on macOS), suitable for `AHardwareBuffer_{send,recv}HandleFromUnixSocket`.
+/// Creates a connected `AF_UNIX` `SOCK_STREAM` socket pair with `SOCK_CLOEXEC`, suitable for
+/// `AHardwareBuffer_{send,recv}HandleFromUnixSocket`.
 pub fn create_stream_pair() -> io::Result<(OwnedFd, OwnedFd)> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        use rustix::net::{SocketFlags, socketpair};
-        socketpair(
-            AddressFamily::UNIX,
-            SocketType::STREAM,
-            SocketFlags::CLOEXEC,
-            None,
-        )
-        .map_err(io::Error::from)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        use rustix::net::{SocketFlags, socketpair};
-        let (a, b) = socketpair(
-            AddressFamily::UNIX,
-            SocketType::STREAM,
-            SocketFlags::empty(),
-            None,
-        )
-        .map_err(io::Error::from)?;
-        configure_macos_socket(&a)?;
-        configure_macos_socket(&b)?;
-        Ok((a, b))
-    }
+    socketpair(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .map_err(io::Error::from)
 }
 
 /// Sends one framed message along with optional `SCM_RIGHTS` file descriptors using `MSG_NOSIGNAL`.
@@ -169,34 +100,8 @@ pub fn send_seqpacket_with_fds(
         ));
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        let iov = [IoSlice::new(payload)];
-        sendmsg_eintr(fd, &iov, fds)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        let len_u32 = u32::try_from(payload.len()).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "seqpacket payload exceeds u32")
-        })?;
-        let mut framed = Vec::with_capacity(4 + payload.len());
-        framed.extend_from_slice(&len_u32.to_le_bytes());
-        framed.extend_from_slice(payload);
-        let mut sent = 0usize;
-        while sent < framed.len() {
-            let chunk_fds = if sent == 0 { fds } else { &[] };
-            let iov = [IoSlice::new(&framed[sent..])];
-            let n = sendmsg_eintr(fd, &iov, chunk_fds)?;
-            if n == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "short sendmsg on unix stream fallback",
-                ));
-            }
-            sent += n;
-        }
-        Ok(payload.len())
-    }
+    let iov = [IoSlice::new(payload)];
+    sendmsg_eintr(fd, &iov, fds)
 }
 
 /// Receives one framed message and up to `max_fds` `SCM_RIGHTS` file descriptors with
@@ -213,23 +118,6 @@ pub fn recv_seqpacket_with_fds(
         ));
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        recv_seqpacket_native(fd, buf, max_fds)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        recv_seqpacket_stream_fallback(fd, buf, max_fds)
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn recv_seqpacket_native(
-    fd: BorrowedFd<'_>,
-    buf: &mut [u8],
-    max_fds: usize,
-) -> io::Result<(usize, Vec<OwnedFd>)> {
-    use rustix::net::ReturnFlags;
     let mut cmsg_space =
         [MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(MAX_SCM_RIGHTS_FDS))];
     loop {
@@ -267,43 +155,6 @@ fn recv_seqpacket_native(
             Err(err) => return Err(io::Error::from(err)),
         }
     }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn recv_seqpacket_stream_fallback(
-    fd: BorrowedFd<'_>,
-    buf: &mut [u8],
-    max_fds: usize,
-) -> io::Result<(usize, Vec<OwnedFd>)> {
-    let mut len_buf = [0u8; 4];
-    let mut fds = Vec::new();
-    let got_hdr = read_stream_exact_with_fds(fd, &mut len_buf, &mut fds, true)?;
-    if !got_hdr {
-        return Ok((0, Vec::new()));
-    }
-    let pkt_len = u32::from_le_bytes(len_buf) as usize;
-    if pkt_len > buf.len() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("seqpacket length {pkt_len} exceeds buffer {}", buf.len()),
-        ));
-    }
-    if pkt_len > 0 && !read_stream_exact_with_fds(fd, &mut buf[..pkt_len], &mut fds, false)? {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "truncated unix stream packet",
-        ));
-    }
-    if fds.len() > max_fds {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "seqpacket received {} fds, exceeding max_fds {max_fds}",
-                fds.len()
-            ),
-        ));
-    }
-    Ok((pkt_len, fds))
 }
 
 /// Waits up to `timeout` for `fd` to become readable, then receives one framed packet and up to
@@ -347,10 +198,6 @@ pub(crate) fn sendmsg_eintr(
 ) -> io::Result<usize> {
     let mut cmsg_buf =
         [MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(MAX_SCM_RIGHTS_FDS))];
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let flags = SendFlags::NOSIGNAL;
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let flags = SendFlags::empty();
 
     loop {
         let mut anc = SendAncillaryBuffer::new(&mut cmsg_buf);
@@ -360,65 +207,12 @@ pub(crate) fn sendmsg_eintr(
                 format!("SCM_RIGHTS buffer too small for {} fds", fds.len()),
             ));
         }
-        match sendmsg(sock, iov, &mut anc, flags) {
+        match sendmsg(sock, iov, &mut anc, SendFlags::NOSIGNAL) {
             Ok(n) => return Ok(n),
             Err(rustix::io::Errno::INTR) => {}
             Err(err) => return Err(io::Error::from(err)),
         }
     }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-pub(crate) fn configure_macos_socket(fd: &OwnedFd) -> io::Result<()> {
-    rustix::io::ioctl_fioclex(fd).map_err(io::Error::from)?;
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "netbsd"
-    ))]
-    let _ = rustix::net::sockopt::set_socket_nosigpipe(fd, true);
-    Ok(())
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn read_stream_exact_with_fds(
-    fd: BorrowedFd<'_>,
-    dst: &mut [u8],
-    fds_out: &mut Vec<OwnedFd>,
-    allow_clean_eof: bool,
-) -> io::Result<bool> {
-    let mut cmsg_space =
-        [MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(MAX_SCM_RIGHTS_FDS))];
-    let mut off = 0usize;
-    while off < dst.len() {
-        let mut iov = [IoSliceMut::new(&mut dst[off..])];
-        let mut anc = RecvAncillaryBuffer::new(&mut cmsg_space);
-        let msg = match recvmsg(fd, &mut iov, &mut anc, RecvFlags::empty()) {
-            Ok(m) => m,
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(err) => return Err(io::Error::from(err)),
-        };
-        for cmsg in anc.drain() {
-            if let RecvAncillaryMessage::ScmRights(iter) = cmsg {
-                for recv_fd in iter {
-                    let _ = rustix::io::ioctl_fioclex(&recv_fd);
-                    fds_out.push(recv_fd);
-                }
-            }
-        }
-        if msg.bytes == 0 {
-            if allow_clean_eof && off == 0 {
-                return Ok(false);
-            }
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "unexpected EOF on unix stream",
-            ));
-        }
-        off += msg.bytes;
-    }
-    Ok(true)
 }
 
 #[cfg(test)]

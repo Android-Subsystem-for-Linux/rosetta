@@ -9,36 +9,59 @@ filegroup(
     srcs = glob(["**/*.rs"]),
 )
 
+_LINUX_OR_ANDROID = select({
+    "@platforms//os:linux": [],
+    "@platforms//os:android": ["@platforms//cpu:aarch64"],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+_COMMON_DEPS = [
+    "//framework/foundation/rust/core:asl_foundation",
+    "//framework/ndk:asl_ndk_compat",
+    "@crates//:libc",
+    "@crates//:log",
+    "@crates//:rustix",
+    "@crates//:tokio",
+] + select({
+    "@platforms//os:android": [
+        "//bindings/libyuv:asl_libyuv",
+        "@crates//:ndk-sys",
+    ],
+    "//conditions:default": [],
+})
+
 rust_library(
     name = "asl_media",
     srcs = glob(["src/**/*.rs"]),
     crate_name = "asl_media",
     edition = "2024",
-    deps = [
-        "//framework/foundation/rust/core:asl_foundation",
-        "@crates//:libc",
-        "@crates//:log",
-        "@crates//:rustix",
-        "@crates//:tokio",
-    ] + select({
-        "@platforms//os:android": [
-            "//bindings/libyuv:asl_libyuv",
-            "//framework/ndk:asl_ndk_compat",
-            "@crates//:ndk-sys",
-        ],
-        "//conditions:default": [],
-    }),
+    target_compatible_with = _LINUX_OR_ANDROID,
+    deps = _COMMON_DEPS,
+)
+
+rust_library(
+    name = "asl_media_test_support",
+    testonly = True,
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["test-support"],
+    crate_name = "asl_media",
+    edition = "2024",
+    target_compatible_with = _LINUX_OR_ANDROID,
+    deps = _COMMON_DEPS,
 )
 
 rust_test(
     name = "media_unit_test",
     crate = ":asl_media",
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 rust_clippy_test(
     name = "media_clippy_host_test",
+    target_compatible_with = ["@platforms//os:linux"],
     targets = [
         ":asl_media",
+        ":asl_media_test_support",
         ":media_unit_test",
     ],
 )
@@ -46,8 +69,5 @@ rust_clippy_test(
 rust_clippy_test(
     name = "media_clippy_android_test",
     platform = "//bazel/platforms:android_arm64_api29",
-    targets = [
-        ":asl_media",
-        ":media_unit_test",
-    ],
+    targets = [":asl_media"],
 )
