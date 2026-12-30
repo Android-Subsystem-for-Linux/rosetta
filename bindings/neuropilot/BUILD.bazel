@@ -1,6 +1,10 @@
+# Prebuilt inference runtime extractor & ELF audit gate: MediaTek NeuroPilot EP (zero local source).
+
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
 
 package(default_visibility = ["//visibility:public"])
+
+exports_files(["overlay.BUILD.bazel"])
 
 _ANDROID_ARM64 = [
     "@platforms//os:android",

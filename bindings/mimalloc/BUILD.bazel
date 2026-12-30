@@ -3,7 +3,10 @@ load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["Cargo.toml"])
+exports_files([
+    "Cargo.toml",
+    "overlay.BUILD.bazel",
+])
 
 filegroup(
     name = "rust_srcs",

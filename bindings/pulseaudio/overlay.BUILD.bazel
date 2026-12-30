@@ -230,7 +230,7 @@ cc_library(
     ],
     target_compatible_with = _ANDROID_ARM64,
     deps = [
-        "@@LTDL_STUB_DEP@@",
+        "@@//bindings/pulseaudio:ltdl_stub",
     ],
 )
 
@@ -549,6 +549,6 @@ bundle_tree(
     } | {
         ":config_h": "pulseaudio/config.h",
         ":version_h": "pulse/version.h",
-        "@@LTDL_HEADER@@": "pulseaudio/ltdl.h",
+        "@@//bindings/pulseaudio:ltdl.h": "pulseaudio/ltdl.h",
     },
 )

@@ -49,7 +49,7 @@ cc_library(
     name = "bluez_shared_headers",
     hdrs = _SHARED_HDRS,
     includes = ["."],
-    deps = ["@@BLUEZ_SHIM_DEP@@"],
+    deps = ["@@//bindings/bluez/cpp:bluez_shim"],
 )
 
 cc_library(
@@ -64,5 +64,5 @@ cc_library(
         "-w",
     ],
     includes = ["."],
-    deps = ["@@BLUEZ_SHIM_DEP@@"],
+    deps = ["@@//bindings/bluez/cpp:bluez_shim"],
 )

@@ -1,0 +1,6 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "libneuron_op_capability.so",
+    "libonnxruntime_providers_neuropilot.so",
+])

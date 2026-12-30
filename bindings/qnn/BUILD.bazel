@@ -1,3 +1,5 @@
+# Prebuilt inference runtime extractor & ELF audit gate: Qualcomm QNN Runtime + ORT QNN EP AARs (zero local source).
+
 load("//bazel/rules:aar_jni.bzl", "aar_jni_libs")
 load("//bazel/rules:elf_audit.bzl", "android_elf_audit")
 load("//bazel/rules:file_size_manifest.bzl", "file_size_manifest_srcjar")

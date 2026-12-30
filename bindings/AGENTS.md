@@ -6,7 +6,7 @@
 
 - `bindings/` 只封装**外部第三方 C/C++ 原生库或 Jetpack Prefab** 的独立共享库编译、ELF/许可证审计及最小安全 Rust 绑定（`bindgen` / `cxx.rs`），不承载业务策略、IPC 状态机或 Android Service 逻辑。
 - **严禁向上依赖**：`bindings/` 只能依赖外部 `@*` 依赖与 `contracts/`，**严禁依赖** `framework/`、`runtime/`、`guest/`、`devtools/` 或 `app/`（包括 `framework/foundation/rust/core`；锁不中毒等标准库习惯用法就地使用 `.unwrap_or_else(PoisonError::into_inner)`，保持 `bindings/` 处于依赖 DAG 最底层）。
-- **准入标准**：凡被 ≥ 2 个 `.so` 共用或上游原生形态为独立共享库（`.so`）的第三方 C/C++ 依赖，统一在 `bindings/<lib>/` 拆为独立共享库并集中审计，禁止重复静态编译进多个业务 `.so`。
+- **准入标准与就近内聚**：凡被 ≥ 2 个 `.so` 共用或上游原生形态为独立共享库（`.so`）的第三方 C/C++ 依赖，统一在 `bindings/<lib>/` 拆为独立共享库并集中审计，禁止重复静态编译进多个业务 `.so`。每个 `bindings/<lib>/` 的上游归档构建叠加层（`overlay.BUILD.bazel` 及伴生库如 `adrenotools/linkernsbypass.BUILD.bazel`、`pulseaudio/{libsndfile,speexdsp}.BUILD.bazel`）均就近内聚在对应 `bindings/<lib>/` 目录内，直接在 `overlay.BUILD.bazel` 以常规 `@@//bindings/...` 标签引用同仓垫片（无需跨顶层目录维护或字符串模板替换）。按形态分为两类：① 带自研绑定/桥接层的原生库封装（`adrenotools`、`bhook`、`bluez/{cpp,rust}`、`game-activity`、`libtpms`、`libyuv`、`mimalloc`、`oboe`、`pulseaudio`、`sqlite`、`zstd`）；② 零源码预编译推理运行时抽取器与 ELF 审计门禁（`onnxruntime`、`qnn`、`neuropilot`）。
 
 ## FFI、ELF 与许可证门禁
 

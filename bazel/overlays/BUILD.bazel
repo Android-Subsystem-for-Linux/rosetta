@@ -3,11 +3,9 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
-    "adrenotools.BUILD.bazel",
     "assimp.BUILD.bazel",
     "bench_coremark.BUILD.bazel",
     "bench_scimark2.BUILD.bazel",
-    "bench_sqlite.BUILD.bazel",
     "box64.BUILD.bazel",
     "box64_codegen.bzl",
     "box64_codegen.py",
@@ -24,22 +22,13 @@ exports_files([
     "khronos_api.patch",
     "kishonti_gfxbench.BUILD.bazel",
     "libdrm.BUILD.bazel",
-    "libsndfile.BUILD.bazel",
-    "libtpms.BUILD.bazel",
-    "libyuv.BUILD.bazel",
-    "linkernsbypass.BUILD.bazel",
     "linux_ntsync.BUILD.bazel",
     "mesa_linux_vulkan.BUILD.frag",
     "mesa_linux_zink.BUILD.frag",
-    "mimalloc.BUILD.bazel",
-    "oboe.BUILD.bazel",
-    "pulseaudio.BUILD.bazel",
     "remote_deps.MODULE.bazel",
-    "speexdsp.BUILD.bazel",
     "vkmark.BUILD.bazel",
     "wayland.BUILD.bazel",
     "wayland_protocols.BUILD.bazel",
-    "zstd.BUILD.bazel",
 ])
 
 filegroup(

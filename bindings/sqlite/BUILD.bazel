@@ -6,6 +6,8 @@ load("//bazel/toolchains:android_versions.bzl", "ANDROIDX_SQLITE_VERSION", "SQLI
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["overlay.BUILD.bazel"])
+
 _ANDROID_ARM64 = [
     "@platforms//os:android",
     "@platforms//cpu:aarch64",

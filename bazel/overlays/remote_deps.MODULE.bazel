@@ -24,76 +24,69 @@ remote_deps.archive(
 )
 remote_deps.archive(
     name = "liblinkernsbypass",
-    build_file = "//bazel/overlays:linkernsbypass.BUILD.bazel",
+    build_file = "//bindings/adrenotools:linkernsbypass.BUILD.bazel",
     strip_prefix = "liblinkernsbypass-aa3975893d83ef1bc84c321ec60c65fbf1287887",
     url = "https://github.com/bylaws/liblinkernsbypass/archive/aa3975893d83ef1bc84c321ec60c65fbf1287887.tar.gz",
 )
 remote_deps.archive(
     name = "libadrenotools",
-    build_file = "//bazel/overlays:adrenotools.BUILD.bazel",
+    build_file = "//bindings/adrenotools:overlay.BUILD.bazel",
     patches = ["//bazel/patches:libadrenotools_apk_zip_path.patch"],
     strip_prefix = "libadrenotools-8fae8ce254dfc1344527e05301e43f37dea2df80",
     url = "https://github.com/bylaws/libadrenotools/archive/8fae8ce254dfc1344527e05301e43f37dea2df80.tar.gz",
 )
 remote_deps.archive(
     name = "libtpms",
-    build_file = "//bazel/overlays:libtpms.BUILD.bazel",
+    build_file = "//bindings/libtpms:overlay.BUILD.bazel",
     strip_prefix = "libtpms-0.10.3",
     url = "https://github.com/stefanberger/libtpms/archive/refs/tags/v0.10.3.tar.gz",
 )
 remote_deps.archive(
     name = "libyuv",
-    build_file = "//bazel/overlays:libyuv.BUILD.bazel",
+    build_file = "//bindings/libyuv:overlay.BUILD.bazel",
     strip_prefix = "libyuv-21e4fed99f7985967d2f41349e6492a20ef7eef0",
     url = "https://github.com/lemenkov/libyuv/archive/21e4fed99f7985967d2f41349e6492a20ef7eef0.tar.gz",
 )
 remote_deps.archive(
     name = "libsndfile",
-    build_file = "//bazel/overlays:libsndfile.BUILD.bazel",
+    build_file = "//bindings/pulseaudio:libsndfile.BUILD.bazel",
     strip_prefix = "libsndfile-1.2.2",
     url = "https://github.com/libsndfile/libsndfile/archive/refs/tags/1.2.2.tar.gz",
 )
 remote_deps.archive(
     name = "speexdsp",
-    build_file = "//bazel/overlays:speexdsp.BUILD.bazel",
+    build_file = "//bindings/pulseaudio:speexdsp.BUILD.bazel",
     strip_prefix = "speexdsp-1.2.1",
     url = "https://downloads.xiph.org/releases/speex/speexdsp-1.2.1.tar.gz",
 )
 remote_deps.archive(
     name = "mimalloc",
-    build_file = "//bazel/overlays:mimalloc.BUILD.bazel",
+    build_file = "//bindings/mimalloc:overlay.BUILD.bazel",
     strip_prefix = "mimalloc-3.7.2",
     url = "https://github.com/microsoft/mimalloc/archive/refs/tags/v3.7.2.tar.gz",
 )
 remote_deps.archive(
     name = "zstd",
-    build_file = "//bazel/overlays:zstd.BUILD.bazel",
+    build_file = "//bindings/zstd:overlay.BUILD.bazel",
     strip_prefix = "zstd-1.6.0",
     url = "https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz",
 )
 remote_deps.archive(
     name = "oboe",
-    build_file = "//bazel/overlays:oboe.BUILD.bazel",
+    build_file = "//bindings/oboe:overlay.BUILD.bazel",
     patches = ["//bazel/patches:oboe.patch"],
     strip_prefix = "oboe-1.11.2",
     url = "https://github.com/google/oboe/archive/refs/tags/1.11.2.tar.gz",
 )
 remote_deps.archive(
     name = "bluez",
-    build_file = "//bazel/overlays:bluez.BUILD.bazel",
-    build_file_substitutions = {
-        "@@BLUEZ_SHIM_DEP@@": "@@//bindings/bluez/cpp:bluez_shim",
-    },
+    build_file = "//bindings/bluez:overlay.BUILD.bazel",
     strip_prefix = "bluez-5.88",
     url = "https://www.kernel.org/pub/linux/bluetooth/bluez-5.88.tar.xz",
 )
 remote_deps.archive(
     name = "pulseaudio",
-    build_file = "//bazel/overlays:pulseaudio.BUILD.bazel",
-    build_file_substitutions = {
-        "@@LTDL_STUB_DEP@@": "@@//bindings/pulseaudio:ltdl_stub",
-        "@@LTDL_HEADER@@": "@@//bindings/pulseaudio:ltdl.h",
-    },
+    build_file = "//bindings/pulseaudio:overlay.BUILD.bazel",
     strip_prefix = "pulseaudio-17.0",
     url = "https://github.com/pulseaudio/pulseaudio/archive/refs/tags/v17.0.tar.gz",
 )
@@ -174,7 +167,7 @@ remote_deps.archive(
 )
 remote_deps.archive(
     name = "bench_sqlite",
-    build_file = "//bazel/overlays:bench_sqlite.BUILD.bazel",
+    build_file = "//bindings/sqlite:overlay.BUILD.bazel",
     strip_prefix = "sqlite-amalgamation-3500100",
     url = "https://www.sqlite.org/2025/sqlite-amalgamation-3500100.zip",
 )
@@ -345,19 +338,9 @@ remote_deps.file(
     downloaded_file_path = "qnn-runtime-2.53.0.aar",
     url = "https://repo1.maven.org/maven2/com/qualcomm/qti/qnn-runtime/2.53.0/qnn-runtime-2.53.0.aar",
 )
-
-_ORT_NEUROPILOT_BUILD_FILE = """\
-package(default_visibility = ["//visibility:public"])
-
-exports_files([
-    "libneuron_op_capability.so",
-    "libonnxruntime_providers_neuropilot.so",
-])
-"""
-
 remote_deps.archive(
     name = "onnxruntime_ep_neuropilot",
-    build_file_content = _ORT_NEUROPILOT_BUILD_FILE,
+    build_file = "//bindings/neuropilot:overlay.BUILD.bazel",
     strip_prefix = "onnxruntime-ep-neuropilot-v0.4.0-android-arm64-v8a",
     url = "https://github.com/onnxruntime/onnxruntime-ep-neuropilot/releases/download/v0.4.0/onnxruntime-ep-neuropilot-v0.4.0-android-arm64-v8a.tar.gz",
 )

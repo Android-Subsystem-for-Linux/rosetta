@@ -6,7 +6,11 @@ load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["Cargo.toml"])
+exports_files([
+    "Cargo.toml",
+    "linkernsbypass.BUILD.bazel",
+    "overlay.BUILD.bazel",
+])
 
 filegroup(
     name = "rust_srcs",
