@@ -19,7 +19,7 @@
 		'depotToken'
 	]}
 >
-	{#snippet content({ formInputs, mixed, lock, settings })}
-		<BuildsTab {formInputs} {mixed} {lock} {settings} />
+	{#snippet content({ formInputs, lock, settings })}
+		<BuildsTab {formInputs} {lock} {settings} />
 	{/snippet}
 </EnvironmentSettingsPage>

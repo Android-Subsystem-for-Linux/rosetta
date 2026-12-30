@@ -115,7 +115,7 @@ func TestSudoAllowsEverything(t *testing.T) {
 	require.True(t, ps.Allows(PermContainersDelete, "any-env"),
 		"sudo should allow any perm on any env")
 
-	require.True(t, ps.Allows(PermUsersDelete, ""),
+	require.True(t, ps.Allows(PermTemplatesDelete, ""),
 		"sudo should allow org-level perms")
 
 	require.True(t, ps.IsGlobalAdmin(),
@@ -131,7 +131,7 @@ func TestEnvironmentPermissionSetScopesToOwnEnvironment(t *testing.T) {
 	require.False(t, ps.Allows(PermContainersStart, "env-B"),
 		"environment token must not allow env-scoped permissions for another env")
 
-	require.False(t, ps.Allows(PermUsersList, ""),
+	require.False(t, ps.Allows(PermTemplatesList, ""),
 		"environment token must not allow org-level permissions")
 
 	require.False(t, ps.IsGlobalAdmin(),
@@ -145,12 +145,12 @@ func TestEnvironmentPermissionSetScopesToOwnEnvironment(t *testing.T) {
 
 func TestForwardedPermissionsMirrorCallerForTargetEnvironment(t *testing.T) {
 	caller := NewPermissionSet()
-	caller.AddGlobal(PermUsersList, PermContainersStart, "unknown:perm")
+	caller.AddGlobal(PermTemplatesList, PermContainersStart, "unknown:perm")
 	caller.AddEnv("env-A", PermContainersUpdate, PermContainersStart, PermSettingsUpdate)
 	caller.AddEnv("env-B", PermContainersDelete)
 
 	forwarded := caller.ForwardedPermissions("env-A")
-	require.Equal(t, []string{PermUsersList, PermContainersStart}, forwarded.Global)
+	require.Equal(t, []string{PermTemplatesList, PermContainersStart}, forwarded.Global)
 	require.Equal(t, []string{PermContainersUpdate}, forwarded.Environment)
 
 	agent := forwarded.PermissionSet("0")
@@ -160,13 +160,13 @@ func TestForwardedPermissionsMirrorCallerForTargetEnvironment(t *testing.T) {
 		envID string
 		want  bool
 	}{
-		{name: "global org permission", perm: PermUsersList, want: true},
+		{name: "global org permission", perm: PermTemplatesList, want: true},
 		{name: "global env permission", perm: PermContainersStart, envID: "0", want: true},
 		{name: "env permission on agent env", perm: PermContainersUpdate, envID: "0", want: true},
 		{name: "env permission is not global", perm: PermContainersUpdate},
 		{name: "other environment grant is dropped", perm: PermContainersDelete, envID: "0"},
 		{name: "env-scoped org permission is dropped", perm: PermSettingsUpdate},
-		{name: "unheld permission", perm: PermUsersCreate},
+		{name: "unheld permission", perm: PermTemplatesCreate},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -180,13 +180,13 @@ func TestForwardedPermissionsMirrorCallerForTargetEnvironment(t *testing.T) {
 
 func TestForwardedPermissionsDropUnknownAndMisscopedPermissions(t *testing.T) {
 	agent := ForwardedPermissions{
-		Global:      []string{"unknown:perm", PermUsersList},
-		Environment: []string{"unknown:perm", PermUsersCreate, PermContainersStart},
+		Global:      []string{"unknown:perm", PermTemplatesList},
+		Environment: []string{"unknown:perm", PermTemplatesCreate, PermContainersStart},
 	}.PermissionSet("0")
 
-	require.Equal(t, map[string]struct{}{PermUsersList: {}}, agent.Global)
+	require.Equal(t, map[string]struct{}{PermTemplatesList: {}}, agent.Global)
 	require.Equal(t, map[string]struct{}{PermContainersStart: {}}, agent.PerEnv["0"])
-	require.False(t, agent.Allows(PermUsersCreate, ""))
+	require.False(t, agent.Allows(PermTemplatesCreate, ""))
 }
 
 func TestForwardedPermissionsKeepGlobalAdminWithoutSudo(t *testing.T) {
@@ -231,11 +231,11 @@ func TestEnvIDFromPath(t *testing.T) {
 }
 
 func TestIsOrgLevelAndEnvScoped(t *testing.T) {
-	require.True(t, IsOrgLevel(PermUsersList),
-		"users:list should be org-level")
+	require.True(t, IsOrgLevel(PermTemplatesList),
+		"templates:list should be org-level")
 
-	require.False(t, IsEnvScoped(PermUsersList),
-		"users:list should not be env-scoped")
+	require.False(t, IsEnvScoped(PermTemplatesList),
+		"templates:list should not be env-scoped")
 
 	require.False(t, IsOrgLevel(PermContainersStart),
 		"containers:start should not be org-level")
@@ -314,7 +314,7 @@ func TestBuiltInRoleSettingsPermissions(t *testing.T) {
 	require.True(t, IsEnvScoped(PermEnvironmentSettingsRead))
 	require.True(t, IsEnvScoped(PermEnvironmentSettingsUpdate))
 	require.Equal(t, []string{PermEnvironmentSettingsRead, PermEnvironmentSettingsUpdate}, ExpandPermissions([]string{PermEnvironmentSettingsUpdate}))
-	require.Equal(t, []string{PermUsersList}, ExpandPermissions([]string{PermUsersList}))
+	require.Equal(t, []string{PermTemplatesList}, ExpandPermissions([]string{PermTemplatesList}))
 
 	for name, permissions := range map[string][]string{
 		"Editor": BuiltInEditorPermissions(),

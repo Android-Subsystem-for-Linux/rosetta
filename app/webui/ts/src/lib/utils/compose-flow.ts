@@ -42,8 +42,8 @@ export const templateBtnClass = webuiButtonVariants({
 export const composeTreeSplitProps = {
 	variant: 'gap',
 	handleSize: 12,
-	firstClass: 'flex min-h-0 flex-col data-stacked:max-h-[30%] data-stacked:flex-initial',
-	secondClass: 'flex min-h-0 flex-col',
+	firstClass: 'flex min-h-0 flex-col data-stacked:max-h-56 data-stacked:flex-initial data-stacked:overflow-y-auto',
+	secondClass: 'flex min-h-0 flex-col data-stacked:min-h-80',
 	minSize: 200,
 	maxSize: 480,
 	minSecondSize: 360,

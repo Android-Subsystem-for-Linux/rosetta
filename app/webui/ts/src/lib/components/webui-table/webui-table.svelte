@@ -12,7 +12,6 @@
 	import { IsMobile } from '#lib/hooks/is-mobile.svelte.js';
 	import { AlertIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
-	import settingsStore from '#lib/stores/config-store.svelte.js';
 	import { environmentStore, type EnvironmentRef } from '#lib/stores/environment.store.svelte.js';
 	import type { Paginated } from '#lib/types/base.js';
 	import type { SearchPaginationSortRequest } from '#lib/types/ui/pagination.js';
@@ -94,6 +93,8 @@
 		onGroupToggle,
 		imageNameFilterOptions,
 		expandedRowContent,
+		onRowClick,
+		activeRowId = null,
 		emptyState,
 		loadingState
 	}: {
@@ -144,6 +145,8 @@
 		onGroupToggle?: (groupName: string) => void;
 		imageNameFilterOptions?: string[];
 		expandedRowContent?: Snippet<[{ row: WebuiRow<TData>; item: TData }]>;
+		onRowClick?: (item: TData, event: MouseEvent) => void;
+		activeRowId?: string | null;
 		emptyState?: Snippet;
 		loadingState?: Snippet;
 	} = $props();
@@ -205,7 +208,6 @@
 	let overflow = $state.raw<ScrollOverflow>({ below: false, left: false, right: false, scrollable: false });
 	let mobileScrollEl = $state<HTMLElement>();
 	const isMobile = new IsMobile();
-	const isNarrowViewport = new IsMobile({ honorLayoutMode: false });
 	const scrollPositions = { desktop: { top: 0, left: 0 }, grid: { top: 0, left: 0 }, mobile: { top: 0, left: 0 } };
 
 	function setViewMode(mode: TableViewMode) {
@@ -756,8 +758,9 @@
 
 	untrack(restorePreferences);
 
-	const mobileVirtualized = $derived(table.getRowModel().rows.length > 100);
-	const mobilePageScroll = $derived(isMobile.current && isNarrowViewport.current && !mobileVirtualized);
+	// Always use natural page scroll on mobile instead of an inner fitToViewport scroll trap.
+	const mobileVirtualized = false;
+	const mobilePageScroll = $derived(isMobile.current);
 
 	const isFiltered = $derived(
 		!!table.atoms.globalFilter.get() || (!withoutFilters && table.atoms.columnFilters.get().length > 0)
@@ -841,20 +844,6 @@
 						</div>
 					</div>
 				{/if}
-
-				{#if excludedEnvironments.length > 0}
-					<p
-						class={cn(
-							'text-xs text-muted-foreground',
-							(failedEnvironments.length > 0 || Boolean(refreshError)) && 'border-t border-border/60 pt-2.5'
-						)}
-					>
-						{m.all_environments_excluded({
-							count: excludedEnvironments.length,
-							limit: settingsStore.current?.allEnvironmentsLimit ?? 0
-						})}
-					</p>
-				{/if}
 			</div>
 		</Popover.Content>
 	</Popover.Root>
@@ -917,6 +906,7 @@
 					{selectedIds}
 					{selectionDisabled}
 					{bulkActions}
+					onClearSelection={() => (selectedIds = [])}
 					{withoutFilters}
 					mobileFields={mobileFieldsForOptions}
 					{onToggleMobileField}
@@ -939,7 +929,12 @@
 		{:else if hasTableIssues || hasBulkSelection}
 			<!-- Without the toolbar, a selection still needs its bulk actions. -->
 			<div class={cn('flex shrink-0 items-center justify-end gap-2', unstyled && 'px-4 pt-2')}>
-				<WebuiTableBulkActions {selectedIds} {selectionDisabled} {bulkActions} />
+				<WebuiTableBulkActions
+					{selectedIds}
+					{selectionDisabled}
+					{bulkActions}
+					onClearSelection={() => (selectedIds = [])}
+				/>
 				{#if hasTableIssues}
 					{@render IssuesIndicatorSnippet()}
 				{/if}
@@ -971,6 +966,8 @@
 					{expandedRowContent}
 					{expandedRows}
 					onToggleRowExpanded={toggleRowExpanded}
+					{onRowClick}
+					{activeRowId}
 					loading={showSkeleton}
 					empty={EmptySnippet}
 				/>
@@ -1002,6 +999,8 @@
 					{expandedRowContent}
 					{expandedRows}
 					onToggleRowExpanded={toggleRowExpanded}
+					{onRowClick}
+					{activeRowId}
 					scrollElement={desktopScrollEl}
 					loading={showSkeleton}
 					{wrapText}

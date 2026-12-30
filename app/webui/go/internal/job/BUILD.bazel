@@ -42,7 +42,6 @@ go_test(
         "//app/webui/go/internal/config",
         "//app/webui/go/internal/database",
         "//app/webui/go/internal/environment",
-        "//app/webui/go/internal/group",
         "//app/webui/go/internal/job/children/runtime",
         "//app/webui/go/internal/kv",
         "//app/webui/go/internal/role",

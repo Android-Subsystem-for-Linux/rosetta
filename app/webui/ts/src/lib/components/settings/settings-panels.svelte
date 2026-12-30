@@ -32,7 +32,7 @@
 				>
 					<span class="text-sm font-semibold">{panel.title}</span>
 					{#if panel.summary}
-						<span class="max-w-full truncate text-xs text-muted-foreground">{panel.summary}</span>
+						<span class="hidden max-w-full truncate text-xs text-muted-foreground xl:block">{panel.summary}</span>
 					{/if}
 				</button>
 			{/if}

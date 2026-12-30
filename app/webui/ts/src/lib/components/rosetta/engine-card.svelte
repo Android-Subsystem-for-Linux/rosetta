@@ -15,12 +15,15 @@
 {#snippet metric(label: string, value: EngineUsage)}
 	<div class="min-w-0" title={value.detail}>
 		<div class="flex items-baseline justify-between gap-1 text-xs">
-			<span class="font-medium text-muted-foreground">{label}</span>
-			<span class="font-mono font-semibold tabular-nums">{value.text}</span>
+			<span class="truncate font-medium text-muted-foreground">{label}</span>
+			<span class="shrink-0 truncate font-mono font-semibold tabular-nums">{value.text}</span>
 		</div>
 		<div class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
 			<div class="meter h-full rounded-full bg-primary" style:--fill={(value.percent ?? 0) / 100}></div>
 		</div>
+		{#if value.detail && value.detail !== value.text}
+			<p class="mt-1 truncate font-mono text-3xs text-muted-foreground tabular-nums">{value.detail}</p>
+		{/if}
 	</div>
 {/snippet}
 
@@ -41,7 +44,7 @@
 		</span>
 		<ArrowRightIcon class="ml-auto size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
 	</div>
-	<div class="mt-3.5 grid grid-cols-3 gap-3.5">
+	<div class="mt-3.5 grid grid-cols-3 gap-2.5 sm:gap-3.5">
 		{@render metric('CPU', engine.cpu)}
 		{@render metric(m.rosetta_metric_memory(), engine.memory)}
 		{@render metric(m.rosetta_metric_disk(), engine.disk)}

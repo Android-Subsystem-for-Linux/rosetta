@@ -25,7 +25,6 @@ go_test(
     deps = [
         "//app/webui/go/internal/common",
         "//app/webui/go/internal/database",
-        "//app/webui/go/internal/group",
         "//app/webui/go/internal/role",
         "//app/webui/go/internal/settings",
         "//app/webui/go/internal/user",

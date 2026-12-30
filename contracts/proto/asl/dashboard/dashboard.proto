@@ -55,6 +55,7 @@ message ViewportUpdate {
   map<string, string> css_properties = 1;
   string posture = 2;
   bool system_dark = 3;
+  bool ime_open = 4;
 }
 
 message HostCommand {
@@ -105,6 +106,14 @@ message OverlayState {
 message DownloadRequest {
   string name = 1;
   bytes data = 2;
+}
+
+message ClipboardText {
+  string text = 1;
+}
+
+message ExternalUrlRequest {
+  string url = 1;
 }
 
 enum AppInstallMode {
@@ -163,4 +172,8 @@ service DashboardHostService {
   rpc ReportScheme(SchemeState) returns (google.protobuf.Empty);
   rpc ReportOverlay(OverlayState) returns (google.protobuf.Empty);
   rpc SaveDownload(DownloadRequest) returns (google.protobuf.Empty);
+  rpc RefreshLocalSession(google.protobuf.Empty) returns (google.protobuf.Empty);
+  rpc ReadClipboard(google.protobuf.Empty) returns (ClipboardText);
+  rpc WriteClipboard(ClipboardText) returns (google.protobuf.Empty);
+  rpc OpenExternalUrl(ExternalUrlRequest) returns (google.protobuf.Empty);
 }

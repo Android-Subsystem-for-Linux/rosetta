@@ -41,7 +41,6 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
 	dockerInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/docker"
 	imageInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/image"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
 	s3Internal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/s3"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/scheduler/flow"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/scheduler/jobcontext"
@@ -335,16 +334,13 @@ func snapshotCommand(label string, input CreateSnapshotInput) ([]string, error) 
 	return append(command, input.Sources...), nil
 }
 
-func NewRequester(ctx context.Context, requestedBy types.Actor, environmentID, permission string) types.BackupRequester {
-	keyID, _ := ctx.Value(middleware.ContextKeyAPIKeyID).(string)
-	return types.BackupRequester{UserID: requestedBy.ID, APIKeyID: keyID, EnvironmentID: environmentID, Permission: permission}
+func NewRequester(_ context.Context, requestedBy types.Actor, environmentID, permission string) types.BackupRequester {
+	return types.BackupRequester{UserID: requestedBy.ID, EnvironmentID: environmentID, Permission: permission}
 }
 
-func NewResourceRequester(ctx context.Context, requestedBy types.Actor, environmentID, permission, resourceType, resourceID string) types.BackupRequester {
-	keyID, _ := ctx.Value(middleware.ContextKeyAPIKeyID).(string)
+func NewResourceRequester(_ context.Context, requestedBy types.Actor, environmentID, permission, resourceType, resourceID string) types.BackupRequester {
 	return types.BackupRequester{ //exhaustruct:enforce
 		UserID:        requestedBy.ID,
-		APIKeyID:      keyID,
 		EnvironmentID: environmentID,
 		Permission:    permission,
 		ResourceType:  resourceType,

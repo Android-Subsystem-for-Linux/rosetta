@@ -13,13 +13,11 @@
 	let {
 		items,
 		loading,
-		failed,
-		onAction
+		failed
 	}: {
 		items: AttentionItem[];
 		loading: boolean;
 		failed: boolean;
-		onAction: (item: AttentionItem) => void;
 	} = $props();
 
 	const isTablet = new IsTablet();
@@ -75,19 +73,9 @@
 							<span class="block text-xs wrap-break-word whitespace-normal text-muted-foreground sm:truncate">{item.detail}</span>
 						{/if}
 					</span>
-					{#if item.target.kind === 'link'}
-						<a href={item.target.href} class="touch-hit relative text-sm font-medium text-primary-text hover:underline">
-							{item.actionLabel}
-						</a>
-					{:else}
-						<button
-							type="button"
-							class="touch-hit relative text-sm font-medium text-primary-text hover:underline"
-							onclick={() => onAction(item)}
-						>
-							{item.actionLabel}
-						</button>
-					{/if}
+					<a href={item.target.href} class="touch-hit relative text-sm font-medium text-primary-text hover:underline">
+						{item.actionLabel}
+					</a>
 				</li>
 			{/each}
 		</ul>

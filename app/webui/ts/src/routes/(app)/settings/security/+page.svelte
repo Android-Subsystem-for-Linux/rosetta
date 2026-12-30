@@ -70,7 +70,7 @@
 		'lifecycleMaxTimeoutSec'
 	]}
 >
-	{#snippet content({ formInputs, mixed, settings }, scope)}
+	{#snippet content({ formInputs, settings }, scope)}
 		{@const trivyEnvironmentId = scope.entries.find(({ environment }) =>
 			featureStore.isEnabled('vulnerabilityManagement', environment.id)
 		)?.environment.id}
@@ -86,12 +86,11 @@
 			</div>
 			{#if trivyEnvironmentId}
 				{#snippet updateGate()}
-					<VulnerabilityUpdateGateSettings {formInputs} {mixed} />
+					<VulnerabilityUpdateGateSettings {formInputs} />
 				{/snippet}
 				<Tabs.Content value="trivy">
 					<TrivySecuritySettings
 						{formInputs}
-						{mixed}
 						environmentId={trivyEnvironmentId}
 						updateGate={settings.values.vulnerabilityUpdateGateEnabled !== undefined ? updateGate : undefined}
 					/>
@@ -100,14 +99,13 @@
 			<Tabs.Content value="patching">
 				<ImagePatchSettings
 					{formInputs}
-					{mixed}
 					scheduleEnvironmentId={trivyEnvironmentId && hasPermission('jobs:read', trivyEnvironmentId)
 						? trivyEnvironmentId
 						: undefined}
 				/>
 			</Tabs.Content>
 			<Tabs.Content value="lifecycle">
-				<LifecycleSecuritySettings {formInputs} {mixed} />
+				<LifecycleSecuritySettings {formInputs} />
 			</Tabs.Content>
 		</Tabs.Root>
 	{/snippet}

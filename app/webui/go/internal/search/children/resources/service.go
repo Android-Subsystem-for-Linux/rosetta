@@ -205,28 +205,7 @@ var kinds = []kind{
 			CreatedAt:     "",
 		}
 	})},
-	{name: "agent", path: "/agents", permission: authz.PermEnvironmentsList, global: true, parse: rows(namedStatus)},
 	{name: "s3-destination", path: "/backups/s3", permission: authz.PermS3DestinationsList, global: true, parse: rows(namedOnly)},
-	{name: "user", path: "/users", permission: authz.PermUsersList, global: true, parse: rows(func(row struct {
-		DisplayName *string `json:"displayName"`
-		ID          string  `json:"id"`
-		Username    string  `json:"username"`
-	},
-	) types.ResourceSearchResult {
-		return types.ResourceSearchResult{ //exhaustruct:enforce
-			Type:          "",
-			ID:            row.ID,
-			Name:          row.Username,
-			Detail:        kit.FromPtr(row.DisplayName),
-			EnvironmentID: "",
-			TargetType:    "",
-			TargetID:      "",
-			CreatedAt:     "",
-		}
-	})},
-	{name: "group", path: "/groups", permission: authz.PermGroupsList, global: true, parse: rows(namedOnly)},
-	{name: "role", path: "/roles", permission: authz.PermRolesList, global: true, parse: rows(namedOnly)},
-	{name: "api-key", path: "/apikeys", permission: authz.PermApiKeysList, global: true, parse: rows(namedOnly)},
 }
 
 func namedOnly(row named) types.ResourceSearchResult {

@@ -6,9 +6,9 @@
 	import FileTreeRow from '#lib/components/file-tree-row.svelte';
 	import * as Alert from '#lib/components/ui/alert/index.js';
 	import * as ContextMenu from '#lib/components/ui/context-menu/index.js';
-	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
+	import { ResponsiveDialog } from '#lib/components/ui/responsive-dialog/index.js';
 	import * as TreeView from '#lib/components/ui/tree-view/index.js';
 	import { createVirtualizer } from '#lib/components/ui/virtualizer.svelte.js';
 	import VirtualRows from '#lib/components/virtual-rows.svelte';
@@ -172,12 +172,27 @@
 	const canCreateFolder = $derived(!!onCreateFolder);
 	const canUpload = $derived(!!onUpload);
 	const hasHeaderActions = $derived(canCreateFile || canCreateFolder || canUpload);
+	const uid = $props.id();
+	const dialogFormId = `${uid}-workspace-dialog-form`;
 	const dialogTitle = $derived.by(() => {
 		if (dialogMode === 'upload') return m.upload_file();
 		if (dialogMode === 'move') return m.move();
 		if (dialogMode === 'rename') return m.rename();
 		return dialogMode === 'create_folder' ? m.workspace_create_folder_title() : m.workspace_create_file_title();
 	});
+	const dialogDescription = $derived(
+		dialogMode === 'move'
+			? m.workspace_file_move_description({ name: dialogTargetPath })
+			: dialogMode === 'upload'
+				? uploadDescription
+				: dialogMode === 'create_file' || dialogMode === 'create_folder'
+					? dialogDestinationPath
+						? m.workspace_file_parent_path({ path: dialogDestinationPath })
+						: rootPathMessage
+					: dialogParentPath
+						? m.workspace_file_parent_path({ path: dialogParentPath })
+						: rootPathMessage
+	);
 	const dialogActionLabel = $derived.by(() => {
 		if (dialogMode === 'upload') return m.upload();
 		if (dialogMode === 'move') return m.move();
@@ -778,7 +793,7 @@
 							action="base"
 							tone="ghost"
 							size="icon"
-							class="size-6 text-destructive! hover:bg-destructive/10"
+							class="touch-hit relative size-6 text-destructive! hover:bg-destructive/10"
 							icon={action.icon}
 							customLabel={action.label}
 							title={action.tooltip}
@@ -947,53 +962,44 @@
 {/snippet}
 
 {#snippet workspaceDialog()}
-	<Dialog.Root bind:open={dialogOpen}>
-		<Dialog.Content class="max-h-(--max-height-screen-inset-2) max-w-2xl overflow-hidden">
-			<form
-				class="flex max-h-screen-inset-5 min-h-0 flex-col gap-4"
-				onsubmit={(event) => {
-					event.preventDefault();
-					void handleDialogSubmit();
-				}}
-			>
-				<Dialog.Header>
-					<Dialog.Title>{dialogTitle}</Dialog.Title>
-					<Dialog.Description>
-						{#if dialogMode === 'move'}
-							{m.workspace_file_move_description({ name: dialogTargetPath })}
-						{:else if dialogMode === 'upload'}
-							{uploadDescription}
-						{:else if dialogMode === 'create_file' || dialogMode === 'create_folder'}
-							{dialogDestinationPath ? m.workspace_file_parent_path({ path: dialogDestinationPath }) : rootPathMessage}
-						{:else}
-							{dialogParentPath ? m.workspace_file_parent_path({ path: dialogParentPath }) : rootPathMessage}
-						{/if}
-					</Dialog.Description>
-				</Dialog.Header>
+	<ResponsiveDialog
+		bind:open={dialogOpen}
+		title={dialogTitle}
+		description={dialogDescription}
+		contentClass="sm:max-w-2xl"
+		dismissible={!dialogSubmitting}
+	>
+		<form
+			id={dialogFormId}
+			class="flex min-h-0 flex-col gap-4 py-2"
+			onsubmit={(event) => {
+				event.preventDefault();
+				void handleDialogSubmit();
+			}}
+		>
+			{@render workspaceDialogFields()}
 
-				{@render workspaceDialogFields()}
+			{@render workspaceDestinations()}
 
-				{@render workspaceDestinations()}
+			{#if dialogError}
+				<p class="text-sm text-destructive">{dialogError}</p>
+			{/if}
+		</form>
 
-				{#if dialogError}
-					<p class="text-sm text-destructive">{dialogError}</p>
-				{/if}
-
-				<Dialog.Footer>
-					<WebuiButton action="cancel" onclick={() => (dialogOpen = false)} />
-					<WebuiButton
-						action="confirm"
-						type="submit"
-						customLabel={dialogActionLabel}
-						loading={dialogSubmitting}
-						disabled={dialogSubmitting ||
-							(dialogMode === 'move' && !hasValidDestination) ||
-							(dialogMode === 'upload' && uploadFiles.length === 0)}
-					/>
-				</Dialog.Footer>
-			</form>
-		</Dialog.Content>
-	</Dialog.Root>
+		{#snippet footer()}
+			<WebuiButton action="cancel" onclick={() => (dialogOpen = false)} disabled={dialogSubmitting} />
+			<WebuiButton
+				action="confirm"
+				type="submit"
+				form={dialogFormId}
+				customLabel={dialogActionLabel}
+				loading={dialogSubmitting}
+				disabled={dialogSubmitting ||
+					(dialogMode === 'move' && !hasValidDestination) ||
+					(dialogMode === 'upload' && uploadFiles.length === 0)}
+			/>
+		{/snippet}
+	</ResponsiveDialog>
 {/snippet}
 
 <div class="flex min-h-0 flex-1 flex-col">

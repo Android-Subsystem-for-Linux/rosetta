@@ -1,11 +1,14 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { createMutation, createQuery, useQueryClient } from '@tanstack/svelte-query';
+	import { watch } from 'runed';
 	import { untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
 
 	import ExpandedSplitPanel from '#lib/components/rosetta/expanded-split-panel.svelte';
 	import CreateVolumeSheet from '#lib/components/sheets/create-volume-sheet.svelte';
+	import { IsSplitLayout } from '#lib/hooks/use-posture.svelte.js';
 	import { VolumesIcon, VolumeUnusedIcon } from '#lib/icons/index.js';
 	import { ResourcePageLayout, type ActionButton, type StatCardConfig } from '#lib/layouts/index.js';
 	import { m } from '#lib/paraglide/messages.js';
@@ -27,6 +30,15 @@
 	const queryClient = useQueryClient();
 
 	const pageState = new ResourceListPageState(untrack(() => data.volumeRequestOptions));
+	const isSplitLayout = new IsSplitLayout();
+	let inspectedId = $state<string | null>(null);
+	watch(
+		() => pageState.scope,
+		() => {
+			inspectedId = null;
+		},
+		{ lazy: true }
+	);
 	const countsFallback: VolumeUsageCounts = { inuse: 0, unused: 0, total: 0 };
 
 	const volumesQuery = createQuery(() =>
@@ -116,8 +128,27 @@
 		}
 	]);
 	const inspectedVolume = $derived(
-		pageState.selectedIds.length === 1 ? volumes.data.find((item) => rowKey(item) === pageState.selectedIds[0]) : undefined
+		inspectedId ? volumes.data.find((item) => rowKey(item) === inspectedId) : undefined
 	);
+	const inspectedVolumeHref = $derived(
+		inspectedVolume
+			? resolve(`/(app)/volumes/[volumeName]?env=${encodeURIComponent(inspectedVolume.environmentId)}`, {
+					volumeName: inspectedVolume.id
+				})
+			: undefined
+	);
+
+	function handleVolumeRowClick(item: (typeof volumes.data)[number]) {
+		if (isSplitLayout.current) {
+			inspectedId = rowKey(item);
+			return;
+		}
+		void goto(
+			resolve(`/(app)/volumes/[volumeName]?env=${encodeURIComponent(item.environmentId)}`, {
+				volumeName: item.id
+			})
+		);
+	}
 </script>
 
 <ResourcePageLayout title={m.resource_volumes_cap()} {actionButtons} {statCards}>
@@ -127,13 +158,16 @@
 				<ExpandedSplitPanel
 					detailOpen={!!inspectedVolume}
 					detailTitle={inspectedVolume?.name ?? ''}
-					onClose={() => (pageState.selectedIds = [])}
+					detailHref={inspectedVolumeHref}
+					onClose={() => (inspectedId = null)}
 				>
 					{#snippet list()}
 						<VolumeTable
 							{volumes}
 							bind:selectedIds={pageState.selectedIds}
 							bind:requestOptions={pageState.requestOptions}
+							onRowClick={handleVolumeRowClick}
+							activeRowId={isSplitLayout.current ? inspectedId : null}
 							onRetry={() => volumesQuery.refetch()}
 							refreshError={volumesQuery.error}
 						/>
@@ -159,12 +193,14 @@
 										</dd>
 									</div>
 								</dl>
-								<a
-									href={resolve('/(app)/volumes/[volumeName]', { volumeName: inspectedVolume.name })}
-									class="inline-flex w-full items-center justify-center rounded-xl bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
-								>
-									{m.common_view_details()}
-								</a>
+								{#if inspectedVolumeHref}
+									<a
+										href={inspectedVolumeHref}
+										class="inline-flex w-full items-center justify-center rounded-xl bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+									>
+										{m.common_view_details()}
+									</a>
+								{/if}
 							</div>
 						{/if}
 					{/snippet}

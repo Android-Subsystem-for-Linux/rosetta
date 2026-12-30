@@ -1,24 +1,10 @@
 import { LOCAL_DOCKER_ENVIRONMENT_ID } from '#lib/stores/environment.store.svelte.js';
 import userStore from '#lib/stores/user-store.svelte.js';
 import { GLOBAL_SCOPE } from '#lib/types/role.js';
-import type {
-	BrandImageSlot,
-	ProjectsDirectoryEntry,
-	SettingKey,
-	SettingState,
-	Settings,
-	SettingsSnapshot
-} from '#lib/types/settings.js';
+import type { ProjectsDirectoryEntry, SettingKey, SettingState, Settings, SettingsSnapshot } from '#lib/types/settings.js';
 import type { ResolvedSettings } from '#lib/types/ui/settings.js';
 
 import BaseAPIService, { type APIRequestConfig } from './api-service';
-
-const brandImagePaths: Record<BrandImageSlot, string> = {
-	mark: '/app/images/logo/mark',
-	full: '/app/images/logo/full',
-	favicon: '/app/images/favicon',
-	pwa: '/app/images/pwa'
-};
 
 function parseSettingValue(type: string, value: string): string | number | boolean | ProjectsDirectoryEntry[] {
 	switch (type) {
@@ -39,13 +25,12 @@ export const emptySettings: ResolvedSettings = { values: {} as Settings, meta: {
 class SettingsService extends BaseAPIService {
 	async getSettingsForEnvironmentMerged(environmentId: string): Promise<ResolvedSettings> {
 		const publicMain = this.getPublicSettingsForEnvironment(LOCAL_DOCKER_ENVIRONMENT_ID);
-		const [main, manager, authentication, environment] = await Promise.all([
+		const [main, manager, environment] = await Promise.all([
 			publicMain,
 			userStore.hasPermission('settings:read', GLOBAL_SCOPE) ? this.getManagerSettings() : undefined,
-			userStore.isGlobalAdmin() ? this.getAuthenticationSettings() : undefined,
 			this.getEnvironmentSettingsOrPublic(environmentId, publicMain)
 		]);
-		return this.merge(environment, main, manager, authentication);
+		return this.merge(environment, main, manager);
 	}
 
 	async getSettingsForEnvironment(scope: string, config: APIRequestConfig = {}): Promise<ResolvedSettings> {
@@ -58,24 +43,9 @@ class SettingsService extends BaseAPIService {
 		return this.normalize(res.data);
 	}
 
-	async getAuthenticationSettings(): Promise<ResolvedSettings> {
-		const res = await this.api.get<SettingsSnapshot>('/settings/authentication');
-		return this.normalize(res.data);
-	}
-
 	async getPublicSettingsForEnvironment(scope: string, config: APIRequestConfig = {}): Promise<ResolvedSettings> {
 		const res = await this.api.get<SettingsSnapshot>(`/agents/${scope}/settings/public`, this.normalizeEnvironments(config));
 		return this.normalize(res.data);
-	}
-
-	async uploadBrandImage(slot: BrandImageSlot, file: File): Promise<void> {
-		const formData = new FormData();
-		formData.append('file', file);
-		await this.api.put(brandImagePaths[slot], formData);
-	}
-
-	async deleteBrandImage(slot: BrandImageSlot): Promise<void> {
-		await this.api.delete(brandImagePaths[slot]);
 	}
 
 	async updateSettingsForEnvironment(
@@ -83,7 +53,7 @@ class SettingsService extends BaseAPIService {
 		base: ResolvedSettings,
 		changes: Partial<Settings>
 	): Promise<ResolvedSettings> {
-		const patches: Record<SettingState['scope'], Record<string, string>> = { manager: {}, authentication: {}, environment: {} };
+		const patches: Record<SettingState['scope'], Record<string, string>> = { manager: {}, environment: {} };
 		for (const [key, value] of Object.entries(changes)) {
 			const meta = base.meta[key as SettingKey];
 			const serialized = typeof value === 'object' ? JSON.stringify(value) : String(value);
@@ -92,7 +62,6 @@ class SettingsService extends BaseAPIService {
 		}
 		const endpoints: Record<SettingState['scope'], string> = {
 			manager: '/settings',
-			authentication: '/settings/authentication',
 			environment: `/agents/${environmentId}/settings`
 		};
 		const pending = (Object.keys(patches) as SettingState['scope'][]).filter((scope) => Object.keys(patches[scope]).length > 0);
@@ -113,11 +82,10 @@ class SettingsService extends BaseAPIService {
 	private merge(
 		environment: ResolvedSettings,
 		main: ResolvedSettings,
-		manager: ResolvedSettings | undefined,
-		authentication: ResolvedSettings | undefined
+		manager: ResolvedSettings | undefined
 	): ResolvedSettings {
 		const appWideMeta = new Map<string, SettingState>();
-		for (const source of [main, manager, authentication]) {
+		for (const source of [main, manager]) {
 			for (const meta of Object.values(source?.meta ?? {})) {
 				if (meta.scope !== 'environment') appWideMeta.set(meta.key, meta);
 			}
@@ -127,7 +95,7 @@ class SettingsService extends BaseAPIService {
 			runtime: {
 				...environment.runtime
 			},
-			readOnly: [environment, main, manager, authentication].some((source) => source?.readOnly)
+			readOnly: [environment, main, manager].some((source) => source?.readOnly)
 		});
 	}
 

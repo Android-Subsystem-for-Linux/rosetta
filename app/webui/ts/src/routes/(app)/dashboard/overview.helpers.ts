@@ -5,7 +5,6 @@ import { jobNameLabel } from '#lib/components/job-card/job-status.js';
 import * as m from '#lib/paraglide/messages.js';
 import { LOCAL_DOCKER_ENVIRONMENT_ID } from '#lib/stores/environment.store.svelte.js';
 import type { Activity, ActivityType } from '#lib/types/activity.js';
-import type { ApiKey } from '#lib/types/apikey.js';
 import type { ContainerStatusCounts } from '#lib/types/container.js';
 import type { Environment } from '#lib/types/environment.js';
 import type { Event } from '#lib/types/event.js';
@@ -15,7 +14,6 @@ import type { RunStatus } from '#lib/types/scheduler.js';
 import type { Settings } from '#lib/types/settings.js';
 import type { SystemDiskUsage, SystemStats } from '#lib/types/system.js';
 import type { DashboardEnvironmentOverview } from '#lib/types/ui/dashboard.js';
-import type { VersionInfo } from '#lib/types/version.js';
 import type { RiskFinding } from '#lib/types/vulnerability.js';
 import { isEnvironmentOnline, resolveEnvironmentStatus } from '#lib/utils/docker.js';
 import type { EnvironmentRow } from '#lib/utils/environments.js';
@@ -152,7 +150,7 @@ export function getCapacityLabel(used: number | undefined, total: number | undef
 }
 
 export type AttentionSeverity = 'critical' | 'warning' | 'info';
-export type AttentionTarget = { kind: 'link'; href: string } | { kind: 'upgrade' };
+export type AttentionTarget = { kind: 'link'; href: string };
 export type AttentionSort = 'impact' | 'newest';
 
 export interface AttentionItem {
@@ -201,9 +199,6 @@ export interface AttentionSources {
 	settings: ReadonlyMap<string, Partial<Settings>>;
 	jobs: EnvironmentJob[];
 	activityGroups: CollapsedActivity[];
-	expiringApiKeys: ApiKey[];
-	versions: Map<string, VersionInfo>;
-	upgradable: ReadonlySet<string>;
 	now: Temporal.Instant;
 }
 
@@ -442,51 +437,28 @@ function hardenedImageItems(environmentId: string, counts: ImageUsageCounts | un
 	];
 }
 
-export function buildAttentionItems(sources: AttentionSources): AttentionItem[] {
-	const offline = sources.environments.filter((environment) => !isEnvironmentOnline(environment));
-	const online = sources.environments.filter((environment) => isEnvironmentOnline(environment));
-	const soonestKeyExpiry = sources.expiringApiKeys
-		.flatMap((apiKey) => {
-			const expiresAt = parseInstant(apiKey.expiresAt);
-			return expiresAt ? [expiresAt] : [];
-		})
-		.sort((a, b) => Temporal.Instant.compare(a, b))[0];
-	const apiKeyItems: AttentionItem[] = [];
-	if (sources.expiringApiKeys.length > 0) {
-		apiKeyItems.push({
-			key: 'apikeys',
-			severity: 'warning',
-			environmentId: LOCAL_DOCKER_ENVIRONMENT_ID,
-			title: m.count_api_keys_expiring_soon({ count: sources.expiringApiKeys.length }),
-			detail: soonestKeyExpiry ? m.expires_time({ time: formatRelativeTime(soonestKeyExpiry) }) : '',
-			timestamp: null,
-			actionLabel: m.manage(),
-			target: { kind: 'link', href: resolve('/(app)/system/api-keys') }
-		});
-	}
-
+function environmentHealthAttentionItems(
+	environments: Environment[],
+	sources: AttentionSources
+): AttentionItem[] {
+	const offline = environments.filter((environment) => !isEnvironmentOnline(environment));
+	const online = environments.filter((environment) => isEnvironmentOnline(environment));
 	return [
-		...offline.map((environment): AttentionItem => {
-			let detail = getResolvedStatusLabel(environment);
-			if (environment.lastSeen) {
-				detail = m.last_seen_time({ time: formatRelativeTime(environment.lastSeen) });
-			}
-			return {
-				key: `offline:${environment.id}`,
-				severity: 'critical',
-				environmentId: environment.id,
-				title: m.name_is_offline({ name: environment.name }),
-				detail,
-				timestamp: environment.lastSeen ?? null,
-				actionLabel: m.common_view(),
-				target: { kind: 'link', href: environmentDetailHref(environment.id) }
-			};
-		}),
+		...offline.map((environment): AttentionItem => ({
+			key: `offline:${environment.id}`,
+			severity: 'critical',
+			environmentId: environment.id,
+			title: m.name_is_offline({ name: environment.name }),
+			detail: environment.lastSeen
+				? m.last_seen_time({ time: formatRelativeTime(environment.lastSeen) })
+				: getResolvedStatusLabel(environment),
+			timestamp: environment.lastSeen ?? null,
+			actionLabel: m.common_view(),
+			target: { kind: 'link', href: environmentDetailHref(environment.id) }
+		})),
 		...online.flatMap((environment): AttentionItem[] => {
 			const unhealthy = sources.containers.get(environment.id)?.unhealthyContainers ?? 0;
-			if (unhealthy <= 0) {
-				return [];
-			}
+			if (unhealthy <= 0) return [];
 			return [
 				{
 					key: `unhealthy:${environment.id}`,
@@ -499,20 +471,12 @@ export function buildAttentionItems(sources: AttentionSources): AttentionItem[] 
 					target: { kind: 'link', href: resolve('/(app)/containers') }
 				}
 			];
-		}),
-		...containerEventItems(sources.events, sources.now),
-		...sources.findings
-			.filter((finding) => finding.knownExploited && finding.runningImagesAffected > 0)
-			.map((finding): AttentionItem => ({
-				key: `kev:${finding.environmentId}:${finding.vulnerabilityId}`,
-				severity: 'critical',
-				environmentId: finding.environmentId,
-				title: m.cve_known_exploited_running({ cve: finding.vulnerabilityId }),
-				detail: `${finding.pkgName} → ${finding.fixedVersion || m.vuln_no_fix()}`,
-				timestamp: null,
-				actionLabel: m.common_view(),
-				target: { kind: 'link', href: resolve('/(app)/security') }
-			})),
+		})
+	];
+}
+
+function environmentStatusAttentionItems(online: Environment[], sources: AttentionSources): AttentionItem[] {
+	return [
 		...online.flatMap((environment) => hardenedImageItems(environment.id, sources.images.get(environment.id))),
 		...online.flatMap((environment): AttentionItem[] => {
 			const disk = sources.disk.get(environment.id);
@@ -531,28 +495,31 @@ export function buildAttentionItems(sources: AttentionSources): AttentionItem[] 
 					target: { kind: 'link', href: environmentDetailHref(environment.id) }
 				}
 			];
-		}),
-		...failedJobAndRepeatedFailureItems(sources),
-		...apiKeyItems,
-		...online.flatMap((environment): AttentionItem[] => {
-			const version = sources.versions.get(environment.id);
-			if (!version?.updateAvailable) return [];
-			const upgradable = sources.upgradable.has(environment.id);
-			return [
-				{
-					key: `version:${environment.id}`,
-					severity: 'info',
-					environmentId: environment.id,
-					title: m.sidebar_update_available_tooltip({
-						version: version.newestVersion || version.newestDigest?.slice(0, 12) || ''
-					}),
-					detail: version.displayVersion || version.currentTag || version.currentVersion,
-					timestamp: version.releasedAt ?? null,
-					actionLabel: upgradable ? m.upgrade() : m.common_view(),
-					target: upgradable ? { kind: 'upgrade' } : { kind: 'link', href: environmentDetailHref(environment.id) }
-				}
-			];
 		})
+	];
+}
+
+export function buildAttentionItems(sources: AttentionSources): AttentionItem[] {
+	const online = sources.environments.filter((environment) => isEnvironmentOnline(environment));
+	const kevItems = sources.findings
+		.filter((finding) => finding.knownExploited && finding.runningImagesAffected > 0)
+		.map((finding): AttentionItem => ({
+			key: `kev:${finding.environmentId}:${finding.vulnerabilityId}`,
+			severity: 'critical',
+			environmentId: finding.environmentId,
+			title: m.cve_known_exploited_running({ cve: finding.vulnerabilityId }),
+			detail: `${finding.pkgName} → ${finding.fixedVersion || m.vuln_no_fix()}`,
+			timestamp: null,
+			actionLabel: m.common_view(),
+			target: { kind: 'link', href: resolve('/(app)/security') }
+		}));
+
+	return [
+		...environmentHealthAttentionItems(sources.environments, sources),
+		...containerEventItems(sources.events, sources.now),
+		...kevItems,
+		...environmentStatusAttentionItems(online, sources),
+		...failedJobAndRepeatedFailureItems(sources)
 	];
 }
 

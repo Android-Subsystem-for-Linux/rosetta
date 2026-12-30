@@ -19,10 +19,12 @@
 	let {
 		user = null,
 		permissionsManifest = null,
+		onOpenSearch,
 		class: className = ''
 	}: {
 		user?: User | null;
 		permissionsManifest?: PermissionsManifest | null;
+		onOpenSearch?: () => void;
 		class?: string;
 	} = $props();
 
@@ -84,7 +86,8 @@
 			const rect = navElement.getBoundingClientRect();
 			const computed = window.getComputedStyle(navElement);
 			const bottomGap = parseFloat(computed.bottom || '0') || 0;
-			root.style.setProperty('--mobile-floating-nav-offset', `${rect.height + bottomGap}px`);
+			// Add 16px buffer so page bottom content clears the floating nav and its fade backdrop.
+			root.style.setProperty('--mobile-floating-nav-offset', `${Math.ceil(rect.height + bottomGap + 16)}px`);
 		};
 
 		applyOffset();
@@ -109,10 +112,12 @@
 	const navClasses = $derived(
 		cn(
 			// Capture vertical gestures so opening the sheet doesn't scroll the page; keep items tappable above the gesture layer.
-			'pointer-events-auto isolate w-49/50 max-w-md origin-bottom transform-gpu touch-pan-x touch-pinch-zoom overscroll-contain subpixel-antialiased will-change-transform contain-layout contain-paint contain-style backface-hidden',
-			'[&_:is(button,a)]:pointer-events-auto [&_:is(button,a)]:relative [&_:is(button,a)]:isolate [&_:is(button,a)]:z-(--webui-z-raised) [&_:is(button,a)]:touch-manipulation pointer-fine:[&_:is(button,a)]:cursor-pointer',
+			'isolate origin-bottom transform-gpu touch-pan-x touch-pinch-zoom overscroll-contain subpixel-antialiased will-change-transform contain-layout contain-paint contain-style backface-hidden',
+			pinnedItems.length > 0 ? 'w-49/50' : 'w-auto',
+			'max-w-[min(28rem,calc(100vw-var(--rosetta-inset-left,0px)-var(--rosetta-inset-right,0px)-1rem))]',
+			'[&_:is(button,a)]:relative [&_:is(button,a)]:isolate [&_:is(button,a)]:z-(--webui-z-raised) [&_:is(button,a)]:touch-manipulation pointer-fine:[&_:is(button,a)]:cursor-pointer',
 			'motion-reduce:transition-none motion-reduce:[&_button]:transform-none!',
-			'fixed left-1/2 z-(--webui-z-app-chrome) -translate-x-1/2 pointer-fine:hover:border-border pointer-fine:hover:shadow-lg',
+			'fixed left-[calc(50%+(var(--rosetta-inset-left,0px)-var(--rosetta-inset-right,0px))/2)] z-(--webui-z-app-chrome) -translate-x-1/2 pointer-fine:hover:border-border pointer-fine:hover:shadow-lg',
 			shortViewport.current
 				? 'bottom-[calc(var(--rosetta-inset-bottom,env(safe-area-inset-bottom,0px))+0.5rem)]'
 				: 'bottom-floating-nav',
@@ -121,25 +126,22 @@
 			'flex items-center',
 			'rounded-3xl border',
 			showLabels ? 'gap-1.5 px-2 py-1.5 sm:gap-2 sm:px-2.5 sm:py-2' : 'gap-2 px-2.5 py-1 sm:gap-2.5 sm:px-3 sm:py-1.5',
-			visible ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-full scale-95 opacity-0',
+			visible
+				? 'pointer-events-auto translate-y-0 scale-100 opacity-100 [&_:is(button,a)]:pointer-events-auto'
+				: 'pointer-events-none translate-y-full scale-95 opacity-0 [&_:is(button,a)]:pointer-events-none',
 			className
 		)
 	);
 </script>
 
-<svelte:window
-	ontouchstartcapture={gestures.handleTouchStart}
-	ontouchmovecapture={gestures.handleTouchMove}
-	ontouchendcapture={gestures.handleTouchEnd}
-	ontouchcancelcapture={gestures.handleTouchEnd}
-	onscrollcapture={gestures.handleScroll}
-/>
+<svelte:window onscrollcapture={gestures.handleScroll} />
 
 {#if visible}
 	<div
 		aria-hidden="true"
+		data-testid="mobile-floating-nav-backdrop"
 		class="pointer-events-none fixed inset-x-0 bottom-0 z-[calc(var(--webui-z-app-chrome)-1)] bg-linear-to-t from-background via-background/85 to-transparent"
-		style="height: calc(var(--mobile-floating-nav-offset, 4.5rem) + 0.75rem)"
+		style="height: var(--mobile-floating-nav-offset, 5.5rem)"
 	></div>
 {/if}
 
@@ -147,6 +149,8 @@
 	{@attach gestures.attach}
 	{@attach measureOffset}
 	class={navClasses}
+	inert={!visible || undefined}
+	aria-hidden={!visible || undefined}
 	data-testid="mobile-floating-nav"
 	aria-label={m.mobile_navigation()}
 >
@@ -159,10 +163,6 @@
 	{#each rightItems as item (item.url)}
 		<MobileNavItem {item} {showLabels} active={currentPath === item.url || currentPath.startsWith(item.url + '/')} />
 	{/each}
-
-	{#if pinnedItems.length === 0}
-		<MobileNavMenuButton {showLabels} onclick={() => setMenuOpen(true)} />
-	{/if}
 </nav>
 
-<MobileNavSheet bind:open={() => menuOpen, setMenuOpen} {user} {permissionsManifest} />
+<MobileNavSheet bind:open={() => menuOpen, setMenuOpen} {user} {permissionsManifest} {onOpenSearch} />

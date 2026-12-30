@@ -153,10 +153,13 @@
 		<button
 			type="button"
 			class={cn(
-				'flex size-8 items-center justify-center rounded-xl text-muted-foreground transition-transform duration-200 hover:text-foreground',
+				'touch-hit relative z-10 flex size-8 items-center justify-center rounded-xl text-muted-foreground transition-transform duration-200 hover:text-foreground',
 				isExpanded && 'rotate-90'
 			)}
-			onclick={() => onToggleRowExpanded?.(rowId)}
+			onclick={(event) => {
+				event.stopPropagation();
+				onToggleRowExpanded?.(rowId);
+			}}
 			aria-label={isExpanded ? m.table_collapse_row() : m.table_expand_row()}
 			aria-expanded={isExpanded}
 			aria-controls={isExpanded ? `${tableId}-detail-${rowId}` : undefined}

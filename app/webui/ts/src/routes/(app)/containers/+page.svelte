@@ -5,6 +5,7 @@
 	import { untrack } from 'svelte';
 
 	import ExpandedSplitPanel from '#lib/components/rosetta/expanded-split-panel.svelte';
+	import { IsSplitLayout } from '#lib/hooks/use-posture.svelte.js';
 	import { ContainersIcon } from '#lib/icons/index.js';
 	import { ResourcePageLayout, type ActionButton, type StatCardConfig } from '#lib/layouts/index.js';
 	import { m } from '#lib/paraglide/messages.js';
@@ -30,10 +31,12 @@
 	const queryClient = useQueryClient();
 
 	const pageState = new ResourceListPageState(untrack(() => data.containerRequestOptions));
+	const isSplitLayout = new IsSplitLayout();
 	let containerTable: { retryHostnames(): Promise<void> } | undefined = $state();
 	let groupByProject = $state(false);
 	let hasSeenEnvironmentSync = $state(false);
 	let isApplyingUpdates = $state(false);
+	let inspectedId = $state<string | null>(null);
 
 	const countsFallback: ContainerStatusCounts = {
 		runningContainers: 0,
@@ -78,6 +81,7 @@
 		}
 
 		pageState.selectedIds = [];
+		inspectedId = null;
 		pageState.requestOptions = {
 			...pageState.requestOptions,
 			pagination: {
@@ -173,11 +177,30 @@
 		}
 	]);
 	const inspectedContainer = $derived(
-		pageState.selectedIds.length === 1 ? containers.data.find((item) => rowKey(item) === pageState.selectedIds[0]) : undefined
+		inspectedId ? containers.data.find((item) => rowKey(item) === inspectedId) : undefined
 	);
 	const inspectedContainerName = $derived(
 		inspectedContainer ? (inspectedContainer.names[0]?.replace(/^\//, '') || inspectedContainer.id.slice(0, 12)) : ''
 	);
+	const inspectedContainerHref = $derived(
+		inspectedContainer
+			? resolve(`/(app)/containers/[containerId]?env=${encodeURIComponent(inspectedContainer.environmentId)}`, {
+					containerId: inspectedContainer.id
+				})
+			: undefined
+	);
+
+	function handleContainerRowClick(item: (typeof containers.data)[number]) {
+		if (isSplitLayout.current) {
+			inspectedId = rowKey(item);
+			return;
+		}
+		void goto(
+			resolve(`/(app)/containers/[containerId]?env=${encodeURIComponent(item.environmentId)}`, {
+				containerId: item.id
+			})
+		);
+	}
 </script>
 
 {#key pageState.scope}
@@ -190,7 +213,8 @@
 			<ExpandedSplitPanel
 				detailOpen={!!inspectedContainer}
 				detailTitle={inspectedContainerName}
-				onClose={() => (pageState.selectedIds = [])}
+				detailHref={inspectedContainerHref}
+				onClose={() => (inspectedId = null)}
 			>
 				{#snippet list()}
 					<ContainerTable
@@ -201,6 +225,8 @@
 						bind:requestOptions={pageState.requestOptions}
 						bind:groupByProject
 						loading={containersQuery.isPlaceholderData}
+						onRowClick={handleContainerRowClick}
+						activeRowId={isSplitLayout.current ? inspectedId : null}
 						onRetry={refreshContainers}
 						refreshError={containersQuery.error}
 					/>
@@ -242,12 +268,14 @@
 									</div>
 								{/if}
 							</dl>
-							<a
-								href={resolve('/(app)/containers/[containerId]', { containerId: inspectedContainer.id })}
-								class="inline-flex w-full items-center justify-center rounded-xl bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
-							>
-								{m.common_view_details()}
-							</a>
+							{#if inspectedContainerHref}
+								<a
+									href={inspectedContainerHref}
+									class="inline-flex w-full items-center justify-center rounded-xl bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+								>
+									{m.common_view_details()}
+								</a>
+							{/if}
 						</div>
 					{/if}
 				{/snippet}

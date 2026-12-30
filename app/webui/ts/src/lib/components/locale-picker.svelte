@@ -55,7 +55,7 @@
 		onSuccess: async (locale) => {
 			currentLocale = locale;
 			await queryClient.invalidateQueries({
-				queryKey: queryKeys.users.all
+				queryKey: queryKeys.auth.currentUser()
 			});
 		},
 		onError: (err, _locale, context) => {

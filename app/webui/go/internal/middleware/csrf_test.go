@@ -55,7 +55,7 @@ func TestCSRF_SkipsHeaderCredentialedRequests(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/test", http.NoBody)
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	req.Header.Set("Origin", "https://evil.example.com")
-	req.Header.Set("X-Api-Key", "some-key")
+	req.Header.Set("Authorization", "Bearer some-token")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)

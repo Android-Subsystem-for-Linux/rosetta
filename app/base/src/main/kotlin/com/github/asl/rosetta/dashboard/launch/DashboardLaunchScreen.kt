@@ -361,6 +361,7 @@ internal class DashboardLaunchScreen(
         ) {
             DashboardSkeleton.Content(
                 windowWidthPx = rootWidth,
+                windowHeightPx = rootHeight,
                 insets = insets,
                 hinge = hinge,
                 shimmering = shimmering,
@@ -474,7 +475,12 @@ internal class DashboardLaunchScreen(
 
     private fun expectedAvatarCenter(): PointF {
         avatarCenter?.let { return PointF(it.x, it.y) }
-        val placement = DashboardStatusCapsule.computePlacement(rootWidth, density, insets)
+        val placement = DashboardStatusCapsule.computePlacement(
+            rootWidth,
+            rootHeight,
+            density,
+            insets,
+        )
         return PointF(
             placement.leftPx + 28f * density,
             rootHeight - placement.bottomMarginPx - 28f * density,

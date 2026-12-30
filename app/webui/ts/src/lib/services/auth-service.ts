@@ -1,4 +1,3 @@
-import { goto, refreshAll } from '$app/navigation';
 import type { QueryClient } from '@tanstack/svelte-query';
 
 import { activityStore } from '#lib/stores/activity.store.svelte.js';
@@ -6,11 +5,9 @@ import { environmentStatusStore } from '#lib/stores/environment-status.store.sve
 import { featureStore } from '#lib/stores/features.store.svelte.js';
 import userStore from '#lib/stores/user-store.svelte.js';
 import { versionStore } from '#lib/stores/version.store.svelte.js';
-import type { MFAChallenge, AuthenticationResponse, SessionBootstrap } from '#lib/types/auth.js';
-import type { AuthLogin, AutoLoginConfig } from '#lib/types/auth.js';
+import type { SessionBootstrap } from '#lib/types/auth.js';
 import type { User } from '#lib/types/user.js';
 import { parseInstant } from '#lib/utils/formatting.js';
-import { getEffectiveLandingPage } from '#lib/utils/navigation.js';
 import { tryCatch } from '#lib/utils/try-catch.js';
 
 import BaseAPIService, { APIError, SessionCancelledError, currentSessionSignal } from './api-service';
@@ -23,19 +20,11 @@ const REFRESH_JITTER_MS = 5000;
 const REFRESH_RACE_GRACE_MS = 3000;
 const REFRESH_RACE_POLL_MS = 150;
 
-export class MFARequiredError extends Error {
-	constructor(public readonly challenge: MFAChallenge) {
-		super('Multi-factor authentication is required');
-		this.name = 'MFARequiredError';
-	}
-}
-
 class AuthService extends BaseAPIService {
 	private refreshTimer: ReturnType<typeof setTimeout> | null = null;
 	private isRefreshing = false;
 	private refreshGeneration = 0;
 	private refreshSubscribers: Array<(token: string | null, error?: Error) => void> = [];
-	private logoutRequest: Promise<boolean> | null = null;
 
 	constructor() {
 		super();
@@ -113,9 +102,7 @@ class AuthService extends BaseAPIService {
 		this.refreshTimer = setTimeout(() => {
 			void tryCatch(this.refreshAccessToken()).then((result) => {
 				if (result.error !== null) {
-					const err = result.error;
-
-					console.error('Background token refresh failed:', err);
+					console.error('Background token refresh failed:', result.error);
 				} else {
 					return result.data;
 				}
@@ -211,36 +198,6 @@ class AuthService extends BaseAPIService {
 		throw err;
 	}
 
-	async login(credentials: AuthLogin): Promise<User> {
-		const data = await this.handleResponse<AuthenticationResponse>(this.api.post('/auth/login', credentials));
-		if (data.status === 'mfa_required') {
-			if (!data.mfa) {
-				throw new Error('The server did not provide an MFA challenge');
-			}
-			throw new MFARequiredError(data.mfa);
-		}
-
-		const user = await this.completeAuthentication(data);
-		await refreshAll();
-		void goto(getEffectiveLandingPage());
-
-		return user;
-	}
-
-	async completeAuthentication(data: AuthenticationResponse): Promise<User> {
-		if (data.status !== 'authenticated' || !data.user) {
-			throw new Error('Authentication did not complete');
-		}
-
-		BaseAPIService.beginSession();
-		if (data.expiresAt) {
-			this.storeTokenData(data.expiresAt);
-		}
-
-		await userStore.setUser(data.user);
-		return data.user;
-	}
-
 	async getCurrentUser(): Promise<User | null> {
 		const response = await tryCatch(this.api.get<{ user?: User; data?: User }>('/auth/me'));
 		if (response.error !== null) {
@@ -260,15 +217,6 @@ class AuthService extends BaseAPIService {
 		return this.handleResponse<SessionBootstrap>(this.api.get('/auth/bootstrap'));
 	}
 
-	async changePassword(currentPassword: string, newPassword: string): Promise<void> {
-		await this.handleResponse(
-			this.api.post('/auth/password', {
-				currentPassword,
-				newPassword
-			})
-		);
-	}
-
 	resetAuthenticatedState(queryClient: QueryClient, options?: { restartMountedStores?: boolean }): void {
 		queryClient.clear();
 		featureStore.clear();
@@ -282,38 +230,6 @@ class AuthService extends BaseAPIService {
 			if (restartEnvironmentStatusStore) environmentStatusStore.start();
 			if (restartVersionStore) versionStore.start();
 		}
-	}
-
-	/** Ends the local session, then revokes the server session. Resolves false when revocation is unconfirmed. */
-	logout(queryClient: QueryClient): Promise<boolean> {
-		// Reuse the pending request only while it still belongs to the current session.
-		if (this.logoutRequest && currentSessionSignal().aborted) return this.logoutRequest;
-
-		BaseAPIService.endSession();
-		this.clearTokenData();
-		this.refreshSubscribers.forEach((callback) => callback(null, new SessionCancelledError()));
-		this.refreshSubscribers = [];
-		this.isRefreshing = false;
-		this.refreshGeneration++;
-		this.resetAuthenticatedState(queryClient);
-
-		const request: Promise<boolean> = tryCatch(this.api.post('/auth/logout', undefined, { timeout: 10_000 })).then((result) => {
-			if (this.logoutRequest === request) this.logoutRequest = null;
-			return result.error === null;
-		});
-		this.logoutRequest = request;
-		return request;
-	}
-
-	async getAutoLoginConfig(): Promise<AutoLoginConfig | null> {
-		const result = await tryCatch(this.handleResponse<AutoLoginConfig>(this.api.get('/auth/autologin')));
-		return result.data;
-	}
-
-	async attemptAutoLogin(): Promise<User | null> {
-		const result = await tryCatch(this.handleResponse<AuthenticationResponse>(this.api.post('/auth/autologin')));
-		if (result.error !== null || result.data.status === 'mfa_required') return null;
-		return this.completeAuthentication(result.data);
 	}
 }
 

@@ -1,8 +1,6 @@
 import { resolve } from '$app/paths';
 import type { ResolvedPathname } from '$app/types';
 
-import { m } from '#lib/paraglide/messages.js';
-import { APIError } from '#lib/services/api-service.js';
 import { environmentStore } from '#lib/stores/environment.store.svelte.js';
 import userStore from '#lib/stores/user-store.svelte.js';
 import { GLOBAL_SCOPE, SUDO_PERMISSION } from '#lib/types/role.js';
@@ -15,34 +13,6 @@ import {
 	pathMatchesAccessSurface
 } from '#lib/utils/access-policy.js';
 
-export function normalizeAuthenticationError(error: unknown, fallback: string): { kind: 'proxy' | 'other'; message: string } {
-	if (error instanceof APIError) {
-		const responseData: unknown = error.response?.data;
-		const responseText = typeof responseData === 'string' ? responseData : '';
-		const lowerResponse = responseText.toLowerCase();
-		const isGatewayHTML =
-			error.status === 502 &&
-			(lowerResponse.includes('<html') || lowerResponse.includes('bad gateway') || lowerResponse.includes('openresty'));
-		const isHeaderLimit =
-			error.status === 431 ||
-			(error.status === 400 &&
-				(lowerResponse.includes('request header') || lowerResponse.includes('cookie')) &&
-				(lowerResponse.includes('large') || lowerResponse.includes('too big')));
-
-		if (isGatewayHTML || isHeaderLimit) {
-			return { kind: 'proxy', message: m.auth_proxy_login_error() };
-		}
-		if (responseText.trimStart().startsWith('<')) {
-			return { kind: 'other', message: fallback };
-		}
-	}
-
-	return {
-		kind: 'other',
-		message: error instanceof Error ? error.message : fallback
-	};
-}
-
 export function hasPermission(perm: string, envId: string): boolean {
 	return userStore.hasPermission(perm, envId);
 }
@@ -54,26 +24,6 @@ export function hasAnyPermission(perms: string[], envId: string): boolean {
 export function isGlobalAdmin(): boolean {
 	return userStore.isGlobalAdmin();
 }
-
-const PROTECTED_PREFIXES = [
-	'/account',
-	'/dashboard',
-	'/containers',
-	'/events',
-	'/agents',
-	'/gitops',
-	'/images',
-	'/projects',
-	'/volumes',
-	'/networks',
-	'/ports',
-	'/settings',
-	'/system',
-	'/updates'
-];
-
-const UNAUTHENTICATED_ONLY_PREFIXES = ['/login', '/img', '/favicon.ico'];
-const AUTH_CALLBACK_PREFIXES: string[] = [];
 
 export function userIsGlobalAdmin(user: User | null | undefined): boolean {
 	if (!user) return false;
@@ -100,9 +50,6 @@ export function userHasPermission(
 	}
 	return false;
 }
-
-const matchesAny = (path: string, prefixes: string[]) =>
-	prefixes.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 
 export function userHasAnyAccess(user: User): boolean {
 	if (user.permissionsByEnv) {
@@ -141,49 +88,37 @@ export function isInAppPath(value: string | null | undefined): value is Resolved
 	return !!value && value.startsWith('/') && !value.startsWith('//') && !value.startsWith('/\\');
 }
 
-function pickFallbackRoute(user: User, accessManifest: PermissionsManifest | null | undefined): ResolvedPathname {
+function pickFallbackRoute(
+	user: User,
+	accessManifest: PermissionsManifest | null | undefined,
+	landingPath: ResolvedPathname
+): ResolvedPathname {
 	for (const surface of getFallbackAccessSurfaces(accessManifest)) {
-		if (canReachShownAccessSurface(accessManifest, surface.id, user)) {
-			return isInAppPath(surface.url) ? surface.url : resolve('/(app)/no-access');
+		if (canReachShownAccessSurface(accessManifest, surface.id, user) && isInAppPath(surface.url)) {
+			return surface.url;
 		}
 	}
-	return resolve('/(app)/dashboard');
+	return landingPath;
 }
 
 export function getAuthRedirectPath(
 	path: string,
 	user: User | null,
 	accessManifest?: PermissionsManifest | null,
-	accessManifestLoadFailed = false,
-	landingPath: ResolvedPathname = resolve('/(app)/dashboard')
+	landingPath: ResolvedPathname = resolve('/(app)/containers')
 ): ResolvedPathname | null {
 	if (path === '/') {
-		return user ? landingPath : resolve('/(auth)/login/[[mode]]', {});
+		return landingPath;
 	}
 
-	if (matchesAny(path, AUTH_CALLBACK_PREFIXES)) {
+	if (!user) {
 		return null;
-	}
-
-	if (!user) return matchesAny(path, PROTECTED_PREFIXES) ? resolve('/(auth)/login/[[mode]]', {}) : null;
-	if (matchesAny(path, UNAUTHENTICATED_ONLY_PREFIXES)) return landingPath;
-	if (
-		!accessManifestLoadFailed &&
-		path !== '/no-access' &&
-		!accessManifest?.accessSurfaces?.length &&
-		matchesAny(path, PROTECTED_PREFIXES)
-	) {
-		return resolve('/(app)/no-access');
-	}
-
-	if (path !== '/no-access' && !userHasAnyAccess(user)) {
-		return resolve('/(app)/no-access');
 	}
 
 	const surface = getRouteAccessSurfaces(accessManifest).find((candidate) => pathMatchesAccessSurface(path, candidate));
 	if (surface && !canReachShownAccessSurface(accessManifest, surface.id, user)) {
-		const fallback = pickFallbackRoute(user, accessManifest);
-		return fallback === path ? resolve('/(app)/no-access') : fallback;
+		const fallback = pickFallbackRoute(user, accessManifest, landingPath);
+		return fallback === path ? null : fallback;
 	}
 
 	return null;

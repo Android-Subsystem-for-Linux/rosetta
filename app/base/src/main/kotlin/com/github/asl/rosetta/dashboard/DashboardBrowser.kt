@@ -53,6 +53,7 @@ class DashboardBrowser(
     private val onFailed: (Exception) -> Unit,
     private val onRestoring: () -> Unit,
     private val onPainted: () -> Unit,
+    private val onActivityStarted: () -> Boolean,
 ) : WebViewClient(),
     DefaultLifecycleObserver {
     /** Activity-bound delegates attached while the dashboard shell Activity is alive. */
@@ -121,10 +122,12 @@ class DashboardBrowser(
     private var view: WebView? = null
     private var viewContext: MutableContextWrapper? = null
     private var bridge: DashboardBridge? = null
-    private var lastUrl: String? = null
+    internal var lastUrl: String? = null
+        private set
     private var stage = Stage.Blank
     private var restorePending = false
     private var loadGeneration = 0L
+    private var densityProbeGeneration = 0L
     private var visualStateRequest = 0L
     private var readyVisualStateRequest = 0L
     private var lastConfig: DashboardWebViewConfigurator.ConfigFingerprint? = null
@@ -171,7 +174,7 @@ class DashboardBrowser(
     }
 
     /** Binds shell Activity context and delegates without disturbing the running [WebView]. */
-    fun attachActivity(next: ActivityHost) {
+    fun attachActivity(next: ActivityHost, suppressRestore: Boolean = false) {
         host?.let { detachActivity(it.activity) }
         host = next
         next.activity.lifecycle.addObserver(this)
@@ -187,7 +190,7 @@ class DashboardBrowser(
                 surfaceState.value,
             )
         }
-        if (restorePending &&
+        if (!suppressRestore && restorePending &&
             next.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         ) {
             restore(loadGeneration)
@@ -204,11 +207,22 @@ class DashboardBrowser(
         if (next == lastConfig) return
         val densityChanged = lastConfig != null && lastConfig?.densityDpi != next.densityDpi
         lastConfig = next
-        if (densityChanged && stage != Stage.Blank) {
-            recreateForDensityChange(target)
-            return
-        }
         target.dispatchConfigurationChanged(config)
+        if (densityChanged && stage != Stage.Blank && next.densityDpi > 0) {
+            val probeId = ++densityProbeGeneration
+            val generation = loadGeneration
+            DashboardWebViewConfigurator.probeDensityAfterConfigChange(
+                target = target,
+                densityDpi = next.densityDpi,
+                isStillCurrent = {
+                    probeId == densityProbeGeneration &&
+                        generation == loadGeneration &&
+                        target === view &&
+                        stage != Stage.Blank
+                },
+                onMismatch = { recreateForDensityChange(target) },
+            )
+        }
     }
 
     private fun recreateForDensityChange(current: WebView) {
@@ -366,6 +380,8 @@ class DashboardBrowser(
         // scales proportionally and predictably via CSS --rosetta-font-scale from DashboardViewport.
         target.settings.layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
         target.settings.textZoom = 100
+        target.isVerticalScrollBarEnabled = false
+        target.isHorizontalScrollBarEnabled = false
         DashboardWebViewConfigurator.disableAutoDarkening(target.settings)
         target.webViewClient = this
         target.setWebViewRenderProcessClient(renderProcessClient)
@@ -376,6 +392,7 @@ class DashboardBrowser(
     }
 
     private fun discardView() {
+        densityProbeGeneration++
         stateSaver.cancel()
         originBridge.close()
         val old = view ?: return
@@ -552,6 +569,7 @@ class DashboardBrowser(
     }
 
     override fun onStart(owner: LifecycleOwner) {
+        if (onActivityStarted()) return
         if (restorePending) restore(loadGeneration)
     }
 

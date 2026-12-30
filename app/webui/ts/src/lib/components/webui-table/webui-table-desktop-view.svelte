@@ -44,6 +44,8 @@
 		expandedRowContent,
 		expandedRows,
 		onToggleRowExpanded,
+		onRowClick,
+		activeRowId = null,
 		scrollElement,
 		loading = false,
 		empty,
@@ -66,6 +68,8 @@
 		expandedRowContent?: Snippet<[{ row: WebuiRow<TData>; item: TData }]>;
 		expandedRows?: Set<string>;
 		onToggleRowExpanded?: (rowId: string) => void;
+		onRowClick?: (item: TData, event: MouseEvent) => void;
+		activeRowId?: string | null;
 		scrollElement?: HTMLElement;
 		loading?: boolean;
 		empty: Snippet;
@@ -79,18 +83,26 @@
 	// Pin FlexRender's generics; they can't be inferred from its union-shaped props.
 	const FlexRender = FlexRenderBase<WebuiFeatures, TData, unknown>;
 
-	function handleRowClick(event: MouseEvent, rowId: string) {
+	function handleRowClick(event: MouseEvent, row: WebuiRow<TData>) {
+		if (onRowClick) {
+			if (shouldIgnoreTableRowClick(event, true)) return;
+			const primaryLink = (event.target as HTMLElement | null)?.closest('a[data-row-primary-link]');
+			if (primaryLink) event.preventDefault();
+			onRowClick(row.original, event);
+			return;
+		}
 		if (shouldIgnoreTableRowClick(event)) return;
 		if (hasExpand) {
-			onToggleRowExpanded?.(rowId);
+			onToggleRowExpanded?.(row.id);
 			return;
 		}
 		if (selectionDisabled) return;
-		const isSelected = selectedIdSet.has(rowId);
-		onToggleRowSelection?.(rowId, !isSelected, { shiftKey: event.shiftKey });
+		const isSelected = selectedIdSet.has(row.id);
+		onToggleRowSelection?.(row.id, !isSelected, { shiftKey: event.shiftKey });
 	}
 
 	function handleRowMouseDown(event: MouseEvent) {
+		if (onRowClick) return;
 		if (event.shiftKey && !hasExpand && !selectionDisabled && !shouldIgnoreTableRowClick(event)) event.preventDefault();
 	}
 
@@ -346,10 +358,11 @@
 		data-entry-kind="row"
 		id={isGroupedRow ? `${tableId}-row-${rowId}` : undefined}
 		data-state={selectedIdSet.has(rowId) && 'selected'}
+		data-active={activeRowId === rowId ? 'true' : undefined}
 		data-expanded={isExpanded ? true : undefined}
-		onclick={(event) => handleRowClick(event, rowId)}
+		onclick={(event) => handleRowClick(event, row)}
 		onmousedown={handleRowMouseDown}
-		class={hasExpand ? 'cursor-pointer' : undefined}
+		class={hasExpand || onRowClick ? 'cursor-pointer' : undefined}
 	>
 		{#each row.getVisibleCells() as cell, i (cell.id)}
 			{@const props = cellPropsByColumn.get(cell.column.id)}
@@ -377,6 +390,7 @@
 				pinned={props?.pinned}
 				variant={props?.variant}
 				indent={isGroupedRow && !!props?.firstData}
+				data-row-select-ignore={props?.variant === 'checkbox' ? '' : undefined}
 				style={props?.width !== undefined ? `--col-width: ${props.width}px` : undefined}
 				class={cn(
 					props?.shrink && 'w-0',

@@ -54,6 +54,11 @@ flowchart LR
 
 - **视觉与共享字体**：`RosettaTheme` 与 WebUI 保持 1:1 对应的 Light / Dark / OLED 色板与圆角阶梯。HarmonyOS Sans SC 与 JetBrains Mono 封装于 `libasl.erofs.fonts.so`（逻辑名 `fonts.erofs`）：Compose 经 `ErofsArchive` 零拷贝直读、WebView 经 `/__rosetta_fonts/` 本地拦截直读（`:webui` 按请求懒开区间，零空闲常驻 FD），容器经 `HostFontImage` SPI 共享，机制见[运行期资产](../subsystems/kernel/assets-and-rootfs.md#宿主工具资产与-ui-字体)。
 - **常驻 WebView 与同源 gRPC**：`DashboardHost` 预热空白 `DashboardBrowser`（`LayoutAlgorithm.NORMAL`、`textZoom = 100`），拿到 `:webui` 随机回环端口（`127.0.0.1:0`）后绑定 `origin`、写入 `mintLocalSession()` 签发的 256-bit `rosetta_gate` Gate Cookie 与管理员会话 Cookie 并直开 `/containers`（不支持外部浏览器访问）；经 `framework/grpcjsb` 暴露 `DashboardService`/`DashboardHostService` 及可选 `DisplayBridgeService`。`:webui` 默认关闭后台轮询（`pollingEnabled = false`、`vulnerabilityThreatIntelEnabled = false`），Francis 走单机内存+SQLite 模式无 UDP 监听，保留 Trivy `docker.sock` 扫描与 `:webui` 常驻。
+- **统一移动端设置架构（`/settings`）**：收敛全部配置入口为面向单机 App 的唯一 `/settings` 5 分组（「外观与偏好」「容器与运行时」「安全与自动化」「数据、监控与通知」「应用与诊断」），支持本机中英文关键词与后端配置联合检索；保留 `/agents/0` 承载本机环境详情与功能开关。
+- **原生壳深度集成与折叠屏适配**：
+  - **IME 与安全区**：`MainFragment` 在非原生显示态对 `webContainer` 施加底部 `WindowInsets.ime` 避让；`DashboardViewport` 同步 `systemBars ∪ displayCutout`、`--rosetta-font-scale` 与 `ime_open`，键盘打开时将 `--rosetta-inset-bottom` 置 `0px`、隐藏底栏并冻结 `IsMobile` 矮屏判定以防平板/折叠屏布局翻转。
+  - **`:webui` 自愈与原语桥接**：`DashboardHostService` 提供 `RefreshLocalSession`（401 单飞重签会话 Cookie）、`ReadClipboard`/`WriteClipboard`、`OpenExternalUrl`（校验 `http`/`https` 后唤起系统 `ACTION_VIEW`）与 `SaveDownload`（SAF 依扩展名推断 MIME 且流式下载不设固定读超时）；`:webui` 进程退出时由 `DashboardBackendRecovery` 在前台拉起恢复覆层重建新端口会话并保留当前相对路由；系统返回键经单次 `Escape` 逐层关闭最顶层浮层或分栏详情。
+  - **折叠屏 `book` / `tabletop`**：`DashboardViewport` 经 Jetpack WindowManager 广播 `posture` 与 `--rosetta-hinge-*`；`book` 态自动折叠侧边栏、启用对齐铰链的 `ExpandedSplitPanel`（轻点列表行展开右侧详情、勾选框专注批量操作）并将居中弹窗偏移至单屏安全区；`tabletop` 态按水平铰链上下切分终端、Compose 编辑器与日志控制区；内外屏 `densityDpi` 变化优先探测 `window.devicePixelRatio`，仅在 WebView `dipScale` 卡死时回退重建。
 
 ### 显示进出转场与交互
 
@@ -81,7 +86,7 @@ flowchart LR
 
 ### 统一运行期权限与配置
 
-运行期权限经 `RuntimePermission` SPI 按 `(order, id)` 聚合，仪表盘首次稳定停留 3 秒且有新增未确认项时弹出只读状态总览（点击直唤系统弹窗，可随时从「系统 → 应用与模块」重开）：
+运行期权限经 `RuntimePermission` SPI 按 `(order, id)` 聚合，仪表盘首次稳定停留 3 秒且有新增未确认项时弹出只读状态总览（点击直唤系统弹窗，可随时从「设置 → 应用与模块」重开）：
 
 | 顺序 | 权限 ID | 声明模块 | 用途 |
 |---:|---|---|---|

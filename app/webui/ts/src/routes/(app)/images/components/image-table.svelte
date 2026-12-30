@@ -47,6 +47,7 @@
 	import { activityToastOptions, extractActivityId } from '#lib/utils/activity-toast.js';
 	import { handleApiResultWithCallbacks } from '#lib/utils/api.js';
 	import { hasPermission } from '#lib/utils/auth.js';
+	import { downloadFromUrl } from '#lib/utils/browser-download.js';
 	import { bulkConfirmAndRun } from '#lib/utils/bulk-actions.js';
 	import {
 		environmentHref,
@@ -69,12 +70,16 @@
 		images,
 		selectedIds = $bindable(),
 		requestOptions = $bindable(),
+		onRowClick,
+		activeRowId = null,
 		onRetry,
 		refreshError
 	}: {
 		images: EnvironmentPage<ImageListResponse>;
 		selectedIds: string[];
 		requestOptions: SearchPaginationSortRequest;
+		onRowClick?: (item: ImageRow, event: MouseEvent) => void;
+		activeRowId?: string | null;
 		onRetry: () => Promise<unknown>;
 		refreshError?: unknown;
 	} = $props();
@@ -259,7 +264,7 @@
 
 	async function handleExportImage(imageId: string, environmentId: string) {
 		const url = await imageService.getImageExportUrl(imageId, environmentId);
-		window.open(url, '_blank', 'noopener,noreferrer');
+		downloadFromUrl(url);
 	}
 
 	async function handleInlineImagePatch(imageId: string, environmentId: string) {
@@ -352,7 +357,7 @@
 		{ id: 'inUse', label: m.common_status(), defaultVisible: true },
 		{ id: 'usedBy', label: m.images_used_by(), defaultVisible: false },
 		{ id: 'updates', label: m.updates(), defaultVisible: false },
-		{ id: 'vulnerabilities', label: m.vuln_title(), defaultVisible: false },
+		{ id: 'vulnerabilities', label: m.vuln_title(), defaultVisible: true },
 		{ id: 'hardened', label: m.docker_hardened_image(), defaultVisible: true },
 		{ id: 'size', label: m.common_size(), defaultVisible: true },
 		{ id: 'created', label: m.common_created(), defaultVisible: true }
@@ -385,19 +390,39 @@
 	]);
 
 	let mobileFieldVisibility = $state<Record<string, boolean>>({});
+
+	function vulnerabilityMobileBadge(item: ImageRow, visible: boolean) {
+		if (!visible || !vulnerabilityManagementEnabled || !featureStore.isEnabled('vulnerabilityManagement', item.environmentId)) {
+			return null;
+		}
+		const scan = item.vulnerabilityScan;
+		if (!scan) return { variant: 'gray' as const, text: m.vuln_no_scan() };
+		if (scan.status === 'failed' || scan.error) return { variant: 'red' as const, text: m.vuln_scan_failed() };
+		if (scan.status === 'scanning' || scan.status === 'pending') return { variant: 'blue' as const, text: m.vuln_scanning() };
+		if (scan.status !== 'completed') return { variant: 'gray' as const, text: m.common_unknown() };
+		const total = scan.summary?.total ?? 0;
+		if (total === 0) return { variant: 'green' as const, text: m.vuln_clean() };
+		const critical = scan.summary?.critical ?? 0;
+		const high = scan.summary?.high ?? 0;
+		const medium = scan.summary?.medium ?? 0;
+		if (critical > 0) return { variant: 'red' as const, text: `${m.vuln_severity_critical()}: ${critical} (${total})` };
+		if (high > 0) return { variant: 'orange' as const, text: `${m.vuln_severity_high()}: ${high} (${total})` };
+		if (medium > 0) return { variant: 'amber' as const, text: `${m.vuln_severity_medium()}: ${medium} (${total})` };
+		return { variant: 'amber' as const, text: `${m.vuln_title()}: ${total}` };
+	}
 </script>
 
 {#snippet RepoCell({ item }: { item: ImageRow })}
+	{@const href = resolve(`/(app)/images/[imageId]?env=${encodeURIComponent(item.environmentId)}`, { imageId: item.id })}
 	<div class="flex items-center gap-2">
 		{#if item.repo && item.repo !== '<none>'}
-			<a
-				class="font-medium whitespace-nowrap hover:underline"
-				href={resolve(`/(app)/images/[imageId]?env=${encodeURIComponent(item.environmentId)}`, { imageId: item.id })}
-			>
+			<a class="font-medium whitespace-nowrap hover:underline" data-row-primary-link {href}>
 				{item.repo}
 			</a>
 		{:else}
-			<span class="text-muted-foreground italic">{m.images_untagged()}</span>
+			<a class="text-muted-foreground italic hover:underline" data-row-primary-link {href}>
+				{m.images_untagged()}
+			</a>
 		{/if}
 		{#if item.hardened}
 			<HardenedImageBadge info={item.hardened} />
@@ -550,7 +575,9 @@
 
 {#snippet MobileTagsValue(item: ImageRow)}
 	{#if item.repoTags && item.repoTags.length > 0 && item.repoTags[0] !== '<none>:<none>'}
-		<span class="font-mono text-xs">{item.repoTags.map((rt) => rt.split(':').pop() || rt).join(', ')}</span>
+		<span class="font-mono text-xs break-all whitespace-normal">
+			{item.repoTags.map((rt) => rt.split(':').pop() || rt).join(', ')}
+		</span>
 	{:else if item.pinnedReferences && item.pinnedReferences.length > 0}
 		<span class="font-mono text-xs break-all whitespace-normal select-all">
 			{item.pinnedReferences[0]}
@@ -559,7 +586,7 @@
 			{/if}
 		</span>
 	{:else if item.tag && item.tag !== '<none>'}
-		<span class="font-mono text-xs">{item.tag}</span>
+		<span class="font-mono text-xs break-all whitespace-normal">{item.tag}</span>
 	{:else}
 		<span class="text-muted-foreground italic">{m.images_untagged()}</span>
 	{/if}
@@ -593,6 +620,7 @@
 				const display = hardenedImageDisplay(item.hardened);
 				return { variant: display.variant, text: display.label };
 			},
+			(item: ImageRow) => vulnerabilityMobileBadge(item, mobileFieldVisibility['vulnerabilities'] ?? true),
 			(item: ImageRow) => {
 				if (!(mobileFieldVisibility['updates'] ?? false)) return null;
 				if (isUntrackedLocalImage(item)) {
@@ -723,6 +751,8 @@
 	bind:selectedIds={() => selectedIds, setSelectedIds}
 	bind:mobileFieldVisibility
 	{bulkActions}
+	{onRowClick}
+	{activeRowId}
 	{onRetry}
 	{refreshError}
 	{columns}

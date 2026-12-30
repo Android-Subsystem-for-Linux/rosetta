@@ -12,12 +12,6 @@ type VersionStreamEvent = {
 
 function createVersionStore() {
 	let current = $state.raw<VersionInfo | undefined>();
-	let loaded = $state.raw<VersionInfo | undefined>();
-	const buildChanged = $derived(
-		!!loaded?.currentVersion &&
-			!!current?.currentVersion &&
-			(current.currentVersion !== loaded.currentVersion || current.revision !== loaded.revision)
-	);
 	let snapshots = $state(0);
 	let started = false;
 	let unsubscribeChannel: (() => void) | null = null;
@@ -29,11 +23,7 @@ function createVersionStore() {
 		get snapshots(): number {
 			return snapshots;
 		},
-		get buildChanged(): boolean {
-			return buildChanged;
-		},
 		seed(info: VersionInfo) {
-			loaded ??= info;
 			if (snapshots === 0) current = info;
 		},
 		start() {

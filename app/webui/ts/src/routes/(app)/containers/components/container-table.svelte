@@ -58,7 +58,6 @@
 		openRosettaDisplay
 	} from '#lib/rosetta/bridge.js';
 	import { activityStore } from '#lib/stores/activity.store.svelte.js';
-	import settingsStore from '#lib/stores/config-store.svelte.js';
 	import { environmentStore } from '#lib/stores/environment.store.svelte.js';
 	import type { ContainerPaginatedResponse, ContainerSummary } from '#lib/types/container.js';
 	import type { SearchPaginationSortRequest } from '#lib/types/ui/pagination.js';
@@ -107,6 +106,8 @@
 		groupByProject = $bindable(false),
 		withoutFilters = false,
 		loading = false,
+		onRowClick,
+		activeRowId = null,
 		onRetry,
 		refreshError
 	}: {
@@ -118,6 +119,8 @@
 		groupByProject?: boolean;
 		withoutFilters?: boolean;
 		loading?: boolean;
+		onRowClick?: (item: ContainerRow, event: MouseEvent) => void;
+		activeRowId?: string | null;
 		onRetry: () => Promise<unknown>;
 		refreshError?: unknown;
 	} = $props();
@@ -325,9 +328,7 @@
 	const canStopContainers = $derived(hasShownPermission('containers:stop'));
 	const canRestartContainers = $derived(hasShownPermission('containers:restart'));
 	const canDeleteContainers = $derived(hasShownPermission('containers:delete'));
-	const canConvertToCompose = $derived(
-		hasShownPermission('projects:create') && settingsStore.current?.experimentalFeaturesEnabled === true
-	);
+	const canConvertToCompose = $derived(hasShownPermission('projects:create'));
 	const selectedEnvironmentIds = $derived(
 		new Set(containers.data?.filter((c) => selectedIds?.includes(rowKey(c))).map((c) => c.environmentId))
 	);
@@ -854,7 +855,7 @@
 			/>
 			<div class="flex min-w-0 flex-col">
 				<div class="flex min-w-0 items-center gap-2">
-					<ContainerTableName {name} {dockerName} {href} />
+					<ContainerTableName {name} {dockerName} {href} primaryRowLink />
 					{@render NameBadges(item)}
 				</div>
 				{#if projectLabel}
@@ -875,7 +876,7 @@
 			/>
 			<div class="flex min-w-0 flex-1 flex-col">
 				<div class="flex min-w-0 items-center gap-2">
-					<ContainerTableName {name} {dockerName} {href} class="font-medium" />
+					<ContainerTableName {name} {dockerName} {href} primaryRowLink class="font-medium" />
 					{@render NameBadges(item)}
 					{#if projectLabel}
 						<Badge variant="gray" size="sm" class="max-w-40" title={projectLabel}>
@@ -1336,6 +1337,8 @@
 	bind:preferencesReady={() => tablePreferencesReady, setTablePreferencesReady}
 	{withoutFilters}
 	{loading}
+	{onRowClick}
+	{activeRowId}
 	{onRetry}
 	{refreshError}
 	{columns}

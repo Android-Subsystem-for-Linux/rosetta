@@ -9,7 +9,7 @@
 	description={m.activity_settings_description()}
 	keys={['activityHistoryRetentionDays', 'activityHistoryMaxEntries', 'maxConcurrentActivities']}
 >
-	{#snippet content({ formInputs, mixed, lock })}
-		<ActivityTab {formInputs} {mixed} {lock} />
+	{#snippet content({ formInputs, lock })}
+		<ActivityTab {formInputs} {lock} />
 	{/snippet}
 </EnvironmentSettingsPage>

@@ -59,18 +59,23 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col">
-	<div class="sticky top-0 z-10 mb-2 border-b bg-background/95 backdrop-blur-sm">
-		<div class="mx-auto flex h-16 max-w-full items-center gap-3 px-4 sm:gap-4 sm:px-6">
+	<div
+		class="sticky top-(--rosetta-inset-top) z-(--webui-z-sticky) -mx-3 mb-2 border-b bg-background/95 backdrop-blur-sm sm:mx-0 desktop-layout:top-0"
+	>
+		<div class="mx-auto flex h-14 max-w-full items-center gap-2 px-2 sm:h-16 sm:gap-4 sm:px-6">
 			<WebuiButton
 				action="base"
 				tone="ghost"
 				href="/containers"
-				class="gap-2 bg-transparent"
-				icon={ArrowLeftIcon}
-				customLabel={m.common_back()}
-			/>
+				aria-label={m.common_back()}
+				title={m.common_back()}
+				class="shrink-0 gap-2 bg-transparent max-sm:px-2"
+			>
+				<ArrowLeftIcon class="size-4" />
+				<span class="hidden sm:inline">{m.common_back()}</span>
+			</WebuiButton>
 			<div class="hidden h-4 w-px bg-border sm:block"></div>
-			<h1 class="min-w-0 flex-1 truncate text-lg font-semibold sm:text-xl">{m.create_container_title()}</h1>
+			<h1 class="min-w-0 flex-1 truncate text-base font-semibold sm:text-xl">{m.create_container_title()}</h1>
 			<EnvironmentDestinationSelect
 				bind:value={() => environmentId, (value) => (pickedEnvironmentId = value)}
 				permission="containers:create"
@@ -84,7 +89,7 @@
 		</div>
 	</div>
 
-	<div class="mx-auto w-full max-w-full space-y-6 px-4 py-6 pb-(--mobile-floating-nav-offset,1.5rem) sm:px-6 desktop-layout:pb-6">
+	<div class="mx-auto w-full max-w-full space-y-6 px-0 py-4 sm:px-6 sm:py-6">
 		<ContainerForm
 			mode="create"
 			{form}

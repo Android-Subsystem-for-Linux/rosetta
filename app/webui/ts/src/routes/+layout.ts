@@ -4,7 +4,7 @@ import { page } from '$app/state';
 import { redirect } from '@sveltejs/kit';
 import { QueryClient, type QueryExecuteOptions, type QueryKey } from '@tanstack/svelte-query';
 
-import { autoLoginAttemptQuery, autoLoginConfigQuery, sessionBootstrapQuery } from '#lib/query/auth.js';
+import { sessionBootstrapQuery } from '#lib/query/auth.js';
 import { environmentListQuery } from '#lib/query/environments.js';
 import { queryKeys } from '#lib/query/query-keys.js';
 import { permissionsManifestQuery } from '#lib/query/roles.js';
@@ -36,14 +36,14 @@ import type { LayoutLoad } from './$types';
 
 export const ssr = false;
 
-const DEFAULT_CACHE_MINUTES = 10;
+const FRONTEND_CACHE_MINUTES = 10;
 
 const queryClient = new QueryClient({
 	defaultOptions: {
 		queries: {
 			enabled: browser,
 			staleTime: 15_000,
-			gcTime: DEFAULT_CACHE_MINUTES * 60_000,
+			gcTime: FRONTEND_CACHE_MINUTES * 60_000,
 			refetchOnMount: true,
 			refetchOnWindowFocus: true,
 			refetchOnReconnect: 'always',
@@ -117,44 +117,24 @@ function afterDiscoveryTimeout(): Promise<undefined> {
 
 export const load: LayoutLoad = async ({ url, depends }) => {
 	depends(ROOT_DEPENDENCY);
-	// Logout must not wait on, or be triggered by, authenticated requests; preloading runs this too.
-	if (url.pathname === '/logout') {
-		return {
-			user: null,
-			settings: settingsStore.current ?? null,
-			permissionsManifest: null,
-			permissionsManifestLoadFailed: false,
-			versionInformation: versionStore.current ?? toAppVersionInformation({}),
-			queryClient
-		};
-	}
 
 	// Explicit refreshes (refreshAll, invalidateAll) re-run this load for the page on screen; navigations change the URL.
 	const navigating = url.href !== page.url.href;
 	const rootQuery = { staleTime: navigating || rootRevalidated ? ROOT_STALE_TIME : 0, retry: false as const };
 	if (!navigating) rootRevalidated = false;
 	const sessionResult = await tryCatch(rootData({ ...sessionBootstrapQuery(), ...rootQuery }, navigating));
-	// Only an explicit rejection signs the user out; transient check failures keep the known user.
+	// Only an explicit rejection clears the session; transient check failures keep the known user.
 	const sessionRejected =
 		sessionResult.error !== null && (isAuthRejectionError(sessionResult.error) || isSessionCancelledError(sessionResult.error));
 	// A rejected session must not be served from the cache by the next load.
 	if (sessionRejected) queryClient.removeQueries({ queryKey: queryKeys.auth.sessionBootstrap() });
 	const bootstrap = sessionResult.data;
-	let user: User | null = bootstrap?.user ?? (sessionRejected ? null : userStore.current);
+	const user: User | null = bootstrap?.user ?? (sessionRejected ? null : userStore.current);
 	const versionInformation =
 		bootstrap?.version ??
 		(await dataOrNull(queryClient.query({ ...appVersionQuery(), ...rootQuery }))) ??
 		versionStore.current ??
 		toAppVersionInformation({});
-	let autoLoginConfig = null;
-	if (browser && versionInformation.enabledFeatures?.includes('autologin')) {
-		autoLoginConfig = await dataOrNull(queryClient.query(autoLoginConfigQuery()));
-	}
-
-	settingsStore.autoLoginEnabled.set(autoLoginConfig?.enabled === true);
-	if (autoLoginConfig?.enabled && !user) {
-		user = await dataOrNull(queryClient.query(autoLoginAttemptQuery()));
-	}
 
 	const nextAuthenticatedUserId = user?.id ?? null;
 	if (authenticatedUserId !== undefined && authenticatedUserId !== nextAuthenticatedUserId) {
@@ -196,18 +176,11 @@ export const load: LayoutLoad = async ({ url, depends }) => {
 			await environmentStore.initialize(environmentStore.available);
 		}
 
-		const passwordChangePending = user.requiresPasswordChange && !settingsStore.autoLoginEnabled.current;
-		if (!passwordChangePending) {
-			featureStore.connect(queryClient);
-			clientStream.connect(queryClient);
-		}
-		let settingsRequest;
-		if (passwordChangePending) {
-			settingsRequest = Promise.resolve(null);
-		} else {
-			settingsRequest = dataOrNull(rootData({ ...mergedSettingsQuery(LOCAL_DOCKER_ENVIRONMENT_ID), ...rootQuery }, navigating));
-		}
-		const featureEnvironments = environmentStore.available.filter((env) => env.enabled && !passwordChangePending);
+		featureStore.connect(queryClient);
+		clientStream.connect(queryClient);
+
+		const settingsRequest = dataOrNull(rootData({ ...mergedSettingsQuery(LOCAL_DOCKER_ENVIRONMENT_ID), ...rootQuery }, navigating));
+		const featureEnvironments = environmentStore.available.filter((env) => env.enabled);
 		const featuresRequest = Promise.race([
 			Promise.all([
 				featureStore.load(
@@ -227,7 +200,6 @@ export const load: LayoutLoad = async ({ url, depends }) => {
 		permissionsManifestLoadFailed = loadedPermissionsManifest === null;
 	} else {
 		await environmentStore.initialize([]);
-
 		settings = await dataOrNull(queryClient.query({ ...publicSettingsQuery(LOCAL_DOCKER_ENVIRONMENT_ID), ...rootQuery }));
 	}
 
@@ -236,24 +208,12 @@ export const load: LayoutLoad = async ({ url, depends }) => {
 		settingsStore.set(settings);
 		appliedSettings = settings;
 	}
-	queryClient.setDefaultOptions({
-		queries: {
-			...queryClient.getDefaultOptions().queries,
-			gcTime: (Number(settingsStore.current?.frontendCacheMinutes) || DEFAULT_CACHE_MINUTES) * 60_000
-		}
-	});
 	if (versionInformation !== appliedVersion) {
 		versionStore.seed(versionInformation);
 		appliedVersion = versionInformation;
 	}
 
-	const redirectPath = getAuthRedirectPath(
-		url.pathname,
-		user,
-		permissionsManifest,
-		permissionsManifestLoadFailed,
-		getEffectiveLandingPage()
-	);
+	const redirectPath = getAuthRedirectPath(url.pathname, user, permissionsManifest, getEffectiveLandingPage());
 	if (redirectPath && redirectPath !== url.pathname) {
 		throw redirect(302, redirectPath);
 	}

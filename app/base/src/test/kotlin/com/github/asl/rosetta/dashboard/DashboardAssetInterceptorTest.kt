@@ -50,10 +50,6 @@ class DashboardAssetInterceptorTest {
         assertEquals("text/html", html.mediaType)
         assertEquals("UTF-8", html.encoding)
 
-        val manifest = DashboardAssetInterceptor.mimeSpecFor("site.webmanifest")
-        assertEquals("application/json", manifest.mediaType)
-        assertEquals("UTF-8", manifest.encoding)
-
         val svg = DashboardAssetInterceptor.mimeSpecFor("logo.svg")
         assertEquals("image/svg+xml", svg.mediaType)
         assertEquals("UTF-8", svg.encoding)

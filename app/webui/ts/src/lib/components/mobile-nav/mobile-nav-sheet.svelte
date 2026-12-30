@@ -1,17 +1,15 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { on } from 'svelte/events';
 
 	import ActivityCenterTrigger from '#lib/components/activity/activity-center-trigger.svelte';
-	import EnvironmentFilter from '#lib/components/environment-filter.svelte';
 	import LocalePicker from '#lib/components/locale-picker.svelte';
 	import EngineCard from '#lib/components/rosetta/engine-card.svelte';
 	import ThemeModeSelector from '#lib/components/theme-mode/theme-mode-selector.svelte';
 	import * as Drawer from '#lib/components/ui/drawer/index.js';
 	import { navigationItems, filterByPermissions } from '#lib/config/navigation-config.js';
 	import type { NavigationItem } from '#lib/config/navigation-config.js';
-	import { UserIcon } from '#lib/icons/index.js';
+	import { SearchIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import userStore from '#lib/stores/user-store.svelte.js';
 	import type { PermissionsManifest } from '#lib/types/role.js';
@@ -21,18 +19,18 @@
 	let {
 		open = $bindable(false),
 		user = null,
-		permissionsManifest = null
+		permissionsManifest = null,
+		onOpenSearch
 	}: {
 		open: boolean;
 		user?: User | null;
 		permissionsManifest?: PermissionsManifest | null;
+		onOpenSearch?: () => void;
 	} = $props();
 
 	const currentUser = $derived(user ?? userStore.current);
 	const permitted = (items: NavigationItem[]) => filterByPermissions(items, currentUser ?? null, permissionsManifest);
 	const withChildren = (items: NavigationItem[]) => items.flatMap((item) => [item, ...(item.items ?? [])]);
-
-	const accountItem: NavigationItem = { title: m.common_account(), url: resolve('/(app)/account'), icon: UserIcon };
 
 	// Resource pages come first, as in Docker Desktop; settings stay one tap away instead of listing every category.
 	const sections = $derived(
@@ -40,7 +38,7 @@
 			{ title: m.resources(), items: withChildren(permitted(navigationItems.resourceItems)) },
 			{ title: m.deploy(), items: withChildren(permitted(navigationItems.deployItems)) },
 			{ title: m.sidebar_overview(), items: permitted(navigationItems.overviewItems) },
-			{ title: m.sidebar_administration(), items: [...permitted(navigationItems.adminItems), accountItem] }
+			{ title: m.sidebar_administration(), items: permitted(navigationItems.adminItems) }
 		].filter((section) => section.items.length > 0)
 	);
 
@@ -56,6 +54,13 @@
 
 	function close() {
 		open = false;
+	}
+
+	function handleOpenSearch() {
+		close();
+		if (onOpenSearch) {
+			requestAnimationFrame(() => onOpenSearch());
+		}
 	}
 
 	// At the top of the list a downward drag belongs to the drawer. Left alone, the browser claims it as
@@ -89,11 +94,21 @@
 </script>
 
 <Drawer.Root {open} onOpenChange={(nextOpen) => (open = nextOpen)} direction="bottom" modal={true}>
-	<Drawer.Content data-testid="mobile-nav-sheet" class="flex max-h-[calc(85dvh-var(--rosetta-inset-top,0px))] flex-col">
+	<Drawer.Content data-testid="mobile-nav-sheet" class="flex max-h-[calc(92dvh-var(--rosetta-inset-top,0px))] flex-col">
 		<div class="space-y-2 px-4 pt-3">
+			{#if onOpenSearch}
+				<button
+					type="button"
+					data-testid="mobile-quick-search-trigger"
+					onclick={handleOpenSearch}
+					class="flex min-h-touch-target w-full items-center gap-3 rounded-xl border border-border/80 bg-muted/50 px-3.5 py-2.5 text-left text-sm text-muted-foreground transition-colors active:bg-muted/80"
+				>
+					<SearchIcon class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+					<span class="min-w-0 flex-1 truncate">{m.quick_search_placeholder()}</span>
+				</button>
+			{/if}
 			<EngineCard onNavigate={close} />
 			<ActivityCenterTrigger mobile onOpen={close} />
-			<EnvironmentFilter mobile />
 		</div>
 
 		<div {@attach yieldTopDragToDrawer} class="scrollbar-hide flex-1 overflow-y-auto overscroll-contain px-4 pt-2 pb-3">
@@ -102,7 +117,7 @@
 					<h4 class="mb-1.5 px-2 text-2xs font-semibold tracking-widest text-muted-foreground/70 uppercase">
 						{section.title}
 					</h4>
-					<div class="grid grid-cols-4 gap-1">
+					<div class="grid grid-cols-3 gap-1 sm:grid-cols-4">
 						{#each section.items as item (item.url)}
 							{@const Icon = item.icon}
 							{@const active = item.url === activeUrl}
@@ -139,12 +154,12 @@
 
 		<div class="border-t border-border/60 px-4 pt-3 pb-(--rosetta-sheet-bottom)">
 			<div class="flex items-center gap-2">
-				<ThemeModeSelector class="grid h-9 min-w-0 flex-1 grid-cols-3" />
+				<ThemeModeSelector class="grid h-11 min-w-0 flex-1 grid-cols-3" />
 				<LocalePicker
 					inline={true}
 					id="mobileLocalePicker"
 					class="shrink-0"
-					triggerClass="h-9 w-28 px-2.5 text-xs"
+					triggerClass="h-11 w-28 px-2.5 text-xs"
 				/>
 			</div>
 		</div>

@@ -48,7 +48,6 @@ func TestInitializeNonAgentFeatures(t *testing.T) {
 	t.Run("calls all startup hooks in order", func(t *testing.T) {
 		ensureRolesCalled := false
 		createAdminCalled := false
-		reconcileDefaultAdminAPIKeyCalled := false
 
 		InitializeNonAgentFeatures(
 			ctx,
@@ -60,14 +59,9 @@ func TestInitializeNonAgentFeatures(t *testing.T) {
 				createAdminCalled = true
 				return nil
 			},
-			func(context.Context) error {
-				reconcileDefaultAdminAPIKeyCalled = true
-				return nil
-			},
 		)
 
 		assert.True(t, ensureRolesCalled)
 		assert.True(t, createAdminCalled)
-		assert.True(t, reconcileDefaultAdminAPIKeyCalled)
 	})
 }

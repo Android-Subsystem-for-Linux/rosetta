@@ -3,6 +3,8 @@ import { LOCAL_DOCKER_ENVIRONMENT_ID } from '#lib/stores/environment.store.svelt
 import type { SettingKey, Settings } from '#lib/types/settings.js';
 import type { ResolvedSettings } from '#lib/types/ui/settings.js';
 
+export const FRONTEND_CACHE_MINUTES = 10;
+
 let resolved = $state.raw<ResolvedSettings>();
 
 const reload = async () => {
@@ -25,8 +27,6 @@ const lock = (key: SettingKey) => {
 	return meta?.locked ? meta : undefined;
 };
 
-let autoLoginEnabled = $state(false);
-
 export default {
 	get current() {
 		return resolved?.values;
@@ -46,13 +46,5 @@ export default {
 	},
 	reload,
 	set,
-	save,
-	autoLoginEnabled: {
-		get current() {
-			return autoLoginEnabled;
-		},
-		set(enabled: boolean) {
-			autoLoginEnabled = enabled;
-		}
-	}
+	save
 };

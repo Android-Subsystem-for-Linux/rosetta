@@ -6,8 +6,6 @@ import (
 	"go.uber.org/fx"
 
 	activityInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/activity"
-	apikeyInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/apikey"
-	appimagesInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/appimages"
 	authInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/auth"
 	backupInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/backup"
 	buildInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/build"
@@ -20,7 +18,6 @@ import (
 	eventInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/event"
 	gitopsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/gitops"
 	gitrepoInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/gitrepo"
-	groupInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/group"
 	healthInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/health"
 	imageInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/image"
 	imageupdateInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/imageupdate"
@@ -47,7 +44,6 @@ import (
 	volumeInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/volume"
 	vulnerabilityInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/vulnerability"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/activity"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/resources"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
 
@@ -60,20 +56,16 @@ var (
 	)
 
 	ServiceOptions = fx.Options(
-		fx.Supply(resources.FS),
 		fx.Provide(
 			fx.Annotate(activityInternal.NewActivityService, fx.As(fx.Self()), fx.As(new(activity.Service))),
 			fx.Annotate(eventInternal.NewEventService, fx.OnStop(func(ctx context.Context, service *eventInternal.EventService) error { return service.Stop(ctx) })),
 			jobInternal.NewJobService,
 			fx.Annotate(roleInternal.NewRoleService, fx.OnStop((*roleInternal.RoleService).Stop)),
-			fx.Annotate(apikeyInternal.NewApiKeyService, fx.OnStop((*apikeyInternal.ApiKeyService).Stop)),
 			fx.Annotate(
-				func(db *database.DB, roles *roleInternal.RoleService, settingsService *settingsInternal.SettingsService) *userInternal.UserService {
+				func(db *database.DB, roles *roleInternal.RoleService) *userInternal.UserService {
 					return userInternal.NewUserService(userInternal.UserServiceParams{
-						DB:                   db,
-						RoleService:          roles,
-						SettingsService:      settingsService,
-						RevokeSessionsExcept: sessionInternal.RevokeAllUserSessionsExceptInDB,
+						DB:          db,
+						RoleService: roles,
 					})
 				},
 				fx.OnStop((*userInternal.UserService).Stop),
@@ -106,8 +98,6 @@ var (
 			settingsInternal.NewSettingsSearchService,
 			fx.Annotate(settingsInternal.NewSettingsService, fx.OnStop(func(ctx context.Context, service *settingsInternal.SettingsService) error { return service.Stop(ctx) })),
 			provideVolumeService,
-			groupInternal.NewGroupService,
-			appimagesInternal.NewApplicationImagesService,
 		),
 		fx.Provide(
 			provideDockerClientService,
@@ -189,15 +179,10 @@ var (
 			healthInternal.New,
 			metricsInternal.New,
 			roleInternal.New,
-			groupInternal.New,
-			apikeyInternal.New,
 			templateInternal.New,
 			environmentInternal.New,
 			notificationInternal.New,
 			authInternal.New,
-			func(service *userInternal.UserService, tokens *authInternal.TokenCache, settingsService *settingsInternal.SettingsService) *userInternal.Module {
-				return userInternal.New(service, tokens.InvalidateUser, settingsService)
-			},
 			func(service *activityInternal.ActivityService, localEnvironment *environmentInternal.EnvironmentService) *activityInternal.Module {
 				return activityInternal.New(service, activityInternal.EnvironmentDependencies{
 					ResolveEnvironmentName: localEnvironment.ResolveEnvironmentName,

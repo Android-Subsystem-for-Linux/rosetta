@@ -17,7 +17,6 @@ go_library(
         "//app/webui/go/internal/database",
         "//app/webui/go/internal/docker",
         "//app/webui/go/internal/image",
-        "//app/webui/go/internal/middleware",
         "//app/webui/go/internal/s3",
         "//app/webui/go/internal/scheduler/flow",
         "//app/webui/go/internal/scheduler/jobcontext",

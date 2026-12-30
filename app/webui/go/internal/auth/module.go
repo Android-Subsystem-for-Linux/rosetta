@@ -5,16 +5,14 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	userInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/user"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil"
 )
 
 type (
 	Module struct {
-		service  *AuthService
-		user     *userInternal.UserService
-		settings *settingsInternal.SettingsService
+		service *AuthService
+		user    *userInternal.UserService
 	}
 )
 
@@ -23,9 +21,8 @@ var buildableRoutes []func(huma.API, *AuthService)
 func New(
 	service *AuthService,
 	userService *userInternal.UserService,
-	settingsService *settingsInternal.SettingsService,
 ) *Module {
-	return &Module{service: service, user: userService, settings: settingsService}
+	return &Module{service: service, user: userService}
 }
 
 func (m *Module) Service() *AuthService {
@@ -40,43 +37,21 @@ func (m *Module) RegisterRoutes(api huma.API) {
 		register(api, m.Service())
 	}
 	if m == nil {
-		RegisterAuth(api, nil, nil, nil)
+		RegisterAuth(api, nil, nil)
 		return
 	}
-	RegisterAuth(api, m.user, m.service, m.settings)
+	RegisterAuth(api, m.user, m.service)
 }
 
 func RegisterAuth(
 	api huma.API,
 	userService *userInternal.UserService,
 	authService *AuthService,
-	settingsService *settingsInternal.SettingsService,
 ) {
 	h := &AuthHandler{
-		userService:     userService,
-		authService:     authService,
-		settingsService: settingsService,
+		userService: userService,
+		authService: authService,
 	}
-
-	huma.Register(api, huma.Operation{
-		OperationID: "login",
-		Method:      http.MethodPost,
-		Path:        "/auth/login",
-		Summary:     "Login",
-		Description: "Authenticate a user with username and password",
-		Tags:        []string{"Auth"},
-		Security:    []map[string][]string{},
-	}, h.Login)
-
-	huma.Register(api, huma.Operation{
-		OperationID: "logout",
-		Method:      http.MethodPost,
-		Path:        "/auth/logout",
-		Summary:     "Logout",
-		Description: "Clear authentication session",
-		Tags:        []string{"Auth"},
-		Security:    []map[string][]string{},
-	}, h.Logout)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "get-current-user",
@@ -109,67 +84,14 @@ func RegisterAuth(
 	}, h.RefreshToken)
 
 	huma.Register(api, huma.Operation{
-		OperationID: "change-password",
-		Method:      http.MethodPost,
-		Path:        "/auth/password",
-		Summary:     "Change password",
-		Description: "Change the current user's password",
-		Tags:        []string{"Auth"},
-		Security:    handlerutil.DefaultOperationSecurity(),
-	}, h.ChangePassword)
-
-	huma.Register(api, huma.Operation{
-		OperationID: "logout-all-other-sessions",
-		Method:      http.MethodDelete,
-		Path:        "/auth/sessions",
-		Summary:     "Logout all other sessions",
-		Description: "Revoke every session for the current user except the one making this request",
-		Tags:        []string{"Auth"},
-		Security:    handlerutil.DefaultOperationSecurity(),
-	}, h.LogoutAllOtherSessions)
-
-	huma.Register(api, huma.Operation{
 		OperationID: "update-my-profile",
 		Method:      http.MethodPatch,
 		Path:        "/auth/me/profile",
 		Summary:     "Update own profile",
-		Description: "Update the current user's display name and email. Forbidden for OIDC-managed accounts.",
+		Description: "Update the current user's display name, email, and preferences.",
 		Tags:        []string{"Auth"},
 		Security:    handlerutil.DefaultOperationSecurity(),
 	}, h.UpdateMyProfile)
-
-	huma.Register(api, huma.Operation{
-		OperationID: "upload-my-avatar",
-		Method:      http.MethodPost,
-		Path:        "/auth/me/avatar",
-		Summary:     "Upload own avatar",
-		Description: "Upload a custom profile picture (PNG, JPEG or WebP). Replaces any existing avatar.",
-		Tags:        []string{"Auth"},
-		Security:    handlerutil.DefaultOperationSecurity(),
-		RequestBody: &huma.RequestBody{
-			Required: true,
-			Content: map[string]*huma.MediaType{
-				"multipart/form-data": {
-					Schema: &huma.Schema{
-						Type: "object",
-						Properties: map[string]*huma.Schema{
-							"file": {Type: "string", Format: "binary"},
-						},
-					},
-				},
-			},
-		},
-	}, h.UploadMyAvatar)
-
-	huma.Register(api, huma.Operation{
-		OperationID: "delete-my-avatar",
-		Method:      http.MethodDelete,
-		Path:        "/auth/me/avatar",
-		Summary:     "Delete own avatar",
-		Description: "Remove the current user's custom profile picture, reverting to the default avatar.",
-		Tags:        []string{"Auth"},
-		Security:    handlerutil.DefaultOperationSecurity(),
-	}, h.DeleteMyAvatar)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "get-my-backdrop",

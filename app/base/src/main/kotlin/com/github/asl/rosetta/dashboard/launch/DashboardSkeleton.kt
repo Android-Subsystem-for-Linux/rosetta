@@ -52,9 +52,13 @@ import com.github.asl.rosetta.ui.theme.RosettaTheme
  * the launch screen can hand over to the real page in place.
  */
 internal object DashboardSkeleton {
+    internal fun isExpandedLayout(widthDp: Float, heightDp: Float): Boolean =
+        widthDp >= 600f && heightDp >= 500f
+
     @Composable
     fun Content(
         windowWidthPx: Int,
+        windowHeightPx: Int,
         insets: Insets,
         hinge: Rect?,
         shimmering: Boolean,
@@ -66,11 +70,14 @@ internal object DashboardSkeleton {
     ) {
         val tokens = RosettaTheme.tokens
         val density = LocalDensity.current
-        val fallbackWidthPx = LocalWindowInfo.current.containerSize.width
-        val effectiveWidthPx = if (windowWidthPx > 0) windowWidthPx else fallbackWidthPx
-        val widthDp = effectiveWidthPx / density.density.coerceAtLeast(1f)
-        val expanded = widthDp >= 600f
-        val wideSidebar = widthDp >= 840f
+        val containerSize = LocalWindowInfo.current.containerSize
+        val effectiveWidthPx = if (windowWidthPx > 0) windowWidthPx else containerSize.width
+        val effectiveHeightPx = if (windowHeightPx > 0) windowHeightPx else containerSize.height
+        val safeDensity = density.density.coerceAtLeast(1f)
+        val widthDp = effectiveWidthPx / safeDensity
+        val heightDp = effectiveHeightPx / safeDensity
+        val expanded = isExpandedLayout(widthDp, heightDp)
+        val wideSidebar = expanded && widthDp >= 840f
 
         val runShimmer = shimmering && ValueAnimator.areAnimatorsEnabled()
         val shimmerPhase: State<Float>? = if (runShimmer) {
@@ -157,7 +164,7 @@ internal object DashboardSkeleton {
         modifier: Modifier = Modifier,
     ) {
         Column(
-            modifier = modifier.padding(start = 12.dp, top = 44.dp, end = 12.dp),
+            modifier = modifier.padding(start = 12.dp, top = 20.dp, end = 12.dp),
         ) {
             CompactHeaderBands(revealedMs, titleShiftPx, onTitleTopChanged)
 

@@ -13,7 +13,6 @@
 		name,
 		settingsKey,
 		schedule,
-		mixed = false,
 		timezone,
 		open = $bindable(false),
 		save,
@@ -22,7 +21,6 @@
 		name: string;
 		settingsKey?: string;
 		schedule: string;
-		mixed?: boolean;
 		timezone?: string;
 		open?: boolean;
 		save: (update: Record<string, string>) => Promise<unknown>;
@@ -95,7 +93,7 @@
 	<div class="space-y-4 py-4">
 		<div class="space-y-2">
 			<Label for="schedule">{m.jobs_cron_expression()}</Label>
-			<Input id="schedule" bind:value={scheduleValue} placeholder={mixed ? m.mixed() : '*/15 * * * *'} aria-invalid={!!error} />
+			<Input id="schedule" bind:value={scheduleValue} placeholder="*/15 * * * *" aria-invalid={!!error} />
 			{#if error}
 				<p class="text-sm text-destructive">{error}</p>
 			{:else}

@@ -72,9 +72,6 @@ func TestConfig_DockerSecretsFileSupport(t *testing.T) {
 	origJWTSecret := os.Getenv("WEBUI_AGENT_TOKEN")
 	origJWTSecretFile := os.Getenv("WEBUI_AGENT_TOKEN_FILE")
 	origJWTSecretDoubleFile := os.Getenv("WEBUI_AGENT_TOKEN__FILE")
-	origDefaultAPIKey := os.Getenv("WEBUI_ADMIN_STATIC_API_KEY")
-	origDefaultAPIKeyFile := os.Getenv("WEBUI_ADMIN_STATIC_API_KEY_FILE")
-	origDefaultAPIKeyDoubleFile := os.Getenv("WEBUI_ADMIN_STATIC_API_KEY__FILE")
 
 	defer func() {
 		restoreEnv("WEBUI_ENCRYPTION_KEY", origEncryptionKey)
@@ -83,9 +80,6 @@ func TestConfig_DockerSecretsFileSupport(t *testing.T) {
 		restoreEnv("WEBUI_AGENT_TOKEN", origJWTSecret)
 		restoreEnv("WEBUI_AGENT_TOKEN_FILE", origJWTSecretFile)
 		restoreEnv("WEBUI_AGENT_TOKEN__FILE", origJWTSecretDoubleFile)
-		restoreEnv("WEBUI_ADMIN_STATIC_API_KEY", origDefaultAPIKey)
-		restoreEnv("WEBUI_ADMIN_STATIC_API_KEY_FILE", origDefaultAPIKeyFile)
-		restoreEnv("WEBUI_ADMIN_STATIC_API_KEY__FILE", origDefaultAPIKeyDoubleFile)
 	}()
 
 	t.Run("Load sensitive field from _FILE env var", func(t *testing.T) {
@@ -137,16 +131,6 @@ func TestConfig_DockerSecretsFileSupport(t *testing.T) {
 		assert.Equal(t, directValue, cfg.EncryptionKey)
 	})
 
-	t.Run("Default admin API key supports direct env var", func(t *testing.T) {
-		directValue := "arc_directbootstrapkey1234567890"
-		setEnv(t, "WEBUI_ADMIN_STATIC_API_KEY", directValue)
-		unsetEnv(t, "WEBUI_ADMIN_STATIC_API_KEY_FILE")
-		unsetEnv(t, "WEBUI_ADMIN_STATIC_API_KEY__FILE")
-
-		cfg := mustLoad(t)
-		assert.Equal(t, directValue, cfg.AdminStaticAPIKey)
-	})
-
 	t.Run("_FILE takes precedence over direct env var", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		secretFile := filepath.Join(tmpDir, "encryption_key")
@@ -160,21 +144,6 @@ func TestConfig_DockerSecretsFileSupport(t *testing.T) {
 
 		cfg := mustLoad(t)
 		assert.Equal(t, fileValue, cfg.EncryptionKey)
-	})
-
-	t.Run("Default admin API key loads from _FILE env var", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		secretFile := filepath.Join(tmpDir, "default_api_key")
-		secretValue := "arc_filebootstrapkey1234567890"
-		err := os.WriteFile(secretFile, []byte(secretValue), 0o600)
-		require.NoError(t, err)
-
-		unsetEnv(t, "WEBUI_ADMIN_STATIC_API_KEY")
-		unsetEnv(t, "WEBUI_ADMIN_STATIC_API_KEY__FILE")
-		setEnv(t, "WEBUI_ADMIN_STATIC_API_KEY_FILE", secretFile)
-
-		cfg := mustLoad(t)
-		assert.Equal(t, secretValue, cfg.AdminStaticAPIKey)
 	})
 
 	t.Run("__FILE takes precedence over _FILE", func(t *testing.T) {
@@ -194,25 +163,6 @@ func TestConfig_DockerSecretsFileSupport(t *testing.T) {
 
 		cfg := mustLoad(t)
 		assert.Equal(t, "double-underscore-value-32chars!!", cfg.EncryptionKey)
-	})
-
-	t.Run("Default admin API key __FILE takes precedence over _FILE", func(t *testing.T) {
-		tmpDir := t.TempDir()
-
-		singleFile := filepath.Join(tmpDir, "default_api_key_single")
-		err := os.WriteFile(singleFile, []byte("arc_singlebootstrapkey1234567890"), 0o600)
-		require.NoError(t, err)
-
-		doubleFile := filepath.Join(tmpDir, "default_api_key_double")
-		err = os.WriteFile(doubleFile, []byte("arc_doublebootstrapkey1234567890\n"), 0o600)
-		require.NoError(t, err)
-
-		unsetEnv(t, "WEBUI_ADMIN_STATIC_API_KEY")
-		setEnv(t, "WEBUI_ADMIN_STATIC_API_KEY_FILE", singleFile)
-		setEnv(t, "WEBUI_ADMIN_STATIC_API_KEY__FILE", doubleFile)
-
-		cfg := mustLoad(t)
-		assert.Equal(t, "arc_doublebootstrapkey1234567890", cfg.AdminStaticAPIKey)
 	})
 
 	t.Run("Non-sensitive fields do not support _FILE suffix", func(t *testing.T) {

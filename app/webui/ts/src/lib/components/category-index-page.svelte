@@ -112,7 +112,7 @@
 						{@const Icon = category.icon}
 						<a
 							href={category.href}
-							class="flex w-full cursor-pointer items-center gap-3 hover-glow px-4 py-3 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset sm:gap-4"
+							class="flex w-full cursor-pointer items-center gap-3 hover-glow px-4 py-3 text-left transition-colors active:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset sm:gap-4"
 						>
 							<span
 								class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary-text ring-1 ring-primary/20 ring-inset"

@@ -20,14 +20,6 @@ export function imageRegistryOptions() {
 	];
 }
 
-export function updateCheckRegistryOptions() {
-	return [
-		{ value: 'auto', label: m.auto() },
-		...imageRegistryOptions(),
-		{ value: 'public.ecr.aws', label: m.registry_amazon_ecr_public() }
-	];
-}
-
 function registryHost(registry: string): string {
 	return registry === 'docker.io' ? 'docker.io' : 'ghcr.io';
 }
@@ -39,12 +31,6 @@ export function toolsImage(registry: string): string {
 export function trivyDbImages(registry: string): string[] {
 	const host = registryHost(registry);
 	return [`${host}/getarcaneapp/trivy-db:2`, `${host}/getarcaneapp/trivy-java-db:1`, `${host}/getarcaneapp/trivy-checks:1`];
-}
-
-export function updateCheckImage(registry: string, isLocalEnvironment: boolean): string | null {
-	if (registry === 'auto') return null;
-	const host = registry === 'public.ecr.aws' ? registry : registryHost(registry);
-	return `${host}/getarcaneapp/${isLocalEnvironment ? 'manager' : 'agent'}`;
 }
 
 export function buildImageReference(host: string, namespace: string, repositoryName: string, tag: string): string {

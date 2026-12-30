@@ -73,6 +73,8 @@
 		withoutFilters = false,
 		showArchived = false,
 		onToggleArchived,
+		onRowClick,
+		activeRowId = null,
 		onRetry,
 		refreshError,
 		availableTags = [],
@@ -84,6 +86,8 @@
 		withoutFilters?: boolean;
 		showArchived?: boolean;
 		onToggleArchived?: (checked: boolean) => void | Promise<void>;
+		onRowClick?: (item: ProjectRow, event: MouseEvent) => void;
+		activeRowId?: string | null;
 		onRetry: () => Promise<unknown>;
 		refreshError?: unknown;
 		availableTags?: ProjectTagOption[];
@@ -339,6 +343,7 @@
 		/>
 		<a
 			class="font-medium hover:underline"
+			data-row-primary-link
 			href={resolve(`/(app)/projects/[projectId]?env=${encodeURIComponent(item.environmentId)}`, { projectId: item.id })}
 		>
 			{item.name}
@@ -664,6 +669,8 @@
 	bind:selectedIds
 	bind:mobileFieldVisibility
 	{withoutFilters}
+	{onRowClick}
+	{activeRowId}
 	{onRetry}
 	{refreshError}
 	{columns}

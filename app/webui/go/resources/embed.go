@@ -2,5 +2,5 @@ package resources
 
 import "embed"
 
-//go:embed images providers
+//go:embed providers
 var FS embed.FS

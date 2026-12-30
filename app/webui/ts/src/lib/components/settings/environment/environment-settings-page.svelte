@@ -1,7 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 
-	import EnvironmentSettingsScopeBar from '#lib/components/settings/environment-settings-scope-bar.svelte';
 	import { EmptyState } from '#lib/components/states/index.js';
 	import { Spinner } from '#lib/components/ui/spinner/index.js';
 	import { setSettingsReadOnly } from '#lib/hooks/settings-form-context.js';
@@ -41,11 +40,6 @@
 <SettingsPageLayout {title} {description} showReadOnlyTag={readOnly}>
 	{#snippet mainContent()}
 		<div class="space-y-6">
-			<EnvironmentSettingsScopeBar
-				selectedId={scope.selectedId}
-				environments={scope.environments}
-				offlineCount={scope.offlineCount}
-			/>
 			{#if scope.isLoading}
 				<div class="flex h-32 items-center justify-center">
 					<Spinner class="size-8" />

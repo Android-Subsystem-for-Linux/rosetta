@@ -94,14 +94,12 @@ func (h *JobSchedulesHandler) runJob(ctx context.Context, input *JobActionInput)
 		return nil, huma.Error400BadRequest("Conflicting run IDs")
 	}
 	userID, _ := middleware.GetUserIDFromContext(ctx)
-	keyID, _ := ctx.Value(middleware.ContextKeyAPIKeyID).(string)
 	run, err := h.jobService.Submit(ctx, types.SchedulerRequest{
-		RunID:            cmp.Or(kit.FromPtr(input.Body).RunID, input.RequestID),
-		JobID:            input.JobID,
-		EnvironmentID:    input.ID,
-		Trigger:          kit.Ternary(h.jobService.cfg.AgentEnabled && userID == "agent", "remote", "manual"),
-		RequestedWithKey: keyID,
-		RequestedBy:      kit.Ternary(h.jobService.cfg.AgentEnabled && userID == "agent", "", userID),
+		RunID:         cmp.Or(kit.FromPtr(input.Body).RunID, input.RequestID),
+		JobID:         input.JobID,
+		EnvironmentID: input.ID,
+		Trigger:       kit.Ternary(h.jobService.cfg.AgentEnabled && userID == "agent", "remote", "manual"),
+		RequestedBy:   kit.Ternary(h.jobService.cfg.AgentEnabled && userID == "agent", "", userID),
 	})
 	if err != nil {
 		return nil, jobHTTPError(err)
@@ -208,7 +206,6 @@ func (h *JobSchedulesHandler) acknowledgeRun(ctx context.Context, environmentID,
 		*current = types.SchedulerRun{ //exhaustruct:enforce
 			ActivityEnvironmentID:   current.ActivityEnvironmentID,
 			ActivityID:              current.ActivityID,
-			RequestedWithKey:        current.RequestedWithKey,
 			ID:                      current.ID,
 			JobID:                   current.JobID,
 			EnvironmentID:           current.EnvironmentID,

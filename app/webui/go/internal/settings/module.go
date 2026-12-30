@@ -80,7 +80,7 @@ func RegisterSettings(api huma.API, h *SettingsHandler) {
 		Method:      http.MethodPatch,
 		Path:        "/agents/{id}/settings",
 		Summary:     "Update environment settings",
-		Description: "Update the environment-scoped settings for an environment. App-wide and authentication settings are rejected",
+		Description: "Update the environment-scoped settings for an environment. App-wide settings are rejected",
 		Tags:        []string{"Settings"},
 		Security:    handlerutil.DefaultOperationSecurity(),
 	}, authz.PermEnvironmentSettingsUpdate, h.UpdateEnvironmentSettings)
@@ -90,7 +90,7 @@ func RegisterSettings(api huma.API, h *SettingsHandler) {
 		Method:      http.MethodGet,
 		Path:        "/settings",
 		Summary:     "Get app-wide settings",
-		Description: "Get the app-wide settings owned by the manager, excluding authentication",
+		Description: "Get the app-wide settings owned by the manager",
 		Tags:        []string{"Settings"},
 		Security:    handlerutil.DefaultOperationSecurity(),
 	}, authz.PermSettingsRead, h.GetManagerSettings)
@@ -100,30 +100,10 @@ func RegisterSettings(api huma.API, h *SettingsHandler) {
 		Method:      http.MethodPatch,
 		Path:        "/settings",
 		Summary:     "Update app-wide settings",
-		Description: "Update the app-wide settings owned by the manager. Environment and authentication settings are rejected",
+		Description: "Update the app-wide settings owned by the manager. Environment settings are rejected",
 		Tags:        []string{"Settings"},
 		Security:    handlerutil.DefaultOperationSecurity(),
 	}, authz.PermSettingsUpdate, h.UpdateManagerSettings)
-
-	huma.Register(api, middleware.RequireGlobalAdmin(api, huma.Operation{
-		OperationID: "get-authentication-settings",
-		Method:      http.MethodGet,
-		Path:        "/settings/authentication",
-		Summary:     "Get authentication settings",
-		Description: "Get the local authentication and session settings. Requires a global admin",
-		Tags:        []string{"Settings"},
-		Security:    handlerutil.DefaultOperationSecurity(),
-	}), h.GetAuthenticationSettings)
-
-	huma.Register(api, middleware.RequireGlobalAdmin(api, huma.Operation{
-		OperationID: "update-authentication-settings",
-		Method:      http.MethodPatch,
-		Path:        "/settings/authentication",
-		Summary:     "Update authentication settings",
-		Description: "Update the local authentication and session settings. Requires a global admin",
-		Tags:        []string{"Settings"},
-		Security:    handlerutil.DefaultOperationSecurity(),
-	}), h.UpdateAuthenticationSettings)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "search-settings",

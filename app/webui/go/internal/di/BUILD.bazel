@@ -10,8 +10,6 @@ go_library(
     visibility = ["//app/webui/go:__subpackages__"],
     deps = [
         "//app/webui/go/internal/activity",
-        "//app/webui/go/internal/apikey",
-        "//app/webui/go/internal/appimages",
         "//app/webui/go/internal/auth",
         "//app/webui/go/internal/backup",
         "//app/webui/go/internal/build",
@@ -24,7 +22,6 @@ go_library(
         "//app/webui/go/internal/event",
         "//app/webui/go/internal/gitops",
         "//app/webui/go/internal/gitrepo",
-        "//app/webui/go/internal/group",
         "//app/webui/go/internal/health",
         "//app/webui/go/internal/image",
         "//app/webui/go/internal/imageupdate",
@@ -56,7 +53,6 @@ go_library(
         "//app/webui/go/pkg/activity",
         "//app/webui/go/pkg/authz",
         "//app/webui/go/pkg/francis",
-        "//app/webui/go/resources",
         "//app/webui/go/types",
         "@app_getarcane_kit//concurrency",
         "@app_getarcane_kit_docker//streams/bus",
@@ -72,8 +68,6 @@ go_test(
     embed = [":di"],
     deps = [
         "//app/webui/go/internal/activity",
-        "//app/webui/go/internal/apikey",
-        "//app/webui/go/internal/appimages",
         "//app/webui/go/internal/auth",
         "//app/webui/go/internal/backup",
         "//app/webui/go/internal/build",

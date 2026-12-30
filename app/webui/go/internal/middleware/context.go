@@ -16,12 +16,10 @@ type (
 )
 
 const (
-	HeaderAPIKey                                = "X-Api-Key" // #nosec G101: header name, not a credential
 	HeaderActivityBatchID                       = "X-Asl-Batch-Id"
 	HeaderUpdateInitiatorID                     = "X-Asl-Update-Initiator-Id"
 	HeaderUpdateInitiatorName                   = "X-Asl-Update-Initiator-Name"
 	HeaderUpdateInitiatorDisplayName            = "X-Asl-Update-Initiator-Display-Name"
-	ContextKeyAPIKeyID               ContextKey = "apiKeyID"
 	ContextKeyUserID                 ContextKey = "userID"
 	ContextKeyCurrentSessionID       ContextKey = "currentSessionID"
 	ContextKeyCurrentSessionSource   ContextKey = "currentSessionSource"
@@ -29,7 +27,6 @@ const (
 	ContextKeyUserPermissions        ContextKey = "userPermissions"
 	ContextKeyRemoteAddr             ContextKey = "remoteAddr"
 	ContextKeyCurrentUser            ContextKey = "currentUser"
-	ContextKeyAuthMethod             ContextKey = "authMethod"
 )
 
 func GetUserIDFromContext(ctx context.Context) (string, bool) {

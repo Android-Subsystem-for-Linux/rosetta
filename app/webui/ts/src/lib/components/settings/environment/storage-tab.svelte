@@ -17,7 +17,7 @@
 	import { environmentSettingsSchema } from './environment-form-schema';
 	import type { StorageTabProps } from './tab-props';
 
-	let { formInputs = $bindable(), settings, mixed, lock, environmentId }: StorageTabProps = $props();
+	let { formInputs = $bindable(), settings, lock, environmentId }: StorageTabProps = $props();
 
 	const readOnly = hasSettingsReadOnly() ? getSettingsReadOnly() : undefined;
 	let open = $state(false);
@@ -45,7 +45,7 @@
 	label: string,
 	info: string
 )}
-	<SettingsRow for={id} {label} layout="switch" {info} error={formInputs[key].error} lock={lock(key)} mixed={mixed(key)}>
+	<SettingsRow for={id} {label} layout="switch" {info} error={formInputs[key].error} lock={lock(key)}>
 		{#snippet children({ describedBy, errorId })}
 			<Input
 				{id}
@@ -55,7 +55,6 @@
 				max={100}
 				bind:value={formInputs[key].value}
 				aria-invalid={!!formInputs[key].error}
-				placeholder={mixed(key) ? m.mixed() : undefined}
 				aria-describedby={describedBy}
 				aria-errormessage={errorId}
 			/>
@@ -69,14 +68,12 @@
 			label={m.general_projects_directory_label()}
 			info={m.general_projects_directory_help()}
 			error={formInputs.projectsDirectory.error}
-			mixed={mixed('projectsDirectory')}
 		>
 			{#snippet children({ describedBy, errorId })}
 				<Input
 					id="projects-directory"
 					bind:value={formInputs.projectsDirectory.value}
 					aria-invalid={!!formInputs.projectsDirectory.error}
-					placeholder={mixed('projectsDirectory') ? m.mixed() : undefined}
 					aria-describedby={describedBy}
 					aria-errormessage={errorId}
 				/>
@@ -91,7 +88,6 @@
 				description={m.additional_project_directories_description()}
 				error={formInputs.projectsDirectories.error}
 				lock={lock('projectsDirectories')}
-				mixed={mixed('projectsDirectories')}
 			>
 				{#snippet children()}
 					<Button
@@ -132,7 +128,6 @@
 											bind:value={row.path}
 											aria-label={m.general_projects_directory_label()}
 											aria-invalid={!!formInputs.projectsDirectories.error}
-											placeholder={mixed('projectsDirectories') ? m.mixed() : undefined}
 											mono
 										/>
 										{#if missingPaths.has(row.path.trim())}
@@ -179,14 +174,12 @@
 			label={m.general_templates_directory_label()}
 			info={m.general_templates_directory_help()}
 			error={formInputs.templatesDirectory.error}
-			mixed={mixed('templatesDirectory')}
 		>
 			{#snippet children({ describedBy, errorId })}
 				<Input
 					id="templates-directory"
 					bind:value={formInputs.templatesDirectory.value}
 					aria-invalid={!!formInputs.templatesDirectory.error}
-					placeholder={mixed('templatesDirectory') ? m.mixed() : undefined}
 					aria-describedby={describedBy}
 					aria-errormessage={errorId}
 				/>
@@ -197,20 +190,17 @@
 			label={m.disk_usage_settings()}
 			info={m.disk_usage_settings_description()}
 			error={formInputs.diskUsagePath.error}
-			mixed={mixed('diskUsagePath')}
 		>
 			{#snippet children({ describedBy, errorId })}
 				<Input
 					id="disk-usage-path"
 					bind:value={formInputs.diskUsagePath.value}
 					aria-invalid={!!formInputs.diskUsagePath.error}
-					placeholder={mixed('diskUsagePath') ? m.mixed() : undefined}
 					aria-describedby={describedBy}
 					aria-errormessage={errorId}
 				/>
 			{/snippet}
 		</SettingsRow>
-		<!-- Agents on older versions do not report these settings. -->
 		{#if formInputs.dashboardDiskWarningPercent && formInputs.dashboardDiskCriticalPercent}
 			{@render diskThresholdRow(
 				'dashboardDiskWarningPercent',
@@ -230,13 +220,11 @@
 			label={m.general_follow_project_symlinks_label()}
 			description={m.general_follow_project_symlinks_help()}
 			layout="switch"
-			mixed={mixed('followProjectSymlinks')}
 		>
 			{#snippet children({ describedBy })}
 				<Switch
 					id="follow-project-symlinks"
 					bind:checked={formInputs.followProjectSymlinks.value}
-					data-mixed={!!mixed('followProjectSymlinks') || undefined}
 					aria-describedby={describedBy}
 				/>
 			{/snippet}
@@ -251,7 +239,6 @@
 			layout="switch"
 			info={m.docker_max_upload_size_description()}
 			error={formInputs.maxImageUploadSize.error}
-			mixed={mixed('maxImageUploadSize')}
 		>
 			{#snippet children({ describedBy, errorId })}
 				<Input
@@ -259,7 +246,6 @@
 					type="number"
 					bind:value={formInputs.maxImageUploadSize.value}
 					aria-invalid={!!formInputs.maxImageUploadSize.error}
-					placeholder={mixed('maxImageUploadSize') ? m.mixed() : undefined}
 					aria-describedby={describedBy}
 					aria-errormessage={errorId}
 				/>
@@ -272,7 +258,6 @@
 			layout="switch"
 			info={m.git_sync_max_files_help()}
 			error={formInputs.gitSyncMaxFiles.error}
-			mixed={mixed('gitSyncMaxFiles')}
 		>
 			{#snippet children({ describedBy, errorId })}
 				<Input
@@ -280,7 +265,6 @@
 					type="number"
 					bind:value={formInputs.gitSyncMaxFiles.value}
 					aria-invalid={!!formInputs.gitSyncMaxFiles.error}
-					placeholder={mixed('gitSyncMaxFiles') ? m.mixed() : undefined}
 					aria-describedby={describedBy}
 					aria-errormessage={errorId}
 				/>
@@ -292,7 +276,6 @@
 			layout="switch"
 			info={m.git_sync_max_total_size_help()}
 			error={formInputs.gitSyncMaxTotalSizeMb.error}
-			mixed={mixed('gitSyncMaxTotalSizeMb')}
 		>
 			{#snippet children({ describedBy, errorId })}
 				<Input
@@ -300,7 +283,6 @@
 					type="number"
 					bind:value={formInputs.gitSyncMaxTotalSizeMb.value}
 					aria-invalid={!!formInputs.gitSyncMaxTotalSizeMb.error}
-					placeholder={mixed('gitSyncMaxTotalSizeMb') ? m.mixed() : undefined}
 					aria-describedby={describedBy}
 					aria-errormessage={errorId}
 				/>
@@ -312,7 +294,6 @@
 			layout="switch"
 			info={m.git_sync_max_binary_size_help()}
 			error={formInputs.gitSyncMaxBinarySizeMb.error}
-			mixed={mixed('gitSyncMaxBinarySizeMb')}
 		>
 			{#snippet children({ describedBy, errorId })}
 				<Input
@@ -320,7 +301,6 @@
 					type="number"
 					bind:value={formInputs.gitSyncMaxBinarySizeMb.value}
 					aria-invalid={!!formInputs.gitSyncMaxBinarySizeMb.error}
-					placeholder={mixed('gitSyncMaxBinarySizeMb') ? m.mixed() : undefined}
 					aria-describedby={describedBy}
 					aria-errormessage={errorId}
 				/>
@@ -336,7 +316,6 @@
 			description={m.unmanaged_backup_retention_days_description()}
 			helpText={m.unmanaged_backup_retention_days_help()}
 			error={formInputs.unmanagedBackupRetentionDays.error}
-			mixed={mixed('unmanagedBackupRetentionDays')}
 		>
 			{#snippet children({ describedBy, errorId })}
 				<Input
@@ -344,7 +323,6 @@
 					type="number"
 					bind:value={formInputs.unmanagedBackupRetentionDays.value}
 					aria-invalid={!!formInputs.unmanagedBackupRetentionDays.error}
-					placeholder={mixed('unmanagedBackupRetentionDays') ? m.mixed() : undefined}
 					aria-describedby={describedBy}
 					aria-errormessage={errorId}
 				/>

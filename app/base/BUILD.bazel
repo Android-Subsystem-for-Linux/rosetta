@@ -324,13 +324,17 @@ kt_jvm_library(
     srcs = _UNIT_TEST_SRCS,
     associates = [":app_impl"],
     deps = [
+        "//app/webui/kotlin",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "//contracts/proto:dashboard_jvm",
         "//framework/foundation/kotlin/core",
+        "//framework/process/runtime",
+        "//runtime/engine/kotlin/api",
         "@android_maven//:androidx_core_core_ktx",
         "@android_maven//:androidx_lifecycle_lifecycle_common",
         "@android_maven//:androidx_lifecycle_lifecycle_runtime",
         "@android_maven//:junit_junit",
+        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
     ],
 )
 
@@ -349,6 +353,12 @@ java_test(
 java_test(
     name = "dashboard_browser_pause_test",
     test_class = "com.github.asl.rosetta.dashboard.DashboardBrowserPauseTest",
+    runtime_deps = [":app_unit_tests_lib"],
+)
+
+java_test(
+    name = "dashboard_shell_upgrade_test",
+    test_class = "com.github.asl.rosetta.dashboard.DashboardShellUpgradeTest",
     runtime_deps = [":app_unit_tests_lib"],
 )
 

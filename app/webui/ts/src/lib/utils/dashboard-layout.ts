@@ -164,6 +164,43 @@ export function moveWidget(
 	);
 }
 
+/** Swaps the visual order of two visible widgets so mobile Up/Down controls update layout deterministically. */
+export function reorderDashboardWidget(
+	layout: DashboardWidget[],
+	firstId: string,
+	secondId: string,
+	environmentsView: EnvironmentsBoardView = 'table'
+): DashboardWidget[] {
+	const first = layout.find((widget) => widget.id === firstId && !widget.hidden);
+	const second = layout.find((widget) => widget.id === secondId && !widget.hidden);
+	if (!first || !second || first.id === second.id) return layout;
+
+	const firstWasBefore = first.y < second.y || (first.y === second.y && first.x <= second.x);
+	const nextEarlier = firstWasBefore ? second : first;
+	const nextLater = firstWasBefore ? first : second;
+
+	let earlierPatch: Pick<DashboardWidgetLayout, 'x' | 'y'>;
+	let laterPatch: Pick<DashboardWidgetLayout, 'x' | 'y'>;
+	if (first.y === second.y) {
+		const minX = Math.min(first.x, second.x);
+		earlierPatch = { x: minX, y: first.y };
+		laterPatch =
+			minX + nextEarlier.w + nextLater.w <= GRID_COLUMNS
+				? { x: minX + nextEarlier.w, y: first.y }
+				: { x: clamp(nextLater.x, 0, GRID_COLUMNS - nextLater.w), y: first.y + nextEarlier.h };
+	} else {
+		earlierPatch = { x: clamp(nextLater.x, 0, GRID_COLUMNS - nextEarlier.w), y: nextLater.y };
+		laterPatch = { x: clamp(nextEarlier.x, 0, GRID_COLUMNS - nextLater.w), y: Math.max(nextEarlier.y, nextLater.y + 1) };
+	}
+
+	const swapped = layout.map((widget) => {
+		if (widget.id === nextEarlier.id) return clampWidget({ ...widget, ...earlierPatch }, environmentsView);
+		if (widget.id === nextLater.id) return clampWidget({ ...widget, ...laterPatch }, environmentsView);
+		return widget;
+	});
+	return settleLayout(swapped, nextEarlier.id);
+}
+
 function freeSpot(layout: DashboardWidgetLayout[], widget: DashboardWidgetLayout) {
 	const visible = layout.filter((entry) => !entry.hidden);
 	for (let y = 0; ; y++) {

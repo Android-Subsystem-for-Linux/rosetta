@@ -14,7 +14,6 @@ import (
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/api/handlers"
 	activityInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/activity"
-	apikeyInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/apikey"
 	authInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/auth"
 	buildInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/build"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
@@ -67,7 +66,6 @@ type (
 		Port               *portInternal.PortService
 		ImageUpdate        *imageupdateInternal.Module
 		AuthService        *authInternal.AuthService
-		ApiKeyService      *apikeyInternal.ApiKeyService
 		RoleService        *roleInternal.RoleService
 		Docker             *dockerInternal.DockerClientService
 		ContainerRegistry  *registryInternal.Module
@@ -123,16 +121,9 @@ func SetupAPI(p SetupParams) *authz.OperationRecorder {
 			BearerFormat: "JWT",
 			Description:  "JWT Bearer token authentication",
 		},
-		"ApiKeyAuth": {
-			Type:        "apiKey",
-			In:          "header",
-			Name:        "X-API-Key",
-			Description: "API Key authentication",
-		},
 	}
 	humaConfig.Security = []map[string][]string{
 		{"BearerAuth": {}},
-		{"ApiKeyAuth": {}},
 	}
 	for t, alias := range schemaTypeAliases {
 		humaConfig.Components.Schemas.RegisterTypeAlias(t, alias)
@@ -141,11 +132,10 @@ func SetupAPI(p SetupParams) *authz.OperationRecorder {
 	api := &authz.OperationRecorder{API: humaecho.NewWithGroup(p.Echo, p.Group, humaConfig)}
 
 	api.UseMiddleware(authInternal.NewHumaMiddleware(authInternal.HumaMiddlewareParams{
-		API:           api,
-		AuthService:   p.Deps.AuthService,
-		APIKeyService: p.Deps.ApiKeyService,
-		PermResolver:  p.Deps.RoleService,
-		Config:        p.Config,
+		API:          api,
+		AuthService:  p.Deps.AuthService,
+		PermResolver: p.Deps.RoleService,
+		Config:       p.Config,
 	}))
 	api.UseMiddleware(middleware.NewActivityBatchID())
 	registerNormalization(api)

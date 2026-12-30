@@ -16,6 +16,7 @@
 	import { IsMobile } from '#lib/hooks/is-mobile.svelte.js';
 	import { AlertIcon, CodeIcon, EyeOnIcon, FileTextIcon, SearchIcon, ArrowsUpDownIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
+	import { openExternalUrl } from '#lib/rosetta/shell.js';
 
 	let {
 		title,
@@ -124,14 +125,14 @@
 	function handleEditorClick(event: MouseEvent) {
 		if (!editUrl || !isEditorText(event.target)) return;
 		if (!window.getSelection()?.isCollapsed) return;
-		window.open(editUrl, '_blank', 'noopener,noreferrer');
+		void openExternalUrl(editUrl);
 	}
 
 	function handleEditorKeydown(event: KeyboardEvent) {
 		if (!editUrl || event.key !== 'Enter') return;
 		if (event.target !== event.currentTarget && !isEditorText(event.target)) return;
 		event.preventDefault();
-		window.open(editUrl, '_blank', 'noopener,noreferrer');
+		void openExternalUrl(editUrl);
 	}
 </script>
 

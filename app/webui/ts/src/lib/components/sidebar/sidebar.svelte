@@ -6,42 +6,32 @@
 	import type { ComponentProps } from 'svelte';
 
 	import ActivityCenterTrigger from '#lib/components/activity/activity-center-trigger.svelte';
-	import EnvironmentFilter from '#lib/components/environment-filter.svelte';
 	import * as Sidebar from '#lib/components/ui/sidebar/index.js';
 	import { useSidebar } from '#lib/components/ui/sidebar/index.js';
 	import * as Tooltip from '#lib/components/ui/tooltip/index.js';
 	import { SearchIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
-	import settingsStore from '#lib/stores/config-store.svelte.js';
 	import userStore from '#lib/stores/user-store.svelte.js';
 	import type { PermissionsManifest } from '#lib/types/role.js';
 	import type { User } from '#lib/types/user.js';
-	import type { VersionInfo } from '#lib/types/version.js';
 
 	import SidebarItemGroup from './sidebar-itemgroup.svelte';
 	import SidebarLogo from './sidebar-logo.svelte';
 	import SidebarPinButton from './sidebar-pin-button.svelte';
-	import SidebarUpdatebanner from './sidebar-updatebanner.svelte';
-	import SidebarUser from './sidebar-user.svelte';
 
 	let {
 		ref = $bindable(null),
 		collapsible = 'icon',
 		variant = 'floating',
 		user,
-		versionInformation,
 		permissionsManifest = null,
 		onOpenSearch,
 		...restProps
 	}: ComponentProps<typeof Sidebar.Root> & {
-		versionInformation: VersionInfo;
 		user?: User | null;
 		permissionsManifest?: PermissionsManifest | null;
 		onOpenSearch: () => void;
 	} = $props();
-
-	const autoLogin = settingsStore.autoLoginEnabled;
-	const autoLoginEnabled = $derived(autoLogin.current);
 
 	const sidebar = useSidebar();
 
@@ -77,7 +67,6 @@
 					</Tooltip.Trigger>
 					<Tooltip.Content side={isCollapsed ? 'right' : 'bottom'}>{m.quick_search()}</Tooltip.Content>
 				</Tooltip.Root>
-				<EnvironmentFilter {isCollapsed} />
 			</div>
 		</div>
 		{#if isCollapsed}
@@ -99,23 +88,16 @@
 		{/if}
 	</Sidebar.Content>
 	<Sidebar.Footer collapsed={isCollapsed}>
-		<SidebarUpdatebanner {isCollapsed} {versionInformation} debug={false} />
 		{#if isCollapsed}
 			<div class="flex flex-col items-center gap-1">
 				<ActivityCenterTrigger collapsed compact />
-				{#if effectiveUser}
-					<SidebarUser {isCollapsed} user={effectiveUser} {autoLoginEnabled} />
-				{/if}
 				<SidebarPinButton class="size-9.5" />
 			</div>
 		{:else}
-			<ActivityCenterTrigger compact />
 			<div class="flex items-center gap-1">
-				{#if effectiveUser}
-					<div class="min-w-0 flex-1">
-						<SidebarUser {isCollapsed} user={effectiveUser} {autoLoginEnabled} />
-					</div>
-				{/if}
+				<div class="min-w-0 flex-1">
+					<ActivityCenterTrigger compact />
+				</div>
 				<SidebarPinButton class="ml-auto size-9.5 shrink-0" />
 			</div>
 		{/if}

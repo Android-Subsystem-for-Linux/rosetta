@@ -1,5 +1,3 @@
-export type UpdateCheckRegistry = 'auto' | 'ghcr.io' | 'docker.io' | 'public.ecr.aws';
-
 export type ProjectsDirectoryEntry = {
 	path: string;
 	enabled: boolean;
@@ -69,32 +67,12 @@ export type Settings = {
 	unmanagedBackupRetentionDays: number;
 	projectWorkspaceMaxFileSizeMb?: number;
 	volumeWorkspaceMaxFileSizeMb?: number;
-	baseServerUrl: string;
-	enableGravatar: boolean;
-	experimentalFeaturesEnabled: boolean;
-	developmentBrandingEnabled: boolean;
-	customLogoHash?: string;
-	customLogoFullHash?: string;
-	customFaviconHash?: string;
-	customPwaIconHash?: string;
 	notificationsIncludeReleaseLinks?: boolean;
-	avatarMaxUploadSizeMb: number;
-	allEnvironmentsLimit: number;
-	frontendCacheMinutes: number;
 	defaultShell: string;
 	dockerHost: string;
 	autoInjectEnv: boolean;
 
-	authLocalEnabled: boolean;
-	authSessionTimeout: number;
-	authPasswordMinLength: number;
-	authPasswordRequireUppercase: boolean;
-	authPasswordRequireLowercase: boolean;
-	authPasswordRequireNumber: boolean;
-	authPasswordRequireSymbol: boolean;
-	hstsEnabled: boolean;
 	toolsImageRegistry: 'ghcr.io' | 'docker.io';
-	updateCheckRegistry: UpdateCheckRegistry;
 	trivyDbRegistry: 'ghcr.io' | 'docker.io';
 	trivyNetwork: string;
 	trivySecurityOpts: string;
@@ -138,7 +116,6 @@ export type Settings = {
 	httpClientTimeout: number;
 	registryTimeout: number;
 	registryTagTimeout: number;
-	proxyRequestTimeout: number;
 	containerOperationTimeout: number;
 	imageOperationTimeout: number;
 	volumeOperationTimeout: number;
@@ -151,15 +128,12 @@ export type Settings = {
 	buildDefaultPull?: boolean;
 	buildDefaultNoCache?: boolean;
 	buildTimeout: number;
-	// Missing on agents that predate the setting.
 	buildHistoryRetentionDays?: number;
 	depotProjectId: string;
 	depotToken?: string;
 };
 
 export type SettingKey = keyof Settings;
-
-export type BrandImageSlot = 'mark' | 'full' | 'favicon' | 'pwa';
 
 export interface SettingState {
 	key: string;
@@ -170,7 +144,7 @@ export interface SettingState {
 	locked: boolean;
 	lockReason?: 'env' | 'readOnly';
 	sensitive: boolean;
-	scope: 'manager' | 'authentication' | 'environment';
+	scope: 'manager' | 'environment';
 	envName: string;
 }
 

@@ -6,6 +6,7 @@
 	import { Switch } from '#lib/components/ui/switch/index.js';
 	import { RegistryIcon, CommunityIcon, ExternalLinkIcon, AlertIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
+	import { openExternalUrl } from '#lib/rosetta/shell.js';
 	import type { TemplateRegistry } from '#lib/types/template.js';
 
 	let {
@@ -94,7 +95,7 @@
 							<WebuiButton
 								action="base"
 								tone="outline"
-								onclick={() => window.open(registry.url, '_blank', 'noopener,noreferrer')}
+								onclick={() => void openExternalUrl(registry.url)}
 							>
 								<ExternalLinkIcon class="size-4" />
 							</WebuiButton>

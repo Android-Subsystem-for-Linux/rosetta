@@ -122,14 +122,6 @@ func (h *SettingsHandler) UpdateManagerSettings(ctx context.Context, input *Upda
 	return h.updateScoped(ctx, SettingScopeManager, input.Body)
 }
 
-func (h *SettingsHandler) GetAuthenticationSettings(ctx context.Context, _ *struct{}) (*SettingsSnapshotOutput, error) {
-	return h.scopedSnapshot(ctx, SettingScopeAuthentication), nil
-}
-
-func (h *SettingsHandler) UpdateAuthenticationSettings(ctx context.Context, input *UpdateScopedSettingsInput) (*SettingsSnapshotOutput, error) {
-	return h.updateScoped(ctx, SettingScopeAuthentication, input.Body)
-}
-
 func (h *SettingsHandler) scopedSnapshot(ctx context.Context, scope SettingScope) *SettingsSnapshotOutput {
 	snapshot := h.settingsService.SettingsSnapshot(SettingVisibilityAll, scope)
 	return &SettingsSnapshotOutput{Body: types.SettingsSnapshot{

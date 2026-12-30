@@ -8,7 +8,7 @@
 	import SettingsPanels from '../settings-panels.svelte';
 	import type { LockableFormTabProps } from './tab-props';
 
-	let { formInputs = $bindable(), lock, mixed }: LockableFormTabProps = $props();
+	let { formInputs = $bindable(), lock }: LockableFormTabProps = $props();
 
 	type MetricsSwitchKey = 'metricsEnabled' | 'metricsAlertsEnabled';
 	type MetricsNumberKey =
@@ -22,23 +22,15 @@
 </script>
 
 {#snippet switchRow(key: MetricsSwitchKey, id: string, label: string, description: string)}
-	<SettingsRow for={id} {label} {description} layout="switch" lock={lock(key)} mixed={mixed(key)}>
+	<SettingsRow for={id} {label} {description} layout="switch" lock={lock(key)}>
 		{#snippet children({ describedBy })}
-			<Switch {id} bind:checked={formInputs[key].value} aria-describedby={describedBy} data-mixed={!!mixed(key) || undefined} />
+			<Switch {id} bind:checked={formInputs[key].value} aria-describedby={describedBy} />
 		{/snippet}
 	</SettingsRow>
 {/snippet}
 
 {#snippet numberRow(key: MetricsNumberKey, id: string, label: string, description: string, min: number, max: number)}
-	<SettingsRow
-		for={id}
-		{label}
-		layout="switch"
-		info={description}
-		error={formInputs[key].error}
-		lock={lock(key)}
-		mixed={mixed(key)}
-	>
+	<SettingsRow for={id} {label} layout="switch" info={description} error={formInputs[key].error} lock={lock(key)}>
 		{#snippet children({ describedBy, errorId })}
 			<Input
 				{id}
@@ -48,7 +40,6 @@
 				{max}
 				bind:value={formInputs[key].value}
 				aria-invalid={!!formInputs[key].error}
-				placeholder={mixed(key) ? m.mixed() : undefined}
 				aria-describedby={describedBy}
 				aria-errormessage={errorId}
 			/>
@@ -57,7 +48,6 @@
 {/snippet}
 
 {#snippet history()}
-	<!-- Agents on older versions do not report these settings. -->
 	{#if formInputs.metricsEnabled}
 		<SettingsSection>
 			{@render switchRow('metricsEnabled', 'metrics-enabled', m.common_enabled(), m.metrics_history_description())}

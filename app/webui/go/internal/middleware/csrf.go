@@ -32,8 +32,7 @@ func (m *CSRFMiddleware) Add() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			req := c.Request()
-			if strings.HasPrefix(req.Header.Get("Authorization"), "Bearer ") ||
-				req.Header.Get(HeaderAPIKey) != "" {
+			if strings.HasPrefix(req.Header.Get("Authorization"), "Bearer ") {
 				return next(c)
 			}
 			if err := cop.Check(req); err != nil {

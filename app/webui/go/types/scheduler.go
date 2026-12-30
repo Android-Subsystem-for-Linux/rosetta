@@ -181,12 +181,11 @@ type (
 	}
 
 	SchedulerRequest struct {
-		RunID            string `json:"runId,omitempty"`
-		JobID            string `json:"jobId"`
-		EnvironmentID    string `json:"environmentId"`
-		Trigger          string `json:"trigger"`
-		RequestedWithKey string `json:"requestedWithKey,omitempty"`
-		RequestedBy      string `json:"requestedBy,omitempty"`
+		RunID         string `json:"runId,omitempty"`
+		JobID         string `json:"jobId"`
+		EnvironmentID string `json:"environmentId"`
+		Trigger       string `json:"trigger"`
+		RequestedBy   string `json:"requestedBy,omitempty"`
 	}
 
 	SchedulerAttempt struct {
@@ -206,7 +205,6 @@ type (
 		LastConfirmedAt         *time.Time         `json:"lastConfirmedAt,omitempty"`
 		ActivityEnvironmentID   string             `json:"activityEnvironmentId,omitempty"`
 		ActivityID              string             `json:"activityId,omitempty"`
-		RequestedWithKey        string             `json:"requestedWithKey,omitempty"`
 		ID                      string             `json:"id"`
 		JobID                   string             `json:"jobId"`
 		EnvironmentID           string             `json:"environmentId"`

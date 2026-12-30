@@ -25,7 +25,6 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/validation"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
 
@@ -76,37 +75,13 @@ func TestSettingsService_GetSettings_UsesCachedSnapshotWithoutDatabase(t *testin
 	svc, err := newSettingsServiceForTest(t, ctx, db)
 	require.NoError(t, err)
 
-	require.NoError(t, svc.UpdateSetting(ctx, "baseServerUrl", "http://cached"))
+	require.NoError(t, svc.UpdateSetting(ctx, "defaultShell", "/bin/bash"))
 
 	// GetSettings should clone the in-memory snapshot and not touch the database.
 	svc.db = nil
 
 	settingsCfg := svc.GetSettingsConfig()
-	require.Equal(t, "http://cached", settingsCfg.BaseServerURL.Value)
-}
-
-func TestSettingsServiceUpdateSettingsRejectsDisablingLocalAuth(t *testing.T) {
-	ctx := t.Context()
-	svc, err := newSettingsServiceForTest(t, ctx, setupSettingsTestDB(t))
-	require.NoError(t, err)
-
-	err = svc.UpdateSettings(ctx, types.SettingsUpdate{"authLocalEnabled": "false"})
-	require.ErrorIs(t, err, common.ErrValidation)
-	fieldErr, ok := errors.AsType[*types.FieldError](err)
-	require.True(t, ok)
-	require.Equal(t, "authLocalEnabled", fieldErr.Field)
-	require.Equal(t, "true", svc.GetSettingsConfig().AuthLocalEnabled.Value)
-}
-
-func TestSettingsServiceUpdateSettingsAllowsUnrelatedChangesWhenEnvDisablesLocalAuth(t *testing.T) {
-	t.Setenv("WEBUI_AUTH_LOCAL_ENABLED", "false")
-
-	ctx := t.Context()
-	svc, err := newSettingsServiceForTest(t, ctx, setupSettingsTestDB(t))
-	require.NoError(t, err)
-
-	require.NoError(t, svc.UpdateSettings(ctx, types.SettingsUpdate{"dockerApiTimeout": "45"}))
-	require.Equal(t, "45", svc.GetSettingsConfig().DockerAPITimeout.Value)
+	require.Equal(t, "/bin/bash", settingsCfg.DefaultShell.Value)
 }
 
 func TestSettingsServiceValidateScope(t *testing.T) {
@@ -121,14 +96,9 @@ func TestSettingsServiceValidateScope(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "environment key in environment scope", scope: SettingScopeEnvironment, key: "dockerApiTimeout"},
-		{name: "manager key in environment scope", scope: SettingScopeEnvironment, key: "experimentalFeaturesEnabled", wantErr: true},
-		{name: "auth key in environment scope", scope: SettingScopeEnvironment, key: "authSessionTimeout", wantErr: true},
-		{name: "manager key in manager scope", scope: SettingScopeManager, key: "experimentalFeaturesEnabled"},
-		{name: "auth key in manager scope", scope: SettingScopeManager, key: "authSessionTimeout", wantErr: true},
-		{name: "local auth key in manager scope", scope: SettingScopeManager, key: "authLocalEnabled", wantErr: true},
+		{name: "manager key in environment scope", scope: SettingScopeEnvironment, key: "notificationsIncludeReleaseLinks", wantErr: true},
+		{name: "manager key in manager scope", scope: SettingScopeManager, key: "notificationsIncludeReleaseLinks"},
 		{name: "environment key in manager scope", scope: SettingScopeManager, key: "dockerApiTimeout", wantErr: true},
-		{name: "auth key in authentication scope", scope: SettingScopeAuthentication, key: "authSessionTimeout"},
-		{name: "manager key in authentication scope", scope: SettingScopeAuthentication, key: "experimentalFeaturesEnabled", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -159,19 +129,13 @@ func TestSettingsServiceSettingsSnapshotFiltersByScope(t *testing.T) {
 		return out
 	}
 
-	authentication := keys(SettingScopeAuthentication)
-	require.Subset(t, authentication, []string{"authLocalEnabled", "authSessionTimeout"})
-	require.NotContains(t, authentication, "experimentalFeaturesEnabled")
-
 	manager := keys(SettingScopeManager)
-	require.Subset(t, manager, []string{"frontendCacheMinutes", "developmentBrandingEnabled", "experimentalFeaturesEnabled"})
-	require.NotContains(t, manager, "authLocalEnabled")
+	require.Subset(t, manager, []string{"notificationsIncludeReleaseLinks"})
 	require.NotContains(t, manager, "dockerHost")
 
 	environment := keys(SettingScopeEnvironment)
 	require.Subset(t, environment, []string{"dockerHost", "dockerApiTimeout", "depotToken", "projectsDirectory"})
-	require.NotContains(t, environment, "experimentalFeaturesEnabled")
-	require.NotContains(t, environment, "authLocalEnabled")
+	require.NotContains(t, environment, "notificationsIncludeReleaseLinks")
 }
 
 func TestSettingsServiceUpdateSettingsRejectsTrivyServerChangeWithStoredToken(t *testing.T) {
@@ -374,7 +338,7 @@ func TestSettingsService_SnapshotSources(t *testing.T) {
 	ctx := t.Context()
 	db := setupSettingsTestDB(t)
 	t.Setenv("WEBUI_TRIVY_NETWORK", "arcane-external")
-	require.NoError(t, db.Create(&SettingVariable{Key: "baseServerUrl", Value: "https://db.example"}).Error)
+	require.NoError(t, db.Create(&SettingVariable{Key: "defaultShell", Value: "/bin/bash"}).Error)
 	require.NoError(t, db.Create(&SettingVariable{Key: "trivyNetwork", Value: "db-network"}).Error)
 
 	svc, err := newSettingsServiceForTest(t, ctx, db)
@@ -382,11 +346,11 @@ func TestSettingsService_SnapshotSources(t *testing.T) {
 
 	_, byKey := settingsFields()
 	sources := svc.snapshot.Load().sources
-	require.Equal(t, SourceDefault, sources[byKey["defaultShell"].position])
-	require.Equal(t, SourceDB, sources[byKey["baseServerUrl"].position])
+	require.Equal(t, SourceDefault, sources[byKey["buildProvider"].position])
+	require.Equal(t, SourceDB, sources[byKey["defaultShell"].position])
 	require.Equal(t, SourceEnv, sources[byKey["trivyNetwork"].position])
-	require.Equal(t, "/bin/sh", svc.GetStringSetting(ctx, "defaultShell"))
-	require.Equal(t, "https://db.example", svc.GetStringSetting(ctx, "baseServerUrl"))
+	require.Equal(t, "local", svc.GetStringSetting(ctx, "buildProvider"))
+	require.Equal(t, "/bin/bash", svc.GetStringSetting(ctx, "defaultShell"))
 	require.Equal(t, "arcane-external", svc.GetStringSetting(ctx, "trivyNetwork"))
 }
 
@@ -394,7 +358,7 @@ func TestSettingsService_InvalidStoredValueFallsBackToDefault(t *testing.T) {
 	ctx := t.Context()
 	db := setupSettingsTestDB(t)
 	require.NoError(t, db.Create(&SettingVariable{Key: "autoHealInterval", Value: "not a cron"}).Error)
-	require.NoError(t, db.Create(&SettingVariable{Key: "enableGravatar", Value: "yes"}).Error)
+	require.NoError(t, db.Create(&SettingVariable{Key: "autoInjectEnv", Value: "yes"}).Error)
 
 	svc, err := newSettingsServiceForTest(t, ctx, db)
 	require.NoError(t, err)
@@ -402,38 +366,38 @@ func TestSettingsService_InvalidStoredValueFallsBackToDefault(t *testing.T) {
 	_, byKey := settingsFields()
 	require.Equal(t, SourceDefault, svc.snapshot.Load().sources[byKey["autoHealInterval"].position])
 	require.Equal(t, "*/5 * * * *", svc.GetStringSetting(ctx, "autoHealInterval"))
-	require.False(t, svc.GetBoolSetting(ctx, "enableGravatar"))
+	require.False(t, svc.GetBoolSetting(ctx, "autoInjectEnv"))
 }
 
 func TestSettingsService_EnvLockRejectsChangesAndAllowsSameValue(t *testing.T) {
 	ctx := t.Context()
 	db := setupSettingsTestDB(t)
-	t.Setenv("WEBUI_ENABLE_GRAVATAR", "false")
+	t.Setenv("WEBUI_AUTO_INJECT_ENV", "false")
 
 	svc, err := newSettingsServiceForTest(t, ctx, db)
 	require.NoError(t, err)
 
-	locked, reason := svc.IsLocked("enableGravatar")
+	locked, reason := svc.IsLocked("autoInjectEnv")
 	require.True(t, locked)
 	require.Equal(t, LockReasonEnv, reason)
-	locked, _ = svc.IsLocked("authSessionTimeout")
+	locked, _ = svc.IsLocked("dockerApiTimeout")
 	require.False(t, locked)
 	locked, _ = svc.IsLocked("instanceId")
 	require.False(t, locked)
 
-	err = svc.UpdateSettings(ctx, types.SettingsUpdate{"enableGravatar": "true"})
+	err = svc.UpdateSettings(ctx, types.SettingsUpdate{"autoInjectEnv": "true"})
 	require.ErrorIs(t, err, common.ErrValidation)
-	require.ErrorContains(t, err, "WEBUI_ENABLE_GRAVATAR")
+	require.ErrorContains(t, err, "WEBUI_AUTO_INJECT_ENV")
 
 	err = svc.UpdateSettings(ctx, types.SettingsUpdate{
-		"enableGravatar":     "false",
-		"authSessionTimeout": "120",
+		"autoInjectEnv":    "false",
+		"dockerApiTimeout": "120",
 	})
 	require.NoError(t, err)
-	require.Equal(t, 120, svc.GetIntSetting(ctx, "authSessionTimeout"))
+	require.Equal(t, 120, svc.GetIntSetting(ctx, "dockerApiTimeout"))
 
 	var count int64
-	require.NoError(t, db.Model(&SettingVariable{}).Where("key = ?", "enableGravatar").Count(&count).Error)
+	require.NoError(t, db.Model(&SettingVariable{}).Where("key = ?", "autoInjectEnv").Count(&count).Error)
 	require.Zero(t, count)
 }
 
@@ -446,50 +410,20 @@ func TestSettingsService_ReadOnlyGate(t *testing.T) {
 	svc, err := newSettingsServiceForTest(t, ctx, db)
 	require.NoError(t, err)
 
-	locked, reason := svc.IsLocked("baseServerUrl")
+	locked, reason := svc.IsLocked("defaultShell")
 	require.True(t, locked)
 	require.Equal(t, LockReasonReadOnly, reason)
 	_, reason = svc.IsLocked("trivyNetwork")
 	require.Equal(t, LockReasonEnv, reason)
 
-	err = svc.UpdateSettings(ctx, types.SettingsUpdate{"baseServerUrl": "https://changed.example"})
+	err = svc.UpdateSettings(ctx, types.SettingsUpdate{"defaultShell": "/bin/zsh"})
 	require.ErrorIs(t, err, common.ErrValidation)
 	require.ErrorContains(t, err, "UI configuration is disabled")
 	err = svc.UpdateSettingValues(ctx, []types.SettingUpdate{{Key: "pollingInterval", Value: "*/10 * * * *"}})
 	require.ErrorIs(t, err, common.ErrValidation)
 
-	err = svc.UpdateSettings(ctx, types.SettingsUpdate{"baseServerUrl": "http://localhost"})
+	err = svc.UpdateSettings(ctx, types.SettingsUpdate{"defaultShell": "/bin/sh"})
 	require.NoError(t, err)
-}
-
-func TestSettingsService_PasswordPolicy(t *testing.T) {
-	ctx := t.Context()
-	db := setupSettingsTestDB(t)
-	svc, err := newSettingsServiceForTest(t, ctx, db)
-	require.NoError(t, err)
-
-	require.Equal(t, validation.PasswordPolicy{
-		MinLength:        12,
-		RequireUppercase: true,
-		RequireLowercase: true,
-		RequireNumber:    true,
-		RequireSymbol:    true,
-	}, svc.GetSettingsConfig().PasswordPolicy())
-
-	require.ErrorIs(t, svc.UpdateSetting(ctx, "authPasswordMinLength", "7"), common.ErrValidation)
-	require.ErrorIs(t, svc.UpdateSetting(ctx, "authPasswordMinLength", "129"), common.ErrValidation)
-	require.ErrorIs(t, svc.UpdateSetting(ctx, "authPasswordRequireSymbol", "maybe"), common.ErrValidation)
-
-	require.NoError(t, svc.UpdateSettings(ctx, types.SettingsUpdate{
-		"authPasswordMinLength":        "16",
-		"authPasswordRequireUppercase": "false",
-		"authPasswordRequireSymbol":    "false",
-	}))
-	require.Equal(t, validation.PasswordPolicy{
-		MinLength:        16,
-		RequireLowercase: true,
-		RequireNumber:    true,
-	}, svc.GetSettingsConfig().PasswordPolicy())
 }
 
 func TestSettingsService_UpdateSettingRejectsInvalidCronBeforePersistence(t *testing.T) {
@@ -516,10 +450,10 @@ func TestSettingsService_UpdateSetting_RefreshesCachedSnapshot(t *testing.T) {
 	svc, err := newSettingsServiceForTest(t, ctx, db)
 	require.NoError(t, err)
 
-	require.Equal(t, "http://localhost", svc.GetSettingsConfig().BaseServerURL.Value)
-	require.NoError(t, svc.UpdateSetting(ctx, "baseServerUrl", "https://arcane.test"))
+	require.Equal(t, "/bin/sh", svc.GetSettingsConfig().DefaultShell.Value)
+	require.NoError(t, svc.UpdateSetting(ctx, "defaultShell", "/bin/bash"))
 
-	require.Equal(t, "https://arcane.test", svc.GetSettingsConfig().BaseServerURL.Value)
+	require.Equal(t, "/bin/bash", svc.GetSettingsConfig().DefaultShell.Value)
 }
 
 func TestSettingsService_UpdateSettings_PruneModesDoNotTriggerScheduledPruneCallback(t *testing.T) {
@@ -597,18 +531,18 @@ func TestSettingsServiceActorPublishesSnapshotBeforeAsynchronousNotification(t *
 
 	callbackStarted := make(chan string, 1)
 	releaseCallback := make(chan struct{})
-	svc.SubscribeSettingsChanges([]string{"baseServerUrl"}, func(_ []types.SettingUpdate) {
-		callbackStarted <- svc.GetSettingsConfig().BaseServerURL.Value
+	svc.SubscribeSettingsChanges([]string{"defaultShell"}, func(_ []types.SettingUpdate) {
+		callbackStarted <- svc.GetSettingsConfig().DefaultShell.Value
 		<-releaseCallback
 	})
 
 	updateResult := make(chan error, 1)
 	go func() {
-		updateErr := svc.UpdateSettings(ctx, types.SettingsUpdate{"baseServerUrl": "https://actor.example"})
+		updateErr := svc.UpdateSettings(ctx, types.SettingsUpdate{"defaultShell": "/bin/zsh"})
 		updateResult <- updateErr
 	}()
 
-	require.Equal(t, "https://actor.example", <-callbackStarted)
+	require.Equal(t, "/bin/zsh", <-callbackStarted)
 	select {
 	case updateErr := <-updateResult:
 		require.NoError(t, updateErr)
@@ -781,9 +715,9 @@ func TestSettingsService_LoadDatabaseSettings_UIConfigurationDisabled_Env(t *tes
 	t.Setenv("WEBUI_UI_CONFIGURATION_DISABLED", "true")
 	t.Setenv("WEBUI_PROJECTS_DIRECTORY", "env/projects")
 	// One value as a variable, one as a Docker secret file.
-	baseURLFile := filepath.Join(t.TempDir(), "base-server-url")
-	require.NoError(t, os.WriteFile(baseURLFile, []byte("https://env.example\n"), 0o600))
-	t.Setenv("WEBUI_BASE_SERVER_URL_FILE", baseURLFile)
+	shellFile := filepath.Join(t.TempDir(), "default-shell")
+	require.NoError(t, os.WriteFile(shellFile, []byte("/bin/zsh\n"), 0o600))
+	t.Setenv("WEBUI_DEFAULT_SHELL_FILE", shellFile)
 
 	ctx := t.Context()
 	db := setupSettingsTestDB(t)
@@ -794,7 +728,7 @@ func TestSettingsService_LoadDatabaseSettings_UIConfigurationDisabled_Env(t *tes
 
 	cfg := svc.GetSettingsConfig()
 	require.Equal(t, "env/projects", cfg.ProjectsDirectory.Value)
-	require.Equal(t, "https://env.example", cfg.BaseServerURL.Value)
+	require.Equal(t, "/bin/zsh", cfg.DefaultShell.Value)
 }
 
 func TestSettingsService_UpdateSettings_RefreshesCache(t *testing.T) {
@@ -841,8 +775,8 @@ func TestSettingsService_SettingsSnapshot(t *testing.T) {
 	svc, err := newSettingsServiceForTest(t, ctx, setupSettingsTestDB(t))
 	require.NoError(t, err)
 	require.NoError(t, svc.UpdateSettings(ctx, types.SettingsUpdate{
-		"baseServerUrl": "https://webui.example",
-		"githubToken":   "gh-secret",
+		"defaultShell": "/bin/bash",
+		"githubToken":  "gh-secret",
 	}))
 
 	snapshot := svc.SettingsSnapshot(SettingVisibilityAll)
@@ -864,14 +798,14 @@ func TestSettingsService_SettingsSnapshot(t *testing.T) {
 		EnvName:    "DOCKER_HOST",
 	}, states["dockerHost"])
 	require.Equal(t, types.SettingState{
-		Key:     "baseServerUrl",
-		Value:   "https://webui.example",
+		Key:     "defaultShell",
+		Value:   "/bin/bash",
 		Type:    "text",
-		Default: "http://localhost",
+		Default: "/bin/sh",
 		Source:  string(SourceDB),
 		Scope:   "environment",
-		EnvName: "WEBUI_BASE_SERVER_URL",
-	}, states["baseServerUrl"])
+		EnvName: "WEBUI_DEFAULT_SHELL",
+	}, states["defaultShell"])
 	require.Equal(t, types.SettingState{
 		Key:       "githubToken",
 		Value:     redactionMask,
@@ -881,7 +815,7 @@ func TestSettingsService_SettingsSnapshot(t *testing.T) {
 		Scope:     "environment",
 		EnvName:   "WEBUI_GITHUB_TOKEN",
 	}, states["githubToken"])
-	require.Equal(t, string(SourceDefault), states["defaultShell"].Source)
+	require.Equal(t, string(SourceDefault), states["buildProvider"].Source)
 	require.NotContains(t, states, "agentToken")
 	require.NotContains(t, states, "notificationsCategory")
 
@@ -890,7 +824,7 @@ func TestSettingsService_SettingsSnapshot(t *testing.T) {
 		nonAdminKeys = append(nonAdminKeys, state.Key)
 	}
 	require.Contains(t, nonAdminKeys, "dockerHost")
-	require.Subset(t, nonAdminKeys, []string{"authPasswordMinLength", "authPasswordRequireSymbol", "baseServerUrl", "buildProvider", "defaultShell", "lifecycleEnabled"})
+	require.Subset(t, nonAdminKeys, []string{"buildProvider", "defaultShell", "lifecycleEnabled", "notificationsIncludeReleaseLinks"})
 	require.NotContains(t, nonAdminKeys, "depotToken")
 	require.NotContains(t, nonAdminKeys, "githubToken")
 }
@@ -1086,7 +1020,7 @@ func TestSettingsServiceEffectiveSnapshotMaterialized(t *testing.T) {
 
 	db := setupSettingsTestDB(t)
 	require.NoError(t, db.Create(&SettingVariable{Key: "projectsDirectory", Value: "/db/projects"}).Error)
-	require.NoError(t, db.Create(&SettingVariable{Key: "baseServerUrl", Value: "http://before.example"}).Error)
+	require.NoError(t, db.Create(&SettingVariable{Key: "defaultShell", Value: "/bin/sh"}).Error)
 
 	svc, err := newSettingsServiceForTest(t, ctx, db)
 	require.NoError(t, err)
@@ -1101,8 +1035,8 @@ func TestSettingsServiceEffectiveSnapshotMaterialized(t *testing.T) {
 
 	// A settings update rebuilds the snapshot: the new value is visible and
 	// the env override is still applied.
-	require.NoError(t, svc.UpdateSetting(ctx, "baseServerUrl", "http://after.example"))
-	require.Equal(t, "http://after.example", svc.GetStringSetting(ctx, "baseServerUrl"))
+	require.NoError(t, svc.UpdateSetting(ctx, "defaultShell", "/bin/bash"))
+	require.Equal(t, "/bin/bash", svc.GetStringSetting(ctx, "defaultShell"))
 	require.Equal(t, "/env/projects", svc.GetStringSetting(ctx, "projectsDirectory"))
 
 	refreshed := svc.GetSettingsConfig()

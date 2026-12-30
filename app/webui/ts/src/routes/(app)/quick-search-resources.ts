@@ -1,19 +1,16 @@
 import { resolve } from '$app/paths';
 
 import {
-	ApiKeyIcon,
 	BackupIcon,
+	CloudStorageIcon,
 	ContainersIcon,
-	EnvironmentsIcon,
 	GitBranchIcon,
 	HammerIcon,
 	ImagesIcon,
 	NetworksIcon,
 	ProjectsIcon,
 	RegistryIcon,
-	ShieldAlertIcon,
 	TemplateIcon,
-	UsersIcon,
 	VariableIcon,
 	VolumesIcon,
 	type IconType
@@ -98,7 +95,7 @@ function backupHref(result: ResourceSearchResult, access: ResourceAccess): strin
 		);
 	}
 	if (canReach('settings.category.systembackups', access)) {
-		return resolve('/(app)/system/backups');
+		return resolve('/(app)/settings/backups');
 	}
 	return null;
 }
@@ -203,48 +200,11 @@ export const resourceTypes: Record<string, ResourceType> = {
 		href: () => resolve('/(app)/variables'),
 		accessSurfaces: ['route.variables']
 	},
-	agent: {
-		heading: () => m.environments_title(),
-		icon: EnvironmentsIcon,
-		href: (result) => resolve('/(app)/agents/[id]', { id: result.id }),
-		detail: statusLabel,
-		accessSurfaces: ['route.environments.detail']
-	},
 	's3-destination': {
 		heading: () => m.s3_destinations_title(),
-		icon: BackupIcon,
-		href: () => resolve('/(app)/system/backups/s3'),
+		icon: CloudStorageIcon,
+		href: () => resolve('/(app)/settings/backups/s3'),
 		accessSurfaces: ['settings.category.s3destinations']
-	},
-	user: {
-		heading: () => m.users_title(),
-		icon: UsersIcon,
-		href: () => resolve('/(app)/system/users'),
-		accessSurfaces: ['settings.category.users']
-	},
-	group: {
-		heading: () => m.groups(),
-		icon: UsersIcon,
-		href: (result, access) =>
-			!!access.user && canReachShownAccessSurface(access.accessManifest, 'route.settings.groups.detail', access.user)
-				? resolve('/(app)/system/groups/[id]', { id: result.id })
-				: resolve('/(app)/system/groups'),
-		accessSurfaces: ['settings.category.groups']
-	},
-	role: {
-		heading: () => m.roles_title(),
-		icon: ShieldAlertIcon,
-		href: (result, access) =>
-			!!access.user && canReachShownAccessSurface(access.accessManifest, 'route.settings.roles.detail', access.user)
-				? resolve('/(app)/system/roles/[id]', { id: result.id })
-				: resolve('/(app)/system/roles'),
-		accessSurfaces: ['settings.category.roles']
-	},
-	'api-key': {
-		heading: () => m.api_key_page_title(),
-		icon: ApiKeyIcon,
-		href: () => resolve('/(app)/system/api-keys'),
-		accessSurfaces: ['settings.category.apikeys']
 	}
 };
 

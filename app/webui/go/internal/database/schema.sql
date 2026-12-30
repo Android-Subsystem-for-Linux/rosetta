@@ -34,34 +34,6 @@ CREATE TABLE activity_messages (
     FOREIGN KEY(activity_id) REFERENCES activities(id) ON DELETE CASCADE
 );
 
-CREATE TABLE api_key_permissions (
-    id             TEXT PRIMARY KEY,
-    api_key_id     TEXT NOT NULL,
-    permission     TEXT NOT NULL,
-    environment_id TEXT,
-    created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at     DATETIME,
-    FOREIGN KEY (api_key_id) REFERENCES api_keys(id) ON DELETE CASCADE,
-    FOREIGN KEY (environment_id) REFERENCES environments(id) ON DELETE CASCADE
-);
-
-CREATE TABLE "api_keys" (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    description TEXT,
-    key_hash TEXT NOT NULL,
-    key_prefix TEXT NOT NULL,
-    managed_by TEXT,
-    user_id TEXT,
-    environment_id TEXT,
-    expires_at DATETIME,
-    last_used_at DATETIME,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME, kind TEXT NOT NULL DEFAULT 'scoped',
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-    FOREIGN KEY (environment_id) REFERENCES environments(id) ON DELETE CASCADE
-);
-
 CREATE TABLE auto_update_records (
     id TEXT PRIMARY KEY,
     resource_id TEXT NOT NULL,
@@ -162,16 +134,6 @@ CREATE TABLE "container_registries" (
     updated_at DATETIME
 , repository_names TEXT NOT NULL DEFAULT '[]');
 
-CREATE TABLE custom_images (
-    id TEXT PRIMARY KEY,
-    slot TEXT NOT NULL,
-    size INTEGER NOT NULL DEFAULT 0,
-    data BLOB NOT NULL,
-    mime_type TEXT NOT NULL,
-    created_at DATETIME NOT NULL,
-    updated_at DATETIME
-);
-
 CREATE TABLE environments (
     id TEXT PRIMARY KEY,
     api_url TEXT NOT NULL,
@@ -180,7 +142,7 @@ CREATE TABLE environments (
     last_seen DATETIME,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME
-, access_token TEXT, name TEXT DEFAULT '', api_key_id TEXT REFERENCES api_keys(id) ON DELETE SET NULL, hidden INTEGER NOT NULL DEFAULT 0, parent_environment_id TEXT, last_agent_transport TEXT, enrollment_request_hash TEXT);
+, access_token TEXT, name TEXT DEFAULT '', hidden INTEGER NOT NULL DEFAULT 0, parent_environment_id TEXT, last_agent_transport TEXT, enrollment_request_hash TEXT);
 
 CREATE TABLE "events" (
     id TEXT PRIMARY KEY,
@@ -290,33 +252,6 @@ CREATE TABLE global_variables (
     is_secret BOOLEAN NOT NULL DEFAULT FALSE,
     all_environments BOOLEAN NOT NULL DEFAULT TRUE
 , inject_into_containers BOOLEAN NOT NULL DEFAULT false);
-
-CREATE TABLE group_members (
-    id TEXT PRIMARY KEY,
-    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    source TEXT NOT NULL DEFAULT 'manual',
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME
-);
-
-CREATE TABLE group_role_assignments (
-    id TEXT PRIMARY KEY,
-    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
-    role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
-    environment_id TEXT REFERENCES environments(id) ON DELETE CASCADE,
-    source TEXT NOT NULL DEFAULT 'manual',
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME
-, resource_type TEXT, resource_id TEXT);
-
-CREATE TABLE groups (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
-    description TEXT,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME
-);
 
 CREATE TABLE host_metric_samples (
     id TEXT NOT NULL PRIMARY KEY,
@@ -588,13 +523,6 @@ CREATE TABLE template_registries (
     updated_at DATETIME
 );
 
-CREATE TABLE user_avatars (
-    user_id TEXT PRIMARY KEY,
-    data BLOB NOT NULL,
-    mime_type TEXT NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-);
-
 CREATE TABLE user_backdrops (
     user_id TEXT PRIMARY KEY,
     data BLOB NOT NULL,
@@ -750,19 +678,6 @@ CREATE INDEX idx_activities_type ON activities(type);
 
 CREATE INDEX idx_activity_messages_activity_created ON activity_messages(activity_id, created_at);
 
-CREATE INDEX idx_akp_key ON api_key_permissions(api_key_id);
-
-CREATE UNIQUE INDEX idx_akp_uniq
-    ON api_key_permissions(api_key_id, permission, COALESCE(environment_id, ''));
-
-CREATE INDEX idx_api_keys_expires_at_not_null ON api_keys(expires_at) WHERE expires_at IS NOT NULL;
-
-CREATE UNIQUE INDEX idx_api_keys_key_hash ON api_keys (key_hash);
-
-CREATE INDEX idx_api_keys_key_prefix ON api_keys(key_prefix);
-
-CREATE INDEX idx_api_keys_user_managed_by_created_at ON api_keys(user_id, managed_by, created_at, id);
-
 CREATE INDEX idx_auto_update_resource_id ON auto_update_records(resource_id);
 
 CREATE INDEX idx_auto_update_start_time ON auto_update_records(start_time);
@@ -784,8 +699,6 @@ CREATE INDEX idx_container_metric_samples_project_id ON container_metric_samples
 CREATE INDEX idx_container_metric_samples_sampled_at ON container_metric_samples(sampled_at);
 
 CREATE INDEX idx_container_registries_enabled ON container_registries(enabled);
-
-CREATE UNIQUE INDEX idx_custom_images_slot_size ON custom_images (slot, size);
 
 CREATE INDEX idx_environments_access_token_not_null
 ON environments(access_token)
@@ -873,22 +786,6 @@ CREATE INDEX idx_gitops_syncs_sync_directory ON gitops_syncs(sync_directory);
 CREATE INDEX idx_global_variable_environments_env ON global_variable_environments(environment_id);
 
 CREATE INDEX idx_global_variables_key ON global_variables(key);
-
-CREATE INDEX idx_gm_group ON group_members(group_id);
-
-CREATE UNIQUE INDEX idx_gm_uniq ON group_members(group_id, user_id, source);
-
-CREATE INDEX idx_gm_user ON group_members(user_id);
-
-CREATE INDEX idx_gra_env ON group_role_assignments(environment_id);
-
-CREATE INDEX idx_gra_group ON group_role_assignments(group_id);
-
-CREATE INDEX idx_gra_resource ON group_role_assignments(environment_id, resource_type, resource_id);
-
-CREATE INDEX idx_gra_role ON group_role_assignments(role_id);
-
-CREATE UNIQUE INDEX idx_gra_uniq ON group_role_assignments(group_id, role_id, COALESCE(environment_id, ''), COALESCE(resource_type, ''), COALESCE(resource_id, ''), source);
 
 CREATE INDEX idx_image_builds_created_at ON image_builds(created_at);
 

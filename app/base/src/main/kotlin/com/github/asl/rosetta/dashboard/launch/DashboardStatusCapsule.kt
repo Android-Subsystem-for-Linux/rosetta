@@ -121,13 +121,21 @@ object DashboardStatusCapsule {
     @Immutable
     data class Placement(val leftPx: Int, val bottomMarginPx: Int, val widthPx: Int)
 
-    fun computePlacement(windowWidthPx: Int, density: Float, insets: Insets): Placement {
-        val windowWidthDp = windowWidthPx / density.coerceAtLeast(1f)
+    fun computePlacement(
+        windowWidthPx: Int,
+        windowHeightPx: Int,
+        density: Float,
+        insets: Insets,
+    ): Placement {
+        val safeDensity = density.coerceAtLeast(1f)
+        val windowWidthDp = windowWidthPx / safeDensity
+        val windowHeightDp = windowHeightPx / safeDensity
         val marginPx = (24f * density).roundToInt()
         val navGapPx = (10f * density).roundToInt()
-        if (windowWidthDp < 600f) {
-            val widthPx = min(windowWidthPx * 0.98f, 448f * density).roundToInt().coerceAtLeast(1)
-            val leftPx = (windowWidthPx - widthPx) / 2
+        if (windowWidthDp < 600f || windowHeightDp < 500f) {
+            val safeWidthPx = (windowWidthPx - insets.left - insets.right).coerceAtLeast(1)
+            val widthPx = min(safeWidthPx * 0.98f, 448f * density).roundToInt().coerceAtLeast(1)
+            val leftPx = insets.left + (safeWidthPx - widthPx) / 2
             val bottomPx = max(marginPx, insets.bottom + navGapPx)
             return Placement(leftPx, bottomPx, widthPx)
         }
@@ -203,7 +211,7 @@ object DashboardStatusCapsule {
         if (!visible || windowWidthPx <= 0 || windowHeightPx <= 0) return
         val density = LocalDensity.current
         val tokens = RosettaTheme.tokens
-        val placement = computePlacement(windowWidthPx, density.density, insets)
+        val placement = computePlacement(windowWidthPx, windowHeightPx, density.density, insets)
         val rowHeightPx = with(density) { ROW_HEIGHT_DP.dp.toPx() }
         val baseRadiusPx = min(with(density) { 26.dp.toPx() }, rowHeightPx / 2f)
         val baseShape = remember(baseRadiusPx) { RoundedCornerShape(baseRadiusPx) }

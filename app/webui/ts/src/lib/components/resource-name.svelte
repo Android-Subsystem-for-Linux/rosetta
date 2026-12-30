@@ -12,12 +12,14 @@
 	let {
 		name,
 		href,
+		primaryRowLink = false,
 		maxWidth = 'resource-name',
 		class: className,
 		tooltip
 	}: {
 		name: string;
 		href?: string;
+		primaryRowLink?: boolean;
 		maxWidth?: keyof typeof maxWidthClasses;
 		class?: string;
 		tooltip?: Snippet;
@@ -31,6 +33,7 @@
 				this={href ? 'a' : 'span'}
 				{...props}
 				{href}
+				data-row-primary-link={href && primaryRowLink ? '' : undefined}
 				aria-label={href ? name : undefined}
 				class={cn('inline-flex min-w-0 whitespace-nowrap', maxWidthClasses[maxWidth], href && 'hover:underline', className)}
 			>

@@ -5,11 +5,42 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
-import { type GrpcJsbChannel, GrpcJsbTransport } from '@asl/grpcjsb';
+import { type GrpcJsbChannel, type GrpcJsbChannelHost, GrpcJsbTransport } from '@asl/grpcjsb';
 
-import { DownloadRequest, HostCommand } from '../grpcjsb/gen/asl/dashboard/dashboard.js';
+import {
+	ClipboardText,
+	DownloadRequest,
+	ExternalUrlRequest,
+	HostCommand
+} from '../grpcjsb/gen/asl/dashboard/dashboard.js';
 import { DashboardHostServiceClient } from '../grpcjsb/gen/asl/dashboard/dashboard.client.js';
-import { installColorSchemeShim, syncSystemDarkToTheme } from './shell.js';
+import {
+	applyViewportUpdate,
+	dismissTopOverlay,
+	getImeOpen,
+	getPosture,
+	hasOpenOverlay,
+	installColorSchemeShim,
+	openExternalUrl,
+	OVERLAY_SELECTOR,
+	readClipboard,
+	refreshLocalSession,
+	registerSplitDetailClose,
+	saveDownloadBlob,
+	subscribeImeOpen,
+	subscribePosture,
+	syncSystemDarkToTheme,
+	writeClipboard
+} from './shell.js';
+
+function withMockChannel<T>(channel: GrpcJsbChannel | undefined, fn: () => Promise<T>): Promise<T> {
+	const host = globalThis as unknown as GrpcJsbChannelHost;
+	const previous = host.__aslGrpcJsbChannel;
+	host.__aslGrpcJsbChannel = channel;
+	return fn().finally(() => {
+		host.__aslGrpcJsbChannel = previous;
+	});
+}
 
 test('DashboardHostServiceClient WatchCommands and binary SaveDownload round-trip', async () => {
 	let receivedDownload: DownloadRequest | null = null;
@@ -24,7 +55,8 @@ test('DashboardHostServiceClient WatchCommands and binary SaveDownload round-tri
 								viewport: {
 									cssProperties: { '--rosetta-font-scale': '1.000' },
 									posture: 'flat',
-									systemDark: true
+									systemDark: true,
+									imeOpen: false
 								}
 							}
 						})
@@ -61,6 +93,7 @@ test('DashboardHostServiceClient WatchCommands and binary SaveDownload round-tri
 	assert.equal(commands[0]?.kind.oneofKind, 'viewport');
 	if (commands[0]?.kind.oneofKind === 'viewport') {
 		assert.equal(commands[0].kind.viewport.systemDark, true);
+		assert.equal(commands[0].kind.viewport.imeOpen, false);
 		assert.equal(commands[0].kind.viewport.cssProperties['--rosetta-font-scale'], '1.000');
 	}
 
@@ -139,4 +172,259 @@ test('installColorSchemeShim and syncSystemDarkToTheme notify listeners and hono
 		globalThis.window = originalWindow;
 		globalThis.localStorage = originalLocalStorage;
 	}
+});
+
+test('applyViewportUpdate syncs data-rosetta-ime, posture, and notifies subscribers', () => {
+	const attrs = new Map<string, string>();
+	const props = new Map<string, string>();
+	const classes = new Set<string>();
+	const fakeRoot = {
+		setAttribute: (k: string, v: string) => attrs.set(k, v),
+		style: {
+			colorScheme: '',
+			setProperty: (k: string, v: string) => props.set(k, v)
+		},
+		classList: {
+			toggle(name: string, force?: boolean) {
+				if (force) classes.add(name);
+				else classes.delete(name);
+				return force ?? classes.has(name);
+			}
+		}
+	} as unknown as HTMLElement;
+
+	const imeEvents: boolean[] = [];
+	const postureEvents: string[] = [];
+	const offIme = subscribeImeOpen((v) => imeEvents.push(v));
+	const offPosture = subscribePosture((v) => postureEvents.push(v));
+	try {
+		applyViewportUpdate(
+			fakeRoot,
+			{
+				cssProperties: { '--rosetta-inset-bottom': '0px', '--rosetta-ime-height': '320px' },
+				posture: 'book',
+				systemDark: false,
+				imeOpen: true
+			},
+			() => {}
+		);
+		assert.equal(attrs.get('data-rosetta-ime'), 'open');
+		assert.equal(attrs.get('data-rosetta-posture'), 'book');
+		assert.equal(props.get('--rosetta-ime-height'), '320px');
+		assert.equal(getImeOpen(), true);
+		assert.equal(getPosture(), 'book');
+		assert.deepEqual(imeEvents, [true]);
+		assert.deepEqual(postureEvents, ['book']);
+
+		applyViewportUpdate(
+			fakeRoot,
+			{
+				cssProperties: { '--rosetta-inset-bottom': '24px' },
+				posture: 'flat',
+				systemDark: false,
+				imeOpen: false
+			},
+			() => {}
+		);
+		assert.equal(attrs.get('data-rosetta-ime'), 'closed');
+		assert.equal(attrs.get('data-rosetta-posture'), 'flat');
+		assert.equal(getImeOpen(), false);
+		assert.equal(getPosture(), 'flat');
+		assert.deepEqual(imeEvents, [true, false]);
+		assert.deepEqual(postureEvents, ['book', 'flat']);
+	} finally {
+		offIme();
+		offPosture();
+	}
+});
+
+test('dismissTopOverlay dispatches Escape once on topmost overlay and supports split detail + context menu', async () => {
+	assert.ok(OVERLAY_SELECTOR.includes('[data-slot="context-menu-content"][data-state="open"]'));
+	assert.ok(OVERLAY_SELECTOR.includes('[data-rosetta-split-detail="open"]'));
+
+	const originalDocument = globalThis.document;
+	const originalKeyboardEvent = globalThis.KeyboardEvent;
+
+	class FakeKeyboardEvent {
+		type: string;
+		key: string;
+		bubbles: boolean;
+		cancelable: boolean;
+		constructor(type: string, init: KeyboardEventInit = {}) {
+			this.type = type;
+			this.key = init.key ?? '';
+			this.bubbles = Boolean(init.bubbles);
+			this.cancelable = Boolean(init.cancelable);
+		}
+	}
+
+	try {
+		globalThis.KeyboardEvent = FakeKeyboardEvent as unknown as typeof KeyboardEvent;
+
+		const dispatchedKeys: string[] = [];
+		let documentEscCount = 0;
+		let overlayVisible = true;
+		let backdropClicks = 0;
+
+		const activeInput = {
+			dispatchEvent(ev: FakeKeyboardEvent) {
+				dispatchedKeys.push(`input:${ev.key}`);
+				overlayVisible = false;
+				return true;
+			}
+		};
+
+		const dialogEl = {
+			getAttribute: (name: string) => (name === 'data-state' ? 'open' : null),
+			getBoundingClientRect: () => ({ width: 320, height: 240 }),
+			contains: (el: unknown) => el === activeInput,
+			dispatchEvent(ev: FakeKeyboardEvent) {
+				dispatchedKeys.push(`dialog:${ev.key}`);
+				return true;
+			},
+			querySelector: () => null
+		};
+
+		const backdropEl = {
+			click() {
+				backdropClicks += 1;
+				overlayVisible = false;
+			}
+		};
+
+		globalThis.document = {
+			activeElement: activeInput,
+			querySelectorAll: () => (overlayVisible ? [dialogEl] : []),
+			querySelector: (selector: string) => (selector.includes('[data-slot="dialog-overlay"]') ? backdropEl : null),
+			dispatchEvent() {
+				documentEscCount += 1;
+				return true;
+			}
+		} as unknown as Document;
+
+		let afterCount = 0;
+		dismissTopOverlay(() => {
+			afterCount += 1;
+		}, 5);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		assert.deepEqual(dispatchedKeys, ['input:Escape']);
+		assert.equal(documentEscCount, 0);
+		assert.equal(backdropClicks, 0);
+		assert.equal(afterCount, 1);
+
+		// When Escape does not close the overlay, the fallback clicks the overlay backdrop.
+		overlayVisible = true;
+		dispatchedKeys.length = 0;
+		activeInput.dispatchEvent = (ev: FakeKeyboardEvent) => {
+			dispatchedKeys.push(`input:${ev.key}`);
+			return true;
+		};
+		dismissTopOverlay(() => {
+			afterCount += 1;
+		}, 5);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		assert.deepEqual(dispatchedKeys, ['input:Escape']);
+		assert.equal(documentEscCount, 0);
+		assert.equal(backdropClicks, 1);
+		assert.equal(afterCount, 2);
+
+		// Split detail registration reports open overlay and closes via callback.
+		overlayVisible = false;
+		let splitClosed = 0;
+		const unregister = registerSplitDetailClose(() => {
+			splitClosed += 1;
+		});
+		assert.equal(hasOpenOverlay(), true);
+		dismissTopOverlay(() => {
+			afterCount += 1;
+		}, 5);
+		assert.equal(splitClosed, 1);
+		unregister();
+		assert.equal(hasOpenOverlay(), false);
+	} finally {
+		globalThis.document = originalDocument;
+		globalThis.KeyboardEvent = originalKeyboardEvent;
+	}
+});
+
+test('refreshLocalSession coalesces concurrent RPCs and clipboard/externalUrl/saveDownloadBlob bridge correctly', async () => {
+	let refreshCalls = 0;
+	let writtenClipboard = '';
+	let openedUrl = '';
+	let savedDownload: DownloadRequest | null = null;
+	let resolveRefresh: (() => void) | null = null;
+
+	const channel: GrpcJsbChannel = {
+		openStream(method, _headers, _timeoutMs, callbacks) {
+			let requestBytes: Uint8Array = new Uint8Array(0);
+			return {
+				send(payload) {
+					requestBytes = payload;
+				},
+				halfClose() {
+					if (method === 'asl.dashboard.DashboardHostService/RefreshLocalSession') {
+						refreshCalls += 1;
+						resolveRefresh = () => {
+							callbacks.onMessage(new Uint8Array(0));
+							callbacks.onClose({ code: 'OK', detail: '' }, {});
+						};
+						return;
+					}
+					if (method === 'asl.dashboard.DashboardHostService/ReadClipboard') {
+						queueMicrotask(() => {
+							callbacks.onMessage(ClipboardText.toBinary({ text: 'from-android' }));
+							callbacks.onClose({ code: 'OK', detail: '' }, {});
+						});
+						return;
+					}
+					if (method === 'asl.dashboard.DashboardHostService/WriteClipboard') {
+						writtenClipboard = ClipboardText.fromBinary(requestBytes).text;
+						queueMicrotask(() => {
+							callbacks.onMessage(new Uint8Array(0));
+							callbacks.onClose({ code: 'OK', detail: '' }, {});
+						});
+						return;
+					}
+					if (method === 'asl.dashboard.DashboardHostService/OpenExternalUrl') {
+						openedUrl = ExternalUrlRequest.fromBinary(requestBytes).url;
+						queueMicrotask(() => {
+							callbacks.onMessage(new Uint8Array(0));
+							callbacks.onClose({ code: 'OK', detail: '' }, {});
+						});
+						return;
+					}
+					if (method === 'asl.dashboard.DashboardHostService/SaveDownload') {
+						savedDownload = DownloadRequest.fromBinary(requestBytes);
+						queueMicrotask(() => {
+							callbacks.onMessage(new Uint8Array(0));
+							callbacks.onClose({ code: 'OK', detail: '' }, {});
+						});
+					}
+				},
+				cancel() {}
+			};
+		}
+	};
+
+	await withMockChannel(channel, async () => {
+		const p1 = refreshLocalSession();
+		const p2 = refreshLocalSession();
+		assert.equal(refreshCalls, 1);
+		assert.ok(resolveRefresh !== null);
+		(resolveRefresh as () => void)();
+		await Promise.all([p1, p2]);
+
+		assert.equal(await readClipboard(), 'from-android');
+		await writeClipboard('hello-rosetta');
+		assert.equal(writtenClipboard, 'hello-rosetta');
+
+		await openExternalUrl('https://example.com/docs');
+		assert.equal(openedUrl, 'https://example.com/docs');
+
+		const blob = new Blob([new Uint8Array([9, 8, 7])]);
+		await saveDownloadBlob(blob, 'report.json');
+		assert.ok(savedDownload !== null);
+		assert.equal((savedDownload as DownloadRequest).name, 'report.json');
+		assert.deepEqual((savedDownload as DownloadRequest).data, new Uint8Array([9, 8, 7]));
+	});
 });

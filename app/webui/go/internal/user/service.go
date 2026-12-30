@@ -4,16 +4,12 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
-	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -35,11 +31,8 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
 	roleInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/role"
-	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/handlerutil"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/pagination"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/sqlite"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/validation"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
@@ -55,29 +48,24 @@ type (
 	}
 
 	UserService struct {
-		db                   *database.DB
-		roleService          *roleInternal.RoleService
-		argon2Params         *Argon2Params
-		argon2Slots          chan struct{}
-		revokeSessionsExcept func(context.Context, *gorm.DB, string, string) error
-		settingsService      *settingsInternal.SettingsService
-		userCache            *cache.Cache[string, User]
-		cacheGen             atomic.Uint64
-		cacheFillMu          sync.Mutex
+		db           *database.DB
+		roleService  *roleInternal.RoleService
+		argon2Params *Argon2Params
+		argon2Slots  chan struct{}
+		userCache    *cache.Cache[string, User]
+		cacheGen     atomic.Uint64
+		cacheFillMu  sync.Mutex
 	}
 
 	UserServiceParams struct {
-		DB                   *database.DB
-		RoleService          *roleInternal.RoleService
-		SettingsService      *settingsInternal.SettingsService
-		RevokeSessionsExcept func(context.Context, *gorm.DB, string, string) error
+		DB          *database.DB
+		RoleService *roleInternal.RoleService
 	}
 
 	DefaultAdminOptions struct {
-		Username       string
-		Password       string
-		DataDirectory  string
-		PasswordPolicy validation.PasswordPolicy
+		Username      string
+		Password      string
+		DataDirectory string
 	}
 
 	ProfileUpdate struct {
@@ -95,21 +83,11 @@ type (
 	}
 )
 
-const (
-	BackdropMaxBytes         = 10 << 20
-	InitialAdminPasswordFile = "initial-admin-password"
-)
+const InitialAdminPasswordFile = "initial-admin-password"
 
 var (
-	ErrCannotRemoveLastAdmin  = errors.New("cannot remove the last admin user")
-	ErrUsernameRequired       = errors.New("username is required")
-	ErrUsernameTaken          = errors.New("username already in use")
-	ErrEmailTaken             = common.Classify(common.ErrConflict, errors.New("email already in use"))
-	ErrEmailChangeBlocked     = common.Classify(common.ErrForbidden, errors.New("email cannot be changed while OIDC account merging is enabled"))
-	ErrInsufficientPrivilege  = errors.New("insufficient privilege to modify this user")
-	ErrServiceAccountPassword = common.Classify(common.ErrForbidden, errors.New("service accounts cannot have local passwords"))
-	ErrBackdropTooLarge       = common.Classify(common.ErrValidation, fmt.Errorf("background image must be %d MB or smaller", BackdropMaxBytes>>20))
-	ErrBackdropUnsupported    = common.Classify(common.ErrValidation, errors.New("unsupported image format: only PNG, JPEG and WebP are accepted"))
+	ErrUsernameTaken = errors.New("username already in use")
+	ErrEmailTaken    = common.Classify(common.ErrConflict, errors.New("email already in use"))
 )
 
 func DefaultArgon2Params() *Argon2Params {
@@ -129,12 +107,10 @@ func DefaultArgon2Params() *Argon2Params {
 
 func NewUserService(p UserServiceParams) *UserService {
 	return &UserService{
-		db:                   p.DB,
-		roleService:          p.RoleService,
-		argon2Params:         DefaultArgon2Params(),
-		argon2Slots:          make(chan struct{}, 4),
-		revokeSessionsExcept: p.RevokeSessionsExcept,
-		settingsService:      p.SettingsService,
+		db:           p.DB,
+		roleService:  p.RoleService,
+		argon2Params: DefaultArgon2Params(),
+		argon2Slots:  make(chan struct{}, 4),
 		userCache: &cache.Cache[string, User]{
 			Capacity:        1024,
 			TTL:             5 * time.Minute,
@@ -186,9 +162,7 @@ func (s *UserService) HashPassword(ctx context.Context, password string) (string
 	b64Salt := base64.RawStdEncoding.EncodeToString(salt)
 	b64Hash := base64.RawStdEncoding.EncodeToString(hash)
 
-	encodedHash := fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, s.argon2Params.memory, s.argon2Params.iterations, s.argon2Params.parallelism, b64Salt, b64Hash)
-
-	return encodedHash, nil
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, s.argon2Params.memory, s.argon2Params.iterations, s.argon2Params.parallelism, b64Salt, b64Hash), nil
 }
 
 func (s *UserService) ValidatePassword(ctx context.Context, encodedHash, password string) error {
@@ -198,8 +172,7 @@ func (s *UserService) ValidatePassword(ctx context.Context, encodedHash, passwor
 	}
 
 	var version int
-	_, err := fmt.Sscanf(parts[2], "v=%d", &version)
-	if err != nil {
+	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil {
 		return err
 	}
 	if version != argon2.Version {
@@ -208,8 +181,7 @@ func (s *UserService) ValidatePassword(ctx context.Context, encodedHash, passwor
 
 	var memory, iterations uint32
 	var parallelism uint8
-	_, err = fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &memory, &iterations, &parallelism)
-	if err != nil {
+	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &memory, &iterations, &parallelism); err != nil {
 		return err
 	}
 
@@ -236,45 +208,11 @@ func (s *UserService) ValidatePassword(ctx context.Context, encodedHash, passwor
 	comparisonHash := argon2.IDKey([]byte(password), salt, iterations, memory, parallelism, uint32(hashLen))
 	<-s.argon2Slots
 
-	// constant-time compare
 	if subtle.ConstantTimeCompare(comparisonHash, decodedHash) != 1 {
 		return errors.New("invalid password")
 	}
 
 	return nil
-}
-
-func (s *UserService) CreateUser(ctx context.Context, localUser *User) (*User, error) {
-	if err := normalization.Normalize(localUser); err != nil {
-		return nil, err
-	}
-	username, err := normalizeUsername(localUser.Username)
-	if err != nil {
-		return nil, err
-	}
-	localUser.Username = username
-	email, emailErr := normalizeOptionalEmail(localUser.Email)
-	if emailErr != nil {
-		return nil, emailErr
-	}
-	localUser.Email = email
-
-	err = s.db.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if ensureEmailErr := ensureEmailAvailable(tx, localUser.ID, localUser.Email); ensureEmailErr != nil {
-			return ensureEmailErr
-		}
-		if createUserErr := tx.Create(localUser).Error; createUserErr != nil {
-			if database.IsDuplicateKeyError(tx, createUserErr) {
-				return ErrUsernameTaken
-			}
-			return fmt.Errorf("failed to create user: %w", createUserErr)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return localUser, nil
 }
 
 func (s *UserService) GetUserByUsername(ctx context.Context, username string) (*User, error) {
@@ -288,101 +226,36 @@ func (s *UserService) GetUserByID(ctx context.Context, id string) (*User, error)
 	return sqlite.FirstWhere[User](ctx, s.db.DB, common.ErrUserNotFound, "id = ?", id)
 }
 
-func (s *UserService) GetUserByEmail(ctx context.Context, email string) (*User, error) {
-	var users []User
-	// Email addresses are matched case-insensitively; providers often return different casing.
-	if err := s.db.DB.WithContext(ctx).Where("LOWER(email) = LOWER(?)", email).Limit(2).Find(&users).Error; err != nil {
-		return nil, fmt.Errorf("failed to query users by email: %w", err)
+func (s *UserService) GetUser(ctx context.Context, userID string) (*User, error) {
+	slog.DebugContext(ctx, "GetUser called", "userId", userID)
+	if cached, ok, _ := s.userCache.Get(userID); ok {
+		return new(cloneUser(cached)), nil
 	}
-	switch len(users) {
-	case 0:
-		return nil, common.ErrUserNotFound
-	case 1:
-		return &users[0], nil
-	default:
-		return nil, common.ErrAmbiguousUserEmail
-	}
-}
-
-func (s *UserService) checkTargetPrivilege(ctx context.Context, tx *gorm.DB, actorPerms *authz.PermissionSet, targetID string) error {
-	revalidateActor := actorPerms != nil && !actorPerms.Sudo && actorPerms.IsGlobalAdmin()
-	actorID := ""
-	if revalidateActor {
-		actor, ok := handlerutil.CurrentUserFromContext(ctx)
-		if !ok || actor == nil || actor.ID == "" {
-			return ErrInsufficientPrivilege
-		}
-		actorID = actor.ID
-	}
-
-	userIDs := []string{targetID}
-	if actorID != "" && actorID != targetID {
-		userIDs = append(userIDs, actorID)
-	}
-	var lockedUsers []User
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("id IN ?", userIDs).
-		Order("id ASC").
-		Find(&lockedUsers).Error; err != nil {
-		return fmt.Errorf("failed to lock users: %w", err)
-	}
-	targetFound := false
-	actorFound := actorID == ""
-	for i := range lockedUsers {
-		targetFound = targetFound || lockedUsers[i].ID == targetID
-		actorFound = actorFound || lockedUsers[i].ID == actorID
-	}
-	if !targetFound {
-		return common.ErrUserNotFound
-	}
-	if !actorFound {
-		return ErrInsufficientPrivilege
-	}
-
-	if actorPerms == nil || actorPerms.Sudo {
-		return nil
-	}
-	if revalidateActor {
-		currentActorPerms, err := s.roleService.ResolveUserPermissionsInDB(ctx, tx, actorID)
-		if err != nil {
-			return fmt.Errorf("failed to resolve actor permissions: %w", err)
-		}
-		if currentActorPerms != nil && currentActorPerms.IsGlobalAdmin() {
-			return nil
-		}
-	}
-	targetPerms, err := s.roleService.ResolveUserPermissionsInDB(ctx, tx, targetID)
-	if err != nil {
-		return fmt.Errorf("failed to resolve target permissions: %w", err)
-	}
-	return kit.Ternary[error](targetPerms != nil && targetPerms.IsGlobalAdmin(), ErrInsufficientPrivilege, nil)
-}
-
-func (s *UserService) UpdateUser(ctx context.Context, localUser *User, actorPerms *authz.PermissionSet) (*User, error) {
-	if err := normalization.Normalize(localUser); err != nil {
+	gen := s.cacheGen.Load()
+	var userRecord User
+	if err := s.db.DB.WithContext(ctx).Where("id = ?", userID).First(&userRecord).Error; err != nil {
 		return nil, err
 	}
-	if err := validateUserPreferences(&localUser.Preferences); err != nil {
-		return nil, err
-	}
-	updated, err := s.updateUserInTx(ctx, localUser.ID, actorPerms, func(_ *User) (*User, error) {
-		return localUser, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	*localUser = *updated
-	return localUser, nil
+	s.cacheUser(gen, userRecord)
+	return &userRecord, nil
 }
 
 // UpdateProfile applies submitted profile fields and merges preferences against the locked DB row.
 func (s *UserService) UpdateProfile(ctx context.Context, userID string, patch ProfileUpdate) (*User, error) {
-	return s.updateUserInTx(ctx, userID, nil, func(current *User) (*User, error) {
+	var updated User
+	err := s.db.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", userID).First(&current).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return common.ErrUserNotFound
+			}
+			return fmt.Errorf("failed to load user: %w", err)
+		}
 		preferences := current.Preferences
 		if patch.Preferences != nil {
 			preferences = mergeUserPreferences(current.Preferences, *patch.Preferences)
 		}
-		next := &User{
+		localUser := &User{
 			BaseModel:   current.BaseModel,
 			Username:    current.Username,
 			DisplayName: kit.Ternary(patch.UpdateDisplayName, patch.DisplayName, current.DisplayName),
@@ -392,28 +265,10 @@ func (s *UserService) UpdateProfile(ctx context.Context, userID string, patch Pr
 			FontSize:    kit.Ternary(patch.UpdateFontSize, patch.FontSize, current.FontSize),
 			Preferences: preferences,
 		}
-		if err := normalization.Normalize(next); err != nil {
-			return nil, err
-		}
-		if err := validateUserPreferences(&next.Preferences); err != nil {
-			return nil, err
-		}
-		return next, nil
-	})
-}
-
-func (s *UserService) updateUserInTx(ctx context.Context, userID string, actorPerms *authz.PermissionSet, prepare func(current *User) (*User, error)) (*User, error) {
-	var updated User
-	err := s.db.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.checkTargetPrivilege(ctx, tx, actorPerms, userID); err != nil {
+		if err := normalization.Normalize(localUser); err != nil {
 			return err
 		}
-		var current User
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", userID).First(&current).Error; err != nil {
-			return fmt.Errorf("failed to load user: %w", err)
-		}
-		localUser, err := prepare(&current)
-		if err != nil {
+		if err := validateUserPreferences(&localUser.Preferences); err != nil {
 			return err
 		}
 		trimmedEmail := strings.TrimSpace(kit.FromPtr(localUser.Email))
@@ -486,113 +341,6 @@ func ensureEmailAvailable(tx *gorm.DB, userID string, email *string) error {
 	return kit.Ternary[error](len(ids) > 0, ErrEmailTaken, nil)
 }
 
-func (s *UserService) TouchLastLogin(ctx context.Context, userID string, at time.Time) error {
-	err := s.db.DB.WithContext(ctx).
-		Model(&User{}).
-		Where("id = ?", userID).
-		Updates(map[string]any{
-			"last_login": at,
-		}).Error
-	if err != nil {
-		return fmt.Errorf("failed to update user last login: %w", err)
-	}
-	s.InvalidateUser(userID)
-	return nil
-}
-
-func normalizeUsername(username string) (string, error) {
-	username = strings.TrimSpace(username)
-	if username == "" {
-		return "", ErrUsernameRequired
-	}
-	return username, nil
-}
-
-func (s *UserService) SetPassword(ctx context.Context, localUser *User, password string) (*User, error) {
-	if localUser == nil {
-		return nil, errors.New("user is nil")
-	}
-
-	hashedPassword, err := s.HashPassword(ctx, password)
-	if err != nil {
-		return nil, fmt.Errorf("failed to hash password: %w", err)
-	}
-
-	var updated User
-	err = s.db.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(&User{}).
-			Where("id = ?", localUser.ID).
-			Select("password_hash", "requires_password_change", "updated_at").
-			Updates(&User{
-				BaseModel: database.BaseModel{
-					UpdatedAt: new(time.Now()),
-				},
-				PasswordHash: hashedPassword,
-			})
-		if result.Error != nil {
-			return fmt.Errorf("failed to update user password: %w", result.Error)
-		}
-		if result.RowsAffected == 0 {
-			return common.ErrUserNotFound
-		}
-		if reloadErr := tx.Where("id = ?", localUser.ID).First(&updated).Error; reloadErr != nil {
-			return fmt.Errorf("failed to reload user: %w", reloadErr)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	s.InvalidateUser(updated.ID)
-	*localUser = updated
-	return localUser, nil
-}
-
-func (s *UserService) SetPasswordAndRevokeSessionsExcept(ctx context.Context, localUser *User, password, exceptSessionID string, actorPerms *authz.PermissionSet) (*User, error) {
-	if localUser == nil {
-		return nil, errors.New("user is nil")
-	}
-	if strings.TrimSpace(localUser.ID) == "" {
-		return nil, common.ErrUserNotFound
-	}
-
-	hashedPassword, err := s.HashPassword(ctx, password)
-	if err != nil {
-		return nil, fmt.Errorf("failed to hash password: %w", err)
-	}
-
-	var updatedUser User
-	err = s.db.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if privilegeErr := s.checkTargetPrivilege(ctx, tx, actorPerms, localUser.ID); privilegeErr != nil {
-			return privilegeErr
-		}
-		if loadPasswordResetUserErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ?", localUser.ID).
-			First(&updatedUser).Error; loadPasswordResetUserErr != nil {
-			if errors.Is(loadPasswordResetUserErr, gorm.ErrRecordNotFound) {
-				return common.ErrUserNotFound
-			}
-			return fmt.Errorf("failed to load user for password reset: %w", loadPasswordResetUserErr)
-		}
-		if updatedUser.IsServiceAccount {
-			return ErrServiceAccountPassword
-		}
-
-		updatedUser.PasswordHash = hashedPassword
-		updatedUser.RequiresPasswordChange = false
-		if updatePasswordErr := tx.Save(&updatedUser).Error; updatePasswordErr != nil {
-			return fmt.Errorf("failed to update user password: %w", updatePasswordErr)
-		}
-		return s.revokeSessionsExcept(ctx, tx, updatedUser.ID, exceptSessionID)
-	})
-	if err != nil {
-		return nil, err
-	}
-	s.InvalidateUser(updatedUser.ID)
-	*localUser = updatedUser
-	return localUser, nil
-}
-
 func (s *UserService) CreateDefaultAdmin(ctx context.Context, opts DefaultAdminOptions) error {
 	var count int64
 	if err := s.db.WithContext(ctx).Model(&User{}).Count(&count).Error; err != nil {
@@ -616,11 +364,6 @@ func (s *UserService) CreateDefaultAdmin(ctx context.Context, opts DefaultAdminO
 		}
 
 		if userCount == 0 {
-			if opts.Password != "" {
-				if err := opts.PasswordPolicy.Validate(opts.Password); err != nil {
-					return fmt.Errorf("invalid WEBUI_DEFAULT_ADMIN_PASSWORD: %w", err)
-				}
-			}
 			password := cmp.Or(opts.Password, rand.Text())
 			if opts.Password == "" {
 				if err := writeInitialAdminPassword(ctx, opts.DataDirectory, password); err != nil {
@@ -644,18 +387,11 @@ func (s *UserService) CreateDefaultAdmin(ctx context.Context, opts DefaultAdminO
 				return fmt.Errorf("failed to create default admin user: %w", createAdminUserErr)
 			}
 			adminUserID = userModel.ID
-			slog.InfoContext(ctx, "👑 Default admin user created!")
-			slog.InfoContext(ctx, "🔑 Default admin username", "username", opts.Username)
-			if opts.Password == "" {
-				slog.InfoContext(ctx, "🔑 Default admin password was generated and written to a file", "file", filepath.Join(opts.DataDirectory, InitialAdminPasswordFile))
-				slog.InfoContext(ctx, "⚠️  User will be prompted to change password on first login")
-			}
+			slog.InfoContext(ctx, "Default admin user created", "username", opts.Username)
 			return nil
 		}
 
-		// Users exist but no global admin does (recovery only — the early
-		// return above skips this path on healthy installs). See if the default
-		// admin is present; if not, leave the install alone.
+		// Users exist but no global admin does (recovery only).
 		var existing User
 		err := tx.Where("username = ?", opts.Username).First(&existing).Error
 		if err != nil {
@@ -718,62 +454,6 @@ func (s *UserService) grantDefaultAdminRole(ctx context.Context, adminUserID str
 	return nil
 }
 
-func (s *UserService) DeleteUser(ctx context.Context, id string, actorPerms *authz.PermissionSet) error {
-	err := s.db.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.roleService.LockGlobalAdminGuard(tx); err != nil {
-			return err
-		}
-		if err := s.checkTargetPrivilege(ctx, tx, actorPerms, id); err != nil {
-			return err
-		}
-		if _, err := s.getUser(ctx, id, tx); err != nil {
-			return fmt.Errorf("failed to load user: %w", err)
-		}
-		targetPerms, err := s.roleService.ResolveUserPermissionsInDB(ctx, tx, id)
-		if err != nil {
-			return fmt.Errorf("failed to resolve target permissions: %w", err)
-		}
-		if deleteErr := tx.Delete(&User{}, "id = ?", id).Error; deleteErr != nil {
-			return fmt.Errorf("failed to delete user: %w", deleteErr)
-		}
-		if !targetPerms.IsGlobalAdmin() {
-			return nil
-		}
-		return s.roleService.AssertGlobalAdminExists(ctx, tx)
-	})
-	if errors.Is(err, common.ErrNoGlobalAdminRemains) {
-		return ErrCannotRemoveLastAdmin
-	}
-	if err == nil {
-		s.InvalidateUser(id)
-	}
-	return err
-}
-
-func (s *UserService) ListUsersPaginated(ctx context.Context, params pagination.QueryParams) ([]types.User, pagination.Response, error) {
-	var users []User
-	query := s.db.WithContext(ctx).
-		Model(&User{}).
-		Where("is_service_account = ?", false)
-
-	if term := strings.TrimSpace(params.Search); term != "" {
-		searchPattern := "%" + term + "%"
-		query = query.Where(
-			"username LIKE ? OR COALESCE(email, '') LIKE ? OR COALESCE(display_name, '') LIKE ?",
-			searchPattern, searchPattern, searchPattern,
-		)
-	}
-
-	paginationResp, err := pagination.PaginateAndSortDB(params, query, &users)
-	if err != nil {
-		return nil, pagination.Response{}, fmt.Errorf("failed to paginate users: %w", err)
-	}
-
-	result := s.toUserResponseDtos(ctx, users)
-
-	return result, paginationResp, nil
-}
-
 func (s *UserService) ToUserResponseDto(ctx context.Context, u User) (types.User, error) {
 	dto := s.toUserResponseDto(ctx, u)
 	if dto.IsGlobalAdmin {
@@ -784,21 +464,6 @@ func (s *UserService) ToUserResponseDto(ctx context.Context, u User) (types.User
 		dto.CanDelete = remaining > 0
 	}
 	return dto, nil
-}
-
-func (s *UserService) toUserResponseDtos(ctx context.Context, users []User) []types.User {
-	result := make([]types.User, len(users))
-	for i, u := range users {
-		result[i] = s.toUserResponseDto(ctx, u)
-	}
-	if total, err := s.roleService.CountGlobalAdmins(ctx, s.db.DB, ""); err == nil && total == 1 {
-		for i := range result {
-			if result[i].IsGlobalAdmin {
-				result[i].CanDelete = false
-			}
-		}
-	}
-	return result
 }
 
 func (s *UserService) toUserResponseDto(ctx context.Context, u User) types.User {
@@ -823,10 +488,6 @@ func (s *UserService) toUserResponseDto(ctx context.Context, u User) types.User 
 		lastLogin := u.LastLogin.Format("2006-01-02T15:04:05.999999Z")
 		dto.LastLogin = &lastLogin
 	}
-	if u.HasAvatar {
-		avatarURL := fmt.Sprintf("/api/users/%s/avatar", u.ID)
-		dto.AvatarURL = &avatarURL
-	}
 	if u.BackdropHash != nil {
 		// The content hash makes the URL change on every upload, so it can be cached as immutable.
 		dto.BackdropURL = new("/api/auth/me/backdrop?v=" + *u.BackdropHash)
@@ -846,20 +507,6 @@ func (s *UserService) toUserResponseDto(ctx context.Context, u User) types.User 
 				ResourceID:    r.ResourceID,
 				Source:        r.Source,
 			}
-		}
-	}
-	if m := s.db.WithContext(ctx).Migrator(); m.HasTable("groups") && m.HasTable("group_members") {
-		var groups []types.UserGroupSummary
-		if err := s.db.WithContext(ctx).
-			Table("group_members AS gm").
-			Select("g.id AS id, g.name AS name, gm.source AS source").
-			Joins("INNER JOIN groups g ON g.id = gm.group_id").
-			Where("gm.user_id = ?", u.ID).
-			Order("g.name ASC, gm.source ASC").
-			Scan(&groups).Error; err != nil {
-			slog.ErrorContext(ctx, "failed to load user group memberships", "userId", u.ID, "error", err)
-		} else {
-			dto.Groups = groups
 		}
 	}
 	if ps, err := s.roleService.ResolvePermissions(ctx, u.ID); err == nil && ps != nil {
@@ -914,151 +561,4 @@ func permissionSetToMap(ps *authz.PermissionSet) map[string][]string {
 		out[envID] = list
 	}
 	return out
-}
-
-func (s *UserService) GetUser(ctx context.Context, userID string) (*User, error) {
-	slog.DebugContext(ctx, "GetUser called", "userId", userID)
-	if cached, ok, _ := s.userCache.Get(userID); ok {
-		return new(cloneUser(cached)), nil
-	}
-	gen := s.cacheGen.Load()
-	userRecord, err := s.getUser(ctx, userID, s.db.DB)
-	if err != nil {
-		return nil, err
-	}
-	s.cacheUser(gen, *userRecord)
-	return userRecord, nil
-}
-
-func (s *UserService) getUser(ctx context.Context, userID string, tx *gorm.DB) (*User, error) {
-	var userRecord User
-	err := tx.WithContext(ctx).
-		Where("id = ?", userID).
-		First(&userRecord).
-		Error
-	return &userRecord, err
-}
-
-func (s *UserService) UploadAvatar(ctx context.Context, userID string, data []byte, mimeType string) error {
-	err := s.db.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		avatar := UserAvatar{
-			UserID:   userID,
-			Data:     data,
-			MimeType: mimeType,
-		}
-		if err := tx.Save(&avatar).Error; err != nil {
-			return fmt.Errorf("failed to save avatar data: %w", err)
-		}
-
-		err := tx.Model(&User{}).
-			Where("id = ?", userID).
-			Updates(map[string]any{
-				"has_avatar": true,
-			}).Error
-		if err != nil {
-			return fmt.Errorf("failed to update user avatar flag: %w", err)
-		}
-		return nil
-	})
-	if err == nil {
-		s.InvalidateUser(userID)
-	}
-	return err
-}
-
-func (s *UserService) DeleteAvatar(ctx context.Context, userID string) error {
-	err := s.db.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("user_id = ?", userID).Delete(&UserAvatar{}).Error; err != nil {
-			return fmt.Errorf("failed to delete avatar data: %w", err)
-		}
-
-		err := tx.Model(&User{}).
-			Where("id = ?", userID).
-			Updates(map[string]any{
-				"has_avatar": false,
-			}).Error
-		if err != nil {
-			return fmt.Errorf("failed to update user avatar flag: %w", err)
-		}
-		return nil
-	})
-	if err == nil {
-		s.InvalidateUser(userID)
-	}
-	return err
-}
-
-// Returns (nil, "", nil) when the user has no custom avatar.
-func (s *UserService) GetAvatar(ctx context.Context, userID string) ([]byte, string, error) {
-	u, err := s.GetUserByID(ctx, userID)
-	if err != nil {
-		return nil, "", err
-	}
-	if !u.HasAvatar {
-		return nil, "", nil
-	}
-	var avatar UserAvatar
-	if loadAvatarErr := s.db.DB.WithContext(ctx).Where("user_id = ?", userID).First(&avatar).Error; loadAvatarErr != nil {
-		return nil, "", kit.Ternary(errors.Is(loadAvatarErr, gorm.ErrRecordNotFound), nil, loadAvatarErr)
-	}
-	return avatar.Data, avatar.MimeType, nil
-}
-
-// UploadBackdrop stores the user's background image, replacing any previous upload.
-func (s *UserService) UploadBackdrop(ctx context.Context, userID string, r io.Reader) error {
-	// Read one byte past the limit so oversized files are rejected without buffering them fully.
-	data, readErr := io.ReadAll(io.LimitReader(r, BackdropMaxBytes+1))
-	if readErr != nil {
-		return fmt.Errorf("failed to read background image: %w", readErr)
-	}
-	if len(data) > BackdropMaxBytes {
-		return ErrBackdropTooLarge
-	}
-	mimeType := http.DetectContentType(data)
-	if !slices.Contains([]string{"image/png", "image/jpeg", "image/webp"}, mimeType) {
-		return ErrBackdropUnsupported
-	}
-	sum := sha256.Sum256(data)
-
-	err := s.db.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Save(&UserBackdrop{UserID: userID, Data: data, MimeType: mimeType}).Error; err != nil {
-			return fmt.Errorf("failed to save background image: %w", err)
-		}
-		if err := tx.Model(&User{}).Where("id = ?", userID).Update("backdrop_hash", hex.EncodeToString(sum[:8])).Error; err != nil {
-			return fmt.Errorf("failed to update user background image hash: %w", err)
-		}
-		return nil
-	})
-	if err == nil {
-		s.InvalidateUser(userID)
-	}
-	return err
-}
-
-func (s *UserService) DeleteBackdrop(ctx context.Context, userID string) error {
-	err := s.db.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("user_id = ?", userID).Delete(&UserBackdrop{}).Error; err != nil {
-			return fmt.Errorf("failed to delete background image: %w", err)
-		}
-		if err := tx.Model(&User{}).Where("id = ?", userID).Update("backdrop_hash", nil).Error; err != nil {
-			return fmt.Errorf("failed to clear user background image hash: %w", err)
-		}
-		return nil
-	})
-	if err == nil {
-		s.InvalidateUser(userID)
-	}
-	return err
-}
-
-// GetBackdrop returns the user's uploaded background image, or common.ErrNotFound when none is uploaded.
-func (s *UserService) GetBackdrop(ctx context.Context, userID string) ([]byte, string, error) {
-	var backdrop UserBackdrop
-	if err := s.db.DB.WithContext(ctx).Where("user_id = ?", userID).First(&backdrop).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, "", common.Classify(common.ErrNotFound, errors.New("no background image uploaded"))
-		}
-		return nil, "", fmt.Errorf("failed to load background image: %w", err)
-	}
-	return backdrop.Data, backdrop.MimeType, nil
 }

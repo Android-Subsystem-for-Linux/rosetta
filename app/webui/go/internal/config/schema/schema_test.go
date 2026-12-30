@@ -18,7 +18,6 @@ import (
 var (
 	expectedEnvConfigVars = []string{
 		"WEBUI_ACTOR_PORT",
-		"ARCANE_ADMIN_STATIC_API_KEY",
 		"ARCANE_AGENT",
 		"ARCANE_AGENT_LISTEN",
 		"ARCANE_AGENT_MTLS_ASSETS_DIR",
@@ -75,14 +74,6 @@ var (
 	expectedSettingKeys = []string{
 		"activityHistoryMaxEntries",
 		"activityHistoryRetentionDays",
-		"allEnvironmentsLimit",
-		"authLocalEnabled",
-		"authPasswordMinLength",
-		"authPasswordRequireLowercase",
-		"authPasswordRequireNumber",
-		"authPasswordRequireSymbol",
-		"authPasswordRequireUppercase",
-		"authSessionTimeout",
 		"autoHealEnabled",
 		"autoHealExcludedContainers",
 		"autoHealInterval",
@@ -95,8 +86,6 @@ var (
 		"autoUpdateExcludedContainers",
 		"autoUpdateInterval",
 		"autoUpdateMode",
-		"avatarMaxUploadSizeMb",
-		"baseServerUrl",
 		"buildDefaultNoCache",
 		"buildDefaultPlatforms",
 		"buildDefaultPull",
@@ -113,25 +102,20 @@ var (
 		"deployWaitTimeout",
 		"depotProjectId",
 		"depotToken",
-		"developmentBrandingEnabled",
 		"diskUsagePath",
 		"dockerApiTimeout",
 		"dockerHost",
 		"dockerImagePullTimeout",
-		"enableGravatar",
 		"eventCleanupInterval",
-		"experimentalFeaturesEnabled",
 		"expiredSessionsCleanupInterval",
 		"featureVulnerabilityManagementEnabled",
 		"followProjectSymlinks",
-		"frontendCacheMinutes",
 		"gitOperationTimeout",
 		"gitSyncMaxBinarySizeMb",
 		"gitSyncMaxFiles",
 		"gitSyncMaxTotalSizeMb",
 		"gitSyncTimeout",
 		"githubToken",
-		"hstsEnabled",
 		"httpClientTimeout",
 		"imageAutoPatchApproval",
 		"imageAutoPatchDeploy",
@@ -172,7 +156,6 @@ var (
 		"projectWorkspaceMaxFileSizeMb",
 		"projectsDirectories",
 		"projectsDirectory",
-		"proxyRequestTimeout",
 		"pruneAfterUpdating",
 		"pruneBuildCacheMode",
 		"pruneBuildCacheUntil",
@@ -205,7 +188,6 @@ var (
 		"trivyServerToken",
 		"trivyServerUrl",
 		"unmanagedBackupRetentionDays",
-		"updateCheckRegistry",
 		"volumeHelperIdleTimeout",
 		"volumeOperationTimeout",
 		"volumeWorkspaceMaxEntries",
@@ -277,11 +259,15 @@ func TestGenerate_SettingsMatchModelMetadata(t *testing.T) {
 	assert.Equal(t, "timeouts", dockerTimeout.Category)
 	assert.Equal(t, "settings.Settings", dockerTimeout.Source)
 
-	avatarSize, ok := entries["avatarMaxUploadSizeMb"]
+	metricsRetention, ok := entries["metricsRetentionDays"]
 	require.True(t, ok)
-	assert.Equal(t, new(1.0), avatarSize.Min)
-	assert.Equal(t, new(50.0), avatarSize.Max)
-	assert.Equal(t, "manager", avatarSize.Scope)
+	assert.Equal(t, new(1.0), metricsRetention.Min)
+	assert.Equal(t, new(90.0), metricsRetention.Max)
+	assert.Equal(t, "environment", metricsRetention.Scope)
+
+	releaseLinks, ok := entries["notificationsIncludeReleaseLinks"]
+	require.True(t, ok)
+	assert.Equal(t, "manager", releaseLinks.Scope)
 
 	buildProvider, ok := entries["buildProvider"]
 	require.True(t, ok)

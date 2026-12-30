@@ -6,11 +6,13 @@ import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.github.asl.dashboard.proto.AppPackageInfo
+import com.github.asl.dashboard.proto.ClipboardText
 import com.github.asl.dashboard.proto.ConfigPayload
 import com.github.asl.dashboard.proto.DashboardHostServiceGrpcKt
 import com.github.asl.dashboard.proto.DashboardServiceGrpcKt
 import com.github.asl.dashboard.proto.DownloadRequest
 import com.github.asl.dashboard.proto.EngineStatus
+import com.github.asl.dashboard.proto.ExternalUrlRequest
 import com.github.asl.dashboard.proto.FirstPageKind
 import com.github.asl.dashboard.proto.FirstPageReport
 import com.github.asl.dashboard.proto.FrameMeasurement
@@ -58,6 +60,10 @@ class DashboardBridge(
     private val onOverlay: (open: Boolean) -> Unit,
     private val onDownload: (name: String, data: ByteArray) -> Unit,
     private val onPickDocument: suspend (mimeTypes: Array<String>) -> Uri?,
+    private val onRefreshLocalSession: suspend () -> Unit,
+    private val onReadClipboard: () -> String,
+    private val onWriteClipboard: (text: String) -> Unit,
+    private val onOpenExternalUrl: (url: String) -> Unit,
     private val onOpenDisplay: (
         containerId: String,
         containerName: String,
@@ -335,6 +341,32 @@ class DashboardBridge(
             withContext(Dispatchers.Main.immediate) {
                 onDownload(request.name, request.data.toByteArray())
             }
+            return Empty.getDefaultInstance()
+        }
+
+        override suspend fun refreshLocalSession(request: Empty): Empty {
+            onRefreshLocalSession()
+            return Empty.getDefaultInstance()
+        }
+
+        override suspend fun readClipboard(request: Empty): ClipboardText {
+            val text = withContext(Dispatchers.Main.immediate) { onReadClipboard() }
+            return ClipboardText.newBuilder().setText(text).build()
+        }
+
+        override suspend fun writeClipboard(request: ClipboardText): Empty {
+            withContext(Dispatchers.Main.immediate) { onWriteClipboard(request.text) }
+            return Empty.getDefaultInstance()
+        }
+
+        override suspend fun openExternalUrl(request: ExternalUrlRequest): Empty {
+            val url = DashboardShellActions.parseAllowedExternalUrl(request.url)
+                ?: throw StatusException(
+                    Status.INVALID_ARGUMENT.withDescription(
+                        "Only http and https URLs are supported",
+                    ),
+                )
+            withContext(Dispatchers.Main.immediate) { onOpenExternalUrl(url) }
             return Empty.getDefaultInstance()
         }
     }

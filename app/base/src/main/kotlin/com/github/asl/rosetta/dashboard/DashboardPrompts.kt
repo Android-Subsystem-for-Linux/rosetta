@@ -1,16 +1,22 @@
 package com.github.asl.rosetta.dashboard
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.FileUtils
 import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.MimeTypeMap
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.net.toUri
 import androidx.fragment.app.Fragment
@@ -19,6 +25,7 @@ import com.github.asl.rosetta.R
 import dagger.hilt.android.scopes.FragmentScoped
 import java.io.IOException
 import java.io.OutputStream
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -38,12 +45,25 @@ class DashboardPrompts @Inject constructor(
 ) : WebChromeClient(),
     DownloadListener {
     private val httpClient = baseHttpClient.newBuilder()
-        .connectTimeout(DOWNLOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        .readTimeout(DOWNLOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .connectTimeout(DOWNLOAD_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        // Streaming archives and backup exports may run for minutes without a fixed read deadline.
+        .readTimeout(0L, TimeUnit.MILLISECONDS)
         .build()
 
     /** A download waiting for the user to pick where it goes. */
     private class Download(val name: String, val write: (OutputStream) -> Unit)
+
+    /** SAF document creator inferring the MIME type from the suggested filename. */
+    internal class CreateTypedDocument : ActivityResultContract<String, Uri?>() {
+        override fun createIntent(context: Context, input: String): Intent =
+            Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(inferDownloadMimeType(input))
+                .putExtra(Intent.EXTRA_TITLE, input)
+
+        override fun parseResult(resultCode: Int, intent: Intent?): Uri? =
+            if (resultCode == Activity.RESULT_OK) intent?.data else null
+    }
 
     private var files: ValueCallback<Array<Uri>>? = null
     private var download: Download? = null
@@ -66,9 +86,29 @@ class DashboardPrompts @Inject constructor(
             pending.complete(uri)
         }
     private val createDocument =
-        fragment.registerForActivityResult(
-            ActivityResultContracts.CreateDocument("application/octet-stream"),
-        ) { uri -> write(uri) }
+        fragment.registerForActivityResult(CreateTypedDocument()) { uri -> write(uri) }
+
+    override fun onJsPrompt(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        defaultValue: String?,
+        result: JsPromptResult?,
+    ): Boolean {
+        Log.w(TAG, "Suppressed native JS prompt: $message")
+        result?.cancel()
+        return true
+    }
+
+    override fun onJsBeforeUnload(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        result: JsResult?,
+    ): Boolean {
+        result?.confirm()
+        return true
+    }
 
     override fun onShowFileChooser(
         webView: WebView,
@@ -217,9 +257,26 @@ class DashboardPrompts @Inject constructor(
             ?: url.toUri().lastPathSegment
             ?: "download"
 
-    private companion object {
+    internal companion object {
         const val TAG = "DashboardPrompts"
-        const val DOWNLOAD_TIMEOUT_MS = 30_000L
+        const val DOWNLOAD_CONNECT_TIMEOUT_MS = 30_000L
+        const val DEFAULT_DOWNLOAD_MIME = "application/octet-stream"
         val FILE_NAME = Regex("""filename\*?=(?:UTF-8'')?"?([^";]+)""", RegexOption.IGNORE_CASE)
+
+        fun inferDownloadMimeType(fileName: String): String {
+            val lower = fileName.trim().lowercase(Locale.ROOT)
+            return when {
+                lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> "application/gzip"
+                lower.endsWith(".gz") -> "application/gzip"
+                lower.endsWith(".tar") -> "application/x-tar"
+                lower.endsWith(".zip") -> "application/zip"
+                lower.endsWith(".json") -> "application/json"
+                lower.endsWith(".csv") -> "text/csv"
+                lower.endsWith(".yaml") || lower.endsWith(".yml") -> "application/yaml"
+                lower.endsWith(".txt") || lower.endsWith(".log") -> "text/plain"
+                lower.endsWith(".pprof") -> DEFAULT_DOWNLOAD_MIME
+                else -> DEFAULT_DOWNLOAD_MIME
+            }
+        }
     }
 }

@@ -1,6 +1,8 @@
+import { isGrpcJsbAvailable } from '@asl/grpcjsb';
 import { toast } from 'svelte-sonner';
 
 import { m } from '#lib/paraglide/messages.js';
+import { refreshLocalSession } from '#lib/rosetta/shell.js';
 import { downloadFromUrl } from '#lib/utils/browser-download.js';
 import { tryCatch } from '#lib/utils/try-catch.js';
 
@@ -180,18 +182,36 @@ async function parseResponseBody(response: Response, responseType: APIRequestCon
 }
 
 let tokenRefreshHandler: (() => Promise<string | null>) | null = null;
-// True while a manager self-update or "Update All" runs; its version-mismatch 401s
-// are recoverable and must not bounce the user to /login.
-let upgradeInProgress = false;
-let reloadForNewBuildStarted = false;
-let unauthorizedRedirectStarted = false;
-const skipAuthPaths = ['/auth/login', '/auth/logout', '/auth/refresh', '/auth/autologin', '/settings/public'];
+const skipAuthPaths = ['/auth/refresh', '/settings/public'];
 
-// Each session owns one controller; logout aborts it and keeps it aborted until
-// the next sign-in, so protected requests fail fast in between.
+let sessionConnectionError: string | null = null;
+const sessionConnectionErrorListeners = new Set<(error: string | null) => void>();
+
+export function getSessionConnectionError(): string | null {
+	return sessionConnectionError;
+}
+
+export function subscribeSessionConnectionError(listener: (error: string | null) => void): () => void {
+	sessionConnectionErrorListeners.add(listener);
+	return () => {
+		sessionConnectionErrorListeners.delete(listener);
+	};
+}
+
+function setSessionConnectionError(message: string | null): void {
+	if (sessionConnectionError === message) return;
+	sessionConnectionError = message;
+	for (const listener of sessionConnectionErrorListeners) listener(message);
+}
+
+export function clearSessionConnectionError(): void {
+	setSessionConnectionError(null);
+}
+
+// Each session owns one controller; ending a session aborts in-flight protected requests.
 let sessionController = new AbortController();
 
-/** Combines a caller signal with the current session, so logout cancels the request. */
+/** Combines a caller signal with the current session. */
 export function withSessionSignal(signal?: AbortSignal | null): AbortSignal {
 	const session = sessionController.signal;
 	return signal ? AbortSignal.any([signal, session]) : session;
@@ -201,61 +221,68 @@ export function currentSessionSignal(): AbortSignal {
 	return sessionController.signal;
 }
 
-export function isAuthPagePath(pathname: string): boolean {
-	return ['/login', '/logout'].some((prefix) => pathname.startsWith(prefix));
+type UnauthorizedAction = 'none' | 'reload' | 'retry';
+
+export function isSessionReloadAbortError(error: unknown): boolean {
+	if (!error || typeof error !== 'object') return false;
+	const code = typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code.toUpperCase() : '';
+	const message = error instanceof Error ? error.message.toLowerCase() : '';
+	if (code === 'CANCELLED' || code === 'ABORTED') return true;
+	if (code === 'UNAVAILABLE' && (message.includes('recovering') || message.includes('closed') || message.includes('shutdown'))) {
+		return true;
+	}
+	return false;
 }
 
-type UnauthorizedAction = 'none' | 'redirect' | 'reload' | 'retry';
-
-function reloadDocumentOnce() {
-	if (reloadForNewBuildStarted) return;
-	reloadForNewBuildStarted = true;
-	window.location.reload();
+function formatRecoveryFailure(error: unknown): string {
+	return error instanceof Error && error.message.trim() ? error.message : m.local_connection_error_description();
 }
 
-async function reloadForNewBuild() {
-	await tokenRefreshHandler?.();
-	reloadDocumentOnce();
-}
-
-export async function handleUnauthorizedResponse(
-	requestPath: string,
-	retry = false,
-	serverMsg?: string | null
-): Promise<UnauthorizedAction> {
+export async function handleUnauthorizedResponse(requestPath: string, retry = false): Promise<UnauthorizedAction> {
 	const session = sessionController.signal;
 	if (typeof window === 'undefined' || retry || session.aborted) {
 		return 'none';
 	}
 
-	const isVersionMismatch = serverMsg?.toLowerCase().includes('application has been updated') ?? false;
 	const isAuthApi = skipAuthPaths.some((path) => requestPath.startsWith(path));
-	const pathname = window.location.pathname || '/';
-
-	if (isAuthApi || isAuthPagePath(pathname)) {
+	if (isAuthApi) {
 		return 'none';
 	}
-	if (unauthorizedRedirectStarted) return 'redirect';
 
-	// During a self-update, refresh so the new backend rotates tokens, then reload the stale document once.
-	// Only transport failures are recoverable; a rejected refresh is terminal.
-	const recoverable = isVersionMismatch || upgradeInProgress;
-
-	if (!tokenRefreshHandler) return 'none';
-
-	const needsReload = isVersionMismatch && upgradeInProgress;
-	const recovery = await tryCatch<void | string | null>(needsReload ? reloadForNewBuild() : tokenRefreshHandler());
-	if (session.aborted) return 'none';
-	if (recovery.error === null) return needsReload ? 'reload' : 'retry';
-
-	const error = recovery.error;
-	const isTransientRefreshFailure = error instanceof APIError && (error.name === 'NetworkError' || error.name === 'TimeoutError');
-	if (recoverable && isTransientRefreshFailure) return 'none';
-	if (!unauthorizedRedirectStarted) {
-		unauthorizedRedirectStarted = true;
-		window.location.replace(`/login?redirect=${encodeURIComponent(pathname)}`);
+	if (tokenRefreshHandler) {
+		const refreshResult = await tryCatch(tokenRefreshHandler());
+		if (session.aborted) return 'none';
+		if (refreshResult.error === null) {
+			clearSessionConnectionError();
+			return 'retry';
+		}
+		const refreshError = refreshResult.error;
+		const isTransientRefreshFailure =
+			refreshError instanceof APIError && (refreshError.name === 'NetworkError' || refreshError.name === 'TimeoutError');
+		if (isTransientRefreshFailure && !isGrpcJsbAvailable()) {
+			return 'none';
+		}
 	}
-	return 'redirect';
+
+	if (!isGrpcJsbAvailable()) {
+		setSessionConnectionError(m.local_connection_error_description());
+		return 'none';
+	}
+
+	const nativeRecovery = await tryCatch(refreshLocalSession());
+	if (session.aborted) return 'none';
+	if (nativeRecovery.error === null) {
+		clearSessionConnectionError();
+		return 'retry';
+	}
+
+	// If `:webui` restarted and triggered a WebView reload, stay silent while the document reloads.
+	if (isSessionReloadAbortError(nativeRecovery.error)) {
+		return 'reload';
+	}
+
+	setSessionConnectionError(formatRecoveryFailure(nativeRecovery.error));
+	return 'none';
 }
 
 async function probeDownload(url: string, retry = false): Promise<boolean> {
@@ -269,7 +296,7 @@ async function probeDownload(url: string, retry = false): Promise<boolean> {
 	const message = extractServerMessage(body.data, true);
 	if (response.status === 401 && !retry) {
 		const path = new URL(url, window.location.origin).pathname;
-		const action = await handleUnauthorizedResponse(path, false, message);
+		const action = await handleUnauthorizedResponse(path, false);
 		if (action === 'retry') return probeDownload(url, true);
 		if (action !== 'none') return false;
 	}
@@ -406,12 +433,12 @@ class APIClient {
 		if (session?.aborted) throw new SessionCancelledError();
 
 		if (errorResponse.status === 401) {
-			const action = await handleUnauthorizedResponse(requestPath, config._retry, extractServerMessage(parsed));
+			const action = await handleUnauthorizedResponse(requestPath, config._retry);
 			if (session?.aborted) throw new SessionCancelledError();
 			if (action === 'retry') {
 				return this.performRequest<T>(method, url, data, { ...config, _retry: true });
 			}
-			if (action === 'redirect' || action === 'reload') {
+			if (action === 'reload') {
 				return new Promise(() => {});
 			}
 		}
@@ -463,17 +490,6 @@ abstract class BaseAPIService {
 
 	static setTokenRefreshHandler(handler: () => Promise<string | null>) {
 		tokenRefreshHandler = handler;
-	}
-
-	// Toggled by the update flows (Update All / local update center) so an in-progress
-	// self-update restart is treated as a recoverable reconnect, not a logout.
-	static setUpgradeInProgress(value: boolean) {
-		upgradeInProgress = value;
-	}
-
-	static async reloadForNewBuild() {
-		const result = await tryCatch(reloadForNewBuild());
-		if (result.error !== null) reloadDocumentOnce();
 	}
 
 	/** Cancels the current session's work and blocks protected requests until beginSession. */

@@ -21,7 +21,9 @@
 
 <div class="space-y-3">
 	{#each rows as row, index (row)}
-		<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+		<div
+			class="flex flex-col gap-2 rounded-lg border border-border/60 bg-card/30 p-3 sm:flex-row sm:items-center sm:gap-3 sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0"
+		>
 			{@render children(row)}
 			<WebuiButton
 				action="remove"
@@ -29,7 +31,7 @@
 				size="icon"
 				onclick={() => rows.splice(index, 1)}
 				{disabled}
-				class="shrink-0 text-destructive hover:text-destructive"
+				class="shrink-0 self-end text-destructive hover:text-destructive sm:self-center"
 				icon={CloseIcon}
 			/>
 		</div>

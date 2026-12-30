@@ -17,9 +17,8 @@
 	import { networkListForEnvironmentQuery } from '#lib/query/networks.js';
 	import { queryKeys } from '#lib/query/query-keys.js';
 	import { featureStore } from '#lib/stores/features.store.svelte.js';
-	import type { SettingKey, Settings } from '#lib/types/settings.js';
+	import type { Settings } from '#lib/types/settings.js';
 	import type { SearchPaginationSortRequest } from '#lib/types/ui/pagination.js';
-	import type { MixedSettingValue } from '#lib/types/ui/settings.js';
 	import { hasPermission } from '#lib/utils/auth.js';
 	import { imageRegistryOptions, trivyDbImages } from '#lib/utils/registry.js';
 
@@ -54,13 +53,11 @@
 	let {
 		formInputs = $bindable(),
 		environmentId,
-		updateGate,
-		mixed
+		updateGate
 	}: {
 		formInputs: TrivySecurityFormInputs;
 		environmentId: string;
 		updateGate?: Snippet;
-		mixed: (key: SettingKey) => MixedSettingValue[] | undefined;
 	} = $props();
 
 	type TrivyNetworkOption = {
@@ -145,7 +142,6 @@
 		});
 	});
 	function status(key: 'trivyServerEnabled' | 'trivyResourceLimitsEnabled' | 'vulnerabilityUpdateGateEnabled') {
-		if (mixed(key)) return m.mixed();
 		return formInputs[key]?.value ? m.common_enabled() : m.common_disabled();
 	}
 </script>
@@ -157,7 +153,7 @@
 	language: 'yaml' | 'plaintext';
 	placeholder: string;
 })}
-	<SettingsRow label={opts.label} description={opts.description} layout="wide" mixed={mixed(opts.key)}>
+	<SettingsRow label={opts.label} description={opts.description} layout="wide">
 		{#snippet children({ describedBy })}
 			<div class="overflow-hidden rounded-md border border-border/60">
 				<LazyCodeEditor
@@ -183,7 +179,6 @@
 				for="trivyDbRegistry"
 				label={m.trivy_db_registry_label()}
 				info={m.trivy_db_registry_description()}
-				mixed={mixed('trivyDbRegistry')}
 			>
 				{#snippet children({ describedBy })}
 					<SelectWithLabel
@@ -194,7 +189,6 @@
 						label={m.trivy_db_registry_label()}
 						options={imageRegistryOptions()}
 						onValueChange={(v) => (formInputs.trivyDbRegistry.value = v as 'ghcr.io' | 'docker.io')}
-						placeholder={mixed('trivyDbRegistry') ? m.mixed() : undefined}
 						aria-describedby={describedBy}
 					/>
 				{/snippet}
@@ -212,13 +206,11 @@
 				label={m.security_trivy_ignore_unfixed_label()}
 				info={m.security_trivy_ignore_unfixed_description()}
 				layout="switch"
-				mixed={mixed('trivyIgnoreUnfixed')}
 			>
 				{#snippet children({ describedBy })}
 					<Switch
 						id="trivyIgnoreUnfixedSwitch"
 						bind:checked={formInputs.trivyIgnoreUnfixed.value}
-						data-mixed={!!mixed('trivyIgnoreUnfixed') || undefined}
 						aria-describedby={describedBy}
 					/>
 				{/snippet}
@@ -229,13 +221,11 @@
 				label={m.security_threat_intel_enabled_label()}
 				info={m.security_threat_intel_enabled_description()}
 				layout="switch"
-				mixed={mixed('vulnerabilityThreatIntelEnabled')}
 			>
 				{#snippet children({ describedBy })}
 					<Switch
 						id="vulnerabilityThreatIntelEnabledSwitch"
 						bind:checked={formInputs.vulnerabilityThreatIntelEnabled.value}
-						data-mixed={!!mixed('vulnerabilityThreatIntelEnabled') || undefined}
 						aria-describedby={describedBy}
 					/>
 				{/snippet}
@@ -263,7 +253,6 @@
 				info={m.security_trivy_network_description()}
 				helpText={m.security_trivy_network_help()}
 				error={formInputs.trivyNetwork.error}
-				mixed={mixed('trivyNetwork')}
 			>
 				{#snippet children({ describedBy, errorId })}
 					<SearchableSelect
@@ -275,8 +264,6 @@
 						}))}
 						bind:value={formInputs.trivyNetwork.value}
 						onSelect={(value) => (formInputs.trivyNetwork.value = value)}
-						placeholder={!!mixed('trivyNetwork')}
-						displayText={mixed('trivyNetwork') ? m.mixed() : undefined}
 						class="w-full justify-between"
 						aria-describedby={describedBy}
 						aria-errormessage={errorId}
@@ -290,7 +277,6 @@
 				helpText={m.security_trivy_security_opts_help()}
 				error={formInputs.trivySecurityOpts.error}
 				layout="wide"
-				mixed={mixed('trivySecurityOpts')}
 			>
 				{#snippet children({ describedBy, errorId })}
 					<Textarea
@@ -298,7 +284,7 @@
 						aria-label={m.security_trivy_security_opts_label()}
 						mono
 						class="min-h-28"
-						placeholder={mixed('trivySecurityOpts') ? m.mixed() : m.security_trivy_security_opts_placeholder()}
+						placeholder={m.security_trivy_security_opts_placeholder()}
 						rows={4}
 						aria-invalid={!!formInputs.trivySecurityOpts.error}
 						aria-describedby={describedBy}
@@ -313,15 +299,9 @@
 				description={m.security_trivy_privileged_description()}
 				warningText={formInputs.trivyPrivileged.value ? m.security_trivy_privileged_note() : undefined}
 				layout="switch"
-				mixed={mixed('trivyPrivileged')}
 			>
 				{#snippet children({ describedBy })}
-					<Switch
-						id="trivyPrivilegedSwitch"
-						bind:checked={formInputs.trivyPrivileged.value}
-						data-mixed={!!mixed('trivyPrivileged') || undefined}
-						aria-describedby={describedBy}
-					/>
+					<Switch id="trivyPrivilegedSwitch" bind:checked={formInputs.trivyPrivileged.value} aria-describedby={describedBy} />
 				{/snippet}
 			</SettingsRow>
 		</SettingsSection>
@@ -333,13 +313,11 @@
 				label={m.security_trivy_server_enabled_label()}
 				description={m.security_trivy_server_enabled_description()}
 				layout="switch"
-				mixed={mixed('trivyServerEnabled')}
 			>
 				{#snippet children({ describedBy })}
 					<Switch
 						id="trivyServerEnabledSwitch"
 						bind:checked={formInputs.trivyServerEnabled.value}
-						data-mixed={!!mixed('trivyServerEnabled') || undefined}
 						aria-describedby={describedBy}
 					/>
 				{/snippet}
@@ -350,7 +328,6 @@
 					label={m.security_trivy_server_url_label()}
 					info={m.security_trivy_server_url_description()}
 					error={formInputs.trivyServerUrl.error}
-					mixed={mixed('trivyServerUrl')}
 				>
 					{#snippet children({ describedBy, errorId })}
 						<Input
@@ -358,7 +335,7 @@
 							type="url"
 							autocomplete="off"
 							bind:value={formInputs.trivyServerUrl.value}
-							placeholder={mixed('trivyServerUrl') ? m.mixed() : m.security_trivy_server_url_placeholder()}
+							placeholder={m.security_trivy_server_url_placeholder()}
 							aria-invalid={!!formInputs.trivyServerUrl.error}
 							aria-describedby={describedBy}
 							aria-errormessage={errorId}
@@ -371,7 +348,6 @@
 					info={m.security_trivy_server_token_description()}
 					error={formInputs.trivyServerToken.error}
 					helpText={m.security_trivy_server_note()}
-					mixed={mixed('trivyServerToken')}
 				>
 					{#snippet children({ describedBy, errorId })}
 						<Input
@@ -380,7 +356,6 @@
 							autocomplete="new-password"
 							bind:value={formInputs.trivyServerToken.value}
 							aria-invalid={!!formInputs.trivyServerToken.error}
-							placeholder={mixed('trivyServerToken') ? m.mixed() : undefined}
 							aria-describedby={describedBy}
 							aria-errormessage={errorId}
 						/>
@@ -396,14 +371,12 @@
 				label={m.security_trivy_resource_limits_label()}
 				info={m.security_trivy_resource_limits_description()}
 				layout="switch"
-				mixed={mixed('trivyResourceLimitsEnabled')}
 			>
 				{#snippet children({ describedBy })}
 					<Switch
 						id="trivyResourceLimitsEnabledSwitch"
 						bind:checked={formInputs.trivyResourceLimitsEnabled.value}
 						onCheckedChange={handleTrivyResourceLimitsChange}
-						data-mixed={!!mixed('trivyResourceLimitsEnabled') || undefined}
 						aria-describedby={describedBy}
 					/>
 				{/snippet}
@@ -414,7 +387,6 @@
 					label={m.security_trivy_cpu_limit_label()}
 					info={m.security_trivy_cpu_limit_help()}
 					error={formInputs.trivyCpuLimit.error}
-					mixed={mixed('trivyCpuLimit')}
 				>
 					{#snippet children({ describedBy, errorId })}
 						<Input
@@ -424,7 +396,6 @@
 							step="any"
 							bind:value={formInputs.trivyCpuLimit.value}
 							aria-invalid={!!formInputs.trivyCpuLimit.error}
-							placeholder={mixed('trivyCpuLimit') ? m.mixed() : undefined}
 							aria-describedby={describedBy}
 							aria-errormessage={errorId}
 						/>
@@ -434,7 +405,6 @@
 					for="trivyMemoryLimitMb"
 					label={m.security_trivy_memory_limit_label()}
 					error={formInputs.trivyMemoryLimitMb.error}
-					mixed={mixed('trivyMemoryLimitMb')}
 				>
 					{#snippet children({ describedBy, errorId })}
 						<Input
@@ -442,7 +412,6 @@
 							type="number"
 							bind:value={formInputs.trivyMemoryLimitMb.value}
 							aria-invalid={!!formInputs.trivyMemoryLimitMb.error}
-							placeholder={mixed('trivyMemoryLimitMb') ? m.mixed() : undefined}
 							aria-describedby={describedBy}
 							aria-errormessage={errorId}
 						/>
@@ -453,7 +422,6 @@
 					label={m.security_trivy_concurrent_scan_containers_label()}
 					info={m.security_trivy_concurrent_scan_containers_help()}
 					error={formInputs.trivyConcurrentScanContainers.error}
-					mixed={mixed('trivyConcurrentScanContainers')}
 				>
 					{#snippet children({ describedBy, errorId })}
 						<Input
@@ -461,7 +429,6 @@
 							type="number"
 							bind:value={formInputs.trivyConcurrentScanContainers.value}
 							aria-invalid={!!formInputs.trivyConcurrentScanContainers.error}
-							placeholder={mixed('trivyConcurrentScanContainers') ? m.mixed() : undefined}
 							aria-describedby={describedBy}
 							aria-errormessage={errorId}
 						/>

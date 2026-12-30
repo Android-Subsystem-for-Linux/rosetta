@@ -12,7 +12,6 @@ import (
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
-	groupInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/group"
 	roleInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/role"
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	userInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/user"
@@ -88,24 +87,15 @@ func setupAuthServiceTestDB(t *testing.T) *database.DB {
 		&UserSession{},
 		&roleInternal.Role{},
 		&roleInternal.UserRoleAssignment{},
-		&groupInternal.GroupMember{},
-		&groupInternal.GroupRoleAssignment{},
-		&roleInternal.ApiKeyPermission{},
 	))
-	// environments and api_keys live in packages that import this one; the
-	// in-package tests only need the tables to exist.
+	// environments lives in a package that imports this one; the
+	// in-package tests only need the table to exist.
 	require.NoError(
 		t,
 		db.Exec("CREATE TABLE IF NOT EXISTS environments (id text PRIMARY KEY, created_at datetime, updated_at dateti"+
 			"me, name text, api_url text, status text, enabled numeric, hidden numeric, last_see"+
-			"n datetime, last_agent_transport text, access_token text, api_key_id text, parent_environment_id text"+
+			"n datetime, last_agent_transport text, access_token text, parent_environment_id text"+
 			")").Error,
-	)
-	require.NoError(
-		t,
-		db.Exec("CREATE TABLE IF NOT EXISTS api_keys (id text PRIMARY KEY, created_at datetime, updated_at datetime, "+
-			"name text, description text, key_hash text, key_prefix text, kind text, user_id text, environment_id"+
-			" text, managed_by text, expires_at datetime, last_used_at datetime)").Error,
 	)
 	return &database.DB{DB: db}
 }

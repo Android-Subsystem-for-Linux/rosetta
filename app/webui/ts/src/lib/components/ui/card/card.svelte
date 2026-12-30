@@ -26,7 +26,15 @@
 	function handleClick(e: MouseEvent) {
 		if (onclick) {
 			const target = e.target as HTMLElement;
-			const isInteractive = target.closest('button, a, [onclick], [role="button"]');
+			const isPrimaryLink =
+				!!target.closest('a[data-row-primary-link]') &&
+				!target.closest('button, [role="button"]') &&
+				!e.metaKey &&
+				!e.ctrlKey &&
+				!e.shiftKey &&
+				!e.altKey &&
+				e.button === 0;
+			const isInteractive = !isPrimaryLink && target.closest('button, a, [onclick], [role="button"]');
 
 			if (!isInteractive) {
 				onclick(e);

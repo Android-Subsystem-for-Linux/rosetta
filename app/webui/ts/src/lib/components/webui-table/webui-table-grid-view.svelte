@@ -45,6 +45,8 @@
 		expandedRowContent,
 		expandedRows,
 		onToggleRowExpanded,
+		onRowClick,
+		activeRowId = null,
 		scrollElement,
 		initialScrollTop = 0,
 		loading = false,
@@ -64,6 +66,8 @@
 		expandedRowContent?: Snippet<[{ row: WebuiRow<TData>; item: TData }]>;
 		expandedRows?: Set<string>;
 		onToggleRowExpanded?: (rowId: string) => void;
+		onRowClick?: (item: TData, event: MouseEvent) => void;
+		activeRowId?: string | null;
 		scrollElement?: HTMLElement;
 		initialScrollTop?: number;
 		loading?: boolean;
@@ -194,17 +198,25 @@
 		rowVirtualizer.measure();
 	});
 
-	// Cards have no checkbox: clicking a card selects it, and expandable cards get their own toggle.
-	function handleCardClick(event: MouseEvent, rowId: string) {
-		if (shouldIgnoreTableRowClick(event)) return;
-		if (selectionDisabled) {
-			if (hasExpand) onToggleRowExpanded?.(rowId);
+	// Cards have no checkbox unless onRowClick separates inspection from bulk selection.
+	function handleCardClick(event: MouseEvent, row: WebuiRow<TData>) {
+		if (onRowClick) {
+			if (shouldIgnoreTableRowClick(event, true)) return;
+			const primaryLink = (event.target as HTMLElement | null)?.closest('a[data-row-primary-link]');
+			if (primaryLink) event.preventDefault();
+			onRowClick(row.original, event);
 			return;
 		}
-		onToggleRowSelection(rowId, !selectedIdSet.has(rowId), { shiftKey: event.shiftKey });
+		if (shouldIgnoreTableRowClick(event)) return;
+		if (selectionDisabled) {
+			if (hasExpand) onToggleRowExpanded?.(row.id);
+			return;
+		}
+		onToggleRowSelection(row.id, !selectedIdSet.has(row.id), { shiftKey: event.shiftKey });
 	}
 
 	function handleCardMouseDown(event: MouseEvent) {
+		if (onRowClick) return;
 		if (event.shiftKey && !selectionDisabled && !shouldIgnoreTableRowClick(event)) event.preventDefault();
 	}
 </script>
@@ -275,6 +287,14 @@
 	{@const isSelected = selectedIdSet.has(rowId)}
 	{@const isExpanded = expandedRows?.has(rowId) ?? false}
 	{@const cells = splitCells(row)}
+	{#snippet cardSelect()}
+		<TableCheckbox
+			checked={isSelected}
+			onCheckedChange={(value, modifiers) => onToggleRowSelection(rowId, !!value, modifiers)}
+			onclick={(e: MouseEvent) => e.stopPropagation()}
+			aria-label={m.common_select_row()}
+		/>
+	{/snippet}
 	{#snippet cardTitle()}
 		{#if cells.title}
 			<FlexRender cell={cells.title} />
@@ -345,8 +365,9 @@
 		{/if}
 	{/snippet}
 	<ResourceCard
-		selected={isSelected}
-		onclick={selectionDisabled && !hasExpand ? undefined : (e) => handleCardClick(e, rowId)}
+		selected={isSelected || activeRowId === rowId}
+		select={onRowClick && !selectionDisabled ? cardSelect : undefined}
+		onclick={!onRowClick && selectionDisabled && !hasExpand ? undefined : (e) => handleCardClick(e, row)}
 		onmousedown={handleCardMouseDown}
 		title={cardTitle}
 		context={cells.context.length > 0 ? cardContext : undefined}

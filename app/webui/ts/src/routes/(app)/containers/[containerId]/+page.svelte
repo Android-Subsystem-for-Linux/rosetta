@@ -54,7 +54,6 @@
 	import { containerService } from '#lib/services/container-service.js';
 	import { projectWorkspaceService } from '#lib/services/project-workspace-service.js';
 	import { activityStore } from '#lib/stores/activity.store.svelte.js';
-	import settingsStore from '#lib/stores/config-store.svelte.js';
 	import type { ContainerDetails, ContainerNetworkSettings, ContainerStats as ContainerStatsType } from '#lib/types/container.js';
 	import type { ProjectIncludeFile } from '#lib/types/project.js';
 	import type { DashboardWidgetConfig } from '#lib/types/user.js';
@@ -189,11 +188,7 @@
 	);
 	const canKillContainer = $derived(hasPermission('containers:kill', currentEnvId));
 	const canCommitImage = $derived(hasPermission('images:commit', currentEnvId));
-	const canConvertToCompose = $derived(
-		hasPermission('projects:create', currentEnvId) &&
-			!container?.composeInfo &&
-			settingsStore.current?.experimentalFeaturesEnabled === true
-	);
+	const canConvertToCompose = $derived(hasPermission('projects:create', currentEnvId) && !container?.composeInfo);
 	const containerStatus = $derived(container?.state?.status ?? '');
 	const isContainerRunning = $derived(containerStatus === 'running' || !!container?.state?.running);
 	const isContainerPaused = $derived(containerStatus === 'paused');

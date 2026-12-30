@@ -19,7 +19,6 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
 	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
-	groupInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/group"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/job/children/runtime"
 	kvInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/kv"
 	roleInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/role"
@@ -451,7 +450,7 @@ func TestJobService_Submit_PersistsImageUpdateWatcherRun(t *testing.T) {
 	require.NoError(t, settingsSvc.SetBoolSetting(ctx, "pollingEnabled", true))
 	fakeScheduler := newFakeJobScheduler()
 	jobSvc := newJobServiceForTest(t, ctx, db, settingsSvc, &config.Config{LocalDockerEnabled: true}, fakeScheduler)
-	require.NoError(t, db.AutoMigrate(&userInternal.User{}, &roleInternal.Role{}, &roleInternal.UserRoleAssignment{}, &groupInternal.GroupMember{}, &groupInternal.GroupRoleAssignment{}))
+	require.NoError(t, db.AutoMigrate(&userInternal.User{}, &roleInternal.Role{}, &roleInternal.UserRoleAssignment{}))
 	require.NoError(t, db.Create(&userInternal.User{Username: "operator", BaseModel: database.BaseModel{ID: "operator"}}).Error)
 	require.NoError(t, db.Create(&roleInternal.Role{
 		ID:          "jobs-manager",
@@ -481,7 +480,7 @@ func TestJobService_Submit_RejectsImagePollingWithoutLocalDocker(t *testing.T) {
 	require.NoError(t, settingsSvc.SetBoolSetting(ctx, "pollingEnabled", true))
 	fakeScheduler := newFakeJobScheduler()
 	jobSvc := newJobServiceForTest(t, ctx, db, settingsSvc, &config.Config{}, fakeScheduler)
-	require.NoError(t, db.AutoMigrate(&userInternal.User{}, &roleInternal.Role{}, &roleInternal.UserRoleAssignment{}, &groupInternal.GroupMember{}, &groupInternal.GroupRoleAssignment{}))
+	require.NoError(t, db.AutoMigrate(&userInternal.User{}, &roleInternal.Role{}, &roleInternal.UserRoleAssignment{}))
 	require.NoError(t, db.Create(&userInternal.User{Username: "operator", BaseModel: database.BaseModel{ID: "operator"}}).Error)
 	require.NoError(t, db.Create(&roleInternal.Role{
 		ID:          "jobs-manager",
@@ -628,7 +627,6 @@ func TestJobActivityLifecycle(t *testing.T) {
 			*current = types.SchedulerRun{ //exhaustruct:enforce
 				ActivityEnvironmentID: current.ActivityEnvironmentID,
 				ActivityID:            current.ActivityID,
-				RequestedWithKey:      current.RequestedWithKey,
 				ID:                    current.ID,
 				JobID:                 current.JobID,
 				EnvironmentID:         current.EnvironmentID,
@@ -673,7 +671,6 @@ func TestJobActivityLifecycle(t *testing.T) {
 		*current = types.SchedulerRun{ //exhaustruct:enforce
 			ActivityEnvironmentID:   current.ActivityEnvironmentID,
 			ActivityID:              current.ActivityID,
-			RequestedWithKey:        current.RequestedWithKey,
 			ID:                      current.ID,
 			JobID:                   current.JobID,
 			EnvironmentID:           current.EnvironmentID,
@@ -808,7 +805,6 @@ func TestJobActivityRestartRepairsFailedProjection(t *testing.T) {
 		*current = types.SchedulerRun{ //exhaustruct:enforce
 			ActivityEnvironmentID: current.ActivityEnvironmentID,
 			ActivityID:            current.ActivityID,
-			RequestedWithKey:      current.RequestedWithKey,
 			ID:                    current.ID,
 			JobID:                 current.JobID,
 			EnvironmentID:         current.EnvironmentID,

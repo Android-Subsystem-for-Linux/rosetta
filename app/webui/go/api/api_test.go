@@ -160,7 +160,6 @@ func TestSetupAPIForSpec_DefaultSecurity(t *testing.T) {
 
 	expectedSecurity := []map[string][]string{
 		{"BearerAuth": {}},
-		{"ApiKeyAuth": {}},
 	}
 
 	require.True(t, reflect.DeepEqual(api.OpenAPI().Security, expectedSecurity),
@@ -238,12 +237,6 @@ func TestSetupAPIForSpec_PublicRoutesOverrideSecurity(t *testing.T) {
 		path   string
 		method string
 	}{
-		{path: "/app/images/logo", method: "GET"},
-		{path: "/app/images/favicon", method: "GET"},
-		{path: "/app/images/profile", method: "GET"},
-		{path: "/app/images/pwa/{filename}", method: "GET"},
-		{path: "/auth/login", method: "POST"},
-		{path: "/auth/logout", method: "POST"},
 		{path: "/auth/refresh", method: "POST"},
 		{path: "/health", method: "GET"},
 		{path: "/health", method: "HEAD"},
@@ -273,7 +266,6 @@ func TestSetupAPIForSpec_TemplateReadRoutesProtected(t *testing.T) {
 
 	expectedSecurity := []map[string][]string{
 		{"BearerAuth": {}},
-		{"ApiKeyAuth": {}},
 	}
 
 	testCases := []struct {

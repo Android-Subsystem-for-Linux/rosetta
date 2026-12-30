@@ -61,7 +61,7 @@
 
 {#if layout === 'drawer'}
 	<Drawer.Root open={activityStore.open} onOpenChange={setOpen}>
-		<Drawer.Content class="flex max-h-[calc(85dvh-var(--rosetta-inset-top,0px))] flex-col overflow-hidden">
+		<Drawer.Content class="flex max-h-[calc(92dvh-var(--rosetta-inset-top,0px))] flex-col overflow-hidden">
 			<ActivityCenterTray dialogTitle />
 		</Drawer.Content>
 	</Drawer.Root>
@@ -77,7 +77,7 @@
 			sideOffset={12}
 			collisionPadding={{ top: 12, right: 12, bottom: 48, left: 12 }}
 			onInteractOutside={handleTrayInteractOutside}
-			class="flex max-h-[min(var(--max-height-activity-tray),calc(100dvh-var(--rosetta-inset-top,0px)-var(--rosetta-inset-bottom,0px)-4.5rem))] w-(--width-activity-tray) max-w-[calc(100vw-2rem)] flex-col"
+			class="flex max-h-[min(var(--max-height-activity-tray),calc(100dvh-var(--rosetta-inset-top,0px)-var(--rosetta-inset-bottom,0px)-4.5rem))] w-(--width-activity-tray) max-w-[calc(100vw-var(--rosetta-inset-left,0px)-var(--rosetta-inset-right,0px)-2rem)] flex-col"
 		>
 			<ActivityCenterTray titleId={TITLE_ID} onExpand={() => (expanded = true)} />
 		</Popover.Content>

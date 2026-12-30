@@ -2,9 +2,7 @@ import { toast } from 'svelte-sonner';
 
 import { openConfirmDialog } from '#lib/components/confirm-dialog/index.js';
 import { m } from '#lib/paraglide/messages.js';
-import BaseAPIService from '#lib/services/api-service.js';
 import { imageService } from '#lib/services/image-service.js';
-import { userService } from '#lib/services/user-service.js';
 import { activityStore } from '#lib/stores/activity.store.svelte.js';
 import type { AutoUpdateResourceType, UpdaterResult } from '#lib/types/updater.js';
 import { activityToastOptions } from '#lib/utils/activity-toast.js';
@@ -81,20 +79,6 @@ type ConfirmAndApplyAllUpdatesOptions = {
 	onRefresh?: () => unknown;
 };
 
-const MANAGER_ENVIRONMENT_ID = '0';
-const SELF_UPGRADE_PROBE_INTERVAL_MS = 2000;
-const SELF_UPGRADE_MAX_WAIT_MS = 5 * 60 * 1000;
-
-async function disarmWhenBackendResponds() {
-	const deadline = Date.now() + SELF_UPGRADE_MAX_WAIT_MS;
-	for (;;) {
-		const result = await tryCatch(userService.getCurrentUser());
-		if (result.error === null || Date.now() >= deadline) break;
-		await new Promise((resolve) => setTimeout(resolve, SELF_UPGRADE_PROBE_INTERVAL_MS));
-	}
-	BaseAPIService.setUpgradeInProgress(false);
-}
-
 export function confirmAndApplyAllUpdates({ setLoading, onRefresh }: ConfirmAndApplyAllUpdatesOptions) {
 	const environments = actionEnvironments('image-updates:apply');
 	openConfirmDialog({
@@ -105,12 +89,6 @@ export function confirmAndApplyAllUpdates({ setLoading, onRefresh }: ConfirmAndA
 			destructive: false,
 			action: async () => {
 				setLoading?.(true);
-				// An unscoped run can pick up Rosetta's own container and route it
-				// through self-upgrade, restarting this backend. Only the local
-				// manager hosts this frontend's API, so only it needs the flag that
-				// makes the restart a recoverable reconnect instead of a logout.
-				const restartsThisBackend = environments.some((env) => env.id === MANAGER_ENVIRONMENT_ID);
-				if (restartsThisBackend) BaseAPIService.setUpgradeInProgress(true);
 				try {
 					const results = await tryCatch(
 						actAcrossEnvironments(environments, (scope, config) => imageService.runAutoUpdate(undefined, scope, config))
@@ -127,7 +105,6 @@ export function confirmAndApplyAllUpdates({ setLoading, onRefresh }: ConfirmAndA
 						toast.error(m.updates_apply_all_failed());
 					}
 				} finally {
-					if (restartsThisBackend) void disarmWhenBackendResponds();
 					setLoading?.(false);
 				}
 			}

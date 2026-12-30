@@ -13,17 +13,3 @@ export function sessionBootstrapQuery() {
 		}
 	});
 }
-
-export function autoLoginConfigQuery() {
-	return queryOptions({
-		queryKey: queryKeys.auth.autoLoginConfig(),
-		queryFn: () => authService.getAutoLoginConfig()
-	});
-}
-
-export function autoLoginAttemptQuery() {
-	return queryOptions({
-		queryKey: queryKeys.auth.autoLoginAttempt(),
-		queryFn: () => authService.attemptAutoLogin()
-	});
-}

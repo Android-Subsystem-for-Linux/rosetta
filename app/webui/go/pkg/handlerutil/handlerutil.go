@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -24,7 +23,6 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/pagination"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/validation"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
 
@@ -207,23 +205,6 @@ func APIError(err error) huma.StatusError {
 	}
 }
 
-func PasswordPolicyProblem(err error) huma.StatusError {
-	fieldErr, _ := errors.AsType[*types.FieldError](err)
-	policyErr, _ := errors.AsType[*validation.PasswordPolicyError](err)
-	return &ProblemError{
-		ErrorModel: &huma.ErrorModel{
-			Type:   validation.PasswordPolicyProblemType,
-			Title:  http.StatusText(http.StatusBadRequest),
-			Status: http.StatusBadRequest,
-			Detail: err.Error(),
-		},
-		Details: map[string]any{
-			"field":  kit.FromPtr(fieldErr).Field,
-			"policy": kit.FromPtr(policyErr).Policy,
-		},
-	}
-}
-
 func ParseMultipartJSONPart[T any](form multipart.Form, partName string) (T, error) {
 	var result T
 	values := form.Value[partName]
@@ -312,7 +293,6 @@ func MapOneAPIResponse[S, D any](source S, mappingMessage func(error) string) (t
 func DefaultOperationSecurity() []map[string][]string {
 	return []map[string][]string{
 		{"BearerAuth": {}},
-		{"ApiKeyAuth": {}},
 	}
 }
 

@@ -3,17 +3,13 @@
 
 	import { SettingLock } from '#lib/components/badges/index.js';
 	import * as Alert from '#lib/components/ui/alert/index.js';
-	import { Badge } from '#lib/components/ui/badge/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
 	import * as Popover from '#lib/components/ui/popover/index.js';
 	import { getSettingsReadOnly, hasSettingsReadOnly } from '#lib/hooks/settings-form-context.js';
-	import { AlertIcon, InfoIcon, LayersIcon } from '#lib/icons/index.js';
+	import { AlertIcon, InfoIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import type { SettingState } from '#lib/types/settings.js';
-	import type { MixedSettingValue } from '#lib/types/ui/settings.js';
 	import { cn } from '#lib/utils.js';
-
-	import MixedValuesPopover from './mixed-values-popover.svelte';
 
 	interface Props {
 		label: string;
@@ -27,7 +23,6 @@
 		layout?: 'default' | 'switch' | 'wide';
 		labelExtra?: Snippet;
 		lock?: SettingState;
-		mixed?: MixedSettingValue[];
 		expanded?: Snippet;
 		contentClass?: string;
 		class?: string;
@@ -46,7 +41,6 @@
 		layout = 'default',
 		labelExtra,
 		lock,
-		mixed,
 		expanded,
 		contentClass,
 		class: className,
@@ -80,7 +74,7 @@
 	{/if}
 {/snippet}
 
-<div class={cn('flex flex-col gap-4 px-5 py-4', info && !description && 'py-3', className)}>
+<div class={cn('flex flex-col gap-4 px-3.5 py-4 sm:px-5', info && !description && 'py-3', className)}>
 	<div
 		class={cn(
 			'grid gap-x-8 gap-y-2',
@@ -97,7 +91,7 @@
 						<Popover.Trigger
 							type="button"
 							aria-label={m.more_about({ label })}
-							class="-m-1 inline-flex size-6 items-center justify-center"
+							class="touch-hit relative -m-1 inline-flex size-6 items-center justify-center"
 						>
 							<InfoIcon class="size-4 text-muted-foreground" />
 						</Popover.Trigger>
@@ -109,18 +103,6 @@
 				{/if}
 				{#if lock?.locked}
 					<SettingLock {lock} />
-				{/if}
-				{#if mixed}
-					<MixedValuesPopover
-						disabled={isReadOnly?.()}
-						values={mixed}
-						class="rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-					>
-						<Badge variant="gray">
-							<LayersIcon />
-							{m.mixed()}
-						</Badge>
-					</MixedValuesPopover>
 				{/if}
 			</div>
 			{#if description}

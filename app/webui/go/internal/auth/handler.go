@@ -1,15 +1,9 @@
 package auth
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
-	"image"
-	"image/jpeg"
-	"image/png"
-	"io"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
@@ -20,12 +14,9 @@ import (
 
 	kit "kit.getarcane.app"
 
-	apikeyInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/apikey"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
-	sessionInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/session"
-	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	userInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/user"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/cookie"
@@ -35,30 +26,8 @@ import (
 
 type (
 	AuthHandler struct {
-		userService     *userInternal.UserService
-		authService     *AuthService
-		settingsService *settingsInternal.SettingsService
-	}
-
-	LoginInput struct {
-		UserAgent string `header:"User-Agent"`
-		Body      types.AuthLogin
-	}
-
-	LoginOutput struct {
-		SetCookie []string `header:"Set-Cookie" doc:"Session cookie"`
-		Body      types.ApiResponse[types.AuthenticationResponse]
-	}
-
-	LogoutInput struct {
-		Body                  *types.AuthLogout `required:"false"`
-		SecureRefreshCookie   string            `cookie:"__Secure-refresh" doc:"Refresh cookie (HTTPS)"`
-		InsecureRefreshCookie string            `cookie:"refresh" doc:"Refresh cookie (HTTP)"`
-	}
-
-	LogoutOutput struct {
-		SetCookie []string `header:"Set-Cookie" doc:"Cleared session cookie"`
-		Body      types.ApiResponse[types.MessageResponse]
+		userService *userInternal.UserService
+		authService *AuthService
 	}
 
 	RefreshTokenInput struct {
@@ -73,16 +42,8 @@ type (
 		Body      types.ApiResponse[types.TokenRefreshResponse]
 	}
 
-	ChangePasswordInput struct {
-		Body types.PasswordChange
-	}
-
 	UpdateMyProfileInput struct {
 		types.Update[types.User]
-	}
-
-	UploadMyAvatarInput struct {
-		RawBody multipart.Form `contentType:"multipart/form-data"`
 	}
 
 	UploadMyBackdropInput struct {
@@ -99,7 +60,6 @@ type (
 	securityRequirements struct {
 		isRequired bool
 		bearerAuth bool
-		apiKeyAuth bool
 	}
 
 	operationProvider interface {
@@ -107,11 +67,10 @@ type (
 	}
 
 	HumaMiddlewareParams struct {
-		API           huma.API
-		AuthService   *AuthService
-		APIKeyService *apikeyInternal.ApiKeyService
-		PermResolver  PermissionResolver
-		Config        *config.Config
+		API          huma.API
+		AuthService  *AuthService
+		PermResolver PermissionResolver
+		Config       *config.Config
 	}
 
 	AuthOptions struct {
@@ -119,96 +78,19 @@ type (
 		SuccessOptional bool
 	}
 
-	ApiKeyValidator interface {
-		ValidateApiKeyWithID(ctx context.Context, rawKey string) (*userInternal.User, *apikeyInternal.ApiKey, error)
-	}
-
 	PermissionResolver interface {
 		ResolvePermissions(ctx context.Context, userID string) (*authz.PermissionSet, error)
-		ResolveApiKeyPermissions(ctx context.Context, apiKeyID string) (*authz.PermissionSet, error)
 	}
 
 	AuthMiddleware struct {
-		authService     *AuthService
-		apiKeyValidator ApiKeyValidator
-		roleResolver    PermissionResolver
-		cfg             *config.Config
-		options         AuthOptions
+		authService  *AuthService
+		roleResolver PermissionResolver
+		cfg          *config.Config
+		options      AuthOptions
 	}
 )
 
-func (h *AuthHandler) Login(ctx context.Context, input *LoginInput) (*LoginOutput, error) {
-	meta := handlerutil.SessionMetaFromContext(ctx, input.UserAgent)
-	userModel, err := h.authService.AuthenticateLocalPrimary(ctx, input.Body.Username, input.Body.Password)
-	if err != nil {
-		switch {
-		case errors.Is(err, ErrInvalidCredentials):
-			return nil, huma.Error401Unauthorized("Invalid username or password")
-		case errors.Is(err, ErrLocalAuthDisabled):
-			return nil, huma.Error400BadRequest("Local authentication is disabled")
-		case errors.Is(err, common.ErrUserDisabled):
-			return nil, handlerutil.APIError(err)
-		default:
-			return nil, huma.Error500InternalServerError("Authentication failed")
-		}
-	}
-
-	tokenPair, err := h.authService.CompleteLogin(ctx, userModel, meta, sessionInternal.UserSessionSourceLocal, "")
-	if err != nil {
-		return nil, huma.Error500InternalServerError("Authentication failed")
-	}
-
-	userResp, err := h.userService.ToUserResponseDto(ctx, *userModel)
-	if err != nil {
-		return nil, huma.Error500InternalServerError("Failed to map user")
-	}
-
-	return &LoginOutput{
-		SetCookie: tokenPair.CookieHeaders(cookie.SecureCookieFromContext(ctx)),
-		Body: types.ApiResponse[types.AuthenticationResponse]{
-			Success: true,
-			Data: types.AuthenticationResponse{
-				Success:      true,
-				Status:       types.AuthenticationStatusAuthenticated,
-				Token:        tokenPair.AccessToken,
-				RefreshToken: tokenPair.RefreshToken,
-				ExpiresAt:    new(tokenPair.ExpiresAt),
-				User:         &userResp,
-			},
-		},
-	}, nil
-}
-
-func (h *AuthHandler) Logout(ctx context.Context, input *LogoutInput) (*LogoutOutput, error) {
-	if sessionID, exists := middleware.GetCurrentSessionIDFromContext(ctx); exists {
-		if err := h.authService.RevokeSession(ctx, sessionID); err != nil {
-			slog.ErrorContext(ctx, "Failed to revoke session on logout; clearing cookie anyway", "sessionId", sessionID, "error", err)
-		}
-	}
-	if refreshToken := cmp.Or(kit.FromPtr(input.Body).RefreshToken, input.SecureRefreshCookie, input.InsecureRefreshCookie); refreshToken != "" {
-		if err := h.authService.RevokeSessionByRefreshToken(ctx, refreshToken); err != nil {
-			slog.WarnContext(ctx, "Failed to revoke refresh token session on logout", "error", err)
-		}
-	}
-	if userModel, exists := userInternal.CurrentUserFromContext(ctx); exists {
-		h.authService.LogLogout(ctx, userModel)
-	}
-
-	return &LogoutOutput{
-		SetCookie: append(
-			cookie.BuildClearTokenCookieStringsFor(cookie.SecureCookieFromContext(ctx)),
-			cookie.BuildClearRefreshCookieStringsFor(cookie.SecureCookieFromContext(ctx))...,
-		),
-		Body: types.ApiResponse[types.MessageResponse]{
-			Success: true,
-			Data: types.MessageResponse{
-				Message: "Logged out successfully",
-			},
-		},
-	}, nil
-}
-
-func (h *AuthHandler) GetCurrentUser(ctx context.Context, input *struct{}) (*handlerutil.Out[types.User], error) {
+func (h *AuthHandler) GetCurrentUser(ctx context.Context, _ *struct{}) (*handlerutil.Out[types.User], error) {
 	currentUser, err := requireUser(ctx)
 	if err != nil {
 		return nil, err
@@ -283,55 +165,6 @@ func (h *AuthHandler) RefreshToken(ctx context.Context, input *RefreshTokenInput
 	}, nil
 }
 
-func (h *AuthHandler) ChangePassword(ctx context.Context, input *ChangePasswordInput) (*handlerutil.Out[types.MessageResponse], error) {
-	userModel, err := requireUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	if input.Body.CurrentPassword == "" {
-		return nil, huma.Error400BadRequest("Current password is required")
-	}
-
-	currentSessionID, _ := middleware.GetCurrentSessionIDFromContext(ctx)
-	err = h.authService.ChangePassword(ctx, ChangePasswordRequest{
-		UserID:           userModel.ID,
-		CurrentPassword:  input.Body.CurrentPassword,
-		NewPassword:      input.Body.NewPassword,
-		CurrentSessionID: currentSessionID,
-	})
-	if err != nil {
-		switch {
-		case errors.Is(err, ErrInvalidCredentials):
-			return nil, huma.Error401Unauthorized("Current password is incorrect")
-		case errors.Is(err, common.ErrForbidden):
-			return nil, huma.Error403Forbidden(err.Error())
-		case errors.Is(err, common.ErrValidation):
-			return nil, handlerutil.PasswordPolicyProblem(err)
-		default:
-			return nil, huma.Error500InternalServerError("Failed to change password")
-		}
-	}
-
-	return handlerutil.MessageOutput("Password changed successfully", ""), nil
-}
-
-func (h *AuthHandler) LogoutAllOtherSessions(ctx context.Context, input *struct{}) (*handlerutil.Out[types.MessageResponse], error) {
-	userModel, err := requireUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	currentSessionID, _ := middleware.GetCurrentSessionIDFromContext(ctx)
-	if logoutAllOtherSessionsErr := h.authService.LogoutAllOtherSessions(ctx, userModel.ID, currentSessionID); logoutAllOtherSessionsErr != nil {
-		slog.ErrorContext(ctx, "Failed to revoke other sessions", "userId", userModel.ID, "error", logoutAllOtherSessionsErr)
-		return nil, huma.Error500InternalServerError("failed to revoke sessions")
-	}
-
-	return handlerutil.MessageOutput("All other sessions signed out", ""), nil
-}
-
-// OIDC-managed accounts are read-only here.
 func (h *AuthHandler) UpdateMyProfile(ctx context.Context, input *UpdateMyProfileInput) (*handlerutil.Out[types.User], error) {
 	currentUser, err := requireUser(ctx)
 	if err != nil {
@@ -345,13 +178,9 @@ func (h *AuthHandler) UpdateMyProfile(ctx context.Context, input *UpdateMyProfil
 
 	var preferencesPatch *types.UserPreferences
 	if p := input.Body.Preferences; submitted["preferences"] {
-		// Huma's enum tags cannot express these checks. The "default" accent
-		// sentinel means "no override"; anything else must be a color literal
-		// safe to inject into CSS.
 		if v := kit.FromPtr(p.AccentColor); v != "" && v != "default" && !types.SafeAccentColor.MatchString(v) {
 			return nil, huma.Error400BadRequest("invalid accentColor value")
 		}
-		// Keys are environment IDs; the caps keep one user's preferences from growing without bound.
 		if v := p.EnvironmentColors; v != nil {
 			for id, color := range *v {
 				if len(*v) > 1000 || id == "" || len(id) > 64 || !types.SafeAccentColor.MatchString(color) {
@@ -359,9 +188,6 @@ func (h *AuthHandler) UpdateMyProfile(ctx context.Context, input *UpdateMyProfil
 				}
 			}
 		}
-		// Keep the landing page a same-origin relative path. The frontend
-		// additionally validates it against the known nav pages, falling back to
-		// /dashboard.
 		if v := p.DefaultLandingPage; v != nil && (!strings.HasPrefix(*v, "/") || strings.HasPrefix(*v, "//")) {
 			return nil, huma.Error400BadRequest("invalid defaultLandingPage value")
 		}
@@ -385,9 +211,6 @@ func (h *AuthHandler) UpdateMyProfile(ctx context.Context, input *UpdateMyProfil
 		if errors.Is(err, userInternal.ErrEmailTaken) {
 			return nil, huma.Error409Conflict(userInternal.ErrEmailTaken.Error())
 		}
-		if errors.Is(err, userInternal.ErrEmailChangeBlocked) {
-			return nil, huma.Error403Forbidden(userInternal.ErrEmailChangeBlocked.Error())
-		}
 		if errors.Is(err, common.ErrValidation) {
 			return nil, handlerutil.APIError(err)
 		}
@@ -406,68 +229,6 @@ func (h *AuthHandler) UpdateMyProfile(ctx context.Context, input *UpdateMyProfil
 			Data:    out,
 		},
 	}, nil
-}
-
-func (h *AuthHandler) UploadMyAvatar(ctx context.Context, input *UploadMyAvatarInput) (*handlerutil.Out[types.User], error) {
-	currentUser, err := requireUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	files := input.RawBody.File["file"]
-	if len(files) == 0 {
-		return nil, huma.Error400BadRequest("no file uploaded; include a 'file' field in the multipart form")
-	}
-
-	fileHeader := files[0]
-
-	f, err := fileHeader.Open()
-	if err != nil {
-		return nil, huma.Error500InternalServerError("failed to read uploaded file: " + err.Error())
-	}
-	defer func() { _ = f.Close() }()
-
-	const defaultAvatarMaxUploadSizeMb = 2
-	configuredMb := h.settingsService.GetIntSetting(ctx, "avatarMaxUploadSizeMb")
-	maxSizeMb := kit.Ternary(configuredMb <= 0, defaultAvatarMaxUploadSizeMb, configuredMb)
-	maxSizeBytes := int64(maxSizeMb) * 1024 * 1024
-
-	// Read one byte past the configured ceiling so oversized files are rejected
-	// without buffering the full multipart payload.
-	buf := new(bytes.Buffer)
-	if _, readFromErr := buf.ReadFrom(io.LimitReader(f, maxSizeBytes+1)); readFromErr != nil {
-		return nil, huma.Error500InternalServerError("failed to read file data: " + readFromErr.Error())
-	}
-
-	if int64(buf.Len()) > maxSizeBytes {
-		return nil, huma.NewError(http.StatusRequestEntityTooLarge, fmt.Sprintf("avatar file must be %d MB or smaller", maxSizeMb))
-	}
-	data := buf.Bytes()
-
-	mimeType := http.DetectContentType(data)
-	if mimeType != "image/png" && mimeType != "image/jpeg" && mimeType != "image/webp" {
-		return nil, huma.Error400BadRequest("unsupported image format: only PNG, JPEG and WebP are accepted")
-	}
-	data, mimeType = normalizeAvatarImage(data, mimeType)
-
-	if uploadAvatarErr := h.userService.UploadAvatar(ctx, currentUser.ID, data, mimeType); uploadAvatarErr != nil {
-		slog.ErrorContext(ctx, "Failed to save avatar", "userId", currentUser.ID, "error", uploadAvatarErr)
-		return nil, huma.Error500InternalServerError("failed to save avatar")
-	}
-	return h.refreshedUserOut(ctx, currentUser.ID)
-}
-
-func (h *AuthHandler) DeleteMyAvatar(ctx context.Context, input *struct{}) (*handlerutil.Out[types.User], error) {
-	currentUser, err := requireUser(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	if deleteAvatarErr := h.userService.DeleteAvatar(ctx, currentUser.ID); deleteAvatarErr != nil {
-		slog.ErrorContext(ctx, "Failed to delete avatar", "userId", currentUser.ID, "error", deleteAvatarErr)
-		return nil, huma.Error500InternalServerError("failed to delete avatar")
-	}
-	return h.refreshedUserOut(ctx, currentUser.ID)
 }
 
 func (h *AuthHandler) UploadMyBackdrop(ctx context.Context, input *UploadMyBackdropInput) (*handlerutil.Out[types.User], error) {
@@ -496,7 +257,7 @@ func (h *AuthHandler) UploadMyBackdrop(ctx context.Context, input *UploadMyBackd
 	return h.refreshedUserOut(ctx, currentUser.ID)
 }
 
-func (h *AuthHandler) DeleteMyBackdrop(ctx context.Context, input *struct{}) (*handlerutil.Out[types.User], error) {
+func (h *AuthHandler) DeleteMyBackdrop(ctx context.Context, _ *struct{}) (*handlerutil.Out[types.User], error) {
 	currentUser, err := requireUser(ctx)
 	if err != nil {
 		return nil, err
@@ -509,7 +270,7 @@ func (h *AuthHandler) DeleteMyBackdrop(ctx context.Context, input *struct{}) (*h
 	return h.refreshedUserOut(ctx, currentUser.ID)
 }
 
-func (h *AuthHandler) GetMyBackdrop(ctx context.Context, input *struct{}) (*GetMyBackdropOutput, error) {
+func (h *AuthHandler) GetMyBackdrop(ctx context.Context, _ *struct{}) (*GetMyBackdropOutput, error) {
 	currentUser, err := requireUser(ctx)
 	if err != nil {
 		return nil, err
@@ -549,52 +310,6 @@ func (h *AuthHandler) refreshedUserOut(ctx context.Context, userID string) (*han
 	}, nil
 }
 
-func normalizeAvatarImage(data []byte, mimeType string) ([]byte, string) {
-	const maxAvatarNormalizePixels = 16 * 1024 * 1024
-	if mimeType != "image/png" {
-		return data, mimeType
-	}
-
-	imageConfig, err := png.DecodeConfig(bytes.NewReader(data))
-	if err != nil || imageConfig.Width <= 0 || imageConfig.Height <= 0 {
-		return data, mimeType
-	}
-	if imageConfig.Width > maxAvatarNormalizePixels/imageConfig.Height {
-		return data, mimeType
-	}
-
-	img, err := png.Decode(bytes.NewReader(data))
-	if err != nil || imageHasTransparency(img) {
-		return data, mimeType
-	}
-
-	var out bytes.Buffer
-	if encodeErr := jpeg.Encode(&out, img, &jpeg.Options{Quality: 92}); encodeErr != nil {
-		return data, mimeType
-	}
-	if out.Len() == 0 || out.Len() >= len(data) {
-		return data, mimeType
-	}
-
-	return out.Bytes(), "image/jpeg"
-}
-
-func imageHasTransparency(img image.Image) bool {
-	if opaque, ok := img.(interface{ Opaque() bool }); ok {
-		return !opaque.Opaque()
-	}
-	bounds := img.Bounds()
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		for x := bounds.Min.X; x < bounds.Max.X; x++ {
-			_, _, _, alpha := img.At(x, y).RGBA()
-			if alpha != 0xffff {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func parseSecurityRequirements(api huma.API, ctx operationProvider) securityRequirements {
 	reqs := securityRequirements{}
 	if ctx.Operation() == nil {
@@ -618,12 +333,9 @@ func parseSecurityRequirements(api huma.API, ctx operationProvider) securityRequ
 		if _, ok := secReq["BearerAuth"]; ok {
 			reqs.bearerAuth = true
 		}
-		if _, ok := secReq["ApiKeyAuth"]; ok {
-			reqs.apiKeyAuth = true
-		}
 	}
 
-	reqs.isRequired = !optional && (reqs.bearerAuth || reqs.apiKeyAuth)
+	reqs.isRequired = !optional && reqs.bearerAuth
 
 	return reqs
 }
@@ -636,12 +348,7 @@ func tryBearerAuth(ctx huma.Context, authService *AuthService) (*userInternal.Us
 	return kit.Ternary(fromCookie, authService.VerifyBrowserToken, authService.VerifyToken)(ctx.Context(), token)
 }
 
-func NewHumaMiddleware(p HumaMiddlewareParams) func(
-	ctx huma.Context,
-	next func(
-		huma.Context,
-	),
-) {
+func NewHumaMiddleware(p HumaMiddlewareParams) func(ctx huma.Context, next func(huma.Context)) {
 	return func(ctx huma.Context, next func(huma.Context)) {
 		ctx = huma.WithContext(ctx, context.WithValue(ctx.Context(), middleware.ContextKeyRemoteAddr, ctx.RemoteAddr()))
 		if _, ownAccess := kit.FromPtr(ctx.Operation()).Metadata[authz.MetaAccess]; ownAccess {
@@ -651,8 +358,6 @@ func NewHumaMiddleware(p HumaMiddlewareParams) func(
 
 		reqs := parseSecurityRequirements(p.API, ctx)
 		if !reqs.isRequired {
-			// Public routes (e.g. logout) still learn who the caller is when a
-			// valid bearer token is present, but never fail the request.
 			if authenticatedUser, sessionID, sessionSource, err := tryBearerAuth(ctx, p.AuthService); err == nil && authenticatedUser != nil &&
 				p.AuthService.RequirePasswordChanged(authenticatedUser, kit.FromPtr(ctx.Operation()).OperationID) == nil {
 				newCtx := setUserInContext(ctx.Context(), authenticatedUser, resolveUserPermissions(ctx.Context(), p.PermResolver, authenticatedUser))
@@ -661,11 +366,6 @@ func NewHumaMiddleware(p HumaMiddlewareParams) func(
 				ctx = huma.WithContext(ctx, newCtx)
 			}
 			next(ctx)
-			return
-		}
-
-		if reqs.apiKeyAuth && ctx.Header(middleware.HeaderAPIKey) != "" {
-			handleApiKeyAuth(p.API, ctx, p.APIKeyService, p.PermResolver, next)
 			return
 		}
 
@@ -681,37 +381,6 @@ func NewHumaMiddleware(p HumaMiddlewareParams) func(
 
 		_ = huma.WriteErr(p.API, ctx, http.StatusUnauthorized, "Unauthorized: valid authentication required")
 	}
-}
-
-func handleApiKeyAuth(
-	api huma.API,
-	ctx huma.Context,
-	apiKeyService *apikeyInternal.ApiKeyService,
-	permResolver PermissionResolver,
-	next func(
-		huma.Context,
-	),
-) {
-	if apiKeyService != nil {
-		if authenticatedUser, key, err := apiKeyService.ValidateApiKeyWithID(ctx.Context(), ctx.Header(middleware.HeaderAPIKey)); err == nil && authenticatedUser != nil {
-			// Personal keys inherit the owner's role permissions (same resolution
-			// as session auth); scoped keys are limited to their own grants.
-			var ps *authz.PermissionSet
-			if key.Kind == apikeyInternal.ApiKeyKindPersonal {
-				ps = resolveUserPermissions(ctx.Context(), permResolver, authenticatedUser)
-			} else if permResolver != nil && key.ID != "" {
-				if ps, err = permResolver.ResolveApiKeyPermissions(ctx.Context(), key.ID); err != nil {
-					slog.WarnContext(ctx.Context(), "failed to resolve api key permissions", "error", err, "apiKeyId", key.ID)
-					ps = nil
-				}
-			}
-			newCtx := setUserInContext(ctx.Context(), authenticatedUser, ps)
-			newCtx = context.WithValue(newCtx, middleware.ContextKeyAPIKeyID, key.ID)
-			next(huma.WithContext(ctx, newCtx))
-			return
-		}
-	}
-	_ = huma.WriteErr(api, ctx, http.StatusUnauthorized, "Unauthorized: invalid API key")
 }
 
 func handleBearerAuth(api huma.API, ctx huma.Context, authService *AuthService, permResolver PermissionResolver) (huma.Context, bool) {
@@ -787,12 +456,6 @@ func NewAuthMiddleware(authService *AuthService, cfg *config.Config) *AuthMiddle
 	}
 }
 
-func (m *AuthMiddleware) WithApiKeyValidator(validator ApiKeyValidator) *AuthMiddleware {
-	clone := *m
-	clone.apiKeyValidator = validator
-	return &clone
-}
-
 func (m *AuthMiddleware) WithPermissionResolver(resolver PermissionResolver) *AuthMiddleware {
 	clone := *m
 	clone.roleResolver = resolver
@@ -821,10 +484,6 @@ func (m *AuthMiddleware) Add() echo.MiddlewareFunc {
 
 func (m *AuthMiddleware) managerAuth(ctx context.Context, c *echo.Context, next echo.HandlerFunc) error {
 	req := c.Request()
-	if apiKey := req.Header.Get(middleware.HeaderAPIKey); apiKey != "" {
-		return m.apiKeyHeaderAuth(ctx, c, next, apiKey)
-	}
-
 	token, hasBearer := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
 	if !hasBearer {
 		token, _ = cookie.GetTokenCookie(req)
@@ -880,37 +539,6 @@ func (m *AuthMiddleware) managerAuth(ctx context.Context, c *echo.Context, next 
 	c.Set(string(middleware.ContextKeyCurrentSessionSource), sessionSource)
 	c.Set(string(middleware.ContextKeyUserPermissions), ps)
 	return m.authorizeAndContinue(c, next, ps)
-}
-
-func (m *AuthMiddleware) apiKeyHeaderAuth(ctx context.Context, c *echo.Context, next echo.HandlerFunc, apiKey string) error {
-	authenticatedUser, key, err := m.apiKeyValidator.ValidateApiKeyWithID(ctx, apiKey)
-	if err == nil && authenticatedUser != nil {
-		// Personal keys inherit the owner's role permissions (same
-		// resolution as session auth); scoped keys use their own grants.
-		var ps *authz.PermissionSet
-		// Falling back to the owner's role permissions would defeat per-key
-		// scoping, so scoped-key resolution failures are explicitly denied.
-		switch {
-		case key.Kind == apikeyInternal.ApiKeyKindPersonal:
-			ps = m.resolvePermissionsOrDeny(ctx, authenticatedUser)
-		case key.ID == "":
-			ps = authz.NewPermissionSet()
-		default:
-			if ps, err = m.roleResolver.ResolveApiKeyPermissions(ctx, key.ID); err != nil || ps == nil {
-				slog.WarnContext(ctx, "failed to resolve api key permissions for Echo auth", "error", err)
-				ps = authz.NewPermissionSet()
-			}
-		}
-		c.Set(string(middleware.ContextKeyUserID), authenticatedUser.ID)
-		c.Set(string(middleware.ContextKeyCurrentUser), authenticatedUser)
-		c.Set(string(middleware.ContextKeyUserPermissions), ps)
-		c.Set(string(middleware.ContextKeyAuthMethod), "api_key")
-		return m.authorizeAndContinue(c, next, ps)
-	}
-	return c.JSON(http.StatusUnauthorized, common.APIError{
-		Code:    common.APIErrorCodeUnauthorized,
-		Message: "Invalid or expired API key",
-	})
 }
 
 func (m *AuthMiddleware) authorizeAndContinue(c *echo.Context, next echo.HandlerFunc, ps *authz.PermissionSet) error {

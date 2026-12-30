@@ -47,12 +47,16 @@
 		networks,
 		selectedIds = $bindable(),
 		requestOptions = $bindable(),
+		onRowClick,
+		activeRowId = null,
 		onRetry,
 		refreshError
 	}: {
 		networks: NetworkPage;
 		selectedIds: string[];
 		requestOptions: SearchPaginationSortRequest;
+		onRowClick?: (item: NetworkRow, event: MouseEvent) => void;
+		activeRowId?: string | null;
 		onRetry: () => Promise<unknown>;
 		refreshError?: unknown;
 	} = $props();
@@ -194,6 +198,7 @@
 {#snippet NameCell({ item }: { item: NetworkRow })}
 	<a
 		class="font-medium hover:underline"
+		data-row-primary-link
 		href={resolve(`/(app)/networks/[networkId]?env=${encodeURIComponent(item.environmentId)}`, { networkId: item.id })}
 	>
 		{item.name}
@@ -327,6 +332,8 @@
 	bind:mobileFieldVisibility
 	{bulkActions}
 	selectionDisabled={!canDeleteNetwork}
+	{onRowClick}
+	{activeRowId}
 	{onRetry}
 	{refreshError}
 	{columns}

@@ -543,7 +543,7 @@
 					zoomOnScroll
 					zoomOnPinch
 					panOnDrag
-					nodesDraggable
+					nodesDraggable={!isMobile.current}
 					nodesConnectable={false}
 					elementsSelectable
 					proOptions={{ hideAttribution: true }}
@@ -600,11 +600,9 @@
 		box-shadow: var(--diagram-shell-shadow);
 	}
 
-	@media (min-width: 768px) {
-		.network-diagram-shell {
-			height: calc(100dvh - 12.5rem);
-			min-height: 36rem;
-		}
+	:global(html[data-layout='desktop']) .network-diagram-shell {
+		height: calc(100dvh - 12.5rem);
+		min-height: 36rem;
 	}
 
 	:global(.dark) .network-diagram-shell {

@@ -461,10 +461,6 @@ func (s *SettingsService) UpdateSettings(ctx context.Context, updates types.Sett
 		return normalized
 	}
 
-	if submittedValue("authLocalEnabled") != nil && effectiveValue("authLocalEnabled") != "true" {
-		return fieldErr("authLocalEnabled", errors.New("local authentication cannot be disabled"))
-	}
-
 	if err := validation.ValidateCredentialTargetChange(
 		"Trivy server URL",
 		cfg.TrivyServerUrl.Value,

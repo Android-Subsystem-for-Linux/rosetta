@@ -19,7 +19,7 @@
 		'metricsAlertDurationMinutes'
 	]}
 >
-	{#snippet content({ formInputs, mixed, lock })}
-		<MetricsTab {formInputs} {mixed} {lock} />
+	{#snippet content({ formInputs, lock })}
+		<MetricsTab {formInputs} {lock} />
 	{/snippet}
 </EnvironmentSettingsPage>

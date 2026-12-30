@@ -14,7 +14,7 @@
 <div
 	bind:this={ref}
 	data-slot="drawer-footer"
-	class={cn('mt-auto flex flex-col gap-2 px-4 pt-4 pb-(--rosetta-sheet-bottom)', className)}
+	class={cn('mt-auto flex flex-col-reverse gap-2 px-4 pt-4 pb-(--rosetta-sheet-bottom)', className)}
 	{...restProps}
 >
 	{@render children?.()}

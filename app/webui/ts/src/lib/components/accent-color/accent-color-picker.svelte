@@ -58,7 +58,7 @@
 </script>
 
 <RadioGroup.Root
-	class="flex flex-wrap"
+	class="flex flex-wrap gap-2 pointer-coarse:gap-3"
 	aria-describedby={ariaDescribedby}
 	value={isCustomColor ? 'custom' : selectedColor}
 	onValueChange={(value) => {
@@ -105,7 +105,7 @@
 							{...props}
 							tabindex="-1"
 							class={{
-								'relative z-(--webui-z-raised) size-8 rounded-full border-2 bg-(--swatch) transition-all duration-200 ease-out': true,
+								'touch-hit relative z-(--webui-z-raised) size-8 rounded-full border-2 bg-(--swatch) transition-all duration-200 ease-out': true,
 								'group-hover/item:z-(--webui-z-sticky) group-hover/item:scale-110': !isDisabled,
 								'opacity-30': isDisabled
 							}}

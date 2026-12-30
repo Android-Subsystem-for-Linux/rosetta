@@ -1,6 +1,7 @@
 import { on } from 'svelte/events';
 
 import { SwipeGestureDetector, type SwipeDirection } from '#lib/hooks/use-swipe-gesture.svelte.js';
+import { hasOpenOverlay } from '#lib/rosetta/shell.js';
 
 export interface GestureHandlers {
 	onMenuOpen: () => void;
@@ -11,16 +12,16 @@ export interface GestureOptions {
 	menuOpen: boolean;
 }
 
+const IGNORED_SCROLL_SELECTOR =
+	'.xterm, .svelte-flow, [role="dialog"], [role="alertdialog"], [data-vaul-drawer], ' +
+	'[data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]';
+
 export class MobileNavGestures {
 	private swipeDetector: SwipeGestureDetector;
 	private lastScrollY = 0;
 	private lastWheelTime = 0;
 	private scrollTimeout: ReturnType<typeof setTimeout> | null = null;
 	private flickDetectTimeout: ReturnType<typeof setTimeout> | null = null;
-	private touchStartY: number | null = null;
-	private touchStartX: number | null = null;
-	private isInteractiveTouch = false;
-	private readonly touchMoveThreshold = 6;
 	private readonly scrollThreshold = 10;
 	private readonly minScrollDistance = 80;
 	private readonly flickVelocityThreshold = 3;
@@ -34,7 +35,7 @@ export class MobileNavGestures {
 
 		this.swipeDetector = new SwipeGestureDetector(
 			(direction: SwipeDirection) => {
-				if (direction === 'up') {
+				if (direction === 'up' && !this.options.menuOpen && !hasOpenOverlay()) {
 					this.handlers.onMenuOpen();
 				}
 			},
@@ -46,68 +47,25 @@ export class MobileNavGestures {
 		);
 	}
 
-	handleTouchStart = (e: TouchEvent) => {
-		this.handleTouchEnd();
-		if (this.options.menuOpen) return;
-		const t = e.touches?.[0];
-		if (!t) return;
-		const target = e.target as HTMLElement | null;
-
-		if (target && target.closest && target.closest('button, a, input, select, textarea, [role="button"], [contenteditable]')) {
-			this.isInteractiveTouch = true;
-			this.touchStartY = null;
-			this.touchStartX = null;
-			return;
-		}
-		this.isInteractiveTouch = false;
-		this.touchStartY = t.clientY;
-		this.touchStartX = t.clientX;
-	};
-
-	handleTouchMove = (e: TouchEvent) => {
-		if (this.options.menuOpen || this.isInteractiveTouch || this.touchStartY === null || this.touchStartX === null) return;
-		const t = e.touches?.[0];
-		if (!t) return;
-		const deltaY = t.clientY - this.touchStartY;
-		const deltaX = t.clientX - this.touchStartX;
-
-		if (Math.abs(deltaY) < this.touchMoveThreshold && Math.abs(deltaX) < this.touchMoveThreshold) return;
-
-		if (Math.abs(deltaX) > Math.abs(deltaY)) {
-			return;
-		}
-
-		if (deltaY < 0) {
-			this.handlers.onVisibilityChange(false);
-		} else {
-			this.handlers.onVisibilityChange(true);
-		}
-
-		this.touchStartY = t.clientY;
-		this.touchStartX = t.clientX;
-	};
-
-	handleTouchEnd = () => {
-		this.touchStartY = null;
-		this.touchStartX = null;
-		this.isInteractiveTouch = false;
-	};
-
 	handleScroll = (e: Event) => {
 		const currentScrollY = window.scrollY;
-		if (this.options.menuOpen) {
+		if (this.options.menuOpen || hasOpenOverlay()) {
 			this.lastScrollY = currentScrollY;
 			return;
 		}
-		const prevScrollY = this.lastScrollY;
-		const scrollDiff = currentScrollY - prevScrollY;
 
-		if (e && e.target && e.target !== document && e.target !== window) {
-			const target = e.target as HTMLElement;
-			if (target.scrollLeft !== undefined && target.scrollLeft > 0) {
+		if (e.target instanceof Element) {
+			if (e.target.closest(IGNORED_SCROLL_SELECTOR)) {
+				return;
+			}
+			if (e.target !== document.documentElement && e.target !== document.body && e.target.scrollLeft > 0) {
 				return;
 			}
 		}
+
+		const prevScrollY = this.lastScrollY;
+		const scrollDiff = currentScrollY - prevScrollY;
+		if (scrollDiff === 0) return;
 
 		if (this.scrollTimeout) {
 			clearTimeout(this.scrollTimeout);
@@ -131,7 +89,7 @@ export class MobileNavGestures {
 		if (!atBottom) {
 			this.scrollTimeout = setTimeout(() => {
 				this.scrollTimeout = null;
-				if (!this.options.menuOpen && window.scrollY < this.minScrollDistance) {
+				if (!this.options.menuOpen && !hasOpenOverlay() && window.scrollY < this.minScrollDistance) {
 					this.handlers.onVisibilityChange(true);
 				}
 			}, 150);
@@ -140,7 +98,7 @@ export class MobileNavGestures {
 
 	private handleWheel = (e: WheelEvent) => {
 		e.preventDefault();
-		if (this.options.menuOpen || e.deltaY <= 0) return;
+		if (this.options.menuOpen || hasOpenOverlay() || e.deltaY <= 0) return;
 
 		const now = performance.now();
 		const velocity = e.deltaY / Math.max(1, now - this.lastWheelTime);
@@ -160,7 +118,7 @@ export class MobileNavGestures {
 	};
 
 	reset() {
-		this.handleTouchEnd();
+		this.lastScrollY = typeof window !== 'undefined' ? window.scrollY : 0;
 		this.lastWheelTime = 0;
 		if (this.scrollTimeout) clearTimeout(this.scrollTimeout);
 		if (this.flickDetectTimeout) clearTimeout(this.flickDetectTimeout);

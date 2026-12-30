@@ -13,7 +13,6 @@
 	import { AlertIcon, ArrowDownIcon, ContainersIcon, ImagesIcon, ProjectsIcon, UpdateIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import type { MergedUpdaterOverview } from '#lib/query/images.js';
-	import settingsStore from '#lib/stores/config-store.svelte.js';
 	import type { SearchPaginationSortRequest } from '#lib/types/ui/pagination.js';
 	import type { RecentUpdate, UpdatedResource } from '#lib/types/updater.js';
 	import { ENVIRONMENT_FILTER, environmentFilterIds, type EnvironmentRow } from '#lib/utils/environments.js';
@@ -162,16 +161,6 @@
 	</Alert.Root>
 {/if}
 
-{#if overview.excludedEnvironments.length > 0}
-	<Alert.Root variant="warning-subtle" size="sm" icon={AlertIcon} class="mt-3">
-		<Alert.Description>
-			{m.all_environments_excluded({
-				count: overview.excludedEnvironments.length,
-				limit: settingsStore.current?.allEnvironmentsLimit ?? 0
-			})}
-		</Alert.Description>
-	</Alert.Root>
-{/if}
 
 {#snippet relativeTimeCell({ value }: { value: unknown })}
 	<time datetime={String(value)} title={formatDateTime(String(value))}>{formatRelativeTime(String(value))}</time>

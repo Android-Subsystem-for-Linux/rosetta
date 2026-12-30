@@ -14,13 +14,23 @@ import (
 )
 
 func TestAccessSurfaceRegistryDefinesSettingsCustomizeAndLandingSemantics(t *testing.T) {
-	apiKeys := requireAccessSurface(t, "settings.category.apikeys")
-	require.Equal(t, authz.AccessScopeModeGlobalOnly, apiKeys.ScopeMode)
-	require.ElementsMatch(t, []string{authz.PermApiKeysList, authz.PermApiKeysRead}, apiKeys.Permissions)
-
 	notifications := requireAccessSurface(t, "settings.category.notifications")
+	require.Equal(t, "/settings/notifications", notifications.URL)
 	require.Equal(t, authz.AccessScopeModeGlobalOnly, notifications.ScopeMode)
 	require.ElementsMatch(t, []string{authz.PermNotificationsList, authz.PermNotificationsRead}, notifications.Permissions)
+
+	s3Destinations := requireAccessSurface(t, "settings.category.s3destinations")
+	require.Equal(t, "/settings/backups/s3", s3Destinations.URL)
+	require.Equal(t, authz.AccessScopeModeGlobalOnly, s3Destinations.ScopeMode)
+	require.ElementsMatch(t, []string{authz.PermS3DestinationsList, authz.PermS3DestinationsRead}, s3Destinations.Permissions)
+
+	systemBackups := requireAccessSurface(t, "settings.category.systembackups")
+	require.Equal(t, "/settings/backups", systemBackups.URL)
+
+	diagnostics := requireAccessSurface(t, "settings.category.diagnostics")
+	require.Equal(t, "/settings/diagnostics", diagnostics.URL)
+	require.Equal(t, authz.AccessScopeModeGlobalOnly, diagnostics.ScopeMode)
+	require.ElementsMatch(t, []string{authz.PermDiagnosticsRead}, diagnostics.Permissions)
 
 	templates := requireAccessSurface(t, "route.projects.templates")
 	require.Equal(t, authz.AccessSurfaceKindRoute, templates.Kind)
@@ -46,26 +56,39 @@ func TestAccessSurfaceRegistryDefinesSettingsCustomizeAndLandingSemantics(t *tes
 	require.Equal(t, "/settings", settingsLanding.URL)
 	require.Equal(t, authz.AccessModeAnyChild, settingsLanding.AccessMode)
 	require.Contains(t, settingsLanding.Children, "settings.category.docker")
+	require.Contains(t, settingsLanding.Children, "settings.category.notifications")
+	require.Contains(t, settingsLanding.Children, "settings.category.systembackups")
+	require.Contains(t, settingsLanding.Children, "settings.category.s3destinations")
+	require.Contains(t, settingsLanding.Children, "settings.category.diagnostics")
 
-	systemLanding := requireAccessSurface(t, "landing.system")
-	require.Equal(t, authz.AccessSurfaceKindLanding, systemLanding.Kind)
-	require.Equal(t, "/system", systemLanding.URL)
-	require.Equal(t, authz.AccessModeAnyChild, systemLanding.AccessMode)
-	require.Contains(t, systemLanding.Children, "settings.category.apikeys")
+	_, hasSystemLanding := findAccessSurface("landing.system")
+	require.False(t, hasSystemLanding)
+	for _, removed := range []string{
+		"settings.category.apikeys",
+		"settings.category.authentication",
+		"settings.category.roles",
+		"settings.category.groups",
+		"settings.category.users",
+		"settings.category.branding",
+		"settings.category.connectivity",
+		"route.settings.roles.new",
+		"route.settings.roles.detail",
+		"route.settings.groups.new",
+		"route.settings.groups.detail",
+	} {
+		_, ok := findAccessSurface(removed)
+		require.False(t, ok, "removed surface %s must not exist", removed)
+	}
 }
 
 func TestCanAccessSurfaceEvaluatesScopeModesAndLandingChildren(t *testing.T) {
-	ps := authz.NewPermissionSet()
-	ps.AddGlobal(authz.PermApiKeysRead)
-	require.True(t, authz.CanAccessSurface(ps, "settings.category.apikeys", "env-b"))
-	require.True(t, authz.CanAccessSurface(ps, "landing.system", "env-b"))
-	require.False(t, authz.CanAccessSurface(ps, "landing.settings", "env-a"))
-
 	notificationPS := authz.NewPermissionSet()
 	notificationPS.AddEnv("env-a", authz.PermNotificationsList)
 	require.False(t, authz.CanAccessSurface(notificationPS, "settings.category.notifications", "env-a"))
+	require.False(t, authz.CanAccessSurface(notificationPS, "landing.settings", "env-a"))
 	notificationPS.AddGlobal(authz.PermNotificationsList)
 	require.True(t, authz.CanAccessSurface(notificationPS, "settings.category.notifications", "env-a"))
+	require.True(t, authz.CanAccessSurface(notificationPS, "landing.settings", "env-a"))
 
 	registryPS := authz.NewPermissionSet()
 	registryPS.AddGlobal(authz.PermRegistriesRead)
@@ -86,20 +109,13 @@ func TestCanAccessSurfaceEvaluatesScopeModesAndLandingChildren(t *testing.T) {
 	require.True(t, authz.CanAccessSurface(activitiesPS, "route.activities", "env-b"))
 	require.False(t, authz.CanAccessSurface(authz.NewPermissionSet(), "route.activities", "env-a"))
 
-	globalAdminPS := authz.NewPermissionSet()
-	globalAdminPS.AddGlobal(authz.AllPermissions()...)
-
 	nonAdminPS := authz.NewPermissionSet()
 	nonAdminPS.AddGlobal(authz.BuiltInEditorPermissions()...)
-
-	for _, id := range []string{"route.settings.roles.new", "route.settings.roles.detail"} {
-		require.True(t, authz.CanAccessSurface(globalAdminPS, id, "env-a"), "global admin must reach %s", id)
-		require.False(t, authz.CanAccessSurface(nonAdminPS, id, "env-a"), "non-admin must not reach %s", id)
-	}
 
 	backupsPS := authz.NewPermissionSet()
 	backupsPS.AddGlobal(authz.PermSystemBackupsList)
 	require.True(t, authz.CanAccessSurface(backupsPS, "settings.category.systembackups", "env-a"))
+	require.True(t, authz.CanAccessSurface(backupsPS, "landing.settings", "env-a"))
 	require.False(t, authz.CanAccessSurface(nonAdminPS, "settings.category.systembackups", "env-a"))
 
 	require.False(t, authz.CanAccessSurface(authz.NewPermissionSet(), "missing.surface", "env-a"))
@@ -124,22 +140,22 @@ func TestCanAccessSurfaceGatesSettingsCategoriesByScope(t *testing.T) {
 	managerSettingsPS := authz.NewPermissionSet()
 	managerSettingsPS.AddGlobal(authz.PermSettingsRead, authz.PermSettingsUpdate)
 	require.False(t, authz.CanAccessSurface(managerSettingsPS, "settings.category.docker", "env-a"))
-	require.False(t, authz.CanAccessSurface(managerSettingsPS, "settings.category.authentication", ""))
+	require.False(t, authz.CanAccessSurface(managerSettingsPS, "settings.category.diagnostics", ""))
 
 	editorPS := authz.NewPermissionSet()
 	editorPS.AddGlobal(authz.BuiltInEditorPermissions()...)
 	require.True(t, authz.CanAccessSurface(editorPS, "settings.category.docker", "env-a"))
-	require.False(t, authz.CanAccessSurface(editorPS, "settings.category.authentication", ""))
+	require.False(t, authz.CanAccessSurface(editorPS, "settings.category.diagnostics", ""))
 
 	globalAdminPS := authz.NewPermissionSet()
 	globalAdminPS.AddGlobal(authz.AllPermissions()...)
 	require.True(t, globalAdminPS.IsGlobalAdmin())
-	require.True(t, authz.CanAccessSurface(globalAdminPS, "settings.category.authentication", ""))
-	require.True(t, authz.CanAccessSurface(authz.SudoPermissionSet(), "settings.category.authentication", ""))
+	require.True(t, authz.CanAccessSurface(globalAdminPS, "settings.category.diagnostics", ""))
+	require.True(t, authz.CanAccessSurface(authz.SudoPermissionSet(), "settings.category.diagnostics", ""))
 
 	environmentAdminPS := authz.NewPermissionSet()
 	environmentAdminPS.AddEnv("env-a", authz.AllPermissions()...)
-	require.False(t, authz.CanAccessSurface(environmentAdminPS, "settings.category.authentication", "env-a"))
+	require.False(t, authz.CanAccessSurface(environmentAdminPS, "settings.category.diagnostics", "env-a"))
 }
 
 func TestCanAccessSurfaceGatesCreateAndEditRoutesOnTheirMutatingPermission(t *testing.T) {

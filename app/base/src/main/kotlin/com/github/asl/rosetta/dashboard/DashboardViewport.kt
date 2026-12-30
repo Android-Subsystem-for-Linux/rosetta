@@ -4,6 +4,7 @@ import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
@@ -37,6 +38,7 @@ internal object DashboardViewport {
             bars.getRight(density, direction),
             bars.getBottom(density),
         )
+        val imeBottom = WindowInsets.ime.getBottom(density)
         val layouts = remember(activity) {
             WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity)
         }
@@ -48,25 +50,37 @@ internal object DashboardViewport {
             restore?.setSafeArea(insets)
         }
         val dark = isSystemInDarkTheme()
-        LaunchedEffect(insets, fold, density, dark) {
-            updateCss(host, insets, fold, density.density, density.fontScale, dark)
+        LaunchedEffect(insets, imeBottom, fold, density, dark) {
+            updateCss(host, insets, imeBottom, fold, density.density, density.fontScale, dark)
         }
+    }
+
+    internal fun buildInsetCss(bars: Insets, imeBottom: Int, density: Float): Map<String, String> {
+        val safeDensity = if (density > 0f) density else 1f
+        val imeOpen = imeBottom > 0
+        val bottomCss = if (imeOpen) "0px" else "${bars.bottom / safeDensity}px"
+        val imeHeightCss = if (imeOpen) "${imeBottom / safeDensity}px" else "0px"
+        return mapOf(
+            "--rosetta-inset-top" to "${bars.top / safeDensity}px",
+            "--rosetta-inset-bottom" to bottomCss,
+            "--rosetta-inset-left" to "${bars.left / safeDensity}px",
+            "--rosetta-inset-right" to "${bars.right / safeDensity}px",
+            "--rosetta-ime-height" to imeHeightCss,
+        )
     }
 
     private fun updateCss(
         host: DashboardHost,
         bars: Insets,
+        imeBottom: Int,
         fold: FoldingFeature?,
         density: Float,
         fontScale: Float,
         dark: Boolean,
     ) {
-        val insetCss = mapOf(
-            "--rosetta-inset-top" to "${bars.top / density}px",
-            "--rosetta-inset-bottom" to "${bars.bottom / density}px",
-            "--rosetta-inset-left" to "${bars.left / density}px",
-            "--rosetta-inset-right" to "${bars.right / density}px",
-        )
+        val safeDensity = if (density > 0f) density else 1f
+        val imeOpen = imeBottom > 0
+        val insetCss = buildInsetCss(bars, imeBottom, safeDensity)
         val posture: String
         val hingeCss: Map<String, String>
         if (fold != null) {
@@ -77,10 +91,10 @@ internal object DashboardViewport {
                 else -> "flat"
             }
             hingeCss = mapOf(
-                "--rosetta-hinge-left" to "${bounds.left / density}px",
-                "--rosetta-hinge-width" to "${bounds.width() / density}px",
-                "--rosetta-hinge-top" to "${bounds.top / density}px",
-                "--rosetta-hinge-height" to "${bounds.height() / density}px",
+                "--rosetta-hinge-left" to "${bounds.left / safeDensity}px",
+                "--rosetta-hinge-width" to "${bounds.width() / safeDensity}px",
+                "--rosetta-hinge-top" to "${bounds.top / safeDensity}px",
+                "--rosetta-hinge-height" to "${bounds.height() / safeDensity}px",
             )
         } else {
             posture = "flat"
@@ -97,6 +111,7 @@ internal object DashboardViewport {
             posture = posture,
             dark = dark,
             fontScale = fontScale,
+            imeOpen = imeOpen,
         )
     }
 }

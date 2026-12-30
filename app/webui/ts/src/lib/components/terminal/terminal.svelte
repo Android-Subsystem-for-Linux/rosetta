@@ -2,36 +2,61 @@
 	import { FitAddon } from '@xterm/addon-fit';
 	import { Terminal } from '@xterm/xterm';
 	import { mode } from 'mode-watcher';
+	import { untrack } from 'svelte';
+	import { toast } from 'svelte-sonner';
 
 	import '@xterm/xterm/css/xterm.css';
-	import { untrack } from 'svelte';
 
 	import { WebuiButton } from '#lib/components/webui-button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
+	import { Spinner } from '#lib/components/ui/spinner/index.js';
 	import { m } from '#lib/paraglide/messages.js';
+	import { readClipboard } from '#lib/rosetta/shell.js';
+	import { currentSessionSignal } from '#lib/services/api-service.js';
+	import { cn } from '#lib/utils.js';
+
+	import TerminalAccessoryBar from './terminal-accessory-bar.svelte';
 
 	let {
 		websocketUrl,
 		height = '100%',
+		heightClass,
 		tty = true,
 		readOnly = false,
+		fontSize = 14,
+		showAccessoryBar = false,
 		connected = $bindable(false)
 	}: {
 		websocketUrl: string;
 		height?: string;
+		heightClass?: string;
 		tty?: boolean;
 		readOnly?: boolean;
+		fontSize?: number;
+		showAccessoryBar?: boolean;
 		connected?: boolean;
 	} = $props();
 
+	const MAX_RECONNECT_ATTEMPTS = 5;
+	const MAX_RECONNECT_BACKOFF_MS = 10000;
 	const encoder = new TextEncoder();
+
 	let line = $state('');
+	let ctrlActive = $state(false);
+	let altActive = $state(false);
+	let connectionState = $state<'connecting' | 'connected' | 'reconnecting' | 'disconnected'>('connecting');
+	let closeDetail = $state('');
+
 	let container: HTMLDivElement | null = null;
 	let terminal: Terminal | null = null;
 	let fitAddon: FitAddon | null = null;
 	let ws: WebSocket | null = null;
-	let isReconnecting = false;
+	let connectionGeneration = 0;
 	let openedAt = 0;
+	let reconnectAttempt = 0;
+	let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+	let needsForegroundReconnect = false;
+	let disposed = false;
 	let resizeObserver: ResizeObserver | null = null;
 	let fitFrame = 0;
 
@@ -83,6 +108,93 @@
 		brightWhite: '#ffffff'
 	};
 
+	function applyStickyModifiers(data: string): string {
+		let output = data;
+		if (ctrlActive) {
+			if (output.length === 1) {
+				const code = output.toUpperCase().charCodeAt(0);
+				if (code >= 64 && code <= 95) {
+					output = String.fromCharCode(code - 64);
+				} else if (output === '/') {
+					output = '\x1f';
+				} else if (output === '?') {
+					output = '\x7f';
+				}
+			}
+			ctrlActive = false;
+		}
+		if (altActive && output.length > 0) {
+			output = `\x1b${output}`;
+			altActive = false;
+		}
+		return output;
+	}
+
+	function sendTerminalData(raw: string) {
+		if (ws?.readyState !== WebSocket.OPEN) return;
+		ws.send(encoder.encode(applyStickyModifiers(raw)));
+	}
+
+	function handleAccessorySend(sequence: string) {
+		sendTerminalData(sequence);
+		terminal?.focus();
+	}
+
+	async function handleAccessoryPaste() {
+		if (ws?.readyState !== WebSocket.OPEN) return;
+		try {
+			const text = await readClipboard();
+			if (!text) return;
+			ctrlActive = false;
+			altActive = false;
+			if (terminal) {
+				terminal.paste(text);
+				terminal.focus();
+			} else {
+				ws.send(encoder.encode(text));
+			}
+		} catch (error) {
+			toast.error(error instanceof Error ? error.message : m.common_failed());
+		}
+	}
+
+	function clearReconnectTimer() {
+		if (reconnectTimer !== null) {
+			clearTimeout(reconnectTimer);
+			reconnectTimer = null;
+		}
+	}
+
+	function closeSocket() {
+		clearReconnectTimer();
+		if (!ws) return;
+		const socket = ws;
+		ws = null;
+		socket.onopen = null;
+		socket.onclose = null;
+		socket.onerror = null;
+		socket.onmessage = null;
+		try {
+			socket.close();
+		} catch {}
+	}
+
+	function scheduleReconnect(url: string) {
+		clearReconnectTimer();
+		reconnectAttempt += 1;
+		const exp = Math.min(1000 * Math.pow(1.5, reconnectAttempt), MAX_RECONNECT_BACKOFF_MS);
+		const backoff = exp - Math.random() * 0.3 * exp;
+		reconnectTimer = setTimeout(() => {
+			reconnectTimer = null;
+			if (disposed || websocketUrl !== url) return;
+			if (typeof document !== 'undefined' && document.hidden) {
+				needsForegroundReconnect = true;
+				return;
+			}
+			connectWebSocket(url, { preserveOutput: true });
+		}, backoff);
+	}
+
 	function initializeTerminal(node: HTMLDivElement) {
 		container = node;
 
@@ -95,7 +207,7 @@
 			disableStdin: !tty || readOnly,
 			convertEol: !tty,
 			cursorStyle: 'underline',
-			fontSize: 14,
+			fontSize,
 			fontFamily:
 				getComputedStyle(document.documentElement).getPropertyValue('--font-code').trim() ||
 				'JetBrains Mono, ui-monospace, monospace',
@@ -106,15 +218,11 @@
 		terminal.loadAddon(fitAddon);
 		terminal.open(node);
 
-		fitFrame = requestAnimationFrame(() => {
-			if (fitAddon && node.offsetParent !== null) {
-				fitAddon.fit();
-			}
-		});
+		handleResize();
 
 		if (tty && !readOnly) {
 			terminal.onData((data) => {
-				if (ws?.readyState === WebSocket.OPEN) ws.send(encoder.encode(data));
+				sendTerminalData(data);
 			});
 		}
 
@@ -133,29 +241,75 @@
 		line = '';
 	}
 
-	function connectWebSocket(url: string) {
-		if (ws) {
-			isReconnecting = true;
-			ws.onopen = null;
-			ws.onclose = null;
-			ws.onerror = null;
-			ws.onmessage = null;
-			ws.close();
-			ws = null;
+	function handleSocketClose(event: CloseEvent, url: string) {
+		ws = null;
+		connected = false;
+		if (openedAt && Date.now() - openedAt >= 5000) {
+			reconnectAttempt = 0;
 		}
 
-		isReconnecting = false;
-		ws = new WebSocket(url);
-		ws.binaryType = 'arraybuffer';
+		const detail = event.reason ? `${event.code}: ${event.reason}` : `${event.code}`;
+		closeDetail = detail;
 
-		ws.onopen = () => {
+		const hidden = typeof document !== 'undefined' && document.hidden;
+		const unexpected = !event.wasClean || event.code !== 1000;
+
+		if (hidden) {
+			// Pause reconnect attempts while backgrounded or when native Display hides the WebView.
+			needsForegroundReconnect = true;
+			connectionState = 'reconnecting';
+			return;
+		}
+
+		if (unexpected && !currentSessionSignal().aborted && reconnectAttempt < MAX_RECONNECT_ATTEMPTS) {
+			connectionState = 'reconnecting';
+			scheduleReconnect(url);
+			return;
+		}
+
+		connectionState = 'disconnected';
+		if (terminal) {
+			// Surface the close code so reports of unexpected disconnects
+			// carry the reason (server 1000/1006, proxy 1001, ...) — see #3536.
+			console.warn('Terminal websocket closed', {
+				code: event.code,
+				reason: event.reason,
+				wasClean: event.wasClean,
+				durationMs: openedAt ? Date.now() - openedAt : null
+			});
+			terminal.writeln(`\r\n\x1b[33m${m.terminal_connection_closed()} (${detail})\x1b[0m`);
+		}
+	}
+
+	function connectWebSocket(url: string, options: { preserveOutput?: boolean } = {}) {
+		const preserveOutput = options.preserveOutput === true;
+		const generation = ++connectionGeneration;
+		closeSocket();
+
+		if (!preserveOutput) {
+			terminal?.clear();
+			reconnectAttempt = 0;
+		}
+
+		connected = false;
+		closeDetail = '';
+		connectionState = preserveOutput ? 'reconnecting' : 'connecting';
+
+		const socket = new WebSocket(url);
+		socket.binaryType = 'arraybuffer';
+		ws = socket;
+
+		socket.onopen = () => {
+			if (disposed || generation !== connectionGeneration || socket !== ws) return;
 			openedAt = Date.now();
-			sendSize();
+			needsForegroundReconnect = false;
+			connectionState = 'connected';
 			connected = true;
+			sendSize();
 		};
 
-		ws.onmessage = (event) => {
-			if (!terminal) return;
+		socket.onmessage = (event) => {
+			if (disposed || generation !== connectionGeneration || socket !== ws || !terminal) return;
 			if (event.data instanceof ArrayBuffer) {
 				terminal.write(new Uint8Array(event.data));
 			} else {
@@ -163,27 +317,34 @@
 			}
 		};
 
-		ws.onerror = () => {
-			if (!isReconnecting && terminal) {
+		socket.onerror = () => {
+			if (disposed || generation !== connectionGeneration || socket !== ws) return;
+			if (terminal && !(typeof document !== 'undefined' && document.hidden)) {
 				terminal.writeln(`\r\n\x1b[31m${m.terminal_websocket_error()}\x1b[0m`);
 			}
 		};
 
-		ws.onclose = (event) => {
-			if (!isReconnecting && terminal) {
-				// Surface the close code so reports of unexpected disconnects
-				// carry the reason (server 1000/1006, proxy 1001, ...) — see #3536.
-				console.warn('Terminal websocket closed', {
-					code: event.code,
-					reason: event.reason,
-					wasClean: event.wasClean,
-					durationMs: openedAt ? Date.now() - openedAt : null
-				});
-				const detail = event.reason ? `${event.code}: ${event.reason}` : `${event.code}`;
-				terminal.writeln(`\r\n\x1b[33m${m.terminal_connection_closed()} (${detail})\x1b[0m`);
-				connected = false;
-			}
+		socket.onclose = (event) => {
+			if (disposed || generation !== connectionGeneration || socket !== ws) return;
+			handleSocketClose(event, url);
 		};
+	}
+
+	function handleVisibilityChange() {
+		if (disposed || !websocketUrl || typeof document === 'undefined' || document.hidden) return;
+		const socketClosed = !ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING;
+		if (needsForegroundReconnect || (connectionState === 'reconnecting' && socketClosed)) {
+			needsForegroundReconnect = false;
+			reconnectAttempt = 0;
+			connectWebSocket(websocketUrl, { preserveOutput: true });
+		}
+	}
+
+	function handleManualReconnect() {
+		if (!websocketUrl) return;
+		needsForegroundReconnect = false;
+		reconnectAttempt = 0;
+		connectWebSocket(websocketUrl, { preserveOutput: true });
 	}
 
 	function sendSize() {
@@ -193,21 +354,28 @@
 	}
 
 	function handleResize() {
-		if (fitAddon && container && container.offsetParent !== null) {
-			try {
-				fitAddon.fit();
-			} catch (e) {
-				console.warn('Terminal resize failed:', e);
+		cancelAnimationFrame(fitFrame);
+		fitFrame = requestAnimationFrame(() => {
+			if (fitAddon && container && container.offsetParent !== null) {
+				try {
+					fitAddon.fit();
+				} catch (e) {
+					console.warn('Terminal resize failed:', e);
+				}
 			}
-		}
+		});
 	}
 
 	function attachTerminal(node: HTMLDivElement) {
+		disposed = false;
 		untrack(() => initializeTerminal(node));
+
+		if (typeof document !== 'undefined') {
+			document.addEventListener('visibilitychange', handleVisibilityChange);
+		}
 
 		$effect(() => {
 			if (websocketUrl) {
-				terminal?.clear();
 				connectWebSocket(websocketUrl);
 			}
 		});
@@ -218,19 +386,23 @@
 			}
 		});
 
+		$effect(() => {
+			if (terminal && terminal.options.fontSize !== fontSize) {
+				terminal.options.fontSize = fontSize;
+				handleResize();
+			}
+		});
+
 		return () => {
+			disposed = true;
+			connectionGeneration += 1;
+			if (typeof document !== 'undefined') {
+				document.removeEventListener('visibilitychange', handleVisibilityChange);
+			}
 			cancelAnimationFrame(fitFrame);
 			resizeObserver?.disconnect();
 			resizeObserver = null;
-			isReconnecting = true;
-			if (ws) {
-				ws.onopen = null;
-				ws.onclose = null;
-				ws.onerror = null;
-				ws.onmessage = null;
-				ws.close();
-				ws = null;
-			}
+			closeSocket();
 			terminal?.dispose();
 			terminal = null;
 			fitAddon = null;
@@ -241,7 +413,48 @@
 
 <svelte:window onresize={handleResize} />
 
-<div {@attach attachTerminal} class="terminal-container h-(--terminal-height) w-full" style="--terminal-height: {height}"></div>
+<div
+	class={cn('rosetta-terminal-root flex min-h-48 w-full flex-col overflow-hidden', heightClass ?? 'h-(--terminal-height)')}
+	style={heightClass ? undefined : `--terminal-height: ${height}`}
+>
+	{#if connectionState === 'reconnecting' || connectionState === 'disconnected'}
+		<div
+			class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning/10 px-3 py-1.5 text-xs"
+			role="status"
+		>
+			<div class="flex min-w-0 items-center gap-2 text-warning">
+				{#if connectionState === 'reconnecting'}
+					<Spinner class="size-3.5 shrink-0" />
+					<span class="truncate">{m.terminal_reconnecting()}</span>
+				{:else}
+					<span class="truncate">
+						{m.terminal_connection_closed()}{closeDetail ? ` (${closeDetail})` : ''}
+					</span>
+				{/if}
+			</div>
+			<WebuiButton
+				action="refresh"
+				tone="outline"
+				size="sm"
+				class="h-7 shrink-0 px-2.5 text-xs"
+				customLabel={m.terminal_reconnect()}
+				onclick={handleManualReconnect}
+			/>
+		</div>
+	{/if}
+
+	<div {@attach attachTerminal} class="terminal-container min-h-0 w-full flex-1 overflow-hidden"></div>
+
+	{#if tty && !readOnly && showAccessoryBar}
+		<TerminalAccessoryBar
+			bind:ctrlActive
+			bind:altActive
+			disabled={!connected}
+			onSend={handleAccessorySend}
+			onPaste={handleAccessoryPaste}
+		/>
+	{/if}
+</div>
 
 {#if !tty && !readOnly}
 	<form class="flex items-center gap-2 border-t p-2" onsubmit={sendLine}>

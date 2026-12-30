@@ -8,22 +8,18 @@
 	import { filterByPermissions, navigationItems } from '#lib/config/navigation-config.js';
 	import { useCategorySearch } from '#lib/hooks/use-category-search.svelte.js';
 	import {
-		SettingsIcon,
-		UserIcon,
-		SecurityIcon,
-		LockIcon,
-		NotificationsIcon,
-		DockerBrandIcon,
-		ApiKeyIcon,
-		JobsIcon,
-		CodeIcon,
-		GlobeIcon,
 		ActivityIcon,
-		StatsIcon,
-		AgentIcon,
 		BackupIcon,
-		VolumesIcon,
 		ClockIcon,
+		CloudStorageIcon,
+		CodeIcon,
+		DockerBrandIcon,
+		JobsIcon,
+		NotificationsIcon,
+		SecurityIcon,
+		SettingsIcon,
+		StatsIcon,
+		VolumesIcon,
 		type IconType
 	} from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
@@ -51,6 +47,7 @@
 		groups: IndexGroup[];
 		extraCategories?: NormalizedCategory[];
 		navOnlyDescriptions?: Record<string, () => string>;
+		localSearchKeywords?: Record<string, () => string>;
 		user: User | null | undefined;
 		permissionsManifest: PermissionsManifest | null | undefined;
 	}
@@ -63,6 +60,7 @@
 		groups,
 		extraCategories = [],
 		navOnlyDescriptions = {},
+		localSearchKeywords = {},
 		user,
 		permissionsManifest
 	}: Props = $props();
@@ -77,17 +75,13 @@
 	const iconMap: Record<string, IconType> = {
 		settings: SettingsIcon,
 		database: DockerBrandIcon,
-		lock: LockIcon,
 		shield: SecurityIcon,
 		bell: NotificationsIcon,
-		user: UserIcon,
-		apikey: ApiKeyIcon,
 		jobs: JobsIcon,
 		code: CodeIcon,
-		globe: GlobeIcon,
 		activity: ActivityIcon,
 		metrics: StatsIcon,
-		remoteenvironment: AgentIcon,
+		cloudstorage: CloudStorageIcon,
 		backup: BackupIcon,
 		volumes: VolumesIcon,
 		clock: ClockIcon
@@ -118,21 +112,9 @@
 			title: m.containers_nav_metrics,
 			description: m.metrics_settings_description
 		},
-		authentication: {
-			title: m.authentication,
-			description: m.authentication_description
-		},
 		notifications: {
 			title: m.notifications_title,
 			description: m.settings_category_notifications_description
-		},
-		users: {
-			title: m.users_title,
-			description: m.users_subtitle
-		},
-		apikeys: {
-			title: m.api_key_page_title,
-			description: m.settings_category_api_keys_description
 		},
 		jobschedule: {
 			title: m.automations,
@@ -175,6 +157,8 @@
 		};
 	}
 
+	const normalizedSettingsCategories = $derived(settingsCategories.map(normalize));
+
 	const navOnlyCategories = $derived(
 		filterByPermissions(
 			navigationItems.adminItems.find((item) => item.url === rootUrl)?.items,
@@ -196,7 +180,7 @@
 	);
 
 	const groupedCategories = $derived.by((): CategoryGroup[] => {
-		const categories = [...settingsCategories.map(normalize), ...navOnlyCategories, ...extraCategories];
+		const categories = [...normalizedSettingsCategories, ...navOnlyCategories, ...extraCategories];
 		return groups
 			.map((group) => ({
 				id: group.id,
@@ -204,6 +188,37 @@
 				categories: group.urls.flatMap((url) => categories.filter((category) => category.href === url))
 			}))
 			.filter((group) => group.categories.length > 0);
+	});
+
+	function matchesLocalQuery(query: string, texts: (string | undefined)[]): boolean {
+		const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+		if (tokens.length === 0) return false;
+		const haystack = texts.filter(Boolean).join(' ').toLowerCase();
+		return tokens.every((token) => haystack.includes(token));
+	}
+
+	// Backend search only indexes Go Settings struct metadata (English); merge local nav-only/extra pages and
+	// localized category labels/descriptions, deduplicated by href with backend matches first to keep matchingItems.
+	const mergedSearchResults = $derived.by((): NormalizedCategory[] => {
+		if (!categorySearch.showSearchResults) return [];
+		const backendResults = categorySearch.searchResults.map(normalize);
+		const query = categorySearch.searchQuery.trim();
+		if (!query) return backendResults;
+
+		const seen = new Set(backendResults.map((category) => category.href));
+		const merged = [...backendResults];
+		const localPool = [...navOnlyCategories, ...extraCategories, ...normalizedSettingsCategories];
+
+		for (const category of localPool) {
+			if (seen.has(category.href)) continue;
+			const keywords = localSearchKeywords[category.href]?.();
+			if (matchesLocalQuery(query, [category.title, category.description, keywords])) {
+				seen.add(category.href);
+				merged.push(category);
+			}
+		}
+
+		return merged;
 	});
 
 	const searchAdapter = {
@@ -217,7 +232,7 @@
 			return categorySearch.showSearchResults;
 		},
 		get searchResults() {
-			return categorySearch.searchResults.map(normalize);
+			return mergedSearchResults;
 		},
 		get isSearching() {
 			return categorySearch.isSearching;
@@ -248,7 +263,7 @@
 	{#snippet resultsHeading()}
 		{m.settings_search_results({
 			query: categorySearch.searchQuery,
-			count: categorySearch.searchResults.length
+			count: mergedSearchResults.length
 		})}
 	{/snippet}
 	{#snippet moreKeywords(count: number)}

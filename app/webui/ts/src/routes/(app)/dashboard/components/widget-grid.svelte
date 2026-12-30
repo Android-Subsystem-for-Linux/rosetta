@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { tick, type Snippet } from 'svelte';
 
-	import { EyeOffIcon, SettingsIcon, TrashIcon } from '#lib/icons/index.js';
+	import { ArrowDownIcon, ArrowUpIcon, EyeOffIcon, SettingsIcon, TrashIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import type { DashboardWidgetType } from '#lib/types/ui/user.js';
 	import { cn } from '#lib/utils.js';
@@ -10,7 +10,8 @@
 		type DashboardWidget,
 		type EnvironmentsBoardView,
 		GRID_COLUMNS,
-		moveWidget
+		moveWidget,
+		reorderDashboardWidget
 	} from '#lib/utils/dashboard-layout.js';
 
 	const ROW_PITCH_REM = 4;
@@ -25,7 +26,7 @@
 		environments: 'max-lg:order-2'
 	};
 	const CONTROL_CLASS =
-		'inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none';
+		'touch-hit relative inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-35';
 
 	let {
 		layout,
@@ -95,6 +96,31 @@
 		onChange(next);
 	}
 
+	function mobileBucketKey(type: DashboardWidgetType): number {
+		if (type === 'attention') return 1;
+		if (type === 'environments') return 2;
+		return DASHBOARD_WIDGET_TYPES[type].summary ? 0 : 3;
+	}
+
+	const mobileBuckets = $derived.by(() => {
+		const buckets = new Map<number, DashboardWidget[]>();
+		for (const item of ordered) {
+			const key = mobileBucketKey(item.type);
+			const list = buckets.get(key) ?? [];
+			list.push(item);
+			buckets.set(key, list);
+		}
+		return buckets;
+	});
+
+	function moveInMobileOrder(item: DashboardWidget, direction: -1 | 1) {
+		const bucket = mobileBuckets.get(mobileBucketKey(item.type)) ?? [];
+		const index = bucket.findIndex((entry) => entry.id === item.id);
+		const neighbor = bucket[index + direction];
+		if (!neighbor) return;
+		onChange(reorderDashboardWidget(layout, item.id, neighbor.id, environmentsView));
+	}
+
 	async function step(event: KeyboardEvent, item: DashboardWidget, mode: 'move' | 'resize') {
 		const delta = KEY_STEPS[event.key];
 		if (!delta) return;
@@ -144,6 +170,8 @@
 		{@const cell = positions.get(item.id) ?? item}
 		{@const active = pointer?.origin.id === item.id}
 		{@const moving = active && pointer?.mode === 'move'}
+		{@const bucket = mobileBuckets.get(mobileBucketKey(item.type)) ?? []}
+		{@const bucketIndex = bucket.findIndex((entry) => entry.id === item.id)}
 		<div
 			data-widget-id={item.id}
 			data-moving={moving || undefined}
@@ -173,7 +201,7 @@
 					type="button"
 					data-widget-move={item.id}
 					class={cn(
-						'absolute inset-0 z-10 rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:cursor-grab lg:touch-none',
+						'absolute inset-0 z-10 hidden rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none lg:block lg:cursor-grab lg:touch-none',
 						moving && 'lg:cursor-grabbing'
 					)}
 					aria-label={m.move_name({ name })}
@@ -186,6 +214,28 @@
 						class="pointer-events-auto flex h-7 min-w-0 items-center gap-0.5 rounded-full border border-border/70 bg-background pr-0.5 pl-3 shadow-sm"
 					>
 						<span class="mr-1 min-w-0 truncate text-xs font-medium text-muted-foreground">{name}</span>
+						{#if bucket.length > 1}
+							<button
+								type="button"
+								class={cn(CONTROL_CLASS, 'lg:hidden')}
+								aria-label={m.move_up_name({ name })}
+								title={m.move_up_name({ name })}
+								disabled={bucketIndex <= 0}
+								onclick={() => moveInMobileOrder(item, -1)}
+							>
+								<ArrowUpIcon class="size-3.5" />
+							</button>
+							<button
+								type="button"
+								class={cn(CONTROL_CLASS, 'lg:hidden')}
+								aria-label={m.move_down_name({ name })}
+								title={m.move_down_name({ name })}
+								disabled={bucketIndex < 0 || bucketIndex >= bucket.length - 1}
+								onclick={() => moveInMobileOrder(item, 1)}
+							>
+								<ArrowDownIcon class="size-3.5" />
+							</button>
+						{/if}
 						{#if DASHBOARD_WIDGET_TYPES[item.type].multi}
 							<button
 								type="button"

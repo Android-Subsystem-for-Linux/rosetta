@@ -19,8 +19,6 @@ import (
 	mobyEvents "github.com/moby/moby/api/types/events"
 
 	activityInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/activity"
-	apikeyInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/apikey"
-	appimagesInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/appimages"
 	authInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/auth"
 	backupInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/backup"
 	buildInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/build"
@@ -62,7 +60,6 @@ type (
 	graphParams struct {
 		fx.In
 
-		AppImages         *appimagesInternal.ApplicationImagesService
 		User              *userInternal.UserService
 		Project           *projectInternal.ProjectService
 		Environment       *environmentInternal.EnvironmentService
@@ -91,7 +88,6 @@ type (
 		Activity          *activityInternal.ActivityService
 		Version           *versionInternal.VersionService
 		Notification      *notificationInternal.NotificationService
-		ApiKey            *apikeyInternal.ApiKeyService
 		GitRepository     *gitrepoInternal.GitRepositoryService
 		GitOpsSync        *gitopsInternal.GitOpsSyncService
 		Vulnerability     *vulnerabilityInternal.VulnerabilityService

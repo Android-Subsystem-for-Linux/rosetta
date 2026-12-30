@@ -49,16 +49,17 @@
 
 	const PAD_TOP = 8;
 	const PAD_BOTTOM = 20;
-	const PAD_LEFT = 64;
 	const PAD_RIGHT = 8;
 	// Roughly one time label per this many pixels, so labels never collide on narrow screens.
 	const X_TICK_SPACING = 96;
 
+	let chartEl = $state<HTMLDivElement | null>(null);
 	let width = $state(0);
 	let hoverIndex = $state<number | null>(null);
 	let tooltipWidth = $state(0);
 
-	const plotWidth = $derived(Math.max(width - PAD_LEFT - PAD_RIGHT, 0));
+	const padLeft = $derived(width > 0 && width < 420 ? 44 : 64);
+	const plotWidth = $derived(Math.max(width - padLeft - PAD_RIGHT, 0));
 	const plotBottom = $derived(height - PAD_BOTTOM);
 
 	// Round the data maximum up to 1, 2, 2.5 or 5 times a power of ten so tick labels stay readable.
@@ -80,7 +81,7 @@
 		to > from ? Array.from({ length: xTickCount }, (_, i) => from + ((to - from) * i) / (xTickCount - 1)) : [from]
 	);
 
-	const xFor = (ms: number) => PAD_LEFT + (to <= from ? plotWidth : ((ms - from) / (to - from)) * plotWidth);
+	const xFor = (ms: number) => padLeft + (to <= from ? plotWidth : ((ms - from) / (to - from)) * plotWidth);
 	const yFor = (value: number) => PAD_TOP + (1 - Math.min(value, yMax) / yMax) * (plotBottom - PAD_TOP);
 
 	// Each series splits into runs of consecutive non-null values; a missing value or a time gap starts a new run.
@@ -138,15 +139,34 @@
 		});
 		hoverIndex = nearest;
 	}
+	function handlePointerLeave(event: PointerEvent) {
+		if (event.pointerType === 'mouse') {
+			hoverIndex = null;
+		}
+	}
+
+	function handleWindowPointerDown(event: PointerEvent) {
+		if (hoverIndex === null || !chartEl) return;
+		if (event.target instanceof Node && !chartEl.contains(event.target)) {
+			hoverIndex = null;
+		}
+	}
 </script>
 
-<div class="relative h-(--chart-height) w-full" bind:clientWidth={width} style="--chart-height: {height}px;">
+<svelte:window onpointerdown={handleWindowPointerDown} />
+
+<div
+	bind:this={chartEl}
+	class="relative h-(--chart-height) w-full"
+	bind:clientWidth={width}
+	style="--chart-height: {height}px;"
+>
 	{#if width > 0}
-		<svg {width} {height} role="img" aria-label={label} class="overflow-visible">
+		<svg {width} {height} role="img" aria-label={label} class="touch-pan-y overflow-visible">
 			{#each yTicks as tick (tick)}
 				<line
-					x1={PAD_LEFT}
-					x2={PAD_LEFT + plotWidth}
+					x1={padLeft}
+					x2={padLeft + plotWidth}
 					y1={yFor(tick)}
 					y2={yFor(tick)}
 					stroke="currentColor"
@@ -154,7 +174,7 @@
 					stroke-dasharray={tick === 0 ? undefined : '3 3'}
 					class={tick === 0 ? 'text-border' : 'text-border/60'}
 				/>
-				<text x={PAD_LEFT - 6} y={yFor(tick)} dy="0.32em" text-anchor="end" class="fill-muted-foreground text-3xs tabular-nums">
+				<text x={padLeft - 6} y={yFor(tick)} dy="0.32em" text-anchor="end" class="fill-muted-foreground text-3xs tabular-nums">
 					{formatValue(tick)}
 				</text>
 			{/each}
@@ -213,14 +233,16 @@
 			{/if}
 
 			<rect
-				x={PAD_LEFT}
+				x={padLeft}
 				y="0"
 				width={plotWidth}
 				height={plotBottom}
 				fill="transparent"
 				role="presentation"
+				class="touch-pan-y"
+				onpointerdown={handlePointerMove}
 				onpointermove={handlePointerMove}
-				onpointerleave={() => (hoverIndex = null)}
+				onpointerleave={handlePointerLeave}
 			/>
 		</svg>
 

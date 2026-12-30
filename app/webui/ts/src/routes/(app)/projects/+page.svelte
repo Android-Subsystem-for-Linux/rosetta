@@ -10,6 +10,7 @@
 	import { openConfirmDialog } from '#lib/components/confirm-dialog/index.js';
 	import ProjectImportDialog from '#lib/components/dialogs/project-import-dialog.svelte';
 	import ExpandedSplitPanel from '#lib/components/rosetta/expanded-split-panel.svelte';
+	import { IsSplitLayout } from '#lib/hooks/use-posture.svelte.js';
 	import { EmptyState } from '#lib/components/states/index.js';
 	import { TABLE_PAGE_SIZE_ALL } from '#lib/constants/table-pagination.js';
 	import { ContainersIcon, ProjectsIcon, PlayIcon, StopIcon, UploadIcon } from '#lib/icons/index.js';
@@ -55,7 +56,9 @@
 	}
 
 	let baseProjectRequestOptions = $state(untrack(() => withArchivedFilter(data.projectRequestOptions, data.showArchived)));
+	const isSplitLayout = new IsSplitLayout();
 	let selectedIds = $state<string[]>([]);
+	let inspectedId = $state<string | null>(null);
 	let isManualRefreshing = $state(false);
 	const queryClient = useQueryClient();
 	const scope = $derived(environmentStore.shownKey);
@@ -64,6 +67,7 @@
 		() => scope,
 		() => {
 			selectedIds = [];
+			inspectedId = null;
 		},
 		{ lazy: true }
 	);
@@ -305,8 +309,27 @@
 		}
 	]);
 	const inspectedProject = $derived(
-		selectedIds.length === 1 ? projects?.data.find((item) => rowKey(item) === selectedIds[0]) : undefined
+		inspectedId ? projects?.data.find((item) => rowKey(item) === inspectedId) : undefined
 	);
+	const inspectedProjectHref = $derived(
+		inspectedProject
+			? resolve(`/(app)/projects/[projectId]?env=${encodeURIComponent(inspectedProject.environmentId)}`, {
+					projectId: inspectedProject.id
+				})
+			: undefined
+	);
+
+	function handleProjectRowClick(item: NonNullable<typeof projects>['data'][number]) {
+		if (isSplitLayout.current) {
+			inspectedId = rowKey(item);
+			return;
+		}
+		void goto(
+			resolve(`/(app)/projects/[projectId]?env=${encodeURIComponent(item.environmentId)}`, {
+				projectId: item.id
+			})
+		);
+	}
 </script>
 
 {#snippet projectsEmptyState()}
@@ -321,7 +344,8 @@
 			<ExpandedSplitPanel
 				detailOpen={!!inspectedProject}
 				detailTitle={inspectedProject?.name ?? ''}
-				onClose={() => (selectedIds = [])}
+				detailHref={inspectedProjectHref}
+				onClose={() => (inspectedId = null)}
 			>
 				{#snippet list()}
 					<ProjectsTable
@@ -334,6 +358,8 @@
 						{showArchived}
 						availableTags={projectTags}
 						onToggleArchived={toggleArchived}
+						onRowClick={handleProjectRowClick}
+						activeRowId={isSplitLayout.current ? inspectedId : null}
 						onRetry={() => Promise.all([projectsQuery.refetch(), statusCountsQuery.refetch(), refetchFailedTags()])}
 						refreshError={projectsQuery.error}
 					/>
@@ -364,12 +390,14 @@
 									</div>
 								{/if}
 							</dl>
-							<a
-								href={resolve('/(app)/projects/[projectId]', { projectId: inspectedProject.id })}
-								class="inline-flex w-full items-center justify-center rounded-xl bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
-							>
-								{m.common_view_details()}
-							</a>
+							{#if inspectedProjectHref}
+								<a
+									href={inspectedProjectHref}
+									class="inline-flex w-full items-center justify-center rounded-xl bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+								>
+									{m.common_view_details()}
+								</a>
+							{/if}
 						</div>
 					{/if}
 				{/snippet}

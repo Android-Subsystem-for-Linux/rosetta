@@ -112,9 +112,9 @@ function getExpectedCode(key: string): string | null {
 	return null;
 }
 
-export function toPortHref(hostPort: string, baseServerUrl?: string): string {
+export function toPortHref(hostPort: string, baseServerUrl = 'http://127.0.0.1'): string {
 	try {
-		const base = baseServerUrl || (typeof window !== 'undefined' ? window.location.origin : 'http://localhost');
+		const base = baseServerUrl || 'http://127.0.0.1';
 		const scheme = hostPort.endsWith('443') ? 'https' : 'http';
 		const host = afterSubstring(base, '://');
 

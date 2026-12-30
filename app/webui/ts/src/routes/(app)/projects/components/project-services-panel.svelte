@@ -198,7 +198,7 @@
 						{@const containerId = item.containerId}
 						<RowActionsMenu
 							name={item.name}
-							triggerClass="size-6 shrink-0 opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100"
+							triggerClass="touch-hit relative size-6 shrink-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 data-[state=open]:opacity-100"
 						>
 							<DropdownMenu.Item
 								onclick={() => goto(resolve(`/(app)/containers/[containerId]?${containerQuery}`, { containerId }))}

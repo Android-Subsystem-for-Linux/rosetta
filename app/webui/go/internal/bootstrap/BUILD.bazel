@@ -17,7 +17,6 @@ go_library(
         "//app/webui/go/api",
         "//app/webui/go/api/ws",
         "//app/webui/go/internal/activity",
-        "//app/webui/go/internal/apikey",
         "//app/webui/go/internal/auth",
         "//app/webui/go/internal/config",
         "//app/webui/go/internal/container",

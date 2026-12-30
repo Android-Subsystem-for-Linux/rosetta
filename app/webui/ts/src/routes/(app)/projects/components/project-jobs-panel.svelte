@@ -68,7 +68,7 @@
 					{#if canRunJob}
 						<RowActionsMenu
 							name={job.name}
-							triggerClass="size-6 shrink-0 opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100"
+							triggerClass="touch-hit relative size-6 shrink-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 data-[state=open]:opacity-100"
 						>
 							<ActionMenuItem
 								icon={PlayIcon}

@@ -98,18 +98,29 @@
 			deletingId = null;
 		}
 	}
+	function driverMetaParts(driver: RosettaVulkanDriverOption): string[] {
+		return [
+			driver.vendor,
+			driver.libraryName,
+			driver.splitName,
+			driver.license,
+			driver.sizeBytes > 0 ? (bytes.format(driver.sizeBytes) ?? undefined) : undefined
+		].filter((part): part is string => Boolean(part));
+	}
 </script>
 
 {#snippet driverRow(driver: RosettaVulkanDriverOption, currentCatalog: RosettaVulkanDriverCatalog)}
 	{@const selected = driver.id === currentCatalog.defaultDriverId}
 	{@const incompatible = isIncompatible(driver, currentCatalog)}
-	<li class="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border/75 bg-muted/35 p-3">
+	<li class="flex flex-col gap-3 rounded-lg border border-border/75 bg-muted/35 p-3 sm:flex-row sm:items-start sm:justify-between">
 		<div class="min-w-0 flex-1 space-y-1.5">
-			<div class="flex flex-wrap items-center gap-1.5">
-				<span class="text-sm font-semibold">{driver.name}</span>
+			<div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+				<span class="text-sm font-semibold wrap-break-word">{driver.name}</span>
 				{#if driver.version}
 					<span class="font-mono text-xs text-muted-foreground">{driver.version}</span>
 				{/if}
+			</div>
+			<div class="flex flex-wrap items-center gap-1.5">
 				{#if selected}
 					<Badge variant="default" size="xs">{m.rosetta_vulkan_selected()}</Badge>
 				{/if}
@@ -126,12 +137,6 @@
 						{driver.installed ? m.rosetta_vulkan_split_installed() : m.rosetta_vulkan_split_not_installed()}
 					</Badge>
 				{/if}
-				{#if driver.license}
-					<Badge variant="outline" size="xs">{driver.license}</Badge>
-				{/if}
-				{#if driver.sizeBytes > 0}
-					<Badge variant="secondary" size="xs">{bytes.format(driver.sizeBytes) ?? '--'}</Badge>
-				{/if}
 				{#if driver.kind === 'custom'}
 					<Badge variant={driver.pageAligned16k ? 'green' : 'amber'} size="xs">
 						{driver.pageAligned16k ? m.rosetta_vulkan_page_16k() : m.rosetta_vulkan_page_not_16k()}
@@ -146,14 +151,14 @@
 			{#if driver.description}
 				<p class="text-xs text-muted-foreground">{driver.description}</p>
 			{/if}
-			{#if driver.vendor || driver.libraryName || driver.splitName}
-				<p class="truncate font-mono text-xs text-muted-foreground">
-					{[driver.vendor, driver.libraryName, driver.splitName].filter(Boolean).join(' · ')}
+			{#if driverMetaParts(driver).length > 0}
+				<p class="font-mono text-xs break-all text-muted-foreground">
+					{driverMetaParts(driver).join(' · ')}
 				</p>
 			{/if}
 		</div>
 
-		<div class="flex shrink-0 items-center gap-1.5">
+		<div class="flex shrink-0 flex-wrap items-center gap-1.5">
 			<Button
 				type="button"
 				size="sm"

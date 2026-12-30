@@ -88,16 +88,15 @@ func (q *Coordinator) Submit(ctx context.Context, request types.SchedulerRequest
 	}
 	now := time.Now().UTC()
 	result := types.SchedulerRun{
-		ID:               request.RunID,
-		JobID:            request.JobID,
-		EnvironmentID:    request.EnvironmentID,
-		Trigger:          request.Trigger,
-		RequestedBy:      request.RequestedBy,
-		RequestedWithKey: request.RequestedWithKey,
-		Status:           types.RunStatusQueued,
-		CreatedAt:        now,
-		UpdatedAt:        now,
-		RemoteAccepted:   request.Trigger == "remote",
+		ID:             request.RunID,
+		JobID:          request.JobID,
+		EnvironmentID:  request.EnvironmentID,
+		Trigger:        request.Trigger,
+		RequestedBy:    request.RequestedBy,
+		Status:         types.RunStatusQueued,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		RemoteAccepted: request.Trigger == "remote",
 	}
 	q.associateActivity(&result)
 	fresh := result

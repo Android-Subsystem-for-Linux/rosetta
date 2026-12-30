@@ -1,3 +1,4 @@
+import { writeClipboard } from '#lib/rosetta/shell.js';
 import { tryCatch } from '#lib/utils/try-catch.js';
 /*
 	Installed from @ieedan/shadcn-svelte-extras
@@ -55,7 +56,7 @@ export class UseClipboard {
 			clearTimeout(this.timeout);
 		}
 
-		const written = await tryCatch(Promise.resolve().then(() => navigator.clipboard.writeText(text)));
+		const written = await tryCatch(Promise.resolve().then(() => writeClipboard(text)));
 		if (written.error !== null) {
 			// an error can occur when not in the browser or if the user hasn't given clipboard access
 			this.#copiedStatus = 'failure';

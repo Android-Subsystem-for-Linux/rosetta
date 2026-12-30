@@ -49,7 +49,7 @@
 			<div class="min-w-0 flex-1">
 				<h1 class="text-2xl font-semibold tracking-tight">{title}</h1>
 				{#if description}
-					<p class="mt-1 hidden text-sm text-muted-foreground sm:block">
+					<p class="mt-1 text-sm text-muted-foreground">
 						{#if typeof description === 'function'}{@render description()}{:else}{description}{/if}
 					</p>
 				{/if}

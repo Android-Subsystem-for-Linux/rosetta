@@ -295,9 +295,9 @@ func startMockDockerUnixServer(t *testing.T) string {
 func TestFullAppStartAndHTTP(t *testing.T) {
 	app := startTestApp(t, false, "")
 
-	// 1. Every route (including /api/health, /api/app/version, /api/openapi.json, /login, /)
+	// 1. Every route (including /api/health, /api/app/version, /api/openapi.json, /)
 	// returns 403 Forbidden without a valid Gate Cookie.
-	for _, endpoint := range []string{"/api/health", "/api/app/version", "/api/openapi.json", "/login", "/"} {
+	for _, endpoint := range []string{"/api/health", "/api/app/version", "/api/openapi.json", "/"} {
 		blockedReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, app.loopbackBase+endpoint, http.NoBody)
 		require.NoError(t, err)
 		blockedResp, err := app.httpClient.Do(blockedReq)

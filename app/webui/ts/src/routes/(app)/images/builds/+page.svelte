@@ -347,7 +347,7 @@
 		{#if tab === 'history'}
 			<ImageBuildHistoryPanel onApplyBuild={applyBuildConfig} />
 		{:else if tab === 'files'}
-			<div class="flex h-screen-inset-15 min-h-128 flex-col">
+			<div class="flex h-screen-inset-15 min-h-64 flex-col sm:min-h-128">
 				<BuildWorkspaceEditor
 					{workspace}
 					rootLabel={buildsRootLabel}
@@ -407,7 +407,7 @@
 						</BuildConfigPanel>
 					</fieldset>
 				</div>
-				<div class="h-128 lg:sticky lg:top-0 lg:h-screen-inset-15">
+				<div class="h-64 min-h-64 sm:h-128 sm:min-h-128 lg:sticky lg:top-0 lg:h-screen-inset-15">
 					<BuildOutputPanel {run} />
 				</div>
 			</div>

@@ -749,7 +749,6 @@ func (s *Service) authorize(ctx context.Context, requester types.BackupRequester
 	for _, permission := range permissions {
 		if err := s.deps.Engine.Authorize(ctx, types.BackupRequester{
 			UserID:        requester.UserID,
-			APIKeyID:      requester.APIKeyID,
 			EnvironmentID: requester.EnvironmentID,
 			Permission:    permission,
 			ResourceType:  requester.ResourceType,

@@ -32,7 +32,6 @@ type (
 
 	BackupRequester struct {
 		UserID        string `json:"userId"`
-		APIKeyID      string `json:"apiKeyId,omitempty"`
 		EnvironmentID string `json:"environmentId"`
 		Permission    string `json:"permission"`
 		ResourceType  string `json:"resourceType,omitempty"`

@@ -12,7 +12,11 @@
 		selectedUser = $bindable(),
 		onShellChange,
 		onUserChange,
-		onReconnect
+		onReconnect,
+		onDecreaseFontSize,
+		onIncreaseFontSize,
+		canDecreaseFontSize = true,
+		canIncreaseFontSize = true
 	}: {
 		attachMode: boolean;
 		connected: boolean;
@@ -22,6 +26,10 @@
 		onShellChange?: (shell: string) => void;
 		onUserChange?: (user: string) => void;
 		onReconnect?: () => void;
+		onDecreaseFontSize?: () => void;
+		onIncreaseFontSize?: () => void;
+		canDecreaseFontSize?: boolean;
+		canIncreaseFontSize?: boolean;
 	} = $props();
 
 	const commonShells = [
@@ -178,5 +186,30 @@
 			title={m.terminal_reconnect()}
 			showLabel={false}
 		/>
+	{/if}
+
+	{#if onDecreaseFontSize && onIncreaseFontSize}
+		<div class="inline-flex items-center rounded-md border border-input bg-background">
+			<button
+				type="button"
+				class="touch-hit relative inline-flex h-8 min-w-8 items-center justify-center rounded-l-md px-2 text-xs font-semibold text-foreground transition-colors hover:bg-muted disabled:opacity-40"
+				aria-label={m.terminal_font_size_decrease()}
+				title={m.terminal_font_size_decrease()}
+				disabled={!canDecreaseFontSize}
+				onclick={onDecreaseFontSize}
+			>
+				A-
+			</button>
+			<button
+				type="button"
+				class="touch-hit relative inline-flex h-8 min-w-8 items-center justify-center rounded-r-md border-l border-input px-2 text-xs font-semibold text-foreground transition-colors hover:bg-muted disabled:opacity-40"
+				aria-label={m.terminal_font_size_increase()}
+				title={m.terminal_font_size_increase()}
+				disabled={!canIncreaseFontSize}
+				onclick={onIncreaseFontSize}
+			>
+				A+
+			</button>
+		</div>
 	{/if}
 </div>

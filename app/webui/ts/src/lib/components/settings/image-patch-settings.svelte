@@ -6,8 +6,6 @@
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Switch } from '#lib/components/ui/switch/index.js';
 	import { m } from '#lib/paraglide/messages.js';
-	import type { SettingKey } from '#lib/types/settings.js';
-	import type { MixedSettingValue } from '#lib/types/ui/settings.js';
 
 	type ImagePatchFormValues = {
 		imagePatchSuffix: string;
@@ -26,12 +24,10 @@
 
 	let {
 		scheduleEnvironmentId,
-		formInputs = $bindable(),
-		mixed
+		formInputs = $bindable()
 	}: {
 		scheduleEnvironmentId?: string;
 		formInputs: ImagePatchFormInputs;
-		mixed: (key: SettingKey) => MixedSettingValue[] | undefined;
 	} = $props();
 </script>
 
@@ -51,13 +47,11 @@
 		label={m.security_image_patch_all_platforms_label()}
 		description={m.security_image_patch_all_platforms_description()}
 		layout="switch"
-		mixed={mixed('imagePatchAllPlatforms')}
 	>
 		{#snippet children({ describedBy })}
 			<Switch
 				id="imagePatchAllPlatformsSwitch"
 				bind:checked={formInputs.imagePatchAllPlatforms.value}
-				data-mixed={!!mixed('imagePatchAllPlatforms') || undefined}
 				aria-describedby={describedBy}
 			/>
 		{/snippet}
@@ -68,13 +62,12 @@
 		label={m.security_image_patch_suffix_label()}
 		description={m.security_image_patch_suffix_description()}
 		error={formInputs.imagePatchSuffix.error}
-		mixed={mixed('imagePatchSuffix')}
 	>
 		{#snippet children({ describedBy, errorId })}
 			<Input
 				id="imagePatchSuffix"
 				bind:value={formInputs.imagePatchSuffix.value}
-				placeholder={mixed('imagePatchSuffix') ? m.mixed() : 'patched'}
+				placeholder="patched"
 				aria-invalid={!!formInputs.imagePatchSuffix.error}
 				aria-describedby={describedBy}
 				aria-errormessage={errorId}
@@ -87,14 +80,13 @@
 		label={m.security_image_patch_timeout_label()}
 		description={m.security_image_patch_timeout_description()}
 		error={formInputs.imagePatchTimeoutSec.error}
-		mixed={mixed('imagePatchTimeoutSec')}
 	>
 		{#snippet children({ describedBy, errorId })}
 			<Input
 				id="imagePatchTimeoutSec"
 				type="number"
 				bind:value={formInputs.imagePatchTimeoutSec.value}
-				placeholder={mixed('imagePatchTimeoutSec') ? m.mixed() : '600'}
+				placeholder="600"
 				aria-invalid={!!formInputs.imagePatchTimeoutSec.error}
 				aria-describedby={describedBy}
 				aria-errormessage={errorId}

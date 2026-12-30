@@ -146,7 +146,20 @@ export interface MobileRowSelection {
 
 export const [getMobileRowSelection, setMobileRowSelection, hasMobileRowSelection] = createContext<MobileRowSelection>();
 
-export function shouldIgnoreTableRowClick(event: MouseEvent): boolean {
+export function isUnmodifiedPrimaryRowLinkClick(event: MouseEvent): boolean {
 	const target = event.target as HTMLElement | null;
-	return !!target?.closest('a, button, input, [role="checkbox"], [data-slot="checkbox"], [data-row-select-ignore]');
+	if (!target?.closest('a[data-row-primary-link]')) return false;
+	return !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0;
+}
+
+export function shouldIgnoreTableRowClick(event: MouseEvent, allowPrimaryLink = false): boolean {
+	const target = event.target as HTMLElement | null;
+	if (!target) return false;
+	if (target.closest('button, input, [role="checkbox"], [data-slot="checkbox"], [data-row-select-ignore]')) {
+		return true;
+	}
+	if (allowPrimaryLink && isUnmodifiedPrimaryRowLinkClick(event)) {
+		return false;
+	}
+	return !!target.closest('a');
 }

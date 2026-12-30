@@ -1,7 +1,9 @@
 import { redirect } from '@sveltejs/kit';
 
+import { getEffectiveLandingPage } from '#lib/utils/navigation.js';
+
 import type { PageLoad } from './$types';
 
 export const load: PageLoad = async () => {
-	return redirect(302, '/login');
+	return redirect(302, getEffectiveLandingPage());
 };

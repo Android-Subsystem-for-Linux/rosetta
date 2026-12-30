@@ -3,7 +3,6 @@ import { toast } from 'svelte-sonner';
 
 import { m } from '#lib/paraglide/messages.js';
 import type { APIRequestConfig } from '#lib/services/api-service.js';
-import settingsStore from '#lib/stores/config-store.svelte.js';
 import { environmentStore, LOCAL_DOCKER_ENVIRONMENT_ID, type EnvironmentRef } from '#lib/stores/environment.store.svelte.js';
 import type { Paginated } from '#lib/types/base.js';
 import type { SearchPaginationSortRequest } from '#lib/types/ui/pagination.js';
@@ -172,8 +171,7 @@ export function toastEnvironmentFailures(failures: EnvironmentFailure[]) {
 }
 
 export function limitEnvironments(environments: EnvironmentRef[]): { included: EnvironmentRef[]; excluded: EnvironmentRef[] } {
-	const limit = Number(settingsStore.current?.allEnvironmentsLimit) || 64;
-	return { included: environments.slice(0, limit), excluded: environments.slice(limit) };
+	return { included: environments, excluded: [] };
 }
 
 export async function readAcrossEnvironments<T>(

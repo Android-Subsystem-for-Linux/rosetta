@@ -50,7 +50,11 @@
 	<SheetPrimitive.Content bind:ref data-slot="sheet-content" class={cn(sheetVariants({ side }), className)} {...restProps}>
 		{@render children?.()}
 		<SheetPrimitive.Close
-			class="absolute top-[calc(var(--rosetta-inset-top,0px)+1rem)] right-[calc(var(--rosetta-inset-right,0px)+1rem)] rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-hidden disabled:pointer-events-none"
+			class={cn(
+				'touch-hit absolute rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-hidden disabled:pointer-events-none',
+				side !== 'bottom' ? 'top-[calc(var(--rosetta-inset-top,0px)+1rem)]' : 'top-4',
+				side !== 'left' ? 'right-[calc(var(--rosetta-inset-right,0px)+1rem)]' : 'right-4'
+			)}
 		>
 			<CloseIcon class="size-4" />
 			<span class="sr-only">{m.common_close()}</span>

@@ -32,19 +32,7 @@
 		'autoHealRestartWindow'
 	]}
 >
-	{#snippet content({ formInputs, mixed, lock }, scope)}
-		{@const values = scope.entries.map(({ settings }) => settings.values)}
-		<AutomationsTab
-			{formInputs}
-			{mixed}
-			{lock}
-			environments={scope.entries.map(({ environment }) => environment)}
-			containerModes={{
-				every: values.every((value) => 'autoUpdateMode' in value),
-				some: values.some((value) => 'autoUpdateMode' in value),
-				autoUpdateInclude: values.some((value) => value.autoUpdateMode === 'include'),
-				autoHealInclude: values.some((value) => value.autoHealMode === 'include')
-			}}
-		/>
+	{#snippet content({ formInputs, lock }, scope)}
+		<AutomationsTab {formInputs} {lock} environments={scope.entries.map(({ environment }) => environment)} />
 	{/snippet}
 </EnvironmentSettingsPage>

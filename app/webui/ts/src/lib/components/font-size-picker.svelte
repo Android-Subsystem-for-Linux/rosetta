@@ -31,7 +31,7 @@
 			message: m.common_update_failed({ resource: m.font_size() }),
 			onSuccess: async () => {
 				lastPersisted = px;
-				await queryClient.invalidateQueries({ queryKey: queryKeys.users.all });
+				await queryClient.invalidateQueries({ queryKey: queryKeys.auth.currentUser() });
 			},
 			onError: () => {
 				currentSize = previous;

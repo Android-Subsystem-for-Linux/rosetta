@@ -18,6 +18,7 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import com.github.asl.rosetta.R
 import com.github.asl.rosetta.ui.theme.RosettaTheme
+import kotlin.math.abs
 
 /** Stateless WebView configuration, appearance, accessibility, and display fingerprint helpers. */
 internal object DashboardWebViewConfigurator {
@@ -131,5 +132,34 @@ internal object DashboardWebViewConfigurator {
         }
     }
 
+    /** Probes JS `window.devicePixelRatio` on the next animation frame and calls [onMismatch]. */
+    fun probeDensityAfterConfigChange(
+        target: WebView,
+        densityDpi: Int,
+        isStillCurrent: () -> Boolean,
+        onMismatch: () -> Unit,
+    ) {
+        target.postOnAnimation {
+            if (!isStillCurrent()) return@postOnAnimation
+            target.evaluateJavascript("window.devicePixelRatio") { raw ->
+                if (!isStillCurrent()) return@evaluateJavascript
+                if (!isDevicePixelRatioMatching(raw, densityDpi)) {
+                    onMismatch()
+                }
+            }
+        }
+    }
+
+    /** Checks whether WebView's JS `window.devicePixelRatio` reflects [densityDpi] within tolerance. */
+    fun isDevicePixelRatioMatching(jsResult: String?, densityDpi: Int): Boolean {
+        if (densityDpi <= 0) return true
+        val actual = jsResult?.trim()?.removeSurrounding("\"")?.toFloatOrNull() ?: return false
+        if (!actual.isFinite()) return false
+        val expected = densityDpi / DENSITY_DEFAULT_DPI
+        return abs(actual - expected) <= DPR_TOLERANCE
+    }
+
     private const val TAG = "DashboardBrowser"
+    private const val DENSITY_DEFAULT_DPI = 160f
+    private const val DPR_TOLERANCE = 0.05f
 }

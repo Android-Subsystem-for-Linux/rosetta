@@ -23,14 +23,14 @@
 </script>
 
 <Card.Root>
-	<Card.Header icon={CodeIcon}>
-		<div class="flex flex-col space-y-1.5">
+	<Card.Header icon={CodeIcon} class="flex-wrap">
+		<div class="flex min-w-0 flex-1 flex-col space-y-1.5">
 			<Card.Title>
 				<h2>{m.containers_inspect_title()}</h2>
 			</Card.Title>
 			<Card.Description>{description}</Card.Description>
 		</div>
-		<div class="ml-auto flex gap-2">
+		<div class="ml-auto flex flex-wrap items-center justify-end gap-2">
 			{@render actions?.()}
 			<CopyButton text={json} variant="outline" size="default">
 				{m.common_copy_json()}

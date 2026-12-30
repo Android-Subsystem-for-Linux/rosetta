@@ -52,12 +52,16 @@
 		volumes,
 		selectedIds = $bindable(),
 		requestOptions = $bindable(),
+		onRowClick,
+		activeRowId = null,
 		onRetry,
 		refreshError
 	}: {
 		volumes: EnvironmentPage<VolumesPaginatedResponse>;
 		selectedIds: string[];
 		requestOptions: SearchPaginationSortRequest;
+		onRowClick?: (item: VolumeRow, event: MouseEvent) => void;
+		activeRowId?: string | null;
 		onRetry: () => Promise<unknown>;
 		refreshError?: unknown;
 	} = $props();
@@ -112,6 +116,7 @@
 	}
 
 	let columnVisibility = $state<ColumnVisibilityState>({});
+	let mobileFieldVisibility = $state<Record<string, boolean>>({});
 	let tablePreferencesReady = $state(false);
 	const queryClient = useQueryClient();
 
@@ -129,7 +134,9 @@
 	};
 	const isBackupVolume = (item: VolumeRow) => isBackupVolumeName(item.name, item.environmentId);
 	const sizesEnabled = $derived(
-		tablePreferencesReady && columnVisibility['size'] !== false && hasShownPermission('volumes:read')
+		tablePreferencesReady &&
+			(columnVisibility['size'] !== false || mobileFieldVisibility['size'] !== false) &&
+			hasShownPermission('volumes:read')
 	);
 	const sizesQuery = createQuery(() => {
 		const queryScope = scope;
@@ -279,14 +286,13 @@
 			icon: TrashIcon
 		}
 	]);
-
-	let mobileFieldVisibility = $state<Record<string, boolean>>({});
 </script>
 
 {#snippet NameCell({ item }: { item: VolumeRow })}
 	<ResourceName
 		name={item.name}
 		href={resolve(`/(app)/volumes/[volumeName]?env=${encodeURIComponent(item.environmentId)}`, { volumeName: item.id })}
+		primaryRowLink
 		class="font-mono text-xs-plus leading-5 font-medium"
 	/>
 {/snippet}
@@ -325,6 +331,25 @@
 	{formatDateTimeShort(String(value))}
 {/snippet}
 
+{#snippet MobileSizeValue(item: VolumeRow)}
+	{@const sizeInfo = sizesMap.get(rowKey(item))}
+	{#if sizeInfo && sizeInfo.size >= 0}
+		<span class="tabular-nums">{bytes.format(sizeInfo.size)}</span>
+	{:else if sizesLoading && sizesMap.size === 0}
+		{#if item.size > 0}
+			<span class="tabular-nums">{bytes.format(item.size)}</span>
+		{:else}
+			<Spinner class="size-3.5 text-muted-foreground" />
+		{/if}
+	{:else if item.size > 0}
+		<span class="tabular-nums">{bytes.format(item.size)}</span>
+	{:else if sizesEnabled && sizesQuery.isError}
+		<span class="text-muted-foreground">{m.common_unavailable()}</span>
+	{:else}
+		<span class="text-muted-foreground">-</span>
+	{/if}
+{/snippet}
+
 {#snippet VolumeMobileCardSnippet({
 	item,
 	mobileFieldVisibility
@@ -342,6 +367,15 @@
 		subtitle={(item) => ((mobileFieldVisibility['id'] ?? true) ? item.id : null)}
 		badges={[inUseBadge(mobileFieldVisibility['inUse'] ?? true)]}
 		fields={[
+			{
+				label: m.common_size(),
+				getValue: (item: VolumeRow) => item,
+				type: 'component',
+				component: MobileSizeValue,
+				icon: VolumesIcon,
+				iconVariant: 'blue' as const,
+				show: mobileFieldVisibility['size'] ?? true
+			},
 			{
 				label: m.common_driver(),
 				getValue: (item: VolumeRow) => item.driver,
@@ -420,6 +454,8 @@
 	}
 	hiddenSortFallback={{ column: 'name', direction: 'asc' }}
 	{bulkActions}
+	{onRowClick}
+	{activeRowId}
 	onRetry={retryFailedEnvironments}
 	{refreshError}
 	{columns}

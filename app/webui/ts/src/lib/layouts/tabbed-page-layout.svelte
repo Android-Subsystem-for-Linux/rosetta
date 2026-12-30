@@ -47,13 +47,22 @@
 		inert={floatingHeaderVisible || undefined}
 		aria-hidden={floatingHeaderVisible || undefined}
 	>
-		<div class="max-w-full px-4 pt-3">
-			<div class="flex items-start gap-3">
-				<div class="flex max-w-7-10 min-w-0 items-start gap-2">
+		<div class="max-w-full px-0 pt-2 desktop-layout:px-4 desktop-layout:pt-3">
+			<div class="flex flex-wrap items-start justify-between gap-2 sm:flex-nowrap sm:gap-3">
+				<div class="flex min-w-0 flex-1 items-start gap-2 sm:max-w-7-10">
 					{#if backUrl}
-						<WebuiButton action="base" tone="ghost" href={backUrl}>
+						<WebuiButton
+							action="base"
+							tone="ghost"
+							href={backUrl}
+							aria-label={backLabel}
+							title={backLabel}
+							class="shrink-0 max-sm:px-2"
+						>
 							<ArrowLeftIcon class="size-4" />
-							{backLabel ?? ''}
+							{#if backLabel}
+								<span class="hidden sm:inline">{backLabel}</span>
+							{/if}
 						</WebuiButton>
 					{/if}
 					<div class="min-w-0">
@@ -61,7 +70,7 @@
 					</div>
 				</div>
 				{#if headerActions}
-					<div class="flex min-w-9 flex-1 basis-0 items-center justify-end gap-2">
+					<div class="flex flex-wrap items-center justify-end gap-2 sm:min-w-9 sm:flex-1 sm:basis-0">
 						{@render headerActions()}
 					</div>
 				{/if}
@@ -87,9 +96,11 @@
 		{#if floatingHeaderVisible}
 			<!-- A full-width, click-through strip centres the bubble. Positioning the bubble itself at
 			     left-1/2 would cap its shrink-to-fit width at half the viewport. -->
-			<div class="pointer-events-none absolute inset-x-4 top-2 z-(--webui-z-page-floating) flex justify-center">
+			<div
+				class="pointer-events-none absolute inset-x-4 top-[calc(var(--rosetta-inset-top,0px)+0.5rem)] z-(--webui-z-page-floating) flex justify-center desktop-layout:top-2"
+			>
 				<div
-					class="bubble-shadow-lg pointer-events-auto max-w-full rounded-lg border border-border/50 bg-popover/90 px-4 py-3 backdrop-blur-md supports-backdrop-filter:bg-popover/80"
+					class="bubble-shadow-lg pointer-events-auto max-w-full rounded-lg border border-border/50 bg-background/95 px-4 py-3 backdrop-blur-sm"
 				>
 					<div class="flex items-center gap-4">
 						<div class="min-w-0">
@@ -110,7 +121,7 @@
 			{#if showFloatingHeader !== false}
 				{@render fullHeader()}
 			{/if}
-			<div class="flex min-h-0 flex-1 flex-col px-1 py-4 pb-(--mobile-floating-nav-offset,1.5rem) sm:px-4 desktop-layout:pb-4">
+			<div class="flex min-h-0 flex-1 flex-col px-0 py-4 desktop-layout:px-4">
 				{@render tabContent(selectedTab)}
 			</div>
 		</div>

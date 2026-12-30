@@ -19,18 +19,16 @@ func TestFieldVisibleForSettingVisibility(t *testing.T) {
 	}
 
 	publicKeys := visibleKeys(SettingVisibilityPublic)
-	require.Contains(t, publicKeys, "authLocalEnabled")
-	require.Contains(t, publicKeys, "developmentBrandingEnabled")
 	require.Contains(t, publicKeys, "metricsEnabled")
+	require.Contains(t, publicKeys, "featureVulnerabilityManagementEnabled")
+	require.Contains(t, publicKeys, "trivyIgnoreUnfixed")
 	require.NotContains(t, publicKeys, "dockerHost")
-	require.NotContains(t, publicKeys, "enableGravatar")
+	require.NotContains(t, publicKeys, "defaultShell")
 
 	nonAdminKeys := visibleKeys(SettingVisibilityNonAdmin)
 	require.Contains(t, nonAdminKeys, "dockerHost")
-	require.Contains(t, nonAdminKeys, "enableGravatar")
-	require.Contains(t, nonAdminKeys, "avatarMaxUploadSizeMb")
-	require.Contains(t, nonAdminKeys, "baseServerUrl")
 	require.Contains(t, nonAdminKeys, "defaultShell")
+	require.Contains(t, nonAdminKeys, "notificationsIncludeReleaseLinks")
 	require.NotContains(t, nonAdminKeys, "githubToken")
 
 	require.Contains(t, visibleKeys(SettingVisibilityAll), "githubToken")

@@ -3,8 +3,8 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "validation",
     srcs = [
+        "credential_target.go",
         "email.go",
-        "password.go",
     ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/validation",
     visibility = ["//visibility:public"],
@@ -20,7 +20,6 @@ go_test(
     srcs = [
         "credential_target_test.go",
         "email_test.go",
-        "password_test.go",
     ],
     embed = [":validation"],
     deps = [

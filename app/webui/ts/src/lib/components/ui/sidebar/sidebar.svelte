@@ -44,26 +44,27 @@
 		<div
 			data-slot="sidebar-gap"
 			class={cn(
-				'relative w-(--sidebar-width) bg-transparent transition-all duration-200 ease-out',
+				'relative bg-transparent transition-all duration-200 ease-out',
 				'group-data-[collapsible=offcanvas]:w-0',
 				'group-data-[side=right]:rotate-180',
 				variant === 'floating' || variant === 'inset'
-					? 'group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4)))]'
-					: 'group-data-[collapsible=icon]:w-(--sidebar-width-icon)'
+					? 'w-[calc(var(--sidebar-width)+16px)] group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+16px)]'
+					: 'w-(--sidebar-width) group-data-[collapsible=icon]:w-(--sidebar-width-icon)'
 			)}
 		></div>
 		<div
 			data-slot="sidebar-container"
 			class={cn(
-				'fixed inset-y-0 z-(--webui-z-app-chrome) hidden h-dvh w-(--sidebar-width) transition-[left,right,width] duration-200 ease-out desktop-layout:flex',
+				'fixed inset-y-0 z-(--webui-z-app-chrome) hidden h-dvh transition-[left,right,width] duration-200 ease-out desktop-layout:flex',
+				variant === 'floating' || variant === 'inset' ? 'w-[calc(var(--sidebar-width)+16px)]' : 'w-(--sidebar-width)',
 				side === 'left'
 					? 'left-0 group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)]'
 					: 'right-0 group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)]',
 				// Adjust the padding for floating and inset variants.
 				// The floating inner panel clips its own content; clipping here would cut its shadow into a hard edge.
 				variant !== 'floating' && 'overflow-x-hidden',
-				variant === 'floating' && 'p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4)))]',
-				variant === 'inset' && 'p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+2px)]',
+				variant === 'floating' && 'p-[8px] group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+16px)]',
+				variant === 'inset' && 'p-[8px] group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+18px)]',
 				variant === 'sidebar' &&
 					'group-data-[collapsible=icon]:w-(--sidebar-width-icon) group-data-[side=left]:border-r group-data-[side=right]:border-l',
 				className

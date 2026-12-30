@@ -91,7 +91,7 @@
 					size="icon"
 					onclick={() => removeRow(index)}
 					{disabled}
-					class="shrink-0 text-destructive hover:text-destructive"
+					class="shrink-0 self-end text-destructive hover:text-destructive sm:self-center"
 					icon={CloseIcon}
 				/>
 			</div>
@@ -108,7 +108,7 @@
 			</div>
 		</div>
 	{/each}
-	<div class="flex gap-2">
+	<div class="flex flex-wrap gap-2">
 		<WebuiButton
 			action="base"
 			tone="outline"

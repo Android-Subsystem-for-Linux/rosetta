@@ -11,8 +11,6 @@
 		'defaultShell',
 		'defaultDeployPullPolicy',
 		'toolsImageRegistry',
-		'updateCheckRegistry',
-		'baseServerUrl',
 		'autoInjectEnv',
 		'composeHistoryLimit',
 		'pruneContainerMode',
@@ -26,7 +24,7 @@
 		'pruneBuildCacheUntil'
 	]}
 >
-	{#snippet content({ formInputs, mixed, environmentId })}
-		<DockerTab {formInputs} {mixed} {environmentId} />
+	{#snippet content({ formInputs })}
+		<DockerTab {formInputs} />
 	{/snippet}
 </EnvironmentSettingsPage>

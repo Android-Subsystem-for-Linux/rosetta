@@ -95,10 +95,10 @@ export const webuiButtonVariants = tv({
 			link: 'border-transparent bg-transparent text-primary-text shadow-none underline-offset-4 hover:bg-primary/5 hover:underline'
 		},
 		size: {
-			default: 'h-9 px-4 py-2 has-[svg]:px-3',
-			sm: 'h-8 gap-1.5 rounded-md px-3 has-[svg]:px-2.5',
+			default: 'touch-hit h-9 px-4 py-2 has-[svg]:px-3',
+			sm: 'touch-hit h-8 gap-1.5 rounded-md px-3 has-[svg]:px-2.5',
 			lg: 'h-10 rounded-lg px-5 has-[svg]:px-4',
-			icon: 'size-9 p-0',
+			icon: 'touch-hit size-9 p-0',
 			card: 'min-h-14 w-full justify-start gap-3 rounded-xl p-3 text-left'
 		},
 		hoverEffect: {

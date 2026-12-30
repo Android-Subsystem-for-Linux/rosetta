@@ -16,6 +16,7 @@ filegroup(
         "cli.mjs",
         "css.mjs",
         "css-color.mjs",
+        "css-modern.mjs",
         "html.mjs",
         "index.mjs",
         "package.json",

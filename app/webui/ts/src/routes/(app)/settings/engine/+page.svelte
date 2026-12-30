@@ -10,6 +10,8 @@
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
 	import { getSettingsFormContext, hasSettingsFormContext } from '#lib/hooks/settings-form-context.js';
+	import { UseClipboard } from '#lib/hooks/use-clipboard.svelte.js';
+	import { CheckIcon, CopyIcon } from '#lib/icons/index.js';
 	import { SettingsPageLayout } from '#lib/layouts/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import {
@@ -51,6 +53,8 @@
 	let probeTarget = $state('https://registry-1.docker.io');
 	let probing = $state(false);
 	let probeResult = $state<RosettaRegistryProbeResult | null>(null);
+	let expandedProbeStep = $state<string | null>(null);
+	const socketClipboard = new UseClipboard({ delay: 1500 });
 
 	async function loadAll() {
 		if (!bridgeAvailable) return;
@@ -149,6 +153,7 @@
 		probeTarget = trimmed;
 		probing = true;
 		probeResult = null;
+		expandedProbeStep = null;
 		try {
 			probeResult = await probeRosettaRegistry(trimmed);
 		} catch (err) {
@@ -223,9 +228,26 @@
 						</div>
 					</div>
 					{#if status?.socketPath}
-						<p class="mt-3 truncate font-mono text-xs text-muted-foreground">
-							{m.rosetta_socket({ path: status.socketPath })}
-						</p>
+						<div class="mt-3 flex items-start justify-between gap-2 rounded-md border border-border/60 bg-muted/30 px-2.5 py-2">
+							<p class="min-w-0 flex-1 font-mono text-xs break-all text-muted-foreground">
+								{m.rosetta_socket({ path: status.socketPath })}
+							</p>
+							<Button
+								type="button"
+								variant="ghost"
+								size="icon"
+								class="touch-hit relative size-7 shrink-0"
+								aria-label={socketClipboard.status === 'success' ? m.common_copied() : m.common_copy()}
+								title={socketClipboard.status === 'success' ? m.common_copied() : m.common_copy()}
+								onclick={() => status?.socketPath && void socketClipboard.copy(status.socketPath)}
+							>
+								{#if socketClipboard.status === 'success'}
+									<CheckIcon class="size-3.5 text-success" />
+								{:else}
+									<CopyIcon class="size-3.5" />
+								{/if}
+							</Button>
+						</div>
 					{/if}
 				</Card.Content>
 			</Card.Root>
@@ -264,7 +286,7 @@
 									<li
 										class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/75 bg-muted/35 px-3 py-2"
 									>
-										<span class="min-w-0 flex-1 truncate font-mono text-xs">{mirror}</span>
+										<span class="min-w-0 flex-1 font-mono text-xs break-all">{mirror}</span>
 										<div class="flex items-center gap-1.5">
 											<Button
 												type="button"
@@ -373,14 +395,14 @@
 				<Card.Content>
 					<div class="flex flex-wrap gap-2">
 						<Input
-							class="min-w-56 flex-1"
+							class="min-w-0 flex-1 basis-48"
 							mono
 							placeholder="https://registry-1.docker.io"
 							bind:value={probeTarget}
 							disabled={!bridgeAvailable || probing}
 							onkeydown={(e) => e.key === 'Enter' && (e.preventDefault(), runProbe())}
 						/>
-						<Button type="button" disabled={!bridgeAvailable || probing} onclick={() => runProbe()}>
+						<Button type="button" class="shrink-0" disabled={!bridgeAvailable || probing} onclick={() => runProbe()}>
 							{probing ? m.rosetta_probe_running() : m.rosetta_probe_run()}
 						</Button>
 					</div>
@@ -390,6 +412,7 @@
 							type="button"
 							variant="outline"
 							size="sm"
+							class="h-auto max-w-full py-1.5 text-left break-all whitespace-normal"
 							disabled={!bridgeAvailable || probing}
 							onclick={() => runProbe('https://registry-1.docker.io')}
 						>
@@ -400,6 +423,7 @@
 								type="button"
 								variant="outline"
 								size="sm"
+								class="h-auto max-w-full py-1.5 text-left font-mono text-xs break-all whitespace-normal"
 								disabled={!bridgeAvailable || probing}
 								onclick={() => runProbe(mirror)}
 							>
@@ -411,48 +435,70 @@
 					{#if probeResult}
 						<div class="mt-4 space-y-3 rounded-lg border border-border/75 bg-muted/35 p-4">
 							<div class="flex flex-wrap items-center justify-between gap-2">
-								<div class="flex items-center gap-2">
-									<Badge variant={probeResult.ok ? 'default' : 'destructive'}>
+								<div class="flex min-w-0 flex-wrap items-center gap-2">
+									<Badge variant={probeResult.ok ? 'default' : 'destructive'} class="shrink-0">
 										{probeResult.ok
 											? m.rosetta_probe_reachable()
 											: m.rosetta_probe_failed_at({ step: probeResult.failedStep || 'probe' })}
 									</Badge>
-									<span class="font-mono text-xs">{probeResult.target}</span>
+									<span class="min-w-0 font-mono text-xs break-all">{probeResult.target}</span>
 								</div>
-								<span class="font-mono text-xs text-muted-foreground">
+								<span class="shrink-0 font-mono text-xs text-muted-foreground">
 									{m.rosetta_probe_total({ ms: probeResult.totalMs })}
 								</span>
 							</div>
 
-							<div class="grid grid-cols-2 gap-2 @[38rem]:grid-cols-3 @[52rem]:grid-cols-6">
+							<div class="grid grid-cols-1 gap-2 sm:grid-cols-2 @[38rem]:grid-cols-3 @[52rem]:grid-cols-6">
 								{#each probeResult.steps as step (step.name)}
-									<div
-										class={[
-											'rounded-md border p-2.5 text-xs',
-											step.status === 'ok'
-												? 'border-success'
-												: step.status === 'error'
-													? 'border-destructive'
-													: 'border-border'
-										]}
-									>
-										<div class="flex items-center justify-between font-semibold uppercase">
-											<span>{step.name}</span>
-											<span class="font-mono">
-												{step.status === 'skipped' ? m.rosetta_probe_skipped() : `${step.durationMs}ms`}
-											</span>
-										</div>
-										{#if step.detail}
-											<div class="mt-1 truncate font-mono text-2xs text-muted-foreground" title={step.detail}>
+									{@const isExpanded = expandedProbeStep === step.name}
+									{@const stepBorder =
+										step.status === 'ok'
+											? 'border-success'
+											: step.status === 'error'
+												? 'border-destructive'
+												: 'border-border'}
+									{#if step.detail}
+										<button
+											type="button"
+											class={[
+												'rounded-md border p-2.5 text-left text-xs transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+												stepBorder
+											]}
+											aria-expanded={isExpanded}
+											onclick={() => (expandedProbeStep = isExpanded ? null : step.name)}
+										>
+											<div class="flex items-center justify-between gap-2 font-semibold uppercase">
+												<span>{step.name}</span>
+												<span class="shrink-0 font-mono">
+													{step.status === 'skipped' ? m.rosetta_probe_skipped() : `${step.durationMs}ms`}
+												</span>
+											</div>
+											<div
+												class={[
+													'mt-1 font-mono text-2xs break-all whitespace-normal text-muted-foreground',
+													!isExpanded && 'line-clamp-2'
+												]}
+											>
 												{step.detail}
 											</div>
-										{/if}
-									</div>
+										</button>
+									{:else}
+										<div class={['rounded-md border p-2.5 text-xs', stepBorder]}>
+											<div class="flex items-center justify-between gap-2 font-semibold uppercase">
+												<span>{step.name}</span>
+												<span class="shrink-0 font-mono">
+													{step.status === 'skipped' ? m.rosetta_probe_skipped() : `${step.durationMs}ms`}
+												</span>
+											</div>
+										</div>
+									{/if}
 								{/each}
 							</div>
 
 							{#if probeResult.error}
-								<p class="rounded-lg bg-destructive/10 p-2.5 font-mono text-xs text-destructive">{probeResult.error}</p>
+								<p class="rounded-lg bg-destructive/10 p-2.5 font-mono text-xs break-words wrap-anywhere text-destructive">
+									{probeResult.error}
+								</p>
 							{/if}
 						</div>
 					{/if}

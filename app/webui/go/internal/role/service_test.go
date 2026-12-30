@@ -13,7 +13,6 @@ import (
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
-	groupInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/group"
 	roleInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/role"
 	sessionInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/session"
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
@@ -21,64 +20,13 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 )
 
-type (
-	testEnvironmentRow struct {
-		database.BaseModel
-		AccessToken *string `gorm:"column:access_token"`
-		Name        string
-		ApiUrl      string `gorm:"column:api_url"`
-		Status      string
-		Enabled     bool
-	}
-
-	testApiKeyRow struct {
-		database.BaseModel
-		UserID        *string `gorm:"column:user_id"`
-		EnvironmentID *string `gorm:"column:environment_id"`
-		ManagedBy     *string `gorm:"column:managed_by"`
-		ExpiresAt     *time.Time
-		Name          string
-		KeyHash       string `gorm:"column:key_hash"`
-		KeyPrefix     string `gorm:"column:key_prefix"`
-		Kind          string
-	}
-)
-
-func TestValidatePermissionsAgainstCallerRejectsEscalation(t *testing.T) {
-	_, roleSvc := setupUserAndRoleServices(t)
-
-	caller := authz.NewPermissionSet()
-	caller.AddGlobal(authz.PermRolesRead, authz.PermRolesList)
-
-	err := roleSvc.ValidatePermissionsAgainstCaller(caller, []string{
-		authz.PermRolesRead,
-		authz.PermUsersDelete,
-	})
-	require.Error(t, err)
-	require.ErrorIs(t, err, common.ErrRolePermissionEscalation)
-
-	require.NoError(t, roleSvc.ValidatePermissionsAgainstCaller(caller, []string{authz.PermRolesRead}))
-	require.NoError(t, roleSvc.ValidatePermissionsAgainstCaller(authz.SudoPermissionSet(), []string{authz.PermUsersDelete}))
-}
-
-func TestValidatePermissionsAgainstCallerRejectsEnvOnlyGrantForGlobalRole(t *testing.T) {
-	_, roleSvc := setupUserAndRoleServices(t)
-
-	caller := authz.NewPermissionSet()
-	caller.AddEnv("env-1", authz.PermContainersStart)
-
-	err := roleSvc.ValidatePermissionsAgainstCaller(caller, []string{authz.PermContainersStart})
-	require.Error(t, err)
-	require.ErrorIs(t, err, common.ErrRolePermissionEscalation)
-}
-
-func TestValidatePermissionsAgainstCallerRejectsUnknownPermissionBeforeEscalation(t *testing.T) {
-	_, roleSvc := setupUserAndRoleServices(t)
-
-	err := roleSvc.ValidatePermissionsAgainstCaller(authz.SudoPermissionSet(), []string{"containrs:start"})
-	require.Error(t, err)
-	require.ErrorIs(t, err, common.ErrUnknownPermission)
-	require.NotErrorIs(t, err, common.ErrRolePermissionEscalation)
+type testEnvironmentRow struct {
+	database.BaseModel
+	AccessToken *string `gorm:"column:access_token"`
+	Name        string
+	ApiUrl      string `gorm:"column:api_url"`
+	Status      string
+	Enabled     bool
 }
 
 func TestBackfillLegacyRoleAssignments(t *testing.T) {
@@ -97,6 +45,7 @@ func TestBackfillLegacyRoleAssignments(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		require.True(t, db.Migrator().HasColumn("users", "roles"))
 		roleSvc := roleInternal.NewRoleService(db)
+		t.Cleanup(roleSvc.Stop)
 		require.NoError(t, roleSvc.EnsureBuiltInRoles(ctx))
 		require.NoError(t, db.Exec("INSERT INTO environments (id, name, api_url) VALUES (?, ?, ?)", "env-1", "env-1", "http://env-1").Error)
 
@@ -143,7 +92,9 @@ func TestBackfillLegacyRoleAssignments(t *testing.T) {
 
 		require.NoError(t, roleSvc.ReplaceUserAssignments(ctx, "legacy-user", roleInternal.RoleAssignmentSourceManual, nil))
 		require.NoError(t, db.Exec("INSERT INTO users (id, username, password_hash, roles) VALUES (?, ?, ?, ?)", "later-admin", "later-admin", "unused", `["admin"]`).Error)
-		require.NoError(t, roleInternal.NewRoleService(db).BackfillLegacyRoleAssignments(ctx))
+		secondRoleSvc := roleInternal.NewRoleService(db)
+		t.Cleanup(secondRoleSvc.Stop)
+		require.NoError(t, secondRoleSvc.BackfillLegacyRoleAssignments(ctx))
 		require.Empty(t, assignedRoleIDs(t, roleSvc, "legacy-user"))
 		require.Empty(t, assignedRoleIDs(t, roleSvc, "later-admin"))
 	})
@@ -160,25 +111,9 @@ func assignedRoleIDs(t *testing.T, roleSvc *roleInternal.RoleService, userID str
 	return ids
 }
 
-func TestEnsureBuiltInRolesMigratesVariablePermissionsWithoutBackfillingCustomGrants(t *testing.T) {
+func TestEnsureBuiltInRolesSeedsAndRefreshesVariablePermissions(t *testing.T) {
 	ctx := t.Context()
-	userSvc, roleSvc := setupUserAndRoleServices(t)
-
-	customRole, err := roleSvc.CreateRole(ctx, "Template Reader", nil, []string{authz.PermTemplatesRead})
-	require.NoError(t, err)
-	owner := createTestUser(t, userSvc, "variable-migration-owner", "variable-migration-owner")
-	scopedKey := testApiKeyRow{
-		Name:      "Custom scoped key",
-		KeyHash:   "variable-migration-hash",
-		KeyPrefix: "arc_vars",
-		Kind:      "scoped",
-		UserID:    &owner.ID,
-	}
-	require.NoError(t, userSvc.WithContext(ctx).Create(&scopedKey).Error)
-	require.NoError(t, userSvc.WithContext(ctx).Create(&roleInternal.ApiKeyPermission{
-		ApiKeyID:   scopedKey.ID,
-		Permission: authz.PermTemplatesRead,
-	}).Error)
+	db, roleSvc := setupUserAndRoleServices(t)
 
 	oldEditorPermissions := slices.DeleteFunc(authz.BuiltInEditorPermissions(), func(permission string) bool {
 		return slices.Contains([]string{
@@ -190,11 +125,18 @@ func TestEnsureBuiltInRolesMigratesVariablePermissionsWithoutBackfillingCustomGr
 			authz.PermVariablesSync,
 		}, permission)
 	})
-	require.NoError(t, userSvc.WithContext(ctx).Model(&roleInternal.Role{}).
+	require.NoError(t, db.WithContext(ctx).Model(&roleInternal.Role{}).
 		Where("id = ?", authz.BuiltInRoleEditor).
 		Update("permissions", database.StringSlice(oldEditorPermissions)).Error)
 
 	require.NoError(t, roleSvc.EnsureBuiltInRoles(ctx))
+
+	loadRole := func(id string) roleInternal.Role {
+		t.Helper()
+		var r roleInternal.Role
+		require.NoError(t, db.WithContext(ctx).Where("id = ?", id).First(&r).Error)
+		return r
+	}
 
 	allVariablePermissions := []string{
 		authz.PermVariablesList,
@@ -205,127 +147,129 @@ func TestEnsureBuiltInRolesMigratesVariablePermissionsWithoutBackfillingCustomGr
 		authz.PermVariablesSync,
 	}
 	for _, roleID := range []string{authz.BuiltInRoleAdmin, authz.BuiltInRoleEditor, authz.BuiltInRoleNoShellEditor} {
-		builtIn, getErr := roleSvc.GetRole(ctx, roleID)
-		require.NoError(t, getErr)
+		builtIn := loadRole(roleID)
 		for _, permission := range allVariablePermissions {
 			require.Contains(t, []string(builtIn.Permissions), permission, "role %s", roleID)
 		}
 	}
 	for _, roleID := range []string{authz.BuiltInRoleViewer, authz.BuiltInRoleDeployer} {
-		builtIn, getErr := roleSvc.GetRole(ctx, roleID)
-		require.NoError(t, getErr)
+		builtIn := loadRole(roleID)
 		require.Contains(t, []string(builtIn.Permissions), authz.PermVariablesList)
 		require.Contains(t, []string(builtIn.Permissions), authz.PermVariablesRead)
 		for _, permission := range allVariablePermissions[2:] {
 			require.NotContains(t, []string(builtIn.Permissions), permission, "role %s", roleID)
 		}
 	}
-	monitor, err := roleSvc.GetRole(ctx, authz.BuiltInRoleMonitor)
-	require.NoError(t, err)
+	monitor := loadRole(authz.BuiltInRoleMonitor)
 	for _, permission := range allVariablePermissions {
 		require.NotContains(t, []string(monitor.Permissions), permission)
 	}
-
-	preservedCustomRole, err := roleSvc.GetRole(ctx, customRole.ID)
-	require.NoError(t, err)
-	require.Equal(t, []string{authz.PermTemplatesList, authz.PermTemplatesRead}, []string(preservedCustomRole.Permissions))
-
-	var keyPermissions []roleInternal.ApiKeyPermission
-	require.NoError(t, userSvc.WithContext(ctx).Where("api_key_id = ?", scopedKey.ID).Find(&keyPermissions).Error)
-	require.Len(t, keyPermissions, 1)
-	require.Equal(t, authz.PermTemplatesRead, keyPermissions[0].Permission)
 }
 
-func TestSetUserAssignmentsRejectsUnknownRole(t *testing.T) {
+func TestSetUserAssignmentsRejectsUnknownRoleAndEnvironment(t *testing.T) {
 	ctx := t.Context()
-	userSvc, roleSvc := setupUserAndRoleServices(t)
-	victim := createTestUser(t, userSvc, "victim", "victim")
+	db, roleSvc := setupUserAndRoleServices(t)
+	victim := createTestUser(t, db, "victim", "victim")
 
 	err := roleSvc.ReplaceUserAssignments(ctx, victim.ID, roleInternal.RoleAssignmentSourceManual, []roleInternal.UserRoleAssignment{
 		{RoleID: "role_does_not_exist"},
 	})
 	require.Error(t, err)
 	require.ErrorIs(t, err, common.ErrInvalidRoleAssignment)
-}
 
-func TestReplaceUserAssignmentsOidcRejectsUnknownRole(t *testing.T) {
-	ctx := t.Context()
-	userSvc, roleSvc := setupUserAndRoleServices(t)
-	oidcUser := createTestUser(t, userSvc, "oidc-user", "oidc-user")
-
-	err := roleSvc.ReplaceUserAssignments(ctx, oidcUser.ID, "oidc", []roleInternal.UserRoleAssignment{
-		{RoleID: "role_does_not_exist"},
-	})
-	require.Error(t, err)
-	require.ErrorIs(t, err, common.ErrInvalidRoleAssignment)
-}
-
-func TestReplaceUserAssignmentsOidcRejectsUnknownEnvironment(t *testing.T) {
-	ctx := t.Context()
-	userSvc, roleSvc := setupUserAndRoleServices(t)
-	oidcUser := createTestUser(t, userSvc, "oidc-user-env", "oidc-user-env")
 	missingEnv := "env_does_not_exist"
-
-	// A valid role scoped to a non-existent environment must fail existence
-	// validation (same as manual assignments) rather than attempting an insert.
-	err := roleSvc.ReplaceUserAssignments(ctx, oidcUser.ID, "oidc", []roleInternal.UserRoleAssignment{
+	err = roleSvc.ReplaceUserAssignments(ctx, victim.ID, roleInternal.RoleAssignmentSourceManual, []roleInternal.UserRoleAssignment{
 		{RoleID: authz.BuiltInRoleViewer, EnvironmentID: &missingEnv},
 	})
 	require.Error(t, err)
 	require.ErrorIs(t, err, common.ErrInvalidRoleAssignment)
 }
 
-func TestEffectiveGlobalAdminCountIncludesCustomAllPermissionsRole(t *testing.T) {
+func TestEffectiveGlobalAdminCountEnforcesGuardAndIgnoresEnvScopedAndServiceAccounts(t *testing.T) {
 	ctx := t.Context()
-	userSvc, roleSvc := setupUserAndRoleServices(t)
-	customAdmin := createTestUser(t, userSvc, "custom-admin", "custom-admin")
-	customRole, err := roleSvc.CreateRole(ctx, "Custom Admin", nil, authz.AllPermissions())
-	require.NoError(t, err)
-
-	require.NoError(t, roleSvc.ReplaceUserAssignments(ctx, customAdmin.ID, roleInternal.RoleAssignmentSourceManual, []roleInternal.UserRoleAssignment{
-		{RoleID: customRole.ID, EnvironmentID: nil},
-	}))
-
-	count, err := roleSvc.CountGlobalAdmins(ctx, userSvc.DB, "")
-	require.NoError(t, err)
-	require.Equal(t, 1, count)
-	require.NoError(t, roleSvc.AssertGlobalAdminExists(ctx, userSvc.DB))
-
-	err = roleSvc.ReplaceUserAssignments(ctx, customAdmin.ID, roleInternal.RoleAssignmentSourceManual, nil)
-	require.Error(t, err)
-	require.ErrorIs(t, err, common.ErrNoGlobalAdminRemains)
-}
-
-func TestEffectiveGlobalAdminCountIgnoresEnvScopedAndServiceAccounts(t *testing.T) {
-	ctx := t.Context()
-	userSvc, roleSvc := setupUserAndRoleServices(t)
-	customRole, err := roleSvc.CreateRole(ctx, "Custom Admin", nil, authz.AllPermissions())
-	require.NoError(t, err)
+	db, roleSvc := setupUserAndRoleServices(t)
 	envID := "env-1"
-	createTestEnvironment(t, userSvc, envID, "http://localhost:3552", nil)
+	createTestEnvironment(t, db, envID, "http://localhost:3552", nil)
 
-	globalAdmin := createTestUser(t, userSvc, "global-admin", "global-admin")
-	envScopedAdmin := createTestUser(t, userSvc, "env-scoped-admin", "env-scoped-admin")
+	globalAdmin := createTestUser(t, db, "global-admin", "global-admin")
+	envScopedAdmin := createTestUser(t, db, "env-scoped-admin", "env-scoped-admin")
 	serviceAdmin := &userInternal.User{
 		ID:               "service-admin",
 		Username:         "service-admin",
 		IsServiceAccount: true,
 	}
-	require.NoError(t, userSvc.WithContext(ctx).Create(serviceAdmin).Error)
+	require.NoError(t, db.WithContext(ctx).Create(serviceAdmin).Error)
 
 	require.NoError(t, roleSvc.ReplaceUserAssignments(ctx, globalAdmin.ID, roleInternal.RoleAssignmentSourceManual, []roleInternal.UserRoleAssignment{
-		{RoleID: customRole.ID, EnvironmentID: nil},
+		{RoleID: authz.BuiltInRoleAdmin, EnvironmentID: nil},
 	}))
 	require.NoError(t, roleSvc.ReplaceUserAssignments(ctx, envScopedAdmin.ID, roleInternal.RoleAssignmentSourceManual, []roleInternal.UserRoleAssignment{
-		{RoleID: customRole.ID, EnvironmentID: &envID},
+		{RoleID: authz.BuiltInRoleAdmin, EnvironmentID: &envID},
 	}))
 	require.NoError(t, roleSvc.ReplaceUserAssignments(ctx, serviceAdmin.ID, roleInternal.RoleAssignmentSourceManual, []roleInternal.UserRoleAssignment{
-		{RoleID: customRole.ID, EnvironmentID: nil},
+		{RoleID: authz.BuiltInRoleAdmin, EnvironmentID: nil},
 	}))
 
-	count, err := roleSvc.CountGlobalAdmins(ctx, userSvc.DB, "")
+	count, err := roleSvc.CountGlobalAdmins(ctx, db.DB, "")
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
+	require.NoError(t, roleSvc.AssertGlobalAdminExists(ctx, db.DB))
+
+	err = roleSvc.ReplaceUserAssignments(ctx, globalAdmin.ID, roleInternal.RoleAssignmentSourceManual, nil)
+	require.Error(t, err)
+	require.ErrorIs(t, err, common.ErrNoGlobalAdminRemains)
+}
+
+func TestResolveExecutionPermissions(t *testing.T) {
+	t.Run("resolves current user permissions directly from DB", func(t *testing.T) {
+		db, service := setupUserAndRoleServices(t)
+		owner := createTestUser(t, db, "owner", "owner")
+		grantGlobalAdmin(t, service, owner.ID)
+
+		permissions, err := service.ResolveExecutionPermissions(t.Context(), owner.ID)
+		require.NoError(t, err)
+		require.True(t, permissions.Allows(authz.PermJobsRun, "0"))
+		require.True(t, permissions.IsGlobalAdmin())
+
+		require.NoError(t, db.Where("user_id = ?", owner.ID).Delete(&roleInternal.UserRoleAssignment{}).Error)
+		permissions, err = service.ResolveExecutionPermissions(t.Context(), owner.ID)
+		require.NoError(t, err)
+		require.False(t, permissions.Allows(authz.PermJobsRun, "0"))
+	})
+
+	t.Run("rejects empty or deleted user", func(t *testing.T) {
+		db, service := setupUserAndRoleServices(t)
+		_, err := service.ResolveExecutionPermissions(t.Context(), "")
+		require.Error(t, err)
+
+		owner := createTestUser(t, db, "owner", "owner")
+		require.NoError(t, db.Delete(owner).Error)
+		_, err = service.ResolveExecutionPermissions(t.Context(), owner.ID)
+		require.Error(t, err)
+	})
+}
+
+func TestPermissionsManifestExposesTransitiveRequirements(t *testing.T) {
+	requires := make(map[string][]string)
+	descriptions := make(map[string]string)
+	for _, resource := range roleInternal.BuildPermissionsManifest().Resources {
+		require.NotEmpty(t, resource.Description, "resource %s", resource.Key)
+		for _, action := range resource.Actions {
+			requires[action.Permission] = action.Requires
+			descriptions[action.Permission] = action.Description
+		}
+	}
+	require.ElementsMatch(t, []string{authz.PermImagesList, authz.PermImagesRead, authz.PermVulnsList, authz.PermActivitiesList, authz.PermActivitiesRead}, requires[authz.PermImagesPatch])
+	require.Empty(t, requires[authz.PermContainersList])
+	require.NotEmpty(t, descriptions[authz.PermContainersList])
+}
+
+func TestPermissionsManifestETagIsStableHex(t *testing.T) {
+	etag := roleInternal.PermissionsManifestETag()
+	decoded, err := hex.DecodeString(etag)
+	require.NoError(t, err)
+	require.Len(t, decoded, 8)
+	require.Equal(t, etag, roleInternal.PermissionsManifestETag())
 }
 
 func setupAuthServiceTestDB(t *testing.T) *database.DB {
@@ -339,10 +283,6 @@ func setupAuthServiceTestDB(t *testing.T) *database.DB {
 		&testEnvironmentRow{},
 		&roleInternal.Role{},
 		&roleInternal.UserRoleAssignment{},
-		&groupInternal.GroupMember{},
-		&groupInternal.GroupRoleAssignment{},
-		&testApiKeyRow{},
-		&roleInternal.ApiKeyPermission{},
 	))
 	return &database.DB{DB: db}
 }
@@ -351,6 +291,7 @@ func setupUserAndRoleServices(t *testing.T) (*database.DB, *roleInternal.RoleSer
 	t.Helper()
 	db := setupAuthServiceTestDB(t)
 	roleService := roleInternal.NewRoleService(db)
+	t.Cleanup(roleService.Stop)
 	require.NoError(t, roleService.EnsureBuiltInRoles(t.Context()))
 	return db, roleService
 }
@@ -383,124 +324,3 @@ func createTestEnvironment(t *testing.T, db *database.DB, id, apiURL string, acc
 }
 
 func (testEnvironmentRow) TableName() string { return "environments" }
-
-func (testApiKeyRow) TableName() string { return "api_keys" }
-
-func TestResolveExecutionPermissions(t *testing.T) {
-	t.Run("personal keys use current user permissions and explicit scope", func(t *testing.T) {
-		db, service := setupUserAndRoleServices(t)
-		owner := createTestUser(t, db, "owner", "owner")
-		grantGlobalAdmin(t, service, owner.ID)
-		environmentID := "env-1"
-		key := testApiKeyRow{ID: "personal", Kind: "personal", UserID: &owner.ID, EnvironmentID: &environmentID}
-		require.NoError(t, db.Create(&key).Error)
-		permissions, err := service.ResolveExecutionPermissions(t.Context(), owner.ID, key.ID)
-		require.NoError(t, err)
-		require.True(t, permissions.Allows(authz.PermJobsRun, environmentID))
-		require.False(t, permissions.Allows(authz.PermJobsRun, "env-2"))
-		require.False(t, permissions.IsGlobalAdmin())
-
-		require.NoError(t, db.Where("user_id = ?", owner.ID).Delete(&roleInternal.UserRoleAssignment{}).Error)
-		for _, keyID := range []string{"", key.ID} {
-			permissions, err = service.ResolveExecutionPermissions(t.Context(), owner.ID, keyID)
-			require.NoError(t, err)
-			require.False(t, permissions.Allows(authz.PermJobsRun, environmentID))
-		}
-	})
-
-	t.Run("scoped keys bypass cached grants", func(t *testing.T) {
-		db, service := setupUserAndRoleServices(t)
-		owner := createTestUser(t, db, "owner", "owner")
-		grantGlobalAdmin(t, service, owner.ID)
-		environmentID := "env-1"
-		key := testApiKeyRow{ID: "scoped", Kind: "scoped", UserID: &owner.ID, EnvironmentID: &environmentID}
-		require.NoError(t, db.Create(&key).Error)
-		require.NoError(t, service.SetApiKeyPermissions(t.Context(), key.ID, []roleInternal.ApiKeyPermission{{Permission: authz.PermJobsRun}}))
-		cached, err := service.ResolveApiKeyPermissions(t.Context(), key.ID)
-		require.NoError(t, err)
-		require.True(t, cached.Allows(authz.PermJobsRun, "env-2"))
-		permissions, err := service.ResolveExecutionPermissions(t.Context(), owner.ID, key.ID)
-		require.NoError(t, err)
-		require.True(t, permissions.Allows(authz.PermJobsRun, environmentID))
-		require.False(t, permissions.Allows(authz.PermJobsRun, "env-2"))
-
-		require.NoError(t, db.Where("api_key_id = ?", key.ID).Delete(&roleInternal.ApiKeyPermission{}).Error)
-		permissions, err = service.ResolveExecutionPermissions(t.Context(), owner.ID, key.ID)
-		require.NoError(t, err)
-		require.False(t, permissions.Allows(authz.PermJobsRun, environmentID))
-	})
-
-	t.Run("rejects invalid persisted identities", func(t *testing.T) {
-		db, service := setupUserAndRoleServices(t)
-		owner := createTestUser(t, db, "owner", "owner")
-		otherOwner := "other"
-		emptyEnvironment := ""
-		expired := time.Now().Add(-time.Minute)
-		for _, key := range []testApiKeyRow{
-			{ID: "expired", Kind: "personal", UserID: &owner.ID, ExpiresAt: &expired},
-			{ID: "other-owner", Kind: "personal", UserID: &otherOwner},
-			{ID: "ownerless", Kind: "scoped"},
-			{ID: "invalid-kind", Kind: "unknown", UserID: &owner.ID},
-			{ID: "invalid-scope", Kind: "personal", UserID: &owner.ID, EnvironmentID: &emptyEnvironment},
-		} {
-			require.NoError(t, db.Create(&key).Error)
-			_, err := service.ResolveExecutionPermissions(t.Context(), owner.ID, key.ID)
-			require.Error(t, err, key.ID)
-		}
-		_, err := service.ResolveExecutionPermissions(t.Context(), owner.ID, "deleted-key")
-		require.Error(t, err)
-		require.NoError(t, db.Delete(owner).Error)
-		_, err = service.ResolveExecutionPermissions(t.Context(), owner.ID, "")
-		require.Error(t, err)
-	})
-}
-
-func TestCreateAndUpdateRoleStoreRequiredPermissions(t *testing.T) {
-	ctx := t.Context()
-	_, roleSvc := setupUserAndRoleServices(t)
-
-	created, err := roleSvc.CreateRole(ctx, "Image patcher", nil, []string{authz.PermImagesPatch})
-	require.NoError(t, err)
-	require.ElementsMatch(t, []string{
-		authz.PermImagesList,
-		authz.PermImagesRead,
-		authz.PermImagesPatch,
-		authz.PermVulnsList,
-		authz.PermActivitiesList,
-		authz.PermActivitiesRead,
-	}, []string(created.Permissions))
-
-	updated, err := roleSvc.UpdateRole(ctx, created.ID, "Image patcher", nil, []string{authz.PermDiagnosticsProfile})
-	require.NoError(t, err)
-	require.ElementsMatch(t, []string{
-		authz.PermDiagnosticsRead,
-		authz.PermDiagnosticsProfile,
-	}, []string(updated.Permissions))
-
-	stored, err := roleSvc.GetRole(ctx, created.ID)
-	require.NoError(t, err)
-	require.ElementsMatch(t, []string(updated.Permissions), []string(stored.Permissions))
-}
-
-func TestPermissionsManifestExposesTransitiveRequirements(t *testing.T) {
-	requires := make(map[string][]string)
-	descriptions := make(map[string]string)
-	for _, resource := range roleInternal.BuildPermissionsManifest().Resources {
-		require.NotEmpty(t, resource.Description, "resource %s", resource.Key)
-		for _, action := range resource.Actions {
-			requires[action.Permission] = action.Requires
-			descriptions[action.Permission] = action.Description
-		}
-	}
-	require.ElementsMatch(t, []string{authz.PermImagesList, authz.PermImagesRead, authz.PermVulnsList, authz.PermActivitiesList, authz.PermActivitiesRead}, requires[authz.PermImagesPatch])
-	require.Empty(t, requires[authz.PermContainersList])
-	require.NotEmpty(t, descriptions[authz.PermContainersList])
-}
-
-func TestPermissionsManifestETagIsStableHex(t *testing.T) {
-	etag := roleInternal.PermissionsManifestETag()
-	decoded, err := hex.DecodeString(etag)
-	require.NoError(t, err)
-	require.Len(t, decoded, 8)
-	require.Equal(t, etag, roleInternal.PermissionsManifestETag())
-}

@@ -8,7 +8,6 @@
 	import { ResourcePageLayout, type ActionButton } from '#lib/layouts/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import { networkTopologyQuery } from '#lib/query/networks.js';
-	import settingsStore from '#lib/stores/config-store.svelte.js';
 	import { environmentStore } from '#lib/stores/environment.store.svelte.js';
 	import { handleApiResultWithCallbacks } from '#lib/utils/api.js';
 	import { tryCatch } from '#lib/utils/try-catch.js';
@@ -64,16 +63,6 @@
 									handleApiResultWithCallbacks({ result: await tryCatch(topologyQuery.refetch()), message: m.common_failed() })}
 							/>
 						</div>
-					</Alert.Root>
-				{/if}
-				{#if topology.excludedEnvironments.length > 0}
-					<Alert.Root variant="warning-subtle" size="sm" icon={AlertIcon}>
-						<Alert.Description>
-							{m.all_environments_excluded({
-								count: topology.excludedEnvironments.length,
-								limit: settingsStore.current?.allEnvironmentsLimit ?? 0
-							})}
-						</Alert.Description>
 					</Alert.Root>
 				{/if}
 				<NetworkDiagram {topology} />

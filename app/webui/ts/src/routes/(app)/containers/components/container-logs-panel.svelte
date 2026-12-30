@@ -144,8 +144,8 @@
 	});
 </script>
 
-<div class="flex h-full min-h-0 flex-col gap-3">
-	<div class="grid shrink-0 gap-3 md:grid-cols-2" data-testid="container-log-stats">
+<div class="rosetta-tabletop-logs flex h-full min-h-0 flex-col gap-3">
+	<div class="rosetta-tabletop-logs-stats grid shrink-0 gap-3 md:grid-cols-2" data-testid="container-log-stats">
 		<ContainerLogStatMonitor
 			icon={CpuIcon}
 			label={m.cpu_usage()}
@@ -169,28 +169,30 @@
 			testId="container-log-memory-monitor"
 		/>
 	</div>
-	<div class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-table-head">
-		<div class="flex h-11 shrink-0 items-center gap-2 pr-1.5 pl-3">
-			<h2 class="text-sm font-medium">{m.common_logs()}</h2>
-			<div class="ml-auto min-w-0">
-				<LogControls
-					bind:searchTerm={logSearchTerm}
-					bind:autoScroll
-					{preferences}
-					{isStreaming}
-					disabled={!containerId}
-					onStart={handleStart}
-					onStop={handleStop}
-					onRefresh={handleRefresh}
-					onDownload={handleDownload}
-				/>
+	<div class="rosetta-tabletop-logs-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-table-head">
+		<div class="rosetta-tabletop-logs-toolbar shrink-0">
+			<div class="flex h-11 items-center gap-2 pr-1.5 pl-3">
+				<h2 class="text-sm font-medium">{m.common_logs()}</h2>
+				<div class="ml-auto min-w-0">
+					<LogControls
+						bind:searchTerm={logSearchTerm}
+						bind:autoScroll
+						{preferences}
+						{isStreaming}
+						disabled={!containerId}
+						onStart={handleStart}
+						onStop={handleStop}
+						onRefresh={handleRefresh}
+						onDownload={handleDownload}
+					/>
+				</div>
+			</div>
+			<div class="px-1.5 pb-1.5 sm:hidden">
+				<Input type="search" placeholder={m.common_search()} bind:value={logSearchTerm} size="sm" aria-label={m.common_search()} />
 			</div>
 		</div>
-		<div class="shrink-0 px-1.5 pb-1.5 sm:hidden">
-			<Input type="search" placeholder={m.common_search()} bind:value={logSearchTerm} size="sm" aria-label={m.common_search()} />
-		</div>
 		<LogViewer
-			class="min-h-0 flex-1"
+			class="rosetta-tabletop-logs-viewer min-h-0 flex-1"
 			searchTerm={logSearchTerm}
 			bind:this={viewer}
 			bind:autoScroll
@@ -209,3 +211,34 @@
 		/>
 	</div>
 </div>
+
+<style>
+	/* In tabletop posture, stream logs in the upper pane above the hinge and place toolbar/stats below. */
+	:global(html[data-rosetta-posture='tabletop']) .rosetta-tabletop-logs-card {
+		order: 1;
+	}
+
+	:global(html[data-rosetta-posture='tabletop']) .rosetta-tabletop-logs-stats {
+		order: 2;
+	}
+
+	:global(html[data-rosetta-posture='tabletop']) :global(.rosetta-tabletop-logs-viewer) {
+		order: 1;
+		display: flex;
+		flex-direction: column;
+		flex: 0 0 auto;
+		height: clamp(10rem, calc(var(--rosetta-hinge-top, 50dvh) - var(--rosetta-inset-top, 0px) - 9.5rem), calc(100dvh - 14rem));
+	}
+
+	:global(html[data-rosetta-posture='tabletop']) :global(.rosetta-tabletop-logs-viewer [role='log']) {
+		height: 100%;
+		min-height: 0;
+		flex: 1 1 0%;
+	}
+
+	:global(html[data-rosetta-posture='tabletop']) .rosetta-tabletop-logs-toolbar {
+		order: 2;
+		margin-top: max(0.5rem, var(--rosetta-hinge-height, 0px));
+		border-top: 1px solid var(--border);
+	}
+</style>

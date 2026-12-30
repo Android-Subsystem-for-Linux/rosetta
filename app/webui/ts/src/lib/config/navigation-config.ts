@@ -5,8 +5,6 @@ import type { SVGAttributes } from 'svelte/elements';
 
 import {
 	ApiKeyIcon,
-	UsersIcon,
-	LockIcon,
 	NotificationsIcon,
 	DashboardIcon,
 	EnvironmentsIcon,
@@ -21,7 +19,6 @@ import {
 	EventsIcon,
 	SettingsIcon,
 	GitBranchIcon,
-	ShieldAlertIcon,
 	HammerIcon,
 	TemplateIcon,
 	UpdateIcon,
@@ -29,13 +26,14 @@ import {
 	ActivityIcon,
 	StatsIcon,
 	BackupIcon,
+	CloudStorageIcon,
 	DockerBrandIcon,
 	GpuIcon,
+	HealthIcon,
 	LayersIcon,
 	SecurityIcon,
 	ClockIcon,
 	CodeIcon,
-	MonitorIcon,
 	PaletteIcon,
 	ConnectionIcon,
 	RefreshIcon
@@ -199,52 +197,9 @@ export const navigationItems: NavigationSections = {
 			accessSurfaceId: 'landing.settings',
 			items: [
 				{
-					title: m.storage_limits(),
-					url: resolve('/(app)/settings/storage'),
-					icon: VolumesIcon,
-					accessSurfaceId: 'settings.category.storage'
-				},
-				{
-					title: m.docker_title(),
-					url: resolve('/(app)/settings/docker'),
-					icon: DockerBrandIcon,
-					accessSurfaceId: 'settings.category.docker'
-				},
-				{
-					title: m.security(),
-					url: resolve('/(app)/settings/security'),
-					icon: SecurityIcon,
-					accessSurfaceId: 'settings.category.security'
-				},
-				{
-					title: m.timeouts_settings(),
-					url: resolve('/(app)/settings/timeouts'),
-					icon: ClockIcon,
-					accessSurfaceId: 'settings.category.timeouts'
-				},
-				{
-					title: m.activity(),
-					url: resolve('/(app)/settings/activity'),
-					icon: ActivityIcon,
-					accessSurfaceId: 'settings.category.activity'
-				},
-				{
-					title: m.containers_nav_metrics(),
-					url: resolve('/(app)/settings/metrics'),
-					icon: StatsIcon,
-					accessSurfaceId: 'settings.category.metrics'
-				},
-				{
-					title: m.builds(),
-					url: resolve('/(app)/settings/builds'),
-					icon: CodeIcon,
-					accessSurfaceId: 'settings.category.build'
-				},
-				{
-					title: m.automations(),
-					url: resolve('/(app)/settings/automations'),
-					icon: JobsIcon,
-					accessSurfaceId: 'settings.category.jobschedule'
+					title: m.settings_appearance_title(),
+					url: resolve('/(app)/settings/appearance'),
+					icon: PaletteIcon
 				},
 				{
 					title: m.rosetta_engine_title(),
@@ -255,94 +210,91 @@ export const navigationItems: NavigationSections = {
 					title: m.rosetta_graphics_title(),
 					url: resolve('/(app)/settings/graphics'),
 					icon: GpuIcon
-				}
-			]
-		},
-		{
-			title: m.system(),
-			url: resolve('/(app)/system'),
-			icon: MonitorIcon,
-			accessSurfaceId: 'landing.system',
-			items: [
-				{
-					title: m.rosetta_app_modules_title(),
-					url: resolve('/(app)/system/app'),
-					icon: LayersIcon
 				},
 				{
-					title: m.api_key_page_title(),
-					url: resolve('/(app)/system/api-keys'),
-					icon: ApiKeyIcon,
-					shortcut: ['mod', 'shift', '1'],
-					accessSurfaceId: 'settings.category.apikeys'
+					title: m.docker_title(),
+					url: resolve('/(app)/settings/docker'),
+					icon: DockerBrandIcon,
+					accessSurfaceId: 'settings.category.docker'
 				},
 				{
-					title: m.authentication(),
-					url: resolve('/(app)/system/authentication'),
-					icon: LockIcon,
-					shortcut: ['mod', 'shift', '3'],
-					accessSurfaceId: 'settings.category.authentication'
+					title: m.storage_limits(),
+					url: resolve('/(app)/settings/storage'),
+					icon: VolumesIcon,
+					accessSurfaceId: 'settings.category.storage'
+				},
+				{
+					title: m.builds(),
+					url: resolve('/(app)/settings/builds'),
+					icon: CodeIcon,
+					accessSurfaceId: 'settings.category.build'
+				},
+				{
+					title: m.security(),
+					url: resolve('/(app)/settings/security'),
+					icon: SecurityIcon,
+					accessSurfaceId: 'settings.category.security'
+				},
+				{
+					title: m.automations(),
+					url: resolve('/(app)/settings/automations'),
+					icon: JobsIcon,
+					accessSurfaceId: 'settings.category.jobschedule'
+				},
+				{
+					title: m.timeouts_settings(),
+					url: resolve('/(app)/settings/timeouts'),
+					icon: ClockIcon,
+					accessSurfaceId: 'settings.category.timeouts'
+				},
+				{
+					title: m.system_backups_title(),
+					url: resolve('/(app)/settings/backups'),
+					icon: BackupIcon,
+					accessSurfaceId: 'settings.category.systembackups',
+					items: [
+						{
+							title: m.s3_destinations_title(),
+							url: resolve('/(app)/settings/backups/s3'),
+							icon: CloudStorageIcon,
+							accessSurfaceId: 'settings.category.s3destinations'
+						}
+					]
 				},
 				{
 					title: m.notifications_title(),
-					url: resolve('/(app)/system/notifications'),
+					url: resolve('/(app)/settings/notifications'),
 					icon: NotificationsIcon,
 					shortcut: ['mod', 'shift', '4'],
 					accessSurfaceId: 'settings.category.notifications'
 				},
 				{
-					title: m.system_backups_title(),
-					url: resolve('/(app)/system/backups'),
-					icon: BackupIcon,
-					accessSurfaceId: 'settings.category.systembackups'
+					title: m.containers_nav_metrics(),
+					url: resolve('/(app)/settings/metrics'),
+					icon: StatsIcon,
+					accessSurfaceId: 'settings.category.metrics'
 				},
 				{
-					title: m.users_title(),
-					url: resolve('/(app)/system/users'),
-					icon: UsersIcon,
-					shortcut: ['mod', 'shift', '8'],
-					accessSurfaceId: 'settings.category.users'
+					title: m.activity(),
+					url: resolve('/(app)/settings/activity'),
+					icon: ActivityIcon,
+					accessSurfaceId: 'settings.category.activity'
 				},
 				{
-					title: m.roles_title(),
-					url: resolve('/(app)/system/roles'),
-					icon: ShieldAlertIcon,
-					accessSurfaceId: 'settings.category.roles'
-				},
-				{
-					title: m.groups(),
-					url: resolve('/(app)/system/groups'),
-					icon: UsersIcon,
-					accessSurfaceId: 'settings.category.groups'
-				},
-				{
-					title: m.branding(),
-					url: resolve('/(app)/system/branding'),
-					icon: PaletteIcon,
-					accessSurfaceId: 'settings.category.branding'
-				},
-				{
-					title: m.connectivity(),
-					url: resolve('/(app)/system/connectivity'),
-					icon: ConnectionIcon,
-					accessSurfaceId: 'settings.category.connectivity'
+					title: m.rosetta_app_modules_title(),
+					url: resolve('/(app)/settings/app'),
+					icon: LayersIcon
 				},
 				{
 					title: m.diagnostics(),
-					url: resolve('/(app)/system/diagnostics'),
-					icon: ActivityIcon,
+					url: resolve('/(app)/settings/diagnostics'),
+					icon: HealthIcon,
 					accessSurfaceId: 'settings.category.diagnostics'
 				}
 			]
 		}
 	]
 };
-
-for (const parent of navigationItems.adminItems) {
-	if (parent.url === resolve('/(app)/settings') || parent.url === resolve('/(app)/system')) {
-		parent.items?.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }));
-	}
-}
 
 export function filterByPermissions(
 	items: NavigationItem[] | undefined,
@@ -398,11 +350,6 @@ export function getNavigationTitleForPath(pathname: string): string | undefined 
 	};
 	visit(Object.values(navigationItems).flat());
 	return title;
-}
-
-export function getSettingsSubpageUrlsInNavOrder(): string[] {
-	const entry = navigationItems.adminItems.find((item) => item.url === resolve('/(app)/settings'));
-	return entry?.items?.map((item) => item.url) ?? [];
 }
 
 const defaultMobilePinnedUrls = [

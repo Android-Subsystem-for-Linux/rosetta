@@ -10,7 +10,7 @@
 
 	import type { LockableFormTabProps } from './tab-props';
 
-	let { formInputs = $bindable(), lock, mixed }: LockableFormTabProps = $props();
+	let { formInputs = $bindable(), lock }: LockableFormTabProps = $props();
 
 	type TimeoutKey =
 		| 'dockerApiTimeout'
@@ -27,8 +27,7 @@
 		| 'gitSyncTimeout'
 		| 'httpClientTimeout'
 		| 'registryTimeout'
-		| 'registryTagTimeout'
-		| 'proxyRequestTimeout';
+		| 'registryTagTimeout';
 </script>
 
 {#snippet timeout(
@@ -50,7 +49,6 @@
 			layout="switch"
 			error={formInputs[key].error}
 			lock={lock(key)}
-			mixed={mixed(key)}
 		>
 			{#snippet infoExtra()}
 				{#if operations.length}<ul class="mt-2 flex flex-wrap gap-1" aria-label={m.covers()}>
@@ -59,7 +57,7 @@
 			{/snippet}
 			{#snippet children({ describedBy, errorId })}
 				<div class="flex flex-wrap items-center justify-end gap-2">
-					{#if !mixed(key) && formInputs[key].value !== seconds}
+					{#if formInputs[key].value !== seconds}
 						<Button
 							type="button"
 							size="sm"
@@ -88,7 +86,7 @@
 							{min}
 							{max}
 							type="number"
-							placeholder={mixed(key) ? m.mixed() : String(seconds)}
+							placeholder={String(seconds)}
 							bind:value={formInputs[key].value}
 							aria-invalid={!!formInputs[key].error}
 							aria-describedby={describedBy}
@@ -118,7 +116,7 @@
 			m.docker_api_timeout_description(),
 			30,
 			'1-3600',
-			[m.system_info(), m.prune(), m.upgrade(), m.updater(), m.volumes_nav_backups(), m.vulnerability_scans(), m.update_checks()]
+			[m.system_info(), m.prune(), m.updater(), m.volumes_nav_backups(), m.vulnerability_scans(), m.update_checks()]
 		)}
 		{@render timeout(
 			'dockerImagePullTimeout',
@@ -127,7 +125,7 @@
 			m.docker_image_pull_timeout_description(),
 			600,
 			'30-7200',
-			[m.pull(), m.upgrade(), m.updater(), m.vulnerability_scans()]
+			[m.pull(), m.updater(), m.vulnerability_scans()]
 		)}
 		{@render timeout(
 			'deployWaitTimeout',
@@ -274,15 +272,6 @@
 			120,
 			'5-3600',
 			[m.common_tags(), m.update_checks()]
-		)}
-		{@render timeout(
-			'proxyRequestTimeout',
-			'proxy-request-timeout',
-			m.proxy_request_timeout(),
-			m.proxy_request_timeout_description(),
-			60,
-			'10-600',
-			[m.remote_environments()]
 		)}
 	</SettingsSection>{/snippet}
 <SettingsPanels

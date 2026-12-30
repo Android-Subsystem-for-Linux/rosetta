@@ -2,6 +2,7 @@
 	import * as Collapsible from '#lib/components/ui/collapsible/index.js';
 	import { ArrowDownIcon, ArrowRightIcon, CheckIcon, CopyIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
+	import { writeClipboard } from '#lib/rosetta/shell.js';
 	import { handleApiResultWithCallbacks } from '#lib/utils/api.js';
 	import { tryCatch } from '#lib/utils/try-catch.js';
 
@@ -229,7 +230,7 @@
 
 	async function copyToClipboard() {
 		await handleApiResultWithCallbacks({
-			result: await tryCatch(navigator.clipboard.writeText(jsonString)),
+			result: await tryCatch(writeClipboard(jsonString)),
 			message: m.common_copy_failed(),
 			onSuccess: () => {
 				copied = true;

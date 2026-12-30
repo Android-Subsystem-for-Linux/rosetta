@@ -97,7 +97,7 @@
 										isSelected ? 'bg-primary text-primary-foreground' : 'opacity-50 [&_svg]:invisible'
 									)}
 								>
-									<CheckIcon class="size-6 text-foreground" />
+									<CheckIcon class="size-3.5" />
 								</div>
 							{/if}
 							{#if option.dotClass}

@@ -173,7 +173,6 @@ internal class DashboardAssetInterceptor {
             "css" to MimeSpec("text/css", "UTF-8"),
             "html" to MimeSpec("text/html", "UTF-8"),
             "json" to MimeSpec("application/json", "UTF-8"),
-            "webmanifest" to MimeSpec("application/json", "UTF-8"),
             "svg" to MimeSpec("image/svg+xml", "UTF-8"),
             "wasm" to MimeSpec("application/wasm", null),
             "woff2" to MimeSpec("font/woff2", null),

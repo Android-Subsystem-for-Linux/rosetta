@@ -73,9 +73,8 @@ func TestBackupWorkflowDefinitions(t *testing.T) {
 
 func TestRecoveryEnvironmentIncludesRuntimeSecrets(t *testing.T) {
 	cfg := &config.Config{
-		EncryptionKey:     "encryption-secret",
-		AdminStaticAPIKey: "admin-key",
-		FilePerm:          0o640,
+		EncryptionKey: "encryption-secret",
+		FilePerm:      0o640,
 	}
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
@@ -93,7 +92,6 @@ func TestRecoveryEnvironmentIncludesRuntimeSecrets(t *testing.T) {
 		Settings: settingsService,
 	}).recoveryEnvironment(t.Context())
 	require.Equal(t, "encryption-secret", recovered["WEBUI_ENCRYPTION_KEY"])
-	require.Equal(t, "admin-key", recovered["WEBUI_ADMIN_STATIC_API_KEY"])
 	require.Equal(t, "0640", recovered["WEBUI_FILE_PERM"])
 }
 

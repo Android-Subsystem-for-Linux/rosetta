@@ -17,7 +17,6 @@
 	import { useUnsavedChangesGuard } from '#lib/hooks/use-unsaved-changes-guard.svelte.js';
 	import { AddIcon, AlertIcon, InspectIcon, LayoutGridIcon, LayoutListIcon, ResetIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
-	import { apiKeyListQuery } from '#lib/query/api-keys.js';
 	import { containerListQuery } from '#lib/query/containers.js';
 	import {
 		dashboardContainerCountsQuery,
@@ -36,7 +35,6 @@
 	import { emptySettings, settingsService } from '#lib/services/settings-service.js';
 	import { systemService } from '#lib/services/system-service.js';
 	import { activityStore } from '#lib/stores/activity.store.svelte.js';
-	import settingsStore from '#lib/stores/config-store.svelte.js';
 	import { environmentStore, type EnvironmentRef } from '#lib/stores/environment.store.svelte.js';
 	import { featureStore } from '#lib/stores/features.store.svelte.js';
 	import userStore from '#lib/stores/user-store.svelte.js';
@@ -50,7 +48,7 @@
 	import { cn } from '#lib/utils.js';
 	import { activityToastOptions, extractActivityId } from '#lib/utils/activity-toast.js';
 	import { extractApiErrorMessage, handleApiResultWithCallbacks } from '#lib/utils/api.js';
-	import { hasAnyPermission, hasPermission } from '#lib/utils/auth.js';
+	import { hasAnyPermission } from '#lib/utils/auth.js';
 	import {
 		addDashboardWidget,
 		DASHBOARD_WIDGET_TYPES,
@@ -75,14 +73,12 @@
 		createBaseEnvironmentOverview,
 		shouldLoadEnvironment,
 		totalReclaimableBytes,
-		type AttentionItem,
 		type EnvironmentJob
 	} from '../overview.helpers';
 	import ActivityList from './activity-list.svelte';
 	import AttentionList from './attention-list.svelte';
 	import DashboardPanel from './dashboard-panel.svelte';
 	import EnvironmentCard from './environment-card.svelte';
-	import EnvironmentUpgradeAction from './environment-upgrade-action.svelte';
 	import EnvironmentsTable, { type EnvironmentTableRow } from './environments-table.svelte';
 	import ReclaimableSpace from './reclaimable-space.svelte';
 	import StatWidget from './stat-widget.svelte';
@@ -94,28 +90,11 @@
 	import WidgetSheet from './widgets/widget-sheet.svelte';
 
 	let {
-		heroGreeting,
-		debugUpgrade = false
+		heroGreeting
 	}: {
 		heroGreeting: string;
-		debugUpgrade?: boolean;
 	} = $props();
 
-	const DEBUG_VERSION_INFO: VersionInfo = {
-		currentVersion: 'debug',
-		displayVersion: 'debug',
-		revision: 'debug',
-		shortRevision: 'debug',
-		goVersion: '',
-		nodeVersion: '',
-		svelteKitVersion: '',
-		isSemverVersion: false,
-		isStableVersion: false,
-		newestVersion: 'debug-v2',
-		updateAvailable: true
-	};
-
-	const EXPIRING_API_KEYS = { pagination: { page: 1, limit: -1 }, filters: { expiresWithinDays: 14 } };
 	const TOP_MEMORY_REQUEST = {
 		pagination: { page: 1, limit: 5 },
 		sort: { column: 'memoryUsage', direction: 'desc' as const }
@@ -141,8 +120,6 @@
 	let pruningEnvironmentId = $state<string | null>(null);
 	let pruneRunning = $state(false);
 	const liveStats = new DashboardLiveStats();
-	const upgradeDialogOpenById = $state<Record<string, boolean>>({});
-	const upgradeDialogUpgradingById = $state<Record<string, boolean>>({});
 
 	const availableEnvironments = $derived.by(() => {
 		if (!userStore.current) {
@@ -155,9 +132,6 @@
 
 	function canPruneInEnvironment(envId: string): boolean {
 		return hasAnyPermission(['images:prune', 'volumes:prune', 'networks:prune'], envId);
-	}
-	function canUpgradeEnvironment(envId: string): boolean {
-		return hasPermission('environments:update', envId);
 	}
 
 	const environmentCards = $derived.by((): DashboardEnvironmentCardState[] => {
@@ -379,11 +353,6 @@
 		)
 	);
 
-	const apiKeysQuery = createQuery(() => ({
-		...apiKeyListQuery(EXPIRING_API_KEYS),
-		enabled: userStore.hasPermission('apikeys:list')
-	}));
-
 	const summaryQueries = [
 		containersQuery,
 		projectsQuery,
@@ -424,13 +393,8 @@
 		)
 	);
 	const queryErrors = $derived(
-		[...summaryQueries, apiKeysQuery].flatMap((query) => (query.error ? [extractApiErrorMessage(query.error)] : []))
+		summaryQueries.flatMap((query) => (query.error ? [extractApiErrorMessage(query.error)] : []))
 	);
-	const excludedEnvironmentCount = $derived(
-		Math.max(0, ...environmentQueries.map((query) => query.data?.excludedEnvironments?.length ?? 0))
-	);
-
-	const expiringApiKeys = $derived(apiKeysQuery.data?.data ?? []);
 
 	function buildEnvironmentOverview(environment: Environment): DashboardEnvironmentOverview {
 		const containers = containersByEnvironment.get(environment.id) ?? EMPTY_CONTAINER_COUNTS;
@@ -474,7 +438,7 @@
 	});
 
 	async function refetchEnvironmentQueries() {
-		await Promise.all([...environmentQueries, apiKeysQuery].map((query) => query.refetch()));
+		await Promise.all(environmentQueries.map((query) => query.refetch()));
 	}
 
 	async function refreshOverview() {
@@ -553,13 +517,6 @@
 			settings: settingsByEnvironment,
 			jobs: environmentJobs,
 			activityGroups,
-			expiringApiKeys,
-			versions: new Map(
-				[...overviewById.values()].flatMap((item) => (item.versionInfo ? [[item.environment.id, item.versionInfo] as const] : []))
-			),
-			upgradable: new Set(
-				environmentCards.map(({ environment }) => environment.id).filter((environmentId) => canUpgradeEnvironment(environmentId))
-			),
 			now: Temporal.Now.instant()
 		})
 	);
@@ -620,12 +577,6 @@
 	);
 	const diskUsage = $derived(diskUsageQuery.data?.byEnvironment ?? []);
 	const diskUsageFailures = $derived(diskUsageQuery.data?.failedEnvironments ?? []);
-
-	function handleAttentionAction(item: AttentionItem) {
-		if (item.target.kind === 'upgrade') {
-			upgradeDialogOpenById[item.environmentId] = true;
-		}
-	}
 
 	const prunableEnvironments = $derived(
 		environmentCards
@@ -789,12 +740,6 @@
 			countsLoading={isEnvironmentCountsLoading(environment.id)}
 			attentionCount={attentionCountByEnvironment.get(environment.id) ?? 0}
 			menuButtons={getEnvironmentActionButtons(overview)}
-			{debugUpgrade}
-			debugVersionInfo={DEBUG_VERSION_INFO}
-			canUpgrade={canUpgradeEnvironment(environment.id)}
-			onRefreshRequested={refreshOverview}
-			bind:upgradeOpen={upgradeDialogOpenById[environment.id]}
-			bind:upgradeLoading={upgradeDialogUpgradingById[environment.id]}
 		/>
 
 		{#snippet failed(_renderError: unknown, reset: () => void)}
@@ -933,19 +878,6 @@
 		</section>
 	{/if}
 
-	{#if excludedEnvironmentCount > 0}
-		<section>
-			<Alert.Root variant="warning-subtle" size="sm" icon={AlertIcon}>
-				<Alert.Description>
-					{m.all_environments_excluded({
-						count: excludedEnvironmentCount,
-						limit: settingsStore.current?.allEnvironmentsLimit ?? 0
-					})}
-				</Alert.Description>
-			</Alert.Root>
-		</section>
-	{/if}
-
 	<WidgetGrid
 		{layout}
 		editing={editingLayout}
@@ -1029,12 +961,7 @@
 					{/if}
 				</DashboardPanel>
 			{:else if item.type === 'attention'}
-				<AttentionList
-					items={attentionItems}
-					loading={boardSummaryLoading}
-					failed={attentionFailed}
-					onAction={handleAttentionAction}
-				/>
+				<AttentionList items={attentionItems} loading={boardSummaryLoading} failed={attentionFailed} />
 			{:else if item.type === 'activity'}
 				<ActivityList groups={recentActivityGroups} loading={activityStore.loading} unavailable={activityStore.streamError} />
 			{:else if item.type === 'jobs'}
@@ -1069,22 +996,6 @@
 		{/snippet}
 	</WidgetGrid>
 </div>
-
-{#each environmentCards as { environment } (environment.id)}
-	{@const versionInfo = overviewById.get(environment.id)?.versionInfo ?? (debugUpgrade ? DEBUG_VERSION_INFO : null)}
-	{#if versionInfo && (versionInfo.updateAvailable || debugUpgrade)}
-		<EnvironmentUpgradeAction
-			{environment}
-			{versionInfo}
-			canUpgrade={canUpgradeEnvironment(environment.id)}
-			debug={debugUpgrade}
-			onRefreshRequested={refreshOverview}
-			render="dialog"
-			bind:open={upgradeDialogOpenById[environment.id]}
-			bind:upgrading={upgradeDialogUpgradingById[environment.id]}
-		/>
-	{/if}
-{/each}
 
 <WidgetSheet
 	bind:this={widgetSheet}

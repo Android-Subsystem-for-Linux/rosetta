@@ -411,12 +411,11 @@ func (s *JobService) ReconcileStartupActivities(ctx context.Context, extraProtec
 
 func (s *JobService) Submit(ctx context.Context, request types.SchedulerRequest) (types.SchedulerRun, error) {
 	request = types.SchedulerRequest{ //exhaustruct:enforce
-		RunID:            request.RunID,
-		JobID:            request.JobID,
-		EnvironmentID:    cmp.Or(request.EnvironmentID, "0"),
-		Trigger:          request.Trigger,
-		RequestedWithKey: request.RequestedWithKey,
-		RequestedBy:      request.RequestedBy,
+		RunID:         request.RunID,
+		JobID:         request.JobID,
+		EnvironmentID: cmp.Or(request.EnvironmentID, "0"),
+		Trigger:       request.Trigger,
+		RequestedBy:   request.RequestedBy,
 	}
 	if request.EnvironmentID != "0" {
 		return types.SchedulerRun{}, environmentInternal.ErrEnvironmentNotFound
@@ -427,10 +426,9 @@ func (s *JobService) Submit(ctx context.Context, request types.SchedulerRequest)
 	if err := s.authorizeRun(
 		ctx,
 		types.SchedulerRun{
-			Trigger:          request.Trigger,
-			RequestedBy:      request.RequestedBy,
-			RequestedWithKey: request.RequestedWithKey,
-			EnvironmentID:    request.EnvironmentID,
+			Trigger:       request.Trigger,
+			RequestedBy:   request.RequestedBy,
+			EnvironmentID: request.EnvironmentID,
 		},
 	); err != nil {
 		return types.SchedulerRun{}, err
@@ -476,7 +474,7 @@ func (s *JobService) authorizeRun(ctx context.Context, run types.SchedulerRun) e
 		}
 		return nil
 	}
-	permissions, err := s.roles.ResolveExecutionPermissions(ctx, run.RequestedBy, run.RequestedWithKey)
+	permissions, err := s.roles.ResolveExecutionPermissions(ctx, run.RequestedBy)
 	if err != nil {
 		return err
 	}

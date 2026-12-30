@@ -4,7 +4,6 @@ go_library(
     name = "types",
     srcs = [
         "activity.go",
-        "apikey.go",
         "auth.go",
         "backup.go",
         "base.go",
@@ -17,7 +16,6 @@ go_library(
         "event.go",
         "features.go",
         "gitops.go",
-        "group.go",
         "image.go",
         "imagepatch.go",
         "imageupdate.go",

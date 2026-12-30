@@ -31,11 +31,8 @@ export const queryKeys = {
 	},
 	auth: {
 		all: ['auth'] as const,
-		logout: () => ['auth', 'logout'] as const,
 		currentUser: () => ['auth', 'current-user'] as const,
-		sessionBootstrap: () => ['auth', 'session-bootstrap'] as const,
-		autoLoginConfig: () => ['auth', 'auto-login-config'] as const,
-		autoLoginAttempt: () => ['auth', 'auto-login-attempt'] as const
+		sessionBootstrap: () => ['auth', 'session-bootstrap'] as const
 	},
 	search: {
 		resources: (scope: string, query: string, types: string[]) => ['search', 'resources', scope, query, types.join(',')] as const
@@ -49,26 +46,7 @@ export const queryKeys = {
 	},
 	roles: {
 		root: ['roles'] as const,
-		all: () => ['roles', 'all'] as const,
-		list: (options: SearchPaginationSortRequest) => ['roles', 'list', stableSerialize(options)] as const,
-		detail: (roleId: string) => ['roles', 'detail', roleId] as const,
 		permissionsManifest: () => ['roles', 'permissions-manifest'] as const
-	},
-	groups: {
-		root: ['groups'] as const,
-		list: (options: SearchPaginationSortRequest) => ['groups', 'list', stableSerialize(options)] as const,
-		detail: (groupId: string) => ['groups', 'detail', groupId] as const,
-		members: (groupId: string) => ['groups', 'detail', groupId, 'members'] as const,
-		roles: (groupId: string) => ['groups', 'detail', groupId, 'roles'] as const
-	},
-	users: {
-		all: ['users'] as const,
-		list: (options: SearchPaginationSortRequest) => ['users', stableSerialize(options)] as const
-	},
-	apiKeys: {
-		all: ['api-keys'] as const,
-		mine: () => ['api-keys', 'mine'] as const,
-		list: (options: SearchPaginationSortRequest) => ['api-keys', stableSerialize(options)] as const
 	},
 	environments: {
 		all: ['environments'] as const,
@@ -142,10 +120,7 @@ export const queryKeys = {
 	},
 	system: {
 		appVersion: () => ['system', 'app-version'] as const,
-		upgradeAvailable: (scope: 'mobile-nav' | 'sidebar') => ['system', 'upgrade-available', scope] as const,
-		environmentUpgradeAvailable: (environmentId: string) => ['system', environmentId, 'upgrade-available'] as const,
 		versionInfo: (environmentId: string) => ['system', environmentId, 'version-info'] as const,
-		environmentVersions: (scope: string) => ['environment-versions', scope] as const,
 		dockerInfo: (environmentId: string) => ['system', environmentId, 'docker-info'] as const,
 		hostMetrics: (environmentId: string, range: MetricsRange) => ['system', environmentId, 'host-metrics', range] as const
 	},

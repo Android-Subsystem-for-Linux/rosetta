@@ -2,7 +2,7 @@
 	import { WebuiButton } from '#lib/components/webui-button/index.js';
 	import FileTreeRow from '#lib/components/file-tree-row.svelte';
 	import { Badge } from '#lib/components/ui/badge/index.js';
-	import * as Dialog from '#lib/components/ui/dialog/index.js';
+	import { ResponsiveDialog } from '#lib/components/ui/responsive-dialog/index.js';
 	import { FolderOpenIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import {
@@ -67,13 +67,14 @@
 
 <WebuiButton action="base" tone="outline" icon={FolderOpenIcon} customLabel={m.choose_folder()} {disabled} onclick={show} />
 
-<Dialog.Root bind:open>
-	<Dialog.Content class="max-w-lg">
-		<Dialog.Header>
-			<Dialog.Title>{m.choose_folder()}</Dialog.Title>
-			<Dialog.Description>{m.build_choose_context_description()}</Dialog.Description>
-		</Dialog.Header>
-		<div class="max-h-screen-60 min-h-64 overflow-auto rounded-xl bg-card/10 p-1">
+<ResponsiveDialog
+	bind:open
+	title={m.choose_folder()}
+	description={m.build_choose_context_description()}
+	contentClass="sm:max-w-lg"
+>
+	<div class="py-2">
+		<div class="min-h-64 overflow-auto rounded-xl bg-card/10 p-1">
 			<FileTreeRow
 				name={buildsRoot}
 				path=""
@@ -110,9 +111,9 @@
 				</FileTreeRow>
 			{/each}
 		</div>
-		<Dialog.Footer>
-			<WebuiButton action="cancel" onclick={() => (open = false)} />
-			<WebuiButton action="confirm" customLabel={m.use_as_build_context()} onclick={confirm} />
-		</Dialog.Footer>
-	</Dialog.Content>
-</Dialog.Root>
+	</div>
+	{#snippet footer()}
+		<WebuiButton action="cancel" onclick={() => (open = false)} />
+		<WebuiButton action="confirm" customLabel={m.use_as_build_context()} onclick={confirm} />
+	{/snippet}
+</ResponsiveDialog>

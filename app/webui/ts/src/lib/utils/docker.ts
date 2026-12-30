@@ -238,51 +238,6 @@ export function getThemedIconUrl(source?: ThemedIconSource | null, themeMode?: s
 	return source.iconLightUrl?.trim() || null;
 }
 
-export function getApplicationLogo(
-	full = false,
-	colorOverride?: string,
-	version?: string,
-	opts?: { animated?: boolean; loop?: boolean; development?: boolean; custom?: string }
-): string {
-	const params = new URLSearchParams();
-
-	if (full) {
-		params.set('full', 'true');
-	}
-
-	if (colorOverride) {
-		params.set('color', colorOverride);
-	}
-
-	if (opts?.animated) {
-		params.set('animated', 'true');
-	}
-
-	if (opts?.loop) {
-		params.set('loop', 'true');
-	}
-
-	// Cache-busts open pages when development branding is toggled.
-	if (opts?.development) {
-		params.set('branding', 'development');
-	}
-
-	if (opts?.custom) {
-		params.set('custom', opts.custom);
-	}
-
-	if (version) {
-		params.set('v', version);
-	}
-
-	const query = params.toString();
-	return query ? `/api/app/images/logo?${query}` : '/api/app/images/logo';
-}
-
-export function getDefaultProfilePicture(): string {
-	return '/api/app/images/profile';
-}
-
 export type StatusVariant = 'red' | 'purple' | 'green' | 'blue' | 'gray' | 'amber';
 
 const STATUS_VARIANT_MAP: Record<string, StatusVariant> = {

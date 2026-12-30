@@ -72,6 +72,7 @@
 	import * as ContextMenu from '#lib/components/ui/context-menu/index.js';
 	import { isTouchDevice } from '#lib/hooks/is-touch-device.svelte.js';
 	import { m } from '#lib/paraglide/messages.js';
+	import { readClipboard, writeClipboard } from '#lib/rosetta/shell.js';
 	import userStore from '#lib/stores/user-store.svelte.js';
 
 	import type { YamlPositionContext } from './analysis/compose-analysis';
@@ -79,8 +80,10 @@
 	import { analyzeEnvContent } from './analysis/env-analysis';
 	import type { DiagnosticSummary, EditorContext, OutlineItem } from './analysis/types';
 	import { createDefaultSummary, ENV_SNIPPETS, YAML_SNIPPETS } from './editor-constants';
+	import EditorOutlineOverlay from './editor-outline-overlay.svelte';
 	import { createEnterIndentKeymap } from './enter-indentation';
 	import { focusScrollGuard } from './focus-scroll-guard';
+	import GoToLineDialog from './go-to-line-dialog.svelte';
 	import { createMergeHostAttachment, type MergeAttachmentParams } from './merge-editor.svelte.js';
 	import { getEditorStatusHost, hasEditorStatusHost } from './status-context';
 	import { createWebuiTheme } from './theme';
@@ -378,12 +381,17 @@
 		});
 	}
 
+	let goToLineOpen = $state(false);
+	let goToLineMax = $state(1);
+
 	function goToLine() {
 		if (!activeView) return;
-		const raw = window.prompt(m.go_to_line(), String(diagnosticSummary.cursorLine));
-		if (!raw) return;
-		const lineNumber = Number.parseInt(raw, 10);
-		if (Number.isNaN(lineNumber)) return;
+		goToLineMax = activeView.state.doc.lines;
+		goToLineOpen = true;
+	}
+
+	function jumpToLine(lineNumber: number) {
+		if (!activeView) return;
 		const line = activeView.state.doc.line(Math.max(1, Math.min(lineNumber, activeView.state.doc.lines)));
 		activeView.dispatch({
 			selection: { anchor: line.from },
@@ -430,7 +438,7 @@
 		const { from, to } = view.state.selection.main;
 		if (from === to) return;
 		try {
-			await navigator.clipboard.writeText(view.state.sliceDoc(from, to));
+			await writeClipboard(view.state.sliceDoc(from, to));
 		} catch (error) {
 			toast.error(m.common_copy_failed(), { description: error instanceof Error ? error.message : undefined });
 			return;
@@ -443,7 +451,7 @@
 		if (!activeView || readOnly) return;
 		const view = activeView;
 		try {
-			const text = await navigator.clipboard.readText();
+			const text = await readClipboard();
 			view.dispatch(view.state.replaceSelection(text));
 		} catch (error) {
 			toast.error(m.failed_to_paste(), { description: error instanceof Error ? error.message : undefined });
@@ -938,7 +946,7 @@
 				<div {...getEditorTriggerProps(props)} class="editor-main">
 					{#if isDiffActive}
 						<div class="merge-shell">
-							<div class="merge-pane-header">
+							<div class="merge-pane-header max-sm:grid-cols-1">
 								<div class="merge-pane-label merge-pane-label-new">{readOnly ? m.selected_version() : m.new_editable()}</div>
 								<div class="merge-pane-label merge-pane-label-old">{m.original_read_only()}</div>
 							</div>
@@ -961,23 +969,11 @@
 					{/if}
 
 					{#if outlineOpen && activeOutlineItems.length > 0}
-						<div
-							class="absolute top-2 right-2 z-(--webui-z-sticky) max-h-full-inset w-64 overflow-hidden rounded-sm border bg-popover text-popover-foreground shadow-lg"
-						>
-							<div class="border-b px-3 py-2 text-xs font-bold">{m.outline()}</div>
-							<div class="max-h-80 overflow-auto p-1">
-								{#each activeOutlineItems as item (item.id)}
-									<button
-										type="button"
-										class="w-full rounded-sm px-2 py-1 text-left text-xs hover:bg-primary/18"
-										class:pl-4={item.level === 1}
-										onclick={() => jumpToOutlineItem(item)}
-									>
-										{item.label}
-									</button>
-								{/each}
-							</div>
-						</div>
+						<EditorOutlineOverlay
+							items={activeOutlineItems}
+							onSelect={jumpToOutlineItem}
+							onClose={() => (outlineOpen = false)}
+						/>
 					{/if}
 				</div>
 			{/snippet}
@@ -1032,6 +1028,13 @@
 			</Command.Group>
 		</Command.List>
 	</Command.Dialog>
+
+	<GoToLineDialog
+		bind:open={goToLineOpen}
+		currentLine={diagnosticSummary.cursorLine}
+		maxLine={goToLineMax}
+		onJump={jumpToLine}
+	/>
 </div>
 
 <style>
@@ -1162,6 +1165,22 @@
 	}
 	:global(.webui-code-editor .merge-host .cm-mergeViewEditor:first-child) {
 		border-right: 1px solid var(--border);
+	}
+	@media (max-width: 639px) {
+		.merge-pane-header {
+			grid-template-columns: 1fr;
+		}
+		:global(.webui-code-editor .merge-host .cm-mergeViewEditors) {
+			flex-direction: column;
+		}
+		:global(.webui-code-editor .merge-host .cm-mergeViewEditor) {
+			flex: 1 1 50%;
+			min-height: 10rem;
+		}
+		:global(.webui-code-editor .merge-host .cm-mergeViewEditor:first-child) {
+			border-right: none;
+			border-bottom: 1px solid var(--border);
+		}
 	}
 	:global(.webui-code-editor .merge-host .cm-mergeViewEditor .cm-editor) {
 		height: 100% !important;

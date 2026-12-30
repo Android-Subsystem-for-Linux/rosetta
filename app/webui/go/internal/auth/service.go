@@ -60,11 +60,9 @@ type (
 		signingKey        *mldsa.PrivateKey
 		config            *config.Config
 		tokens            *TokenCache
-		dummyHash         string
 		browserSigningKey []byte
 		refreshExpiry     time.Duration
 		signingKeyMu      sync.Mutex
-		dummyMu           sync.Mutex
 	}
 
 	AuthServiceParams struct {
@@ -81,27 +79,18 @@ type (
 		VersionService    *versionInternal.VersionService
 		Config            *config.Config
 	}
-
-	ChangePasswordRequest struct {
-		UserID           string
-		CurrentPassword  string
-		NewPassword      string
-		CurrentSessionID string
-	}
 )
 
 const (
 	sessionBootstrapVersionTimeout = 2 * time.Second
+	sessionTokenTTL                = 24 * time.Hour
 )
 
 var (
-	ErrInvalidCredentials = errors.New("invalid credentials")
-	ErrLocalAuthDisabled  = errors.New("local authentication is disabled")
-	ErrMFARequired        = errors.New("multi-factor authentication is required")
-
+	ErrInvalidCredentials     = errors.New("invalid credentials")
 	ErrPasswordChangeRequired = common.Classify(common.ErrForbidden, errors.New("password change required"))
 
-	passwordChangeAllowedOperations = []string{"get-current-user", "get-session-bootstrap", "get-permissions-manifest", "change-password", "logout"}
+	passwordChangeAllowedOperations = []string{"get-current-user", "get-session-bootstrap", "get-permissions-manifest"}
 )
 
 func (p *TokenPair) CookieHeaders(secure bool) []string {
@@ -109,20 +98,6 @@ func (p *TokenPair) CookieHeaders(secure bool) []string {
 		cookie.BuildTokenCookieStringFor(max(int(time.Until(p.ExpiresAt).Seconds()), 0)+60, p.BrowserToken, secure),
 		cookie.BuildRefreshCookieStringFor(int(time.Until(p.RefreshExpiresAt).Seconds()), p.BrowserRefresh, secure),
 	)
-}
-
-func (s *AuthService) dummyPasswordHash(ctx context.Context) (string, error) {
-	s.dummyMu.Lock()
-	defer s.dummyMu.Unlock()
-	if s.dummyHash != "" {
-		return s.dummyHash, nil
-	}
-	hash, err := s.userService.HashPassword(ctx, uuid.New().String())
-	if err != nil {
-		return "", fmt.Errorf("failed to prepare dummy password hash: %w", err)
-	}
-	s.dummyHash = hash
-	return hash, nil
 }
 
 func NewAuthService(p AuthServiceParams) *AuthService {
@@ -187,63 +162,6 @@ func (s *AuthService) GetSessionBootstrap(ctx context.Context, userID string, ps
 	}, nil
 }
 
-func (s *AuthService) AuthenticateLocalPrimary(ctx context.Context, username, password string) (*userInternal.User, error) {
-	localEnabled := s.settingsService.GetSettingsConfig().AuthLocalEnabled.IsTrue()
-	if !localEnabled {
-		return nil, ErrLocalAuthDisabled
-	}
-
-	localUser, err := s.userService.GetUserByUsername(ctx, username)
-	if err != nil && !errors.Is(err, common.ErrUserNotFound) {
-		return nil, err
-	}
-	if strings.Contains(username, "@") {
-		emailUser, emailErr := s.userService.GetUserByEmail(ctx, username)
-		switch {
-		case errors.Is(emailErr, common.ErrAmbiguousUserEmail):
-			slog.WarnContext(ctx, "Rejecting email login: multiple accounts share this email", "email", username)
-			return nil, ErrInvalidCredentials
-		case emailErr != nil && !errors.Is(emailErr, common.ErrUserNotFound):
-			return nil, emailErr
-		case emailErr == nil && localUser != nil && emailUser.ID != localUser.ID:
-			slog.WarnContext(ctx, "Rejecting login: identifier matches one account's username and a different account's email", "identifier", username)
-			return nil, ErrInvalidCredentials
-		case emailErr == nil && localUser == nil:
-			localUser = emailUser
-		}
-	}
-
-	isServiceAccount := localUser != nil && localUser.IsServiceAccount
-	localHash := kit.Ternary(localEnabled && !isServiceAccount, kit.FromPtr(localUser).PasswordHash, "")
-	hashToVerify := localHash
-	if hashToVerify == "" {
-		var dummyErr error
-		hashToVerify, dummyErr = s.dummyPasswordHash(ctx)
-		if dummyErr != nil {
-			return nil, dummyErr
-		}
-	}
-	passwordErr := s.userService.ValidatePassword(ctx, hashToVerify, password)
-	if passwordErr != nil || localHash == "" {
-		return nil, ErrInvalidCredentials
-	}
-	if localUser.Disabled {
-		return nil, common.ErrUserDisabled
-	}
-
-	userID := localUser.ID
-	now := time.Now()
-	localUser.LastLogin = &now
-	s.runInBackground(ctx, "update_last_login", func(ctx context.Context) error {
-		if touchErr := s.userService.TouchLastLogin(ctx, userID, now); touchErr != nil {
-			return fmt.Errorf("failed to update user's last login time: %w", touchErr)
-		}
-		return nil
-	})
-
-	return localUser, nil
-}
-
 func (s *AuthService) CompleteLogin(ctx context.Context, localUser *userInternal.User, meta types.SessionMeta, source, mfaMethod string, eventMetadata ...database.JSON) (*TokenPair, error) {
 	if localUser == nil {
 		return nil, common.ErrUserNotFound
@@ -287,34 +205,6 @@ func (s *AuthService) CompleteLogin(ctx context.Context, localUser *userInternal
 	})
 
 	return tokenPair, nil
-}
-
-func (s *AuthService) Login(ctx context.Context, username, password string, meta types.SessionMeta) (*userInternal.User, *TokenPair, error) {
-	localUser, err := s.AuthenticateLocalPrimary(ctx, username, password)
-	if err != nil {
-		return nil, nil, err
-	}
-	tokenPair, err := s.CompleteLogin(ctx, localUser, meta, sessionInternal.UserSessionSourceLocal, "")
-	if err != nil {
-		return nil, nil, err
-	}
-	return localUser, tokenPair, nil
-}
-
-func (s *AuthService) LogLogout(ctx context.Context, localUser *userInternal.User) {
-	if localUser == nil {
-		return
-	}
-
-	metadata := database.JSON{
-		"action": "logout",
-	}
-
-	userID := localUser.ID
-	username := localUser.Username
-	s.runInBackground(ctx, "log_user_logout", func(ctx context.Context) error {
-		return s.eventService.LogUserEvent(ctx, eventInternal.EventTypeUserLogout, userID, username, metadata)
-	})
 }
 
 func (s *AuthService) WithSigningKey(key *mldsa.PrivateKey) *AuthService {
@@ -508,56 +398,11 @@ func (s *AuthService) RequirePasswordChanged(localUser *userInternal.User, opera
 	return ErrPasswordChangeRequired
 }
 
-func (s *AuthService) ChangePassword(ctx context.Context, req ChangePasswordRequest) error {
-	localUser, err := s.userService.GetUserByID(ctx, req.UserID)
-	if err != nil {
-		return err
-	}
-
-	if localUser.IsServiceAccount {
-		return userInternal.ErrServiceAccountPassword
-	}
-	if localUser.PasswordHash != "" {
-		if validatePasswordErr := s.userService.ValidatePassword(ctx, localUser.PasswordHash, req.CurrentPassword); validatePasswordErr != nil {
-			return ErrInvalidCredentials
-		}
-	}
-
-	if validatePasswordPolicyErr := s.settingsService.GetSettingsConfig().PasswordPolicy().Validate(req.NewPassword); validatePasswordPolicyErr != nil {
-		return common.Classify(common.ErrValidation, &types.FieldError{Field: "newPassword", Err: validatePasswordPolicyErr})
-	}
-
-	if _, err = s.userService.SetPasswordAndRevokeSessionsExcept(ctx, localUser, req.NewPassword, req.CurrentSessionID, nil); err != nil {
-		return err
-	}
-	// The current session's cached user still carries the old password flags.
-	s.tokens.InvalidateUser(req.UserID)
-	return nil
-}
-
 func (s *AuthService) RevokeSession(ctx context.Context, sessionID string) error {
 	if err := s.sessionService.RevokeSession(ctx, sessionID); err != nil {
 		return err
 	}
 	s.tokens.invalidate(func(entry verifiedTokenEntry) bool { return entry.SessionID == sessionID })
-	return nil
-}
-
-func (s *AuthService) RevokeSessionByRefreshToken(ctx context.Context, refreshToken string) error {
-	claims, err := s.parseAnyRefreshToken(ctx, refreshToken)
-	if err != nil {
-		return err
-	}
-	return s.RevokeSession(ctx, claims.SessionID)
-}
-
-func (s *AuthService) LogoutAllOtherSessions(ctx context.Context, userID, currentSessionID string) error {
-	if err := s.sessionService.RevokeAllUserSessionsExcept(ctx, userID, currentSessionID); err != nil {
-		return err
-	}
-	s.tokens.invalidate(func(entry verifiedTokenEntry) bool {
-		return entry.User.ID == userID && entry.SessionID != currentSessionID
-	})
 	return nil
 }
 
@@ -601,10 +446,8 @@ func userIdentityClaims(localUser *userInternal.User) map[string]any {
 }
 
 func (s *AuthService) buildTokenPair(ctx context.Context, localUser *userInternal.User, localSession *sessionInternal.UserSession, refreshJTI string) (*TokenPair, error) {
-	minutes := s.settingsService.GetSettingsConfig().AuthSessionTimeout.AsInt()
-	sessionTimeout := kit.Ternary(minutes <= 0, 60, min(max(minutes, 15), 525600))
 	now := time.Now()
-	accessTokenExpiry := now.Add(time.Duration(sessionTimeout) * time.Minute)
+	accessTokenExpiry := now.Add(sessionTokenTTL)
 
 	signingKey, err := s.loadSigningKey(ctx)
 	if err != nil {
@@ -663,14 +506,4 @@ func (s *AuthService) runInBackground(ctx context.Context, name string, fn func(
 			slog.ErrorContext(taskCtx, "Background task failed", "task", name, "error", err)
 		}
 	}()
-}
-
-func ClampFederatedTokenTTLSeconds(ttlSeconds int) int {
-	if ttlSeconds <= 0 {
-		return 900
-	}
-	if ttlSeconds < 60 {
-		return 60
-	}
-	return kit.Ternary(ttlSeconds > 3600, 3600, ttlSeconds)
 }

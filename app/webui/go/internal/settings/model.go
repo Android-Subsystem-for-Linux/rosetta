@@ -19,7 +19,6 @@ import (
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/scheduler/schedule"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/validation"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/types"
 )
 
@@ -60,14 +59,7 @@ type (
 		DiskUsagePath                         SettingVariable `key:"diskUsagePath" default:"" meta:"label=Disk Usage Path;type=text;keywords=disk,usage,path,storage,folder,files;category=storage;description=Path used for disk usage calculations"`
 		DashboardDiskWarningPercent           SettingVariable `key:"dashboardDiskWarningPercent,authrequired" default:"85" meta:"label=Dashboard Disk Warning Threshold;type=integer;min=0;max=100;keywords=disk,usage,warning,threshold,dashboard,attention,full,storage;category=storage;description=Disk usage percentage that lists the environment as a warning in the dashboard Needs attention list. Set 0 to disable."`
 		DashboardDiskCriticalPercent          SettingVariable `key:"dashboardDiskCriticalPercent,authrequired" default:"95" meta:"label=Dashboard Disk Critical Threshold;type=integer;min=0;max=100;keywords=disk,usage,critical,threshold,dashboard,attention,full,storage;category=storage;description=Disk usage percentage that lists the environment as critical in the dashboard Needs attention list. Set 0 to disable."`
-		BaseServerURL                         SettingVariable `key:"baseServerUrl,authrequired" default:"http://localhost" meta:"label=Base Server URL;type=text;keywords=base,url,server,domain,host,endpoint,address,link;category=docker;description=Set the base URL for the application" catmeta:"id=docker;title=Docker;icon=database;url=/settings/docker;description=Configure Docker defaults, image registries, and scheduled prune options"`
-		EnableGravatar                        SettingVariable `key:"enableGravatar,authrequired" default:"false" meta:"label=Enable Gravatar;type=boolean;keywords=gravatar,avatar,profile,picture,image,user,photo;category=users;description=Enable Gravatar profile pictures for users"`
-		AvatarMaxUploadSizeMb                 SettingVariable `key:"avatarMaxUploadSizeMb,authrequired,manager" default:"2" meta:"label=Avatar Max Upload Size (MB);type=integer;min=1;max=50;keywords=avatar,profile,picture,upload,size,limit,maximum,image,user,photo,mb;category=users;description=Maximum size in MB for profile picture uploads"`
-		DefaultShell                          SettingVariable `key:"defaultShell,authrequired" default:"/bin/sh" meta:"label=Default Shell;type=text;keywords=shell,default,shellpath,path,login;category=docker;description=Default shell to use for commands"`
-		ExperimentalFeaturesEnabled           SettingVariable `key:"experimentalFeaturesEnabled,authrequired,manager" default:"false" meta:"label=Experimental Features;type=boolean;keywords=experimental,features,beta,preview,flags;category=general;description=Enable experimental features that may change or be removed in future releases"`
-		DevelopmentBrandingEnabled            SettingVariable `key:"developmentBrandingEnabled,public,manager" default:"true" meta:"label=Development Branding;type=boolean;keywords=development,branding,logo,icon,favicon,next,dev,preview,prerelease;category=general;description=Show the development icon instead of the standard Rosetta logo on non-stable builds"`
-		AllEnvironmentsLimit                  SettingVariable `key:"allEnvironmentsLimit,public,manager" default:"64" meta:"label=All Environments Limit;type=integer;min=2;max=256;keywords=all,environments,limit,maximum,preview,merged,scope,request;category=internal;description=Maximum environments included in one all-environments request"`
-		FrontendCacheMinutes                  SettingVariable `key:"frontendCacheMinutes,public,manager" default:"10" meta:"label=Cached Data Lifetime;type=integer;min=1;max=120;keywords=cache,cached,data,lifetime,navigation,instant,browser,frontend,minutes;category=internal;description=Minutes the browser keeps page data after leaving the page"`
+		DefaultShell                          SettingVariable `key:"defaultShell,authrequired" default:"/bin/sh" meta:"label=Default Shell;type=text;keywords=shell,default,shellpath,path,login;category=docker;description=Default shell to use for commands" catmeta:"id=docker;title=Docker;icon=database;url=/settings/docker;description=Configure Docker defaults, image registries, and scheduled prune options"`
 		AutoUpdate                            SettingVariable `key:"autoUpdate" default:"false" meta:"label=Auto Update;type=boolean;keywords=auto,update,automatic,upgrade,refresh,restart,deploy;category=internal;description=Automatically update containers when new images are available"`
 		PruneAfterUpdating                    SettingVariable `key:"pruneAfterUpdating" default:"false" meta:"label=Prune after updating;type=boolean;keywords=prune,update,image,remove,cleanup;category=internal;description=Remove the old image after a successful update if nothing else uses it."`
 		AutoUpdateInterval                    SettingVariable `key:"autoUpdateInterval" default:"0 0 * * *" meta:"label=Auto Update Interval;type=cron;keywords=auto,update,interval,frequency,schedule,automatic,timing;category=internal;description=How often to check for automatic updates (cron expression)"`
@@ -96,7 +88,6 @@ type (
 		ComposeHistoryLimit                   SettingVariable `key:"composeHistoryLimit" default:"10" meta:"label=Compose History Limit;type=integer;min=0;max=100;keywords=compose,projects,history,revisions,limit;category=docker;description=Maximum number of Compose file revisions to keep per project. Set to 0 to disable history."`
 		DefaultDeployPullPolicy               SettingVariable `key:"defaultDeployPullPolicy" default:"missing" meta:"label=Default Deploy Pull Policy;type=select;values=missing|always|never;keywords=deploy,pull,policy,compose,up,missing,always;category=docker;description=Default image pull policy when deploying projects"`
 		ToolsImageRegistry                    SettingVariable `key:"toolsImageRegistry" default:"ghcr.io" meta:"label=Tools Image Registry;type=select;values=ghcr.io|docker.io;keywords=tools,image,registry,ghcr,docker,hub,helper,volume;category=docker;description=Container registry used to pull the helper image"`
-		UpdateCheckRegistry                   SettingVariable `key:"updateCheckRegistry" default:"auto" meta:"label=Update Check Registry;type=select;values=auto|ghcr.io|docker.io|public.ecr.aws;keywords=update,check,registry,ghcr,docker,hub,ecr,self,image,digest;category=docker;description=Registry queried when checking whether an image has a newer digest"`
 		ScheduledPruneEnabled                 SettingVariable `key:"scheduledPruneEnabled" default:"false" meta:"label=Scheduled Prune Enabled;type=boolean;keywords=prune,cleanup,maintenance,schedule,automatic;category=internal;description=Enable scheduled pruning of unused Docker resources"`
 		ScheduledPruneInterval                SettingVariable `key:"scheduledPruneInterval" default:"0 0 * * *" meta:"label=Scheduled Prune Interval;type=cron;keywords=prune,cleanup,interval,minutes,schedule;category=internal;description=How often to run scheduled prunes (cron expression)"`
 		PruneContainerMode                    SettingVariable `key:"pruneContainerMode" default:"stopped" meta:"label=Prune Containers;type=select;values=none|stopped|olderThan;keywords=prune,containers,cleanup,maintenance,mode,older,stopped;category=docker;description=Select how containers should be pruned when the scheduled prune job runs"`
@@ -137,14 +128,6 @@ type (
 		BuildTimeout                          SettingVariable `key:"buildTimeout" default:"1800" meta:"label=Build Timeout;type=integer;min=0;keywords=build,timeout,seconds,buildkit;category=build;description=Timeout for BuildKit builds in seconds"`
 		DepotProjectId                        SettingVariable `key:"depotProjectId,authrequired" default:"" meta:"label=Depot Project ID;type=text;keywords=depot,project,id,build,provider;category=build;description=Depot project identifier"`
 		DepotToken                            SettingVariable `key:"depotToken,sensitive" default:"" meta:"label=Depot Token;type=password;keywords=depot,token,api,secret,build,provider;category=build;description=Depot API token"`
-		AuthLocalEnabled                      SettingVariable `key:"authLocalEnabled,public,manager" default:"true" meta:"label=Local Authentication;type=boolean;keywords=local,auth,authentication,username,password,login,credentials;category=authentication;description=Enable local username/password authentication" catmeta:"id=authentication;title=Authentication;icon=lock;url=/system/authentication;description=Manage authentication providers, password policy, and session behavior"`
-		AuthSessionTimeout                    SettingVariable `key:"authSessionTimeout,manager" default:"1440" meta:"label=Session Timeout;type=integer;min=0;keywords=session,timeout,expire,duration,lifetime,minutes,logout;category=authentication;description=How long user sessions remain active"`
-		AuthPasswordMinLength                 SettingVariable `key:"authPasswordMinLength,authrequired,manager" default:"12" meta:"label=Minimum Password Length;type=integer;min=8;max=128;keywords=password,policy,length,minimum,characters,strength,security;category=authentication;description=Minimum number of characters a password must contain"`
-		AuthPasswordRequireUppercase          SettingVariable `key:"authPasswordRequireUppercase,authrequired,manager" default:"true" meta:"label=Require Uppercase Letter;type=boolean;keywords=password,policy,uppercase,capital,letter,complexity,security;category=authentication;description=Require at least one uppercase letter in passwords"`
-		AuthPasswordRequireLowercase          SettingVariable `key:"authPasswordRequireLowercase,authrequired,manager" default:"true" meta:"label=Require Lowercase Letter;type=boolean;keywords=password,policy,lowercase,letter,complexity,security;category=authentication;description=Require at least one lowercase letter in passwords"`
-		AuthPasswordRequireNumber             SettingVariable `key:"authPasswordRequireNumber,authrequired,manager" default:"true" meta:"label=Require Number;type=boolean;keywords=password,policy,number,digit,complexity,security;category=authentication;description=Require at least one number in passwords"`
-		AuthPasswordRequireSymbol             SettingVariable `key:"authPasswordRequireSymbol,authrequired,manager" default:"true" meta:"label=Require Symbol;type=boolean;keywords=password,policy,symbol,special,character,complexity,security;category=authentication;description=Require at least one symbol in passwords"`
-		HstsEnabled                           SettingVariable `key:"hstsEnabled,manager" default:"false" meta:"label=HTTP Strict Transport Security;type=boolean;keywords=hsts,strict,transport,security,https,tls,header;category=authentication;description=Send the Strict-Transport-Security header on HTTPS responses"`
 		FeatureVulnerabilityManagementEnabled SettingVariable `key:"featureVulnerabilityManagementEnabled,public" default:"true" meta:"label=Vulnerability management;type=boolean;keywords=features,vulnerability,security,scan,enable,disable;category=general;description=Enable vulnerability management for this environment. Disabling retains reports and configuration and leaves standalone image patching available"`
 		VulnerabilityScanEnabled              SettingVariable `key:"vulnerabilityScanEnabled" default:"false" meta:"label=Scheduled Vulnerability Scan;type=boolean;keywords=vulnerability,scan,security,trivy,schedule,automatic,cve;category=security;description=Enable scheduled vulnerability scanning of all Docker images" catmeta:"id=security;title=Security;icon=shield;url=/settings/security;description=Configure vulnerability scanning and runtime security settings"`
 		VulnerabilityScanInterval             SettingVariable `key:"vulnerabilityScanInterval" default:"0 0 * * *" meta:"label=Vulnerability Scan Interval;type=cron;keywords=vulnerability,scan,interval,schedule,frequency,trivy,cve;category=security;description=How often to run scheduled vulnerability scans (cron expression)"`
@@ -181,43 +164,35 @@ type (
 		LifecycleEnabled                      SettingVariable `key:"lifecycleEnabled,authrequired" default:"false" meta:"label=Enable Lifecycle Hooks;type=boolean;keywords=lifecycle,hook,hooks,pre-deploy,script,gitops,sops,secrets;category=security;description=Allow GitOps syncs to configure pre-deploy lifecycle scripts. Disabled by default because scripts are repo-trusted code that runs on every deploy"`
 		LifecycleDefaultRunnerImage           SettingVariable `key:"lifecycleDefaultRunnerImage,authrequired" default:"alpine:latest" meta:"label=Lifecycle Hook Runner Image;type=text;keywords=lifecycle,hook,runner,image,container,pre-deploy,script,gitops;category=security;description=Default container image used to run GitOps pre-deploy lifecycle scripts when a sync does not override it"`
 		LifecycleMaxTimeoutSec                SettingVariable `key:"lifecycleMaxTimeoutSec" default:"300" meta:"label=Lifecycle Hook Max Timeout (seconds);type=integer;min=0;keywords=lifecycle,hook,timeout,seconds,limit,maximum,script,pre-deploy;category=security;description=Maximum allowed timeout for lifecycle scripts in seconds"`
-		NotificationsCategoryPlaceholder      SettingVariable `key:"notificationsCategory,internal" default:"" meta:"label=Notifications;type=internal;keywords=notifications,alerts,email,discord,webhooks,events,messages;category=notifications;description=Configure notification providers and alerts" catmeta:"id=notifications;title=Notifications;icon=bell;url=/system/notifications;description=Configure email and Discord notifications for container and image updates"`
+		NotificationsCategoryPlaceholder      SettingVariable `key:"notificationsCategory,internal" default:"" meta:"label=Notifications;type=internal;keywords=notifications,alerts,email,discord,webhooks,events,messages;category=notifications;description=Configure notification providers and alerts" catmeta:"id=notifications;title=Notifications;icon=bell;url=/settings/notifications;description=Configure email and Discord notifications for container and image updates"`
 
 		NotificationsIncludeReleaseLinks SettingVariable `key:"notificationsIncludeReleaseLinks,authrequired,manager" default:"true" meta:"label=Include Release Notes Links;type=boolean;keywords=release,notes,changelog,github,source,notifications,image,update;category=notifications;description=Add a link to the image's release notes in image update notifications"`
 
 		BrowserSessionSigningKey   SettingVariable `key:"browserSessionSigningKey,internal,sensitive" default:""`
 		JwtSigningKeySeed          SettingVariable `key:"jwtSigningKeySeed,internal,sensitive" default:""`
 		InstanceID                 SettingVariable `key:"instanceId,internal" default:""`
-		CustomLogoHash             SettingVariable `key:"customLogoHash,internal,public,manager" default:""`
-		CustomLogoFullHash         SettingVariable `key:"customLogoFullHash,internal,public,manager" default:""`
-		CustomFaviconHash          SettingVariable `key:"customFaviconHash,internal,public,manager" default:""`
-		CustomPwaIconHash          SettingVariable `key:"customPwaIconHash,internal,public,manager" default:""`
 		SensitiveSettingsEncrypted SettingVariable `key:"sensitiveSettingsEncrypted,internal" default:""`
-		UsersCategoryPlaceholder   SettingVariable `key:"usersCategory,internal" default:"" meta:"label=Users;type=internal;keywords=users,accounts,management,admin,access,permissions,roles;category=users;description=Manage user accounts and permissions" catmeta:"id=users;title=Users;icon=user;url=/system/users;description=Manage user accounts and access control"`
-		ApiKeysCategoryPlaceholder SettingVariable `key:"apiKeysCategory,internal" default:"" meta:"label=API Keys;type=internal;keywords=api,keys,tokens,authentication,access,programmatic,integration;category=apikeys;description=Manage API keys for programmatic access" catmeta:"id=apikeys;title=API Keys;icon=apikey;url=/system/api-keys;description=Create and manage API keys for programmatic access"`
 
-		S3DestinationsCategoryPlaceholder SettingVariable `key:"s3DestinationsCategory,internal" default:"" meta:"label=S3 Destinations;type=internal;keywords=s3,storage,backup,aws,minio,backblaze,hetzner;category=s3destinations;description=Manage reusable S3-compatible storage destinations" catmeta:"id=s3destinations;title=S3 Destinations;icon=remoteenvironment;url=/system/backups/s3;description=Create and manage reusable S3-compatible backup destinations"`
+		S3DestinationsCategoryPlaceholder SettingVariable `key:"s3DestinationsCategory,internal" default:"" meta:"label=S3 Destinations;type=internal;keywords=s3,storage,backup,aws,minio,backblaze,hetzner;category=s3destinations;description=Manage reusable S3-compatible storage destinations" catmeta:"id=s3destinations;title=S3 Destinations;icon=cloudstorage;url=/settings/backups/s3;description=Create and manage reusable S3-compatible backup destinations"`
 
-		SystemBackupsCategoryPlaceholder SettingVariable `key:"systemBackupsCategory,internal" default:"" meta:"label=Backups;type=internal;keywords=backup,recovery,restore,configuration,secrets;category=systembackups;description=Back up and restore this instance" catmeta:"id=systembackups;title=Backups;icon=backup;url=/system/backups;description=Create encrypted recovery backups of data and configuration"`
+		SystemBackupsCategoryPlaceholder SettingVariable `key:"systemBackupsCategory,internal" default:"" meta:"label=Backups;type=internal;keywords=backup,recovery,restore,configuration,secrets;category=systembackups;description=Back up and restore this instance" catmeta:"id=systembackups;title=Backups;icon=backup;url=/settings/backups;description=Create encrypted recovery backups of data and configuration"`
 		ProjectBackupDiscoveryPending    SettingVariable `key:"projectBackupDiscoveryPending,internal" default:"false"`
 
-		FederatedCredentialsCategoryPlaceholder SettingVariable `key:"federatedCredentialsCategory,internal" default:"" meta:"label=Federated Credentials;type=internal;keywords=federated,credentials,workload,identity,oidc,token exchange,ci,github,gitlab;category=authentication;description=Manage workload identity federation credentials"`
-		DockerAPITimeout                        SettingVariable `key:"dockerApiTimeout" default:"30" meta:"label=Docker API Timeout;type=integer;min=0;keywords=docker,api,timeout,seconds,list,operations;category=timeouts;description=Timeout for shared Docker list and system calls outside the container, image, volume, network, project and swarm settings in seconds" catmeta:"id=timeouts;title=Timeouts;icon=clock;url=/settings/timeouts;description=Configure operation timeouts for slow networks or hardware"`
-		DockerImagePullTimeout                  SettingVariable `key:"dockerImagePullTimeout" default:"600" meta:"label=Docker Image Pull Timeout;type=integer;min=0;keywords=docker,image,pull,timeout,seconds,download;category=timeouts;description=Timeout for Docker image pulls in seconds"`
-		TrivyScanTimeout                        SettingVariable `key:"trivyScanTimeout" default:"900" meta:"label=Trivy Scan Timeout;type=integer;min=0;keywords=trivy,vulnerability,scan,timeout,seconds,cve;category=timeouts;description=Timeout for Trivy image scans in seconds"`
-		GitOperationTimeout                     SettingVariable `key:"gitOperationTimeout" default:"300" meta:"label=Git Operation Timeout;type=integer;min=0;keywords=git,clone,timeout,seconds,repository;category=timeouts;description=Timeout for Git clone/fetch operations in seconds"`
-		HTTPClientTimeout                       SettingVariable `key:"httpClientTimeout" default:"30" meta:"label=HTTP Client Timeout;type=integer;min=0;keywords=http,client,timeout,seconds,api,request;category=timeouts;description=Default timeout for HTTP requests in seconds"`
-		RegistryTimeout                         SettingVariable `key:"registryTimeout" default:"30" meta:"label=Registry Timeout;type=integer;min=0;keywords=registry,timeout,seconds,docker,auth;category=timeouts;description=Timeout for container registry operations in seconds"`
-		RegistryTagTimeout                      SettingVariable `key:"registryTagTimeout" default:"120" meta:"label=Registry Tag Timeout;type=integer;min=0;keywords=registry,tags,timeout,seconds,pagination,update,version;category=timeouts;description=Timeout for listing every tag in a repository during version update checks in seconds"`
-		ProxyRequestTimeout                     SettingVariable `key:"proxyRequestTimeout" default:"60" meta:"label=Proxy Request Timeout;type=integer;min=0;keywords=proxy,request,timeout,seconds,forward;category=timeouts;description=Timeout for proxied requests in seconds"`
-		DeployWaitTimeout                       SettingVariable `key:"deployWaitTimeout" default:"600" meta:"label=Deploy Wait Timeout;type=integer;min=0;keywords=deploy,compose,up,wait,healthy,depends_on,timeout,seconds;category=timeouts;description=Timeout waiting for services to become healthy or complete during a deploy in seconds"`
-		JobRunTimeout                           SettingVariable `key:"jobRunTimeout" default:"1800" meta:"label=Job Run Timeout;type=integer;min=0;keywords=job,run,compose,manual,oneoff,timeout,seconds;category=timeouts;description=Timeout for a manual Compose job run in seconds"`
-		ContainerOperationTimeout               SettingVariable `key:"containerOperationTimeout" default:"30" meta:"label=Container Operation Timeout;type=integer;min=0;keywords=container,create,start,stop,remove,inspect,timeout,seconds;category=timeouts;description=Timeout for each Docker API call made by container operations in seconds"`
-		ImageOperationTimeout                   SettingVariable `key:"imageOperationTimeout" default:"30" meta:"label=Image Operation Timeout;type=integer;min=0;keywords=image,inspect,remove,tag,history,search,timeout,seconds;category=timeouts;description=Timeout for each Docker API call made by image operations in seconds"`
-		VolumeOperationTimeout                  SettingVariable `key:"volumeOperationTimeout" default:"30" meta:"label=Volume Operation Timeout;type=integer;min=0;keywords=volume,create,remove,inspect,browse,timeout,seconds;category=timeouts;description=Timeout for each Docker API call made by volume operations in seconds"`
-		NetworkOperationTimeout                 SettingVariable `key:"networkOperationTimeout" default:"30" meta:"label=Network Operation Timeout;type=integer;min=0;keywords=network,create,remove,connect,disconnect,prune,timeout,seconds;category=timeouts;description=Timeout for each Docker API call made by network operations in seconds"`
-		ProjectOperationTimeout                 SettingVariable `key:"projectOperationTimeout" default:"30" meta:"label=Project Operation Timeout;type=integer;min=0;keywords=project,compose,stack,load,lifecycle,timeout,seconds;category=timeouts;description=Timeout for loading a Compose project and for each Docker API call made by project operations in seconds"`
-		GitSyncTimeout                          SettingVariable `key:"gitSyncTimeout" default:"300" meta:"label=GitOps Sync Timeout;type=integer;min=0;keywords=gitops,git,sync,deploy,browse,backup,timeout,seconds;category=timeouts;description=Timeout for the Git source phase of a GitOps sync and for file browse or backup lookups in seconds"`
+		DockerAPITimeout          SettingVariable `key:"dockerApiTimeout" default:"30" meta:"label=Docker API Timeout;type=integer;min=0;keywords=docker,api,timeout,seconds,list,operations;category=timeouts;description=Timeout for shared Docker list and system calls outside the container, image, volume, network, project and swarm settings in seconds" catmeta:"id=timeouts;title=Timeouts;icon=clock;url=/settings/timeouts;description=Configure operation timeouts for slow networks or hardware"`
+		DockerImagePullTimeout    SettingVariable `key:"dockerImagePullTimeout" default:"600" meta:"label=Docker Image Pull Timeout;type=integer;min=0;keywords=docker,image,pull,timeout,seconds,download;category=timeouts;description=Timeout for Docker image pulls in seconds"`
+		TrivyScanTimeout          SettingVariable `key:"trivyScanTimeout" default:"900" meta:"label=Trivy Scan Timeout;type=integer;min=0;keywords=trivy,vulnerability,scan,timeout,seconds,cve;category=timeouts;description=Timeout for Trivy image scans in seconds"`
+		GitOperationTimeout       SettingVariable `key:"gitOperationTimeout" default:"300" meta:"label=Git Operation Timeout;type=integer;min=0;keywords=git,clone,timeout,seconds,repository;category=timeouts;description=Timeout for Git clone/fetch operations in seconds"`
+		HTTPClientTimeout         SettingVariable `key:"httpClientTimeout" default:"30" meta:"label=HTTP Client Timeout;type=integer;min=0;keywords=http,client,timeout,seconds,api,request;category=timeouts;description=Default timeout for HTTP requests in seconds"`
+		RegistryTimeout           SettingVariable `key:"registryTimeout" default:"30" meta:"label=Registry Timeout;type=integer;min=0;keywords=registry,timeout,seconds,docker,auth;category=timeouts;description=Timeout for container registry operations in seconds"`
+		RegistryTagTimeout        SettingVariable `key:"registryTagTimeout" default:"120" meta:"label=Registry Tag Timeout;type=integer;min=0;keywords=registry,tags,timeout,seconds,pagination,update,version;category=timeouts;description=Timeout for listing every tag in a repository during version update checks in seconds"`
+		DeployWaitTimeout         SettingVariable `key:"deployWaitTimeout" default:"600" meta:"label=Deploy Wait Timeout;type=integer;min=0;keywords=deploy,compose,up,wait,healthy,depends_on,timeout,seconds;category=timeouts;description=Timeout waiting for services to become healthy or complete during a deploy in seconds"`
+		JobRunTimeout             SettingVariable `key:"jobRunTimeout" default:"1800" meta:"label=Job Run Timeout;type=integer;min=0;keywords=job,run,compose,manual,oneoff,timeout,seconds;category=timeouts;description=Timeout for a manual Compose job run in seconds"`
+		ContainerOperationTimeout SettingVariable `key:"containerOperationTimeout" default:"30" meta:"label=Container Operation Timeout;type=integer;min=0;keywords=container,create,start,stop,remove,inspect,timeout,seconds;category=timeouts;description=Timeout for each Docker API call made by container operations in seconds"`
+		ImageOperationTimeout     SettingVariable `key:"imageOperationTimeout" default:"30" meta:"label=Image Operation Timeout;type=integer;min=0;keywords=image,inspect,remove,tag,history,search,timeout,seconds;category=timeouts;description=Timeout for each Docker API call made by image operations in seconds"`
+		VolumeOperationTimeout    SettingVariable `key:"volumeOperationTimeout" default:"30" meta:"label=Volume Operation Timeout;type=integer;min=0;keywords=volume,create,remove,inspect,browse,timeout,seconds;category=timeouts;description=Timeout for each Docker API call made by volume operations in seconds"`
+		NetworkOperationTimeout   SettingVariable `key:"networkOperationTimeout" default:"30" meta:"label=Network Operation Timeout;type=integer;min=0;keywords=network,create,remove,connect,disconnect,prune,timeout,seconds;category=timeouts;description=Timeout for each Docker API call made by network operations in seconds"`
+		ProjectOperationTimeout   SettingVariable `key:"projectOperationTimeout" default:"30" meta:"label=Project Operation Timeout;type=integer;min=0;keywords=project,compose,stack,load,lifecycle,timeout,seconds;category=timeouts;description=Timeout for loading a Compose project and for each Docker API call made by project operations in seconds"`
+		GitSyncTimeout            SettingVariable `key:"gitSyncTimeout" default:"300" meta:"label=GitOps Sync Timeout;type=integer;min=0;keywords=gitops,git,sync,deploy,browse,backup,timeout,seconds;category=timeouts;description=Timeout for the Git source phase of a GitOps sync and for file browse or backup lookups in seconds"`
 	}
 
 	SettingKeyNotFoundError struct {
@@ -235,9 +210,8 @@ const (
 	SettingVisibilityAll      SettingVisibility = 2
 	redactionMask                               = "XXXXXXXXXX"
 
-	SettingScopeManager        SettingScope = "manager"
-	SettingScopeAuthentication SettingScope = "authentication"
-	SettingScopeEnvironment    SettingScope = "environment"
+	SettingScopeManager     SettingScope = "manager"
+	SettingScopeEnvironment SettingScope = "environment"
 )
 
 var settingsFieldCache struct {
@@ -297,7 +271,7 @@ func buildSettingsFieldCache() {
 			isSensitive:         slices.Contains(attrList, "sensitive"),
 			isEncrypted:         slices.Contains(attrList, "sensitive") && !slices.Contains(attrList, "internal"),
 			isInternal:          slices.Contains(attrList, "internal"),
-			scope:               settingScope(slices.Contains(attrList, "manager"), metaTag["category"]),
+			scope:               settingScope(slices.Contains(attrList, "manager")),
 		}
 		ordered = append(ordered, meta)
 		byKey[key] = meta
@@ -307,15 +281,8 @@ func buildSettingsFieldCache() {
 	settingsFieldCache.byKey = byKey
 }
 
-func settingScope(managerOnly bool, category string) SettingScope {
-	switch {
-	case managerOnly && category == "authentication":
-		return SettingScopeAuthentication
-	case managerOnly:
-		return SettingScopeManager
-	default:
-		return SettingScopeEnvironment
-	}
+func settingScope(managerOnly bool) SettingScope {
+	return kit.Ternary(managerOnly, SettingScopeManager, SettingScopeEnvironment)
 }
 
 func settingsFields() ([]settingFieldMeta, map[string]settingFieldMeta) {
@@ -361,16 +328,6 @@ func validateValue(meta settingFieldMeta, value string) error {
 		return invalid("%s must be at most %g", meta.key, meta.max.MustGet())
 	default:
 		return nil
-	}
-}
-
-func (s *Settings) PasswordPolicy() validation.PasswordPolicy {
-	return validation.PasswordPolicy{
-		MinLength:        s.AuthPasswordMinLength.AsInt(),
-		RequireUppercase: s.AuthPasswordRequireUppercase.Value != "false",
-		RequireLowercase: s.AuthPasswordRequireLowercase.Value != "false",
-		RequireNumber:    s.AuthPasswordRequireNumber.Value != "false",
-		RequireSymbol:    s.AuthPasswordRequireSymbol.Value != "false",
 	}
 }
 

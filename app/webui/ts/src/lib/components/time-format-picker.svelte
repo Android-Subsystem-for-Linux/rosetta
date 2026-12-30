@@ -38,7 +38,7 @@
 		},
 		onSuccess: async (updatedUser) => {
 			await userStore.setUser(updatedUser);
-			await queryClient.invalidateQueries({ queryKey: queryKeys.users.all });
+			await queryClient.invalidateQueries({ queryKey: queryKeys.auth.currentUser() });
 		},
 		onError: (error, _timeFormat, context) => {
 			timeFormatStore.set(context?.previousTimeFormat ?? 'auto');

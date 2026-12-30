@@ -30,7 +30,6 @@
 		loading = false,
 		error,
 		disabled,
-		mixed,
 		describedBy
 	}: {
 		kind: 'projects' | 'images' | 'containers';
@@ -42,7 +41,6 @@
 		loading?: boolean;
 		error?: unknown;
 		disabled?: boolean;
-		mixed?: boolean;
 		describedBy?: string;
 	} = $props();
 
@@ -88,7 +86,6 @@
 		return [...names].sort(sortNames.compare);
 	});
 	const summary = $derived.by(() => {
-		if (mixed) return m.mixed();
 		if (projects) {
 			const count = Object.keys(stored.data ?? {}).length;
 			return count ? m.project_overrides_count({ count }) : m.all_projects_inherit();

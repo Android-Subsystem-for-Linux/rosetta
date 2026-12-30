@@ -4,6 +4,9 @@
 	import TerminalControls from '#lib/components/terminal/terminal-controls.svelte';
 	import Terminal from '#lib/components/terminal/terminal.svelte';
 	import * as Card from '#lib/components/ui/card/index.js';
+	import { IsMobile } from '#lib/hooks/is-mobile.svelte.js';
+	import { isTouchDevice } from '#lib/hooks/is-touch-device.svelte.js';
+	import { getReactivePosture } from '#lib/hooks/use-posture.svelte.js';
 	import { TerminalIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import settingsStore from '#lib/stores/config-store.svelte.js';
@@ -46,8 +49,18 @@
 		return undefined;
 	});
 
+	const MIN_FONT_SIZE = 9;
+	const MAX_FONT_SIZE = 22;
+	const isMobile = new IsMobile();
+	const isCompact = new IsMobile({ honorLayoutMode: false });
+	const posture = $derived(getReactivePosture());
+
 	let attachMode = $state(false);
 	let detached = $derived(attachMode);
+	let userFontSize = $state<number | null>(null);
+	const fontSize = $derived(userFontSize ?? (isCompact.current ? 11 : 14));
+	const showAccessoryBar = $derived(isMobile.current || isTouchDevice.current || posture === 'tabletop');
+	const hasAccessoryBar = $derived(showAccessoryBar && (!attachMode || !!config.tty) && !(attachMode && !config.openStdin));
 	let selectedShell = $derived(
 		(shellKey && preferences.terminalShells?.[shellKey]) ||
 			preferences.defaultShell ||
@@ -88,10 +101,18 @@
 		reconnectKey += 1;
 		isConnected = false;
 	}
+
+	function handleDecreaseFontSize() {
+		userFontSize = Math.max(MIN_FONT_SIZE, fontSize - 1);
+	}
+
+	function handleIncreaseFontSize() {
+		userFontSize = Math.min(MAX_FONT_SIZE, fontSize + 1);
+	}
 </script>
 
-<Card.Root>
-	<Card.Header icon={TerminalIcon}>
+<Card.Root class="rosetta-tabletop-shell flex flex-col" data-has-accessory={hasAccessoryBar ? 'true' : undefined}>
+	<Card.Header icon={TerminalIcon} class="rosetta-tabletop-shell-controls">
 		<div class="flex flex-1 flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
 			<div class="flex flex-col gap-1.5">
 				<div class="flex items-center gap-2">
@@ -127,11 +148,15 @@
 				onShellChange={handleShellChange}
 				onUserChange={handleUserChange}
 				onReconnect={handleReconnect}
+				onDecreaseFontSize={handleDecreaseFontSize}
+				onIncreaseFontSize={handleIncreaseFontSize}
+				canDecreaseFontSize={fontSize > MIN_FONT_SIZE}
+				canIncreaseFontSize={fontSize < MAX_FONT_SIZE}
 			/>
 		</div>
 	</Card.Header>
 	{#if websocketUrl}
-		<div class="overflow-hidden p-2">
+		<div class="rosetta-tabletop-shell-terminal overflow-hidden p-2">
 			<div class="h-full overflow-hidden rounded-lg border">
 				{#await environmentStore.ready then}
 					{#key `${attachMode}:${reconnectKey}`}
@@ -139,7 +164,9 @@
 							{websocketUrl}
 							tty={!attachMode || !!config.tty}
 							readOnly={attachMode && !config.openStdin}
-							height="calc(100vh - 320px)"
+							heightClass="h-[calc(100dvh-var(--rosetta-mobile-top,0px)-var(--mobile-floating-nav-offset,0px)-11rem)] desktop-layout:h-[calc(100dvh-18rem)]"
+							{fontSize}
+							{showAccessoryBar}
 							bind:connected={isConnected}
 						/>
 					{/key}
@@ -148,3 +175,37 @@
 		</div>
 	{/if}
 </Card.Root>
+
+<style>
+	/* In tabletop posture, keep terminal output in the upper pane above the hinge and controls below. */
+	:global(html[data-rosetta-posture='tabletop']) :global(.rosetta-tabletop-shell .rosetta-tabletop-shell-terminal) {
+		order: 1;
+	}
+
+	:global(html[data-rosetta-posture='tabletop']) :global(.rosetta-tabletop-shell .rosetta-tabletop-shell-controls) {
+		order: 2;
+	}
+
+	:global(html[data-rosetta-posture='tabletop'])
+		:global(.rosetta-tabletop-shell:not([data-has-accessory='true']) .rosetta-tabletop-shell-controls) {
+		margin-top: max(0.5rem, var(--rosetta-hinge-height, 0px));
+	}
+
+	:global(html[data-rosetta-posture='tabletop']) :global(.rosetta-tabletop-shell .rosetta-terminal-root) {
+		height: auto;
+	}
+
+	:global(html[data-rosetta-posture='tabletop']) :global(.rosetta-tabletop-shell .rosetta-terminal-root .terminal-container) {
+		flex: 0 0 auto;
+		height: clamp(10rem, calc(var(--rosetta-hinge-top, 50dvh) - var(--rosetta-inset-top, 0px) - 9.5rem), calc(100dvh - 14rem));
+	}
+
+	:global(html[data-rosetta-posture='tabletop']) :global(.rosetta-tabletop-shell .rosetta-terminal-accessory) {
+		margin-top: max(0.5rem, var(--rosetta-hinge-height, 0px));
+	}
+
+	:global(html[data-rosetta-posture='tabletop'][data-rosetta-ime='open'])
+		:global(.rosetta-tabletop-shell .rosetta-terminal-accessory) {
+		margin-top: 0;
+	}
+</style>

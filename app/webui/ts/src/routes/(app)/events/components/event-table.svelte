@@ -245,9 +245,16 @@
 	mobileFieldVisibility: MobileFieldVisibility;
 	expander?: Snippet;
 })}
+	{#snippet separatedExpander()}
+		{#if expander}
+			<span class="relative z-10 mr-1.5 inline-flex shrink-0 items-center" data-row-select-ignore>
+				{@render expander()}
+			</span>
+		{/if}
+	{/snippet}
 	<UniversalMobileCard
 		{item}
-		{expander}
+		expander={expander ? separatedExpander : undefined}
 		icon={(item: Event) => ({
 			component: NotificationsIcon,
 			variant: eventSeverityIconVariant(item.severity)

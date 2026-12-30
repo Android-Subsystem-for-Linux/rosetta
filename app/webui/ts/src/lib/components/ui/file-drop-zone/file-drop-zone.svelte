@@ -151,7 +151,7 @@
 				<UpdateIcon class="size-7" />
 			</div>
 			<div class="flex flex-col gap-0.5 text-center">
-				<span class="font-medium text-muted-foreground">{m.file_drop_zone_drag_drop()}</span>
+				<span class="font-medium text-muted-foreground pointer-coarse:hidden">{m.file_drop_zone_drag_drop()}</span>
 				{#if maxFiles || maxFileSize}
 					<span class="text-sm text-muted-foreground/75">
 						{#if maxFiles}

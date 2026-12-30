@@ -159,17 +159,17 @@ func TestRequirePermission_SudoCallerAllowed(t *testing.T) {
 	huma.Register(api, huma.Operation{
 		OperationID: "guarded-sudo",
 		Method:      http.MethodDelete,
-		Path:        "/users/{userId}",
-		Middlewares: RequirePermission(api, authz.PermUsersDelete),
+		Path:        "/templates/{templateId}",
+		Middlewares: RequirePermission(api, authz.PermTemplatesDelete),
 	}, func(_ context.Context, _ *struct {
-		UserID string `path:"userId"`
+		TemplateID string `path:"templateId"`
 	},
 	) (*struct{}, error) {
 		handlerRan = true
 		return &struct{}{}, nil
 	})
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/users/u-1", http.NoBody)
+	req := httptest.NewRequest(http.MethodDelete, "/api/templates/t-1", http.NoBody)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 

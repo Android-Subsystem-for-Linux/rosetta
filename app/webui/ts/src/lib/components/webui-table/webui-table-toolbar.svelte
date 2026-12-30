@@ -5,7 +5,6 @@
 	import * as WebuiTooltip from '#lib/components/webui-tooltip/index.js';
 	import * as ButtonGroup from '#lib/components/ui/button-group/index.js';
 	import * as InputGroup from '#lib/components/ui/input-group/index.js';
-	import * as Popover from '#lib/components/ui/popover/index.js';
 	import { ResetIcon, SearchIcon, FilterIcon, LayoutGridIcon, LayoutListIcon, type IconType } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import { environmentStore } from '#lib/stores/environment.store.svelte.js';
@@ -15,6 +14,10 @@
 
 	import WebuiTableBulkActions from './webui-table-bulk-actions.svelte';
 	import DataTableFacetedFilter from './webui-table-filter.svelte';
+	import WebuiTableMobileFilters, {
+		type FacetedFilterConfig,
+		type TextFilterConfig
+	} from './webui-table-mobile-filters.svelte';
 	import DataTableTextFilter from './webui-table-text-filter.svelte';
 	import DataTableViewOptions from './webui-table-view-options.svelte';
 	import type { BulkAction, TableViewMode } from './webui-table.types.svelte';
@@ -33,6 +36,7 @@
 		selectedIds = [],
 		selectionDisabled = false,
 		bulkActions = [],
+		onClearSelection,
 		withoutFilters = false,
 		mobileFields = [],
 		onToggleMobileField,
@@ -56,6 +60,7 @@
 		selectedIds?: string[];
 		selectionDisabled?: boolean;
 		bulkActions?: BulkAction[];
+		onClearSelection?: () => void;
 		withoutFilters?: boolean;
 		mobileFields?: { id: string; label: string; visible: boolean }[];
 		onToggleMobileField?: (fieldId: string) => void;
@@ -75,6 +80,8 @@
 		pageSize?: number;
 		onPageSizeChange?: (limit: number) => void;
 	} = $props();
+
+	let mobileFiltersOpen = $state(false);
 
 	const environmentColumn = $derived(
 		table.getAllColumns().some((col) => col.id === ENVIRONMENT_FILTER) ? table.getColumn(ENVIRONMENT_FILTER) : undefined
@@ -115,58 +122,57 @@
 	const debouncedSetGlobal = debounced((v: string) => table.setGlobalFilter(v), 300);
 	const imageNameFilterOptionsFormatted = $derived(imageNameFilterOptions.map((name) => ({ label: name, value: name })));
 
-	const hasFilterColumns = $derived(
-		!withoutFilters &&
-			[
-				showEnvironmentFilter,
-				typeColumn && typeColumnFilterOptions.length > 0,
-				tagsColumn && tagsColumnFilterOptions.length > 0,
-				labelColumn,
-				usageColumn,
-				updatesColumn,
-				hardenedColumn,
-				severityColumn,
-				vulnSeverityColumn,
-				imageNameColumn && imageNameFilterOptions.length > 0,
-				statusColumn && statusFilterOptions.length > 0
-			].some(Boolean)
-	);
+	const facetedFilters = $derived.by((): FacetedFilterConfig[] => {
+		if (withoutFilters) return [];
+		const list: FacetedFilterConfig[] = [];
+		if (showEnvironmentFilter && environmentColumn) {
+			list.push({ id: 'environment', title: m.resource_environment_cap(), column: environmentColumn, options: environmentFilterOptions });
+		}
+		if (typeColumn && typeColumnFilterOptions.length > 0) {
+			list.push({ id: 'type', title: m.common_type(), column: typeColumn, options: typeColumnFilterOptions });
+		}
+		if (tagsColumn && tagsColumnFilterOptions.length > 0) {
+			list.push({ id: 'tags', title: m.common_tags(), column: tagsColumn, options: tagsColumnFilterOptions });
+		}
+		if (usageColumn) {
+			list.push({ id: 'usage', title: m.common_usage(), column: usageColumn, options: usageFilters });
+		}
+		if (updatesColumn) {
+			list.push({ id: 'updates', title: m.updates(), column: updatesColumn, options: imageUpdateFilters });
+		}
+		if (hardenedColumn) {
+			list.push({ id: 'hardened', title: m.docker_hardened_image(), column: hardenedColumn, options: hardenedImageFilters });
+		}
+		if (vulnSeverityColumn) {
+			list.push({ id: 'vulnSeverity', title: m.events_col_severity(), column: vulnSeverityColumn, options: vulnerabilitySeverityFilters });
+		} else if (severityColumn) {
+			list.push({ id: 'severity', title: m.events_col_severity(), column: severityColumn, options: severityFilters });
+		}
+		if (imageNameColumn && imageNameFilterOptionsFormatted.length > 0) {
+			list.push({ id: 'imageName', title: m.common_image(), column: imageNameColumn, options: imageNameFilterOptionsFormatted });
+		}
+		if (statusColumn && statusFilterOptions.length > 0) {
+			list.push({ id: 'status', title: m.common_status(), column: statusColumn, options: statusFilterOptions });
+		}
+		return list;
+	});
+
+	const textFilters = $derived.by((): TextFilterConfig[] => {
+		if (withoutFilters || !labelColumn) return [];
+		return [{ id: 'label', title: m.common_labels(), column: labelColumn, placeholder: m.label_filter_hint() }];
+	});
+
+	const hasFilterColumns = $derived(facetedFilters.length > 0 || textFilters.length > 0);
 	const activeFilterCount = $derived(table.atoms.columnFilters.get().length);
 </script>
 
-{#snippet filterList()}
-	{#if showEnvironmentFilter && environmentColumn}
-		<DataTableFacetedFilter column={environmentColumn} title={m.resource_environment_cap()} options={environmentFilterOptions} />
-	{/if}
-	{#if typeColumn && typeColumnFilterOptions.length > 0}
-		<DataTableFacetedFilter column={typeColumn} title={m.common_type()} options={typeColumnFilterOptions} />
-	{/if}
-	{#if tagsColumn && tagsColumnFilterOptions.length > 0}
-		<DataTableFacetedFilter column={tagsColumn} title={m.common_tags()} options={tagsColumnFilterOptions} />
-	{/if}
-	{#if labelColumn}
-		<DataTableTextFilter column={labelColumn} title={m.common_labels()} placeholder={m.label_filter_hint()} />
-	{/if}
-	{#if usageColumn}
-		<DataTableFacetedFilter column={usageColumn} title={m.common_usage()} options={usageFilters} />
-	{/if}
-	{#if updatesColumn}
-		<DataTableFacetedFilter column={updatesColumn} title={m.updates()} options={imageUpdateFilters} />
-	{/if}
-	{#if hardenedColumn}
-		<DataTableFacetedFilter column={hardenedColumn} title={m.docker_hardened_image()} options={hardenedImageFilters} />
-	{/if}
-	{#if vulnSeverityColumn}
-		<DataTableFacetedFilter column={vulnSeverityColumn} title={m.events_col_severity()} options={vulnerabilitySeverityFilters} />
-	{:else if severityColumn}
-		<DataTableFacetedFilter column={severityColumn} title={m.events_col_severity()} options={severityFilters} />
-	{/if}
-	{#if imageNameColumn && imageNameFilterOptionsFormatted.length > 0}
-		<DataTableFacetedFilter column={imageNameColumn} title={m.common_image()} options={imageNameFilterOptionsFormatted} />
-	{/if}
-	{#if statusColumn && statusFilterOptions.length > 0}
-		<DataTableFacetedFilter column={statusColumn} title={m.common_status()} options={statusFilterOptions} />
-	{/if}
+{#snippet desktopFilterList()}
+	{#each facetedFilters as facet (facet.id)}
+		<DataTableFacetedFilter column={facet.column} title={facet.title} options={facet.options} />
+	{/each}
+	{#each textFilters as textFilter (textFilter.id)}
+		<DataTableTextFilter column={textFilter.column} title={textFilter.title} placeholder={textFilter.placeholder} />
+	{/each}
 {/snippet}
 
 {#snippet viewModeButton(mode: TableViewMode, Icon: IconType, label: string)}
@@ -194,12 +200,7 @@
 {/snippet}
 
 <div class={cn('flex flex-wrap items-center gap-2 px-4 py-3 desktop-layout:flex-nowrap', className)}>
-	<div
-		class={cn(
-			'order-1 flex flex-1 items-center gap-2 desktop-layout:min-w-0 desktop-layout:flex-wrap',
-			isFiltered ? 'min-w-56' : 'min-w-36'
-		)}
-	>
+	<div class="order-1 flex min-w-0 flex-1 items-center gap-1.5 desktop-layout:flex-wrap desktop-layout:gap-2">
 		<InputGroup.Root class="min-w-0 flex-1 desktop-layout:w-64 desktop-layout:flex-none">
 			<InputGroup.Addon>
 				<SearchIcon aria-hidden="true" />
@@ -217,38 +218,34 @@
 
 		{#if hasFilterColumns}
 			<div class="hidden items-center gap-1.5 desktop-layout:flex">
-				{@render filterList()}
+				{@render desktopFilterList()}
 			</div>
 
 			<div class="shrink-0 desktop-layout:hidden">
-				<Popover.Root>
-					<Popover.Trigger>
-						{#snippet child({ props })}
-							<WebuiButton
-								{...props}
-								action="base"
-								tone="outline"
-								size="icon"
-								aria-label={m.activity_filters_label()}
-								class="relative size-9"
-							>
-								<FilterIcon class="size-4" />
-								{#if activeFilterCount > 0}
-									<span
-										class="absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full bg-primary text-3xs font-medium text-primary-foreground"
-									>
-										{activeFilterCount}
-									</span>
-								{/if}
-							</WebuiButton>
-						{/snippet}
-					</Popover.Trigger>
-					<Popover.Content align="end" size="sm" class="w-56">
-						<div class="flex flex-col gap-1.5">
-							{@render filterList()}
-						</div>
-					</Popover.Content>
-				</Popover.Root>
+				<WebuiButton
+					action="base"
+					tone="outline"
+					size="icon"
+					aria-label={m.activity_filters_label()}
+					onclick={() => (mobileFiltersOpen = true)}
+					class="relative size-9"
+				>
+					<FilterIcon class="size-4" />
+					{#if activeFilterCount > 0}
+						<span
+							class="absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full bg-primary text-3xs font-medium text-primary-foreground"
+						>
+							{activeFilterCount}
+						</span>
+					{/if}
+				</WebuiButton>
+				<WebuiTableMobileFilters
+					bind:open={mobileFiltersOpen}
+					{facetedFilters}
+					{textFilters}
+					{activeFilterCount}
+					onClearAll={() => table.setColumnFilters([])}
+				/>
 			</div>
 		{/if}
 
@@ -256,16 +253,26 @@
 			<WebuiButton
 				action="base"
 				tone="ghost"
+				size="icon"
+				showLabel={false}
 				icon={ResetIcon}
 				customLabel={m.common_reset()}
 				onclick={onResetFilters}
-				class="h-9 shrink-0"
+				class="size-9 shrink-0 desktop-layout:hidden"
+			/>
+			<WebuiButton
+				action="base"
+				tone="ghost"
+				icon={ResetIcon}
+				customLabel={m.common_reset()}
+				onclick={onResetFilters}
+				class="hidden h-9 shrink-0 desktop-layout:inline-flex"
 			/>
 		{/if}
 	</div>
 
 	<div class="contents desktop-layout:order-2 desktop-layout:ml-auto desktop-layout:flex desktop-layout:shrink-0 desktop-layout:items-center desktop-layout:gap-2">
-		<WebuiTableBulkActions {selectedIds} {selectionDisabled} {bulkActions} />
+		<WebuiTableBulkActions {selectedIds} {selectionDisabled} {bulkActions} {onClearSelection} />
 
 		{#if customToolbarActions}
 			<div class="order-4 flex w-full items-center justify-end desktop-layout:order-none desktop-layout:w-auto desktop-layout:shrink-0">
@@ -305,7 +312,7 @@
 				<DataTableViewOptions {table} {pageSize} {onPageSizeChange} {customViewOptions} {wrapText} {onToggleWrapText} />
 			{/if}
 		</div>
-		<div class="order-3 shrink-0 desktop-layout:hidden">
+		<div class="order-1 shrink-0 desktop-layout:hidden">
 			{#if mobileFields.length > 0 && onToggleMobileField}
 				<DataTableViewOptions
 					{table}
@@ -315,9 +322,10 @@
 					onToggleField={onToggleMobileField}
 					{customViewOptions}
 					showSorting
+					compact
 				/>
 			{:else}
-				<DataTableViewOptions {table} {pageSize} {onPageSizeChange} {customViewOptions} showSorting />
+				<DataTableViewOptions {table} {pageSize} {onPageSizeChange} {customViewOptions} showSorting compact />
 			{/if}
 		</div>
 	</div>

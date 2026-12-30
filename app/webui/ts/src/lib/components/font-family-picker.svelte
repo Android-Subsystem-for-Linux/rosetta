@@ -110,7 +110,7 @@
 	}
 </script>
 
-<div class="flex w-52 flex-col gap-2">
+<div class="flex w-full flex-col gap-2 sm:w-52">
 	<SelectWithLabel
 		{id}
 		{label}

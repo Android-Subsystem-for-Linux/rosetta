@@ -17,6 +17,7 @@
 		wrapText = false,
 		onToggleWrapText,
 		showSorting = false,
+		compact = false,
 		pageSize,
 		onPageSizeChange
 	}: {
@@ -27,6 +28,7 @@
 		wrapText?: boolean;
 		onToggleWrapText?: () => void;
 		showSorting?: boolean;
+		compact?: boolean;
 		pageSize?: number;
 		onPageSizeChange?: (limit: number) => void;
 	} = $props();
@@ -49,6 +51,15 @@
 		return 'asc';
 	});
 
+	const hasHiddenColumns = $derived.by(() => {
+		if (fields) return fields.some((field) => !field.visible);
+		if (!table) return false;
+		return table
+			.getAllColumns()
+			.some((col) => typeof col.accessorFn !== 'undefined' && col.getCanHide() && !col.getIsVisible());
+	});
+	const hasActiveViewOptions = $derived(hasHiddenColumns || wrapText);
+
 	function selectSortColumn(columnId: string) {
 		const column = sortableColumns.find((col) => col.id === columnId);
 		if (!column) return;
@@ -56,7 +67,7 @@
 	}
 </script>
 
-<div class="flex items-center gap-2">
+<div class="flex items-center gap-1.5 desktop-layout:gap-2">
 	{#if sortableColumns.length > 0}
 		<DropdownMenu.Root>
 			<DropdownMenu.Trigger>
@@ -65,10 +76,17 @@
 						{...props}
 						action="base"
 						tone="ghost"
+						size={compact ? 'icon' : 'default'}
+						showLabel={!compact}
 						icon={ArrowsUpDownIcon}
 						customLabel={m.common_sort_by()}
+						aria-label={m.common_sort_by()}
 						class="border border-input hover:bg-card/60 hover:text-inherit"
-					/>
+					>
+						{#if compact && activeSortColumn}
+							<span class="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary" aria-hidden="true"></span>
+						{/if}
+					</WebuiButton>
 				{/snippet}
 			</DropdownMenu.Trigger>
 			<DropdownMenu.Content align="end">
@@ -107,10 +125,17 @@
 					{...props}
 					action="base"
 					tone="ghost"
+					size={compact ? 'icon' : 'default'}
+					showLabel={!compact}
 					icon={EyeOnIcon}
 					customLabel={m.common_view()}
+					aria-label={m.common_view()}
 					class="border border-input hover:bg-card/60 hover:text-inherit"
-				/>
+				>
+					{#if compact && hasActiveViewOptions}
+						<span class="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary" aria-hidden="true"></span>
+					{/if}
+				</WebuiButton>
 			{/snippet}
 		</DropdownMenu.Trigger>
 		<DropdownMenu.Content align="end">

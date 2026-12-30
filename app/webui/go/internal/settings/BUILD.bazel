@@ -54,7 +54,6 @@ go_test(
         "//app/webui/go/internal/config",
         "//app/webui/go/internal/database",
         "//app/webui/go/pkg/httpx",
-        "//app/webui/go/pkg/validation",
         "//app/webui/go/types",
         "@app_getarcane_kit//sys/crypto",
         "@com_github_danielgtaylor_huma_v2//:huma",

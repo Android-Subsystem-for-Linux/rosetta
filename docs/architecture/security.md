@@ -32,7 +32,7 @@ flowchart TB
 | 边界面 | 信任边界 | 关键防护机制 |
 |---|---|---|
 | **容器网络与端口发布** | 流量以 App UID 普通 socket 发出，受 Android 联网/VPN/防火墙约束；网关不转发 `127/8` 与 `::1` | `runsc` 与 `daemon.json` 端口发布默认绑 `127.0.0.1`，见[容器网络](../subsystems/kernel/network.md) |
-| **宿主原生 WebUI（`:webui`）** | 仅绑定随机回环端口 `127.0.0.1:0`，不支持外部浏览器；`e.Pre` 对一切路由（含 `/api/health`、`/login`、静态资产）强校 256-bit `rosetta_gate` Cookie（缺/错均 fail-closed 返回 `403`）；WebView gRPC 桥接仅对内置主帧开放 | 凭据经 AndroidKeyStore AES-256-GCM 加密存于 `files/webui-secrets.enc`（0600、排除备份、零明文临时文件）；App 内 WebView 经同 UID Binder `mintLocalSession()` 直签 Gate + 会话 Cookie，CORS/CSRF/WS 仅放行精确 `http://127.0.0.1:<port>` |
+| **宿主原生 WebUI（`:webui`）** | 仅绑定随机回环端口 `127.0.0.1:0`，不支持外部浏览器；`e.Pre` 对一切路由（含 `/api/health`、静态资产）强校 256-bit `rosetta_gate` Cookie（缺/错均 fail-closed 返回 `403`）；仅内置单本地管理员（无外部登录、API Key 或多用户接口）；WebView gRPC 桥接仅对内置主帧开放 | 凭据经 AndroidKeyStore AES-256-GCM 加密存于 `files/webui-secrets.enc`（0600、排除备份、零明文临时文件）；App 内 WebView 经同 UID Binder `mintLocalSession()` 直签 Gate + 会话 Cookie（失效时经 `RefreshLocalSession` 重签），CORS/CSRF/WS 仅放行精确 `http://127.0.0.1:<port>`，`OpenExternalUrl` 仅放行 `http`/`https` |
 | **虚拟 TPM 2.0** | 定位为静态密钥保护与标准 TPM 2.0 接口，而非同 UID 提权隔离 | 持久状态与 `checkpoint.img` 热快照均经 AndroidKeyStore AES-256-GCM 加密且排除云备份，见[虚拟 TPM 2.0](../subsystems/devices/tpm.md) |
 | **硬件外设权限门禁** | 摄像头、麦克风、蓝牙与 USB 默认关闭，须显式声明 `dev.asl.*` 标签 | 摄像头/麦克风实时校验权限并租借 FGS（停流 0 ms 熄灯）；蓝牙 12+ `neverForLocation`；USB 零弹窗只读列举、读写逐设备弹窗授权并租借 `connectedDevice` FGS |
 | **宿主加速推理** | 全局单例服务多容器，防范路径逃逸与篡改 `/dev/shm` 诱发宿主崩溃 | 每容器隔离 UDS 与模型仓；模型加载 `O_NOFOLLOW` + 私有暂存；`memfd` 施 `F_SEAL_SHRINK` + `MmapRaw` 防 `SIGBUS`/UB，见[宿主加速推理](../subsystems/inference/overview.md) |

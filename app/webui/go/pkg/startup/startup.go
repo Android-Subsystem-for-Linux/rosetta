@@ -55,7 +55,6 @@ func InitializeNonAgentFeatures(
 	ctx context.Context,
 	ensureBuiltInRolesFunc func(context.Context) error,
 	createAdminFunc func(context.Context) error,
-	reconcileDefaultAdminAPIKeyFunc func(context.Context) error,
 ) {
 	if ensureBuiltInRolesFunc != nil {
 		if err := ensureBuiltInRolesFunc(ctx); err != nil {
@@ -65,11 +64,5 @@ func InitializeNonAgentFeatures(
 
 	if err := createAdminFunc(ctx); err != nil {
 		slog.WarnContext(ctx, "Failed to create default admin user", "error", err.Error())
-	}
-
-	if reconcileDefaultAdminAPIKeyFunc != nil {
-		if err := reconcileDefaultAdminAPIKeyFunc(ctx); err != nil {
-			slog.WarnContext(ctx, "Failed to reconcile default admin API key", "error", err.Error())
-		}
 	}
 }

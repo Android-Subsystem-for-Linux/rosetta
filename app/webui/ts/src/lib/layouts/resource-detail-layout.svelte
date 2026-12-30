@@ -42,10 +42,10 @@
 
 {#if showFloatingHeader}
 	<div
-		class="fixed top-4 left-1/2 z-(--webui-z-page-floating) w-full-inset max-w-fit -translate-x-1/2 animate-in px-2 duration-200 fade-in slide-in-from-top-2 sm:w-auto sm:px-0"
+		class="fixed top-[calc(var(--rosetta-inset-top,0px)+0.5rem)] left-[calc(50%+(var(--rosetta-inset-left,0px)-var(--rosetta-inset-right,0px))/2)] z-(--webui-z-page-floating) w-full-inset max-w-[min(fit-content,calc(100vw-var(--rosetta-inset-left,0px)-var(--rosetta-inset-right,0px)-1rem))] -translate-x-1/2 animate-in px-2 duration-200 fade-in slide-in-from-top-2 sm:w-auto sm:px-0"
 	>
 		<div
-			class="bubble-shadow-lg flex items-center gap-3 rounded-lg border border-border/60 bg-popover/95 px-4 py-2 backdrop-blur-md supports-backdrop-filter:bg-popover/85"
+			class="bubble-shadow-lg flex items-center gap-3 rounded-lg border border-border/60 bg-background/95 px-4 py-2 backdrop-blur-sm"
 		>
 			{#if backUrl}
 				<WebuiButton action="base" tone="ghost" href={backUrl} class="size-8 rounded-md p-0">
@@ -67,7 +67,7 @@
 
 <div class={cn('space-y-6 pb-8', className)}>
 	<div class="space-y-3">
-		<div class="flex items-start gap-3">
+		<div class="flex flex-wrap items-start justify-between gap-3">
 			<div class="flex min-w-0 flex-1 items-start gap-2">
 				{#if backUrl}
 					<WebuiButton action="base" tone="ghost" size="icon" href={backUrl} class="size-8 shrink-0" title={backLabel}>

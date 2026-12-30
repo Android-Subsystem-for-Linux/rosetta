@@ -11,25 +11,6 @@ const (
 	BuiltInRoleViewer        = "role_viewer"
 	// Org-level permissions (require a global-scope role assignment).
 
-	PermUsersList                 = "users:list"
-	PermUsersRead                 = "users:read"
-	PermUsersCreate               = "users:create"
-	PermUsersUpdate               = "users:update"
-	PermUsersDelete               = "users:delete"
-	PermRolesList                 = "roles:list"
-	PermRolesRead                 = "roles:read"
-	PermGroupsList                = "groups:list"
-	PermGroupsRead                = "groups:read"
-	PermApiKeysList               = "apikeys:list"
-	PermApiKeysRead               = "apikeys:read"
-	PermApiKeysCreate             = "apikeys:create"
-	PermApiKeysUpdate             = "apikeys:update"
-	PermApiKeysDelete             = "apikeys:delete"
-	PermFederatedList             = "federated:list"
-	PermFederatedRead             = "federated:read"
-	PermFederatedCreate           = "federated:create"
-	PermFederatedUpdate           = "federated:update"
-	PermFederatedDelete           = "federated:delete"
 	PermSettingsRead              = "settings:read"
 	PermSettingsUpdate            = "settings:update"
 	PermEnvironmentsList          = "environments:list"
@@ -290,11 +271,6 @@ func ExpandPermissions(perms []string) []string {
 
 func BuiltInEditorPermissions() []string {
 	return []string{
-		PermUsersList, PermUsersRead,
-		PermRolesList, PermRolesRead,
-		PermGroupsList, PermGroupsRead,
-		PermApiKeysList, PermApiKeysRead,
-		PermFederatedList, PermFederatedRead,
 		PermSettingsRead,
 		PermEnvironmentsList, PermEnvironmentsRead, PermEnvironmentsSync,
 		PermRegistriesList, PermRegistriesRead, PermRegistriesBrowse,
@@ -368,11 +344,6 @@ func BuiltInDeployerPermissions() []string {
 
 func BuiltInViewerPermissions() []string {
 	return []string{
-		PermUsersList, PermUsersRead,
-		PermRolesList, PermRolesRead,
-		PermGroupsList, PermGroupsRead,
-		PermApiKeysList, PermApiKeysRead,
-		PermFederatedList, PermFederatedRead,
 		PermSettingsRead,
 		PermEnvironmentsList, PermEnvironmentsRead,
 		PermRegistriesList, PermRegistriesRead,

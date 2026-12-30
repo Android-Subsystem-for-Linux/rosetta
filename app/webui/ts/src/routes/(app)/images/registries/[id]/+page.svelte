@@ -275,7 +275,7 @@
 					</Breadcrumb.Item>
 				</Breadcrumb.List>
 			</Breadcrumb.Root>
-			<CopyButton text={`${registry.host}/${repository}`} class="size-7" title={m.registries_copy_reference()} />
+			<CopyButton text={`${registry.host}/${repository}`} class="touch-hit relative size-7" title={m.registries_copy_reference()} />
 		</div>
 
 		<div class="flex flex-wrap items-center gap-2">
@@ -338,8 +338,10 @@
 						<div class="min-w-0 flex-1">
 							<div class="flex items-center gap-1">
 								<span class="truncate font-medium">{tag.name}</span>
-								<span class="opacity-0 group-hover:opacity-100 focus-within:opacity-100">
-									<CopyButton text={tagReference(tag.name)} class="size-6" title={m.registries_copy_reference()} />
+								<span
+									class="opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100"
+								>
+									<CopyButton text={tagReference(tag.name)} class="touch-hit relative size-6" title={m.registries_copy_reference()} />
 								</span>
 							</div>
 							<p class="truncate text-xs text-muted-foreground" title={tag.error}>{tagMeta(tag)}</p>
@@ -347,7 +349,7 @@
 						{#if tag.digest}
 							<div class="order-2 flex w-full min-w-0 items-center gap-1 lg:order-none lg:w-auto lg:flex-1">
 								<code class="truncate font-mono text-xs text-muted-foreground" title={tag.digest}>{tag.digest}</code>
-								<CopyButton text={tag.digest} class="size-6 shrink-0" title={m.images_attestations_digest()} />
+								<CopyButton text={tag.digest} class="touch-hit relative size-6 shrink-0" title={m.images_attestations_digest()} />
 							</div>
 						{/if}
 						{#if tag.platforms.length > 0}
@@ -360,7 +362,7 @@
 						{#if canDeleteTags && !selecting}
 							<RowActionsMenu
 								name={tag.name}
-								triggerClass="order-1 size-8 shrink-0 opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100 lg:order-none"
+								triggerClass="touch-hit relative order-1 size-8 shrink-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 data-[state=open]:opacity-100 lg:order-none"
 							>
 								<DropdownMenu.Item
 									variant="destructive"

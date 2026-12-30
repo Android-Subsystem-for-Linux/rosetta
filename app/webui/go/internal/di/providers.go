@@ -19,7 +19,6 @@ import (
 	"kit.getarcane.app/docker/streams/bus"
 
 	activityInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/activity"
-	apikeyInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/apikey"
 	authInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/auth"
 	backupInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/backup"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
@@ -109,7 +108,6 @@ type (
 		fx.In
 
 		AuthService *authInternal.AuthService
-		APIKey      *apikeyInternal.ApiKeyService
 		LocalRole   *roleInternal.RoleService
 		Config      *config.Config
 	}
@@ -171,7 +169,7 @@ func provideBackupEngine(p backupEngineParams) *backupInternal.Engine {
 		if requester.UserID == "" {
 			return errors.New("requesting user unavailable")
 		}
-		permissions, err := p.Roles.ResolveExecutionPermissions(ctx, requester.UserID, requester.APIKeyID)
+		permissions, err := p.Roles.ResolveExecutionPermissions(ctx, requester.UserID)
 		if err != nil {
 			return err
 		}
@@ -396,7 +394,6 @@ func provideUpdaterService(p updaterInternal.UpdaterServiceParams, engine *flow.
 
 func provideAuthMiddleware(p authMiddlewareParams) *authInternal.AuthMiddleware {
 	return authInternal.NewAuthMiddleware(p.AuthService, p.Config).
-		WithApiKeyValidator(p.APIKey).
 		WithPermissionResolver(p.LocalRole)
 }
 

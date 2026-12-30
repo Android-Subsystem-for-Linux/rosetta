@@ -76,25 +76,30 @@
 </script>
 
 <div class="flex h-full min-h-0 flex-col">
-	<div class="sticky top-0 mb-2 border-b">
-		<div class="mx-auto flex h-16 max-w-full items-center gap-4 px-6">
+	<div
+		class="sticky top-(--rosetta-inset-top) z-(--webui-z-sticky) -mx-3 mb-2 border-b bg-background/95 backdrop-blur-sm sm:mx-0 desktop-layout:top-0"
+	>
+		<div class="mx-auto flex h-14 max-w-full items-center gap-2 px-2 sm:h-16 sm:gap-4 sm:px-6">
 			<WebuiButton
 				action="base"
 				tone="ghost"
 				href={environmentHref(`/containers/${data.containerId}`, data.envId)}
-				class="gap-2 bg-transparent"
-				icon={ArrowLeftIcon}
-				customLabel={m.common_back()}
-			/>
+				aria-label={m.common_back()}
+				title={m.common_back()}
+				class="shrink-0 gap-2 bg-transparent max-sm:px-2"
+			>
+				<ArrowLeftIcon class="size-4" />
+				<span class="hidden sm:inline">{m.common_back()}</span>
+			</WebuiButton>
 			<div class="hidden h-4 w-px bg-border sm:block"></div>
-			<div class="flex min-w-0 items-center">
+			<div class="flex min-w-0 flex-1 items-center">
 				<EnvironmentDestinationSelect value={data.envId} variant="prefix" readonly />
 				<h1 class="truncate text-sm font-semibold">{m.common_edit()} · {data.editConfig.name}</h1>
 			</div>
 		</div>
 	</div>
 
-	<div class="mx-auto w-full max-w-full px-6 py-6">
+	<div class="mx-auto w-full max-w-full px-0 py-4 sm:px-6 sm:py-6">
 		<div class="mb-6 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-warning">
 			{m.edit_recreate_banner()}
 		</div>

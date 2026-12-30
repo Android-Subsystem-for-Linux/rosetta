@@ -12,7 +12,6 @@ go_library(
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/auth",
     visibility = ["//app/webui/go:__subpackages__"],
     deps = [
-        "//app/webui/go/internal/apikey",
         "//app/webui/go/internal/common",
         "//app/webui/go/internal/config",
         "//app/webui/go/internal/database",
@@ -50,12 +49,10 @@ go_test(
     ],
     embed = [":auth"],
     deps = [
-        "//app/webui/go/internal/apikey",
         "//app/webui/go/internal/common",
         "//app/webui/go/internal/config",
         "//app/webui/go/internal/database",
         "//app/webui/go/internal/environment",
-        "//app/webui/go/internal/group",
         "//app/webui/go/internal/middleware",
         "//app/webui/go/internal/role",
         "//app/webui/go/internal/session",

@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { ActionButtonGroup, type ActionButton } from '#lib/components/action-button-group/index.js';
-	import * as WebuiTooltip from '#lib/components/webui-tooltip/index.js';
 	import { formatTemperature, getTemperatureTone, temperaturePercent } from '#lib/components/metric-ring.svelte';
-	import { Badge, badgeVariants } from '#lib/components/ui/badge/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import { CpuIcon, MemoryStickIcon, ThermometerIcon, VolumesIcon } from '#lib/icons/index.js';
@@ -10,7 +9,6 @@
 	import { isRosettaBridgeAvailable } from '#lib/rosetta/bridge.js';
 	import type { SystemStats } from '#lib/types/system.js';
 	import type { DashboardEnvironmentOverview, DashboardLiveStatsStatus } from '#lib/types/ui/dashboard.js';
-	import type { VersionInfo } from '#lib/types/version.js';
 	import { cn } from '#lib/utils.js';
 	import { isEnvironmentOnline } from '#lib/utils/docker.js';
 
@@ -29,23 +27,15 @@
 		getTemperatureMetric,
 		shouldLoadEnvironment
 	} from '../overview.helpers';
-	import EnvironmentUpgradeAction from './environment-upgrade-action.svelte';
 	import MetricTile from './metric-tile.svelte';
 
-	// These bindings target record entries that start undefined; Svelte rejects a bindable fallback here.
 	let {
 		overview,
 		systemStats,
 		liveStatsStatus,
 		countsLoading,
 		attentionCount,
-		menuButtons,
-		debugUpgrade = false,
-		debugVersionInfo,
-		canUpgrade,
-		upgradeOpen = $bindable(undefined),
-		upgradeLoading = $bindable(undefined),
-		onRefreshRequested
+		menuButtons
 	}: {
 		overview: DashboardEnvironmentOverview;
 		systemStats: SystemStats | null;
@@ -53,20 +43,13 @@
 		countsLoading: boolean;
 		attentionCount: number;
 		menuButtons: ActionButton[];
-		debugUpgrade?: boolean;
-		debugVersionInfo: VersionInfo;
-		canUpgrade: boolean;
-		upgradeOpen?: boolean;
-		upgradeLoading?: boolean;
-		onRefreshRequested: () => void | Promise<void>;
 	} = $props();
 
 	const environment = $derived(overview.environment);
 	const isRosettaLocalHost = $derived(isRosettaBridgeAvailable() && environment.id === '0');
 	const roleBadge = $derived(getRoleBadge(environment));
 	const activity = $derived(getActivityMeta(environment));
-	const versionInfo = $derived(isRosettaLocalHost ? null : (overview.versionInfo ?? (debugUpgrade ? debugVersionInfo : null)));
-	const newestVersionLabel = $derived(versionInfo?.newestVersion ?? versionInfo?.newestDigest?.slice(0, 12));
+	const versionInfo = $derived(isRosettaLocalHost ? null : (overview.versionInfo ?? null));
 	const cpuMetric = $derived(getCpuMetric(systemStats));
 	const memoryMetric = $derived(getMemoryMetric(systemStats));
 	const diskMetric = $derived(getDiskMetric(systemStats));
@@ -85,37 +68,9 @@
 							<Badge variant={roleBadge.variant} size="sm">{roleBadge.text}</Badge>
 						{/if}
 						{#if versionInfo}
-							<div class="flex items-center">
-								{#if versionInfo.updateAvailable || debugUpgrade}
-									<WebuiTooltip.Root>
-										<WebuiTooltip.Trigger class={cn(badgeVariants({ variant: 'gray', size: 'sm' }), 'hover:text-foreground')}>
-											{versionInfo.displayVersion || versionInfo.currentTag || versionInfo.currentVersion || m.common_unknown()}
-											<span class="ml-1.5 inline-flex size-1.5 rounded-full bg-warning"></span>
-										</WebuiTooltip.Trigger>
-										<WebuiTooltip.Content>
-											<div class="flex flex-col items-start gap-2">
-												<span>
-													{m.sidebar_update_available()}{#if newestVersionLabel}: {newestVersionLabel}{/if}
-												</span>
-												<EnvironmentUpgradeAction
-													{environment}
-													{versionInfo}
-													{canUpgrade}
-													debug={debugUpgrade}
-													{onRefreshRequested}
-													render="trigger"
-													bind:open={upgradeOpen}
-													bind:upgrading={upgradeLoading}
-												/>
-											</div>
-										</WebuiTooltip.Content>
-									</WebuiTooltip.Root>
-								{:else}
-									<Badge variant="gray" size="sm">
-										{versionInfo.displayVersion || versionInfo.currentTag || versionInfo.currentVersion || m.common_unknown()}
-									</Badge>
-								{/if}
-							</div>
+							<Badge variant="gray" size="sm">
+								{versionInfo.displayVersion || versionInfo.currentTag || versionInfo.currentVersion || m.common_unknown()}
+							</Badge>
 						{/if}
 					</div>
 

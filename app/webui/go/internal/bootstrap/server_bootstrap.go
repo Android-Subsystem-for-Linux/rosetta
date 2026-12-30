@@ -17,14 +17,12 @@ import (
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/api"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/api/ws"
-	apikeyInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/apikey"
 	authInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/auth"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
 	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/middleware"
 	roleInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/role"
-	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	userInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/user"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/authz"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/cookie"
@@ -63,10 +61,8 @@ type (
 		Config *config.Config
 		DB     *database.DB
 
-		Settings *settingsInternal.SettingsService
-		Role     *roleInternal.RoleService
-		User     *userInternal.UserService
-		APIKey   *apikeyInternal.ApiKeyService
+		Role *roleInternal.RoleService
+		User *userInternal.UserService
 	}
 )
 
@@ -84,7 +80,6 @@ var loggerSkipPatterns = []string{
 	"GET /img",
 	"GET /api/health",
 	"HEAD /api/health",
-	"GET /api/app/images/*",
 	"PUT /api/agents/*/uploads/*/*/chunks/*",
 }
 
@@ -166,7 +161,6 @@ func newRouter(p RouterParams) *echo.Echo {
 
 	apiGroup := e.Group("/api")
 	apiGroup.Use(middleware.NewCompressionMiddleware())
-	apiGroup.Use(middleware.PerIPRateLimitForPaths([]string{"/api/auth/login", "/api/auth/password"}, 5, 5))
 	apiGroup.Use(middleware.PerIPRateLimitForPaths([]string{"/api/auth/refresh"}, 30, 30))
 	apiGroup.Use(middleware.PerIPRateLimitForPaths([]string{"/api/search"}, 60, 15))
 
@@ -177,8 +171,8 @@ func newRouter(p RouterParams) *echo.Echo {
 			return types.EnvironmentRef{}, err
 		}
 		return types.EnvironmentRef{ID: id, Name: environmentInternal.DisplayName(id, env.Name)}, nil
-	}, permissionMatcher, func(ctx context.Context) int {
-		return p.HandlerDeps.Settings.Service().GetIntSetting(ctx, "allEnvironmentsLimit")
+	}, permissionMatcher, func(context.Context) int {
+		return 1
 	}))
 	apiGroup.Use(middleware.NewLocalEnvironmentGuardMiddleware(types.LocalDockerEnvironmentID, "id"))
 
@@ -304,19 +298,12 @@ func initializeManagerStartupState(p initializeManagerStartupStateParams) error 
 				return nil
 			}
 			return p.User.CreateDefaultAdmin(ctx, userInternal.DefaultAdminOptions{
-				Username:       p.Config.DefaultAdminUsername,
-				Password:       p.Config.DefaultAdminPassword,
-				PasswordPolicy: p.Settings.GetSettingsConfig().PasswordPolicy(),
-				DataDirectory:  p.Config.ResolvedDataDir(),
+				Username:      p.Config.DefaultAdminUsername,
+				Password:      p.Config.DefaultAdminPassword,
+				DataDirectory: p.Config.ResolvedDataDir(),
 			})
 		},
-		func(ctx context.Context) error {
-			return p.APIKey.ReconcileDefaultAdminAPIKey(ctx, p.Config.DefaultAdminUsername, p.Config.AdminStaticAPIKey)
-		},
 	)
-	if err := p.APIKey.BackfillApiKeyPermissions(p.AppCtx); err != nil {
-		slog.WarnContext(p.AppCtx, "Failed to backfill API key permissions", "error", err)
-	}
 	if err := p.Role.AssertGlobalAdminExists(p.AppCtx, p.DB.WithContext(p.AppCtx)); err != nil {
 		slog.ErrorContext(p.AppCtx, "RBAC global admin guard failed", "error", err)
 	}

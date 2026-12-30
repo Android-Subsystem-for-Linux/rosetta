@@ -28,6 +28,48 @@ test('legacyStylesheet flattens layers, lowers color-mix, selectors, logical pro
 	assert.match(result.legacy, /\.dark\s+\*\s+\.panel/);
 });
 
+test('legacyStylesheet preserves overflow clip for Chromium 90-110 with hidden fallback for 74-89', () => {
+	const css = [
+		'.page { overflow-x: clip; }',
+		'.both { overflow: clip auto; }',
+		'.already { overflow-x: hidden; overflow-x: clip; }',
+		'.shorthand-then-longhand { overflow: clip; overflow-y: auto; }',
+		'.longhand-then-shorthand { overflow-x: clip; overflow: auto; }',
+		'.shadowed { overflow: clip; overflow-x: scroll; overflow-y: auto; }'
+	].join('\n');
+
+	const result = legacyStylesheet(css, 'overflow.css');
+	assert.match(result.legacy, /\.page\{overflow-x:hidden\}@supports\s*\(overflow:\s*clip\)\{\.page\{overflow-x:clip\}\}/);
+	assert.match(
+		result.legacy,
+		/\.both\{overflow:hidden auto\}@supports\s*\(overflow:\s*clip\)\{\.both\{overflow:clip auto\}\}/
+	);
+	assert.match(
+		result.legacy,
+		/\.already\{overflow-x:hidden\}@supports\s*\(overflow:\s*clip\)\{\.already\{overflow-x:clip\}\}/
+	);
+	assert.match(
+		result.legacy,
+		/\.shorthand-then-longhand\{overflow:hidden auto\}@supports\s*\(overflow:\s*clip\)\{\.shorthand-then-longhand\{overflow:clip auto\}\}/
+	);
+	assert.match(result.legacy, /\.longhand-then-shorthand\{overflow:auto\}(?!@supports)/);
+	assert.doesNotMatch(result.legacy, /@supports[^{]*\{\.longhand-then-shorthand/);
+	assert.doesNotMatch(result.legacy, /@supports[^{]*\{\.shadowed/);
+});
+
+test('legacyStylesheet preserves native @container and guards Chromium 74-104 @media fallback', () => {
+	const css = [
+		'@container (width >= 32rem) { .card { grid-template-columns: repeat(3, minmax(0, 1fr)); } }',
+		'@container (min-width: 400px) { .tile { display: flex; } }'
+	].join('\n');
+
+	const result = legacyStylesheet(css, 'container.css');
+	assert.match(result.legacy, /@container\s*\(min-width:\s*32rem\)|@container\s*\(width\s*>=\s*32rem\)/);
+	assert.match(result.legacy, /@supports\s+not\s*\(container-type:\s*inline-size\)/);
+	assert.match(result.legacy, /@media\s*\(min-width:\s*50rem\)/);
+	assert.match(result.legacy, /@media\s*\(min-width:\s*688px\)/);
+});
+
 test('emitLegacyWebView emits lowered CSS, polyfills, and rewritten index.html', async () => {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'webview compat '));
 	try {

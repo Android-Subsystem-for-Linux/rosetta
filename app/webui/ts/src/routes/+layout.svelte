@@ -1,16 +1,19 @@
 <script lang="ts">
-	import { browser } from '$app/env';
-	import { dev } from '$app/env';
+	import { browser, dev } from '$app/env';
 	import { afterNavigate, beforeNavigate, refreshAll } from '$app/navigation';
 	import { navigating, page } from '$app/state';
+	import { isGrpcJsbAvailable } from '@asl/grpcjsb';
 	import { QueryClientProvider } from '@tanstack/svelte-query';
 	import { SvelteQueryDevtools } from '@tanstack/svelte-query-devtools';
 	import { ModeWatcher } from 'mode-watcher';
+	import { toast } from 'svelte-sonner';
 
 	import ButtonTooltip from '#lib/components/webui-button/button-tooltip.svelte';
+	import { WebuiButton } from '#lib/components/webui-button/index.js';
 	import ConfirmDialog from '#lib/components/confirm-dialog/confirm-dialog.svelte';
-	import Error from '#lib/components/error.svelte';
+	import ErrorView from '#lib/components/error.svelte';
 	import LoadingIndicator from '#lib/components/loading-indicator.svelte';
+	import * as Empty from '#lib/components/ui/empty/index.js';
 	import { Toaster } from '#lib/components/ui/sonner/index.js';
 	import * as Tooltip from '#lib/components/ui/tooltip/index.js';
 	import { getNavigationTitleForPath } from '#lib/config/navigation-config.js';
@@ -22,12 +25,19 @@
 		hasUnsavedChanges,
 		shouldBlockUnload
 	} from '#lib/hooks/use-unsaved-changes-guard.svelte.js';
+	import { ConnectionIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
-	import { installShellBridge } from '#lib/rosetta/shell.js';
-	import { isAuthPagePath } from '#lib/services/api-service.js';
-	import settingsStore from '#lib/stores/config-store.svelte.js';
+	import { reportFirstPage } from '#lib/rosetta/bridge.js';
+	import { installShellBridge, refreshLocalSession } from '#lib/rosetta/shell.js';
+	import {
+		clearSessionConnectionError,
+		getSessionConnectionError,
+		isSessionReloadAbortError,
+		subscribeSessionConnectionError
+	} from '#lib/services/api-service.js';
 	import userStore from '#lib/stores/user-store.svelte.js';
 	import { environmentName } from '#lib/utils/environments.js';
+	import { tryCatch } from '#lib/utils/try-catch.js';
 
 	import type { LayoutProps } from './$types';
 
@@ -35,8 +45,54 @@
 
 	let { data, children }: LayoutProps = $props();
 
+	const embeddedShell = browser && isGrpcJsbAvailable();
+
 	if (browser) {
-		installShellBridge();
+		installShellBridge({
+			onDownloadError: (error) => {
+				toast.error(m.common_download_error(), {
+					description: error instanceof Error ? error.message : undefined
+				});
+			}
+		});
+	}
+
+	let sessionConnectionError = $state<string | null>(getSessionConnectionError());
+	let reconnecting = $state(false);
+
+	$effect(() => {
+		sessionConnectionError = getSessionConnectionError();
+		return subscribeSessionConnectionError((next) => {
+			sessionConnectionError = next;
+		});
+	});
+
+	async function reconnectLocalSession() {
+		if (reconnecting) return;
+		reconnecting = true;
+		clearSessionConnectionError();
+		let reloading = false;
+		try {
+			if (embeddedShell) {
+				const refreshed = await tryCatch(refreshLocalSession());
+				if (refreshed.error !== null) {
+					if (isSessionReloadAbortError(refreshed.error)) {
+						reloading = true;
+						return;
+					}
+					sessionConnectionError =
+						refreshed.error instanceof Error && refreshed.error.message.trim()
+							? refreshed.error.message
+							: m.local_connection_error_description();
+					return;
+				}
+			}
+			await refreshAll();
+		} finally {
+			if (!reloading) {
+				reconnecting = false;
+			}
+		}
 	}
 
 	function handleBeforeUnload(event: BeforeUnloadEvent) {
@@ -71,12 +127,6 @@
 		document.documentElement.setAttribute('data-window-class', windowClass);
 	});
 
-	const isAuthPage = $derived(isAuthPagePath(page.url.pathname));
-
-	const showPasswordChangeDialog = $derived(
-		!!data.user?.requiresPasswordChange && !isAuthPage && !settingsStore.autoLoginEnabled.current
-	);
-
 	const resourceName = $derived.by((): string | undefined => {
 		switch (page.route.id) {
 			case '/(app)/projects/[projectId]':
@@ -103,34 +153,56 @@
 			.join(' | ')
 	);
 
-	const faviconHash = $derived(settingsStore.current?.customFaviconHash ?? '');
-	const pwaIconHash = $derived(settingsStore.current?.customPwaIconHash ?? '');
+	const showLocalConnectionError = $derived(Boolean(sessionConnectionError) || !data.user);
+
+	$effect(() => {
+		if (showLocalConnectionError) {
+			reportFirstPage({ kind: 'prompt' });
+		}
+	});
 </script>
 
-<svelte:window onbeforeunload={hasUnsavedChanges() ? handleBeforeUnload : undefined} />
+<svelte:window onbeforeunload={!embeddedShell && hasUnsavedChanges() ? handleBeforeUnload : undefined} />
 
 <svelte:head>
-	<link rel="icon" href={`/api/app/images/favicon?v=${faviconHash}`} />
-	<link rel="apple-touch-icon" sizes="152x152" href={`/api/app/images/pwa/icon-152x152.png?v=${pwaIconHash}`} />
-	<link rel="apple-touch-icon" href={`/api/app/images/pwa/icon-192x192.png?v=${pwaIconHash}`} />
-	{#if !isAuthPage}
-		<title>{pageTitle}</title>
-	{/if}
+	<title>{pageTitle}</title>
 </svelte:head>
 
 <QueryClientProvider client={data.queryClient}>
 	<Tooltip.Provider>
 		<div class="flex min-h-dvh flex-col bg-transparent">
-			{#if !data.settings && data.user && page.route.id !== '/(app)/agents/[id]'}
-				<Error message={m.error_occurred()} showButton={true} />
+			{#if showLocalConnectionError}
+				<div
+					class="grid h-full min-h-dvh place-items-center pt-(--rosetta-inset-top) pr-[max(1.5rem,var(--rosetta-inset-right,0px))] pb-(--rosetta-inset-bottom) pl-[max(1.5rem,var(--rosetta-inset-left,0px))]"
+					data-testid="local-connection-error"
+				>
+					<Empty.Root>
+						<Empty.Header>
+							<Empty.Media>
+								<ConnectionIcon class="size-16 text-destructive" aria-hidden="true" />
+							</Empty.Media>
+							<Empty.Title role="heading" aria-level={1}>{m.local_connection_error_title()}</Empty.Title>
+							<Empty.Description>{sessionConnectionError ?? m.local_connection_error_description()}</Empty.Description>
+						</Empty.Header>
+						<Empty.Content>
+							<WebuiButton
+								action="refresh"
+								customLabel={m.local_connection_reconnect()}
+								loading={reconnecting}
+								disabled={reconnecting}
+								onclick={() => void reconnectLocalSession()}
+							/>
+						</Empty.Content>
+					</Empty.Root>
+				</div>
+			{:else if !data.settings && data.user && page.route.id !== '/(app)/agents/[id]'}
+				<div
+					class="min-h-dvh pt-(--rosetta-inset-top) pr-(--rosetta-inset-right) pb-(--rosetta-inset-bottom) pl-(--rosetta-inset-left)"
+				>
+					<ErrorView message={m.error_occurred()} showButton={true} />
+				</div>
 			{:else}
-				{#if showPasswordChangeDialog}
-					{#await import('#lib/components/dialogs/first-login-password-dialog.svelte') then { default: FirstLoginPasswordDialog }}
-						<FirstLoginPasswordDialog open={showPasswordChangeDialog} onSuccess={() => refreshAll()} />
-					{/await}
-				{:else}
-					{@render children()}
-				{/if}
+				{@render children()}
 				{#if dev}
 					<SvelteQueryDevtools />
 				{/if}
@@ -140,9 +212,17 @@
 		<ModeWatcher disableTransitions={false} />
 		<Toaster
 			position={toastPosition}
+			offset={{
+				top: 'calc(var(--rosetta-inset-top, 0px) + 0.75rem)',
+				bottom: 'calc(var(--rosetta-status-bar-height, 2rem) + 0.75rem)',
+				right: 'calc(var(--rosetta-inset-right, 0px) + 1rem)',
+				left: 'calc(var(--rosetta-inset-left, 0px) + 1rem)'
+			}}
 			mobileOffset={{
 				top: 'calc(var(--rosetta-inset-top, 0px) + 0.75rem)',
-				bottom: 'calc(var(--rosetta-inset-bottom, 0px) + 1rem)'
+				bottom: 'calc(var(--mobile-floating-nav-offset, 5rem) + 0.75rem)',
+				right: 'calc(var(--rosetta-inset-right, 0px) + 1rem)',
+				left: 'calc(var(--rosetta-inset-left, 0px) + 1rem)'
 			}}
 			toastOptions={{
 				classes: {

@@ -19,19 +19,19 @@ import (
 )
 
 const (
-	maxCustomThemes                     = 20
-	maxTerminalChoices                  = 1000
-	maxTablePreferences                 = 200
-	maxTablePreferenceKeyLen            = 128
-	maxUserPreferencesBytes             = 256 << 10
-	maxBoolPreferenceEntries            = 1000
-	maxSplitPaneSizes                   = 100
-	maxSplitPaneWidth                   = 10000
-	dashboardColumns                    = 12
-	maxDashboardWidgets                 = 50
-	maxDashboardWidgetTitle             = 80
-	maxDashboardWidgetText              = 256
-	maxDashboardWidgetLimit             = 50
+	maxCustomThemes          = 20
+	maxTerminalChoices       = 1000
+	maxTablePreferences      = 200
+	maxTablePreferenceKeyLen = 128
+	maxUserPreferencesBytes  = 256 << 10
+	maxBoolPreferenceEntries = 1000
+	maxSplitPaneSizes        = 100
+	maxSplitPaneWidth        = 10000
+	dashboardColumns         = 12
+	maxDashboardWidgets      = 50
+	maxDashboardWidgetTitle  = 80
+	maxDashboardWidgetText   = 256
+	maxDashboardWidgetLimit  = 50
 	maxDashboardEnvironments = 50
 	maxDashboardFilters      = 20
 	maxDashboardFilterKey    = 64
@@ -230,7 +230,6 @@ func cloneUser(u User) User {
 		TimeFormat:             u.TimeFormat,
 		RequiresPasswordChange: u.RequiresPasswordChange,
 		IsServiceAccount:       u.IsServiceAccount,
-		HasAvatar:              u.HasAvatar,
 		Disabled:               u.Disabled,
 	}
 }

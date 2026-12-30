@@ -8,24 +8,24 @@ import (
 
 func TestLoadEnv(t *testing.T) {
 	t.Setenv("WEBUI_TRIVY_NETWORK", "\"webui-external\"")
-	t.Setenv("WEBUI_BASE_SERVER_URL", "")
+	t.Setenv("WEBUI_DEFAULT_SHELL", "")
 
 	env, err := LoadEnv()
 	require.NoError(t, err)
 	require.Equal(t, "webui-external", env["trivyNetwork"])
-	require.NotContains(t, env, "baseServerUrl")
+	require.NotContains(t, env, "defaultShell")
 	require.Equal(t, "webui-external", env.ValueOrDefault("trivyNetwork"))
-	require.Equal(t, "http://localhost", env.ValueOrDefault("baseServerUrl"))
+	require.Equal(t, "/bin/sh", env.ValueOrDefault("defaultShell"))
 }
 
 func TestLoadEnvJoinsInvalidValues(t *testing.T) {
-	t.Setenv("WEBUI_ENABLE_GRAVATAR", "yes")
+	t.Setenv("WEBUI_AUTO_INJECT_ENV", "yes")
 	t.Setenv("WEBUI_AUTO_HEAL_INTERVAL", "not a cron")
 	t.Setenv("WEBUI_TRIVY_NETWORK", "webui-external")
 
 	env, err := LoadEnv()
 	require.Nil(t, env)
-	require.ErrorContains(t, err, "WEBUI_ENABLE_GRAVATAR")
+	require.ErrorContains(t, err, "WEBUI_AUTO_INJECT_ENV")
 	require.ErrorContains(t, err, "WEBUI_AUTO_HEAL_INTERVAL")
 	require.NotContains(t, err.Error(), "WEBUI_TRIVY_NETWORK")
 }

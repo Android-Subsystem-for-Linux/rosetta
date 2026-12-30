@@ -43,6 +43,7 @@
 	import { activityToastOptions, extractActivityId } from '#lib/utils/activity-toast.js';
 	import { handleApiResultWithCallbacks, extractApiErrorMessage } from '#lib/utils/api.js';
 	import { hasPermission } from '#lib/utils/auth.js';
+	import { downloadFromUrl } from '#lib/utils/browser-download.js';
 	import { isVulnerabilityScanInProgress } from '#lib/utils/docker.js';
 	import { parseImageRef } from '#lib/utils/docker.js';
 	import { bytes, formatDateTimeShort, nowInstantString } from '#lib/utils/formatting.js';
@@ -277,7 +278,7 @@
 		isLoading.exporting = true;
 		try {
 			const url = await imageService.getImageExportUrl(id, currentEnvId);
-			window.open(url, '_blank', 'noopener,noreferrer');
+			downloadFromUrl(url);
 		} finally {
 			isLoading.exporting = false;
 		}

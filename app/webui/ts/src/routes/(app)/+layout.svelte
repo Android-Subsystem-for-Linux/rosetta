@@ -1,8 +1,6 @@
 <script lang="ts">
 	import { browser } from '$app/env';
 	import { goto, afterNavigate } from '$app/navigation';
-	import { untrack } from 'svelte';
-	import { toast } from 'svelte-sonner';
 
 	import ActivityCenter from '#lib/components/activity/activity-center.svelte';
 	import BackdropImage from '#lib/components/backdrop/backdrop-image.svelte';
@@ -14,10 +12,7 @@
 	import { navigationItems, filterByPermissions, type NavigationItem } from '#lib/config/navigation-config.js';
 	import { IsMobile } from '#lib/hooks/is-mobile.svelte.js';
 	import { IsTablet } from '#lib/hooks/is-tablet.svelte.js';
-	import { m } from '#lib/paraglide/messages.js';
-	import BaseAPIService from '#lib/services/api-service.js';
 	import { environmentStatusStore } from '#lib/stores/environment-status.store.svelte.js';
-	import { upgradeJobStore } from '#lib/stores/upgrade-job.store.svelte.js';
 	import userStore, { userHasPermissionInAnyEnvironment } from '#lib/stores/user-store.svelte.js';
 	import { versionStore } from '#lib/stores/version.store.svelte.js';
 	import { getEffectiveNavigationSettings, setMobileNavigation } from '#lib/utils/navigation.js';
@@ -29,7 +24,6 @@
 
 	let quickSearchOpen = $state(false);
 
-	const versionInformation = $derived(versionStore.current ?? data.versionInformation);
 	const user = $derived(data.user);
 	const permissionsManifest = $derived(data.permissionsManifest);
 	const canReadActivities = $derived(userHasPermissionInAnyEnvironment(user, 'activities:list'));
@@ -69,25 +63,6 @@
 			environmentStatusStore.stop();
 			versionStore.stop();
 		};
-	});
-
-	$effect(() => {
-		if (!versionStore.buildChanged) return;
-		untrack(() => {
-			if (upgradeJobStore.reloadsOnBuildChange) {
-				void BaseAPIService.reloadForNewBuild();
-				return;
-			}
-			toast.info(m.upgrade_build_changed_title(), {
-				id: 'webui-build-changed',
-				description: m.upgrade_build_changed_description(),
-				duration: Number.POSITIVE_INFINITY,
-				action: {
-					label: m.update_center_step_reload(),
-					onClick: () => void BaseAPIService.reloadForNewBuild()
-				}
-			});
-		});
 	});
 
 	if (browser) {
@@ -143,14 +118,14 @@
 				</section>
 			</main>
 
-			<MobileNav {user} {permissionsManifest} />
+			<MobileNav {user} {permissionsManifest} onOpenSearch={() => (quickSearchOpen = true)} />
 		</Sidebar.Provider>
 	</div>
 {:else}
 	<div class="flex h-dvh w-full flex-col overflow-hidden pt-(--rosetta-inset-top)">
-		<Sidebar.Provider class="isolate min-h-0 h-full flex-1 pr-(--rosetta-inset-right) pl-(--rosetta-inset-left)">
+		<Sidebar.Provider class="isolate h-full min-h-0 flex-1 pr-(--rosetta-inset-right) pl-(--rosetta-inset-left)">
 			<BackdropImage />
-			<AppSidebar {versionInformation} {user} {permissionsManifest} onOpenSearch={() => (quickSearchOpen = true)} />
+			<AppSidebar {user} {permissionsManifest} onOpenSearch={() => (quickSearchOpen = true)} />
 
 			<div class="relative z-(--webui-z-content) my-2 mr-2 h-full-inset-1 min-w-0 flex-1">
 				<!-- The glass lives on its own layer so it never becomes the containing block for fixed page content. -->

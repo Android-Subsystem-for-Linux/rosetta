@@ -66,7 +66,7 @@
 	onMount(() => reportFirstPage({ kind: 'error', detail: [status, message].filter(Boolean).join(' · ') }));
 </script>
 
-<div class="grid h-full min-h-screen place-items-center px-6">
+<div class="grid h-full min-h-dvh place-items-center px-6">
 	<Empty.Root>
 		<Empty.Header>
 			<Empty.Media>

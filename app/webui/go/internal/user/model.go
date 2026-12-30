@@ -24,14 +24,7 @@ type (
 		TimeFormat             types.TimeFormat `json:"timeFormat" gorm:"column:time_format;not null;default:auto"`
 		RequiresPasswordChange bool             `json:"requiresPasswordChange" gorm:"column:requires_password_change"`
 		IsServiceAccount       bool             `json:"isServiceAccount" gorm:"column:is_service_account;not null;default:false"`
-		HasAvatar              bool             `json:"hasAvatar" gorm:"column:has_avatar;not null;default:false"`
 		Disabled               bool             `json:"disabled" gorm:"column:disabled;not null;default:false"`
-	}
-
-	UserAvatar struct {
-		UserID   string `json:"userId" gorm:"column:user_id;primaryKey"`
-		MimeType string `json:"mimeType" gorm:"column:mime_type;not null"`
-		Data     []byte `json:"-" gorm:"column:data;type:blob;not null"`
 	}
 
 	UserBackdrop struct {
@@ -43,10 +36,6 @@ type (
 
 func (User) TableName() string {
 	return "users"
-}
-
-func (UserAvatar) TableName() string {
-	return "user_avatars"
 }
 
 func (UserBackdrop) TableName() string {

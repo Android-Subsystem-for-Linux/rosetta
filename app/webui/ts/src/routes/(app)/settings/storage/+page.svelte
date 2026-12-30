@@ -22,7 +22,7 @@
 		'unmanagedBackupRetentionDays'
 	]}
 >
-	{#snippet content({ formInputs, mixed, lock, settings, environmentId }, scope)}
-		<StorageTab {formInputs} {mixed} {lock} {settings} environmentId={scope.entries.length === 1 ? environmentId : undefined} />
+	{#snippet content({ formInputs, lock, settings, environmentId })}
+		<StorageTab {formInputs} {lock} {settings} {environmentId} />
 	{/snippet}
 </EnvironmentSettingsPage>

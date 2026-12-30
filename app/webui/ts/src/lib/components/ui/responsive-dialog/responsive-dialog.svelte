@@ -104,7 +104,7 @@
 			{/if}
 			<Dialog.Content
 				class={cn(
-					'max-h-screen-inset-2 grid-rows-[auto_minmax(0,1fr)_auto]! overflow-hidden p-0!',
+					'max-h-[calc(100dvh-var(--rosetta-inset-top,0px)-var(--rosetta-inset-bottom,0px)-1.5rem)] grid-rows-[auto_minmax(0,1fr)_auto]! overflow-hidden p-0!',
 					contentClass ?? 'sm:max-w-106.25'
 				)}
 				showCloseButton={showCloseButton && dismissible}
@@ -139,7 +139,7 @@
 				{@render trigger()}
 			</Drawer.Trigger>
 		{/if}
-		<Drawer.Content class="flex max-h-[calc(85dvh-var(--rosetta-inset-top,0px))] flex-col overflow-hidden">
+		<Drawer.Content class="flex max-h-[calc(92dvh-var(--rosetta-inset-top,0px))] flex-col overflow-hidden">
 			{#if title || description}
 				<Drawer.Header class="shrink-0 text-left">
 					{#if title}
@@ -150,7 +150,7 @@
 					{/if}
 				</Drawer.Header>
 			{/if}
-			<div class={cn('min-h-0 flex-1 overflow-y-auto', className ?? 'px-4 pb-4')}>
+			<div class={cn('min-h-0 flex-1 overflow-y-auto', className ?? 'px-4 pb-4', !footer && 'pb-(--rosetta-sheet-bottom)')}>
 				{@render children()}
 			</div>
 			{#if footer}

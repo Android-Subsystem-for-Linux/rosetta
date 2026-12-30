@@ -204,8 +204,8 @@
 		if (type === 'project') return `/api/agents/${environmentId}/ws/projects/${projectId}/logs`;
 		return `/api/agents/${environmentId}/ws/containers/${containerId}/logs`;
 	});
-	const fillParent = $derived(height === '100%');
-	const minHeight = $derived(height === '100%' ? '0' : '300px');
+	const mobileBounded = $derived(height === '100%' && isMobile.current);
+	const fillParent = $derived(height === '100%' && !mobileBounded);
 
 	function buildWebSocketEndpoint(path: string): string {
 		const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
@@ -514,9 +514,13 @@
 		onscroll={handleScroll}
 		class={cn(
 			'overflow-x-hidden overflow-y-auto pb-1.5 font-code text-xs text-foreground',
-			fillParent ? 'min-h-0 flex-1' : 'h-(--log-height) min-h-(--log-min-height)'
+			fillParent
+				? 'min-h-0 flex-1'
+				: mobileBounded
+					? 'h-[calc(100dvh-var(--rosetta-mobile-top,0px)-var(--mobile-floating-nav-offset,0px)-13rem)] min-h-80'
+					: 'h-(--log-height) min-h-80'
 		)}
-		style={fillParent ? undefined : `--log-height: ${height}; --log-min-height: ${minHeight}`}
+		style={fillParent || mobileBounded ? undefined : `--log-height: ${height}`}
 		role="log"
 		aria-live={isStreaming ? 'polite' : 'off'}
 		aria-relevant="additions"

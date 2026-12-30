@@ -3,7 +3,6 @@
 
 	import * as WebuiTooltip from '#lib/components/webui-tooltip/index.js';
 	import { badgeVariants } from '#lib/components/ui/badge/index.js';
-	import { useEnvironmentSettings } from '#lib/hooks/use-environment-settings.svelte.js';
 	import { ArrowRightIcon } from '#lib/icons/index.js';
 	import { m } from '#lib/paraglide/messages.js';
 	import type { ContainerPort } from '#lib/types/container.js';
@@ -13,14 +12,13 @@
 
 	let {
 		ports = [] as PortBadgePort[],
-		environmentId,
 		collapsible = true,
 		maxVisible = 3,
 		hideExposed = false,
 		wrap = true
 	}: {
 		ports?: PortBadgePort[];
-		environmentId: string;
+		environmentId?: string;
 		collapsible?: boolean;
 		maxVisible?: number;
 		hideExposed?: boolean;
@@ -28,9 +26,6 @@
 	} = $props();
 
 	let expanded = $state(false);
-
-	const environmentSettings = useEnvironmentSettings(() => environmentId);
-	const baseServerUrl = $derived(environmentSettings.current?.values.baseServerUrl ?? 'http://localhost');
 	type PortBadgePort = ContainerPort | ServicePort;
 
 	type NormalizedPort = {
@@ -111,7 +106,7 @@
 						{@const triggerProps = mergeProps(props, {
 							class:
 								'inline-flex h-6.5 shrink-0 items-stretch overflow-hidden rounded-xl border border-border text-xs font-medium transition-colors hover:border-sky/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-							href: toPortHref(p.hostPort!, baseServerUrl),
+							href: toPortHref(p.hostPort!),
 							target: '_blank',
 							rel: 'noopener noreferrer'
 						})}
@@ -138,7 +133,7 @@
 					{/each}
 					<p class="mt-1 text-xs text-muted-foreground">
 						{m.port_link_base_server_url_hint({
-							url: toPortHref(p.hostPort!, baseServerUrl)
+							url: toPortHref(p.hostPort!)
 						})}
 					</p>
 				</WebuiTooltip.Content>

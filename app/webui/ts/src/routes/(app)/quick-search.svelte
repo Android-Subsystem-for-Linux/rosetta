@@ -11,7 +11,6 @@
 	import { m } from '#lib/paraglide/messages.js';
 	import { resourceSearchQuery } from '#lib/query/search.js';
 	import { settingsCategoriesQuery } from '#lib/query/settings.js';
-	import settingsStore from '#lib/stores/config-store.svelte.js';
 	import { environmentStore } from '#lib/stores/environment.store.svelte.js';
 	import userStore from '#lib/stores/user-store.svelte.js';
 	import type { PermissionsManifest } from '#lib/types/role.js';
@@ -22,7 +21,7 @@
 	import { formatShortcutKeys, matchesShortcutEvent } from '#lib/utils/navigation.js';
 	import { debounced } from '#lib/utils/ws.js';
 
-	import { excludedSearchEnvironments, resourceTypes, searchableResourceTypes } from './quick-search-resources';
+	import { resourceTypes, searchableResourceTypes } from './quick-search-resources';
 
 	let {
 		open = $bindable(false),
@@ -74,7 +73,6 @@
 		enabled: open && resourceSearch.length > 0 && activeTypes.length > 0
 	}));
 	const found = $derived(resourceSearch ? resourcesQuery.data : undefined);
-	const excludedEnvironments = $derived(found ? excludedSearchEnvironments(environmentStore.shown, activeTypes) : []);
 	const resourceGroups = $derived(
 		Object.entries(resourceTypes).flatMap(([name, type]) => {
 			const items = (found?.results ?? []).flatMap((result) => {
@@ -130,14 +128,6 @@
 		{#if found?.failedEnvironments.length}
 			<p class="px-4 py-2 text-xs text-muted-foreground" role="status">
 				{m.unavailable_agents()}: {found.failedEnvironments.map((failure) => failure.environment.name).join(', ')}
-			</p>
-		{/if}
-		{#if excludedEnvironments.length}
-			<p class="px-4 py-2 text-xs text-muted-foreground" role="status">
-				{m.all_environments_excluded({
-					count: excludedEnvironments.length,
-					limit: settingsStore.current?.allEnvironmentsLimit ?? 0
-				})}
 			</p>
 		{/if}
 		<Command.Group heading={m.pages()}>

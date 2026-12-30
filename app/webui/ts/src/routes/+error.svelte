@@ -13,4 +13,8 @@
 	);
 </script>
 
-<ErrorView {status} {message} />
+<div
+	class="min-h-dvh pt-(--rosetta-inset-top) pr-(--rosetta-inset-right) pb-(--rosetta-inset-bottom) pl-(--rosetta-inset-left)"
+>
+	<ErrorView {status} {message} />
+</div>

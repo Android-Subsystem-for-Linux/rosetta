@@ -1,6 +1,8 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { createMutation, createQuery, useQueryClient } from '@tanstack/svelte-query';
+	import { watch } from 'runed';
 	import { untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
 
@@ -9,12 +11,13 @@
 	import EnvironmentDestinationSelect from '#lib/components/form/environment-destination-select.svelte';
 	import PruneModePicker from '#lib/components/prune/prune-mode-picker.svelte';
 	import ExpandedSplitPanel from '#lib/components/rosetta/expanded-split-panel.svelte';
+	import { IsSplitLayout } from '#lib/hooks/use-posture.svelte.js';
 	import SettingsRow from '#lib/components/settings/settings-row.svelte';
 	import SettingsSection from '#lib/components/settings/settings-section.svelte';
 	import ImagePullSheet from '#lib/components/sheets/image-pull-sheet.svelte';
-	import * as Dialog from '#lib/components/ui/dialog/index.js';
 	import { displaySize, FileDropZone, MEGABYTE, type FileDropZoneProps } from '#lib/components/ui/file-drop-zone/index.js';
 	import { Progress } from '#lib/components/ui/progress/index.js';
+	import { ResponsiveDialog } from '#lib/components/ui/responsive-dialog/index.js';
 	import { Spinner } from '#lib/components/ui/spinner/index.js';
 	import { CloseIcon, VolumesIcon, LocalFolderComputerIcon, SearchIcon } from '#lib/icons/index.js';
 	import { ResourcePageLayout, type ActionButton, type StatCardConfig } from '#lib/layouts/index.js';
@@ -53,6 +56,15 @@
 	const queryClient = useQueryClient();
 
 	const pageState = new ResourceListPageState(untrack(() => data.imageRequestOptions));
+	const isSplitLayout = new IsSplitLayout();
+	let inspectedId = $state<string | null>(null);
+	watch(
+		() => pageState.scope,
+		() => {
+			inspectedId = null;
+		},
+		{ lazy: true }
+	);
 	let isPullDialogOpen = $state(false);
 	let isRegistrySearchDialogOpen = $state(false);
 	let isUploadDialogOpen = $state(false);
@@ -331,9 +343,7 @@
 			iconColor: 'text-warning'
 		}
 	]);
-	const inspectedImage = $derived(
-		pageState.selectedIds.length === 1 ? images.data.find((item) => rowKey(item) === pageState.selectedIds[0]) : undefined
-	);
+	const inspectedImage = $derived(inspectedId ? images.data.find((item) => rowKey(item) === inspectedId) : undefined);
 	const inspectedImageTitle = $derived.by(() => {
 		if (!inspectedImage) return '';
 		const firstTag = inspectedImage.repoTags?.find((tag) => tag && tag !== '<none>:<none>');
@@ -348,6 +358,25 @@
 		}
 		return inspectedImage.id.replace(/^sha256:/, '').slice(0, 12);
 	});
+	const inspectedImageHref = $derived(
+		inspectedImage
+			? resolve(`/(app)/images/[imageId]?env=${encodeURIComponent(inspectedImage.environmentId)}`, {
+					imageId: inspectedImage.id
+				})
+			: undefined
+	);
+
+	function handleImageRowClick(item: (typeof images.data)[number]) {
+		if (isSplitLayout.current) {
+			inspectedId = rowKey(item);
+			return;
+		}
+		void goto(
+			resolve(`/(app)/images/[imageId]?env=${encodeURIComponent(item.environmentId)}`, {
+				imageId: item.id
+			})
+		);
+	}
 </script>
 
 <ResourcePageLayout title={m.images()} {actionButtons} {statCards}>
@@ -357,13 +386,16 @@
 				<ExpandedSplitPanel
 					detailOpen={!!inspectedImage}
 					detailTitle={inspectedImageTitle}
-					onClose={() => (pageState.selectedIds = [])}
+					detailHref={inspectedImageHref}
+					onClose={() => (inspectedId = null)}
 				>
 					{#snippet list()}
 						<ImageTable
 							images={withFailedEnvironments(images, countFailures)}
 							bind:selectedIds={pageState.selectedIds}
 							bind:requestOptions={pageState.requestOptions}
+							onRowClick={handleImageRowClick}
+							activeRowId={isSplitLayout.current ? inspectedId : null}
 							onRetry={refresh}
 							refreshError={imagesQuery.error}
 						/>
@@ -389,12 +421,14 @@
 										<dd>{inspectedImage.inUse ? m.common_in_use() : m.common_unused()}</dd>
 									</div>
 								</dl>
-								<a
-									href={resolve('/(app)/images/[imageId]', { imageId: inspectedImage.id })}
-									class="inline-flex w-full items-center justify-center rounded-xl bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
-								>
-									{m.common_view_details()}
-								</a>
+								{#if inspectedImageHref}
+									<a
+										href={inspectedImageHref}
+										class="inline-flex w-full items-center justify-center rounded-xl bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+									>
+										{m.common_view_details()}
+									</a>
+								{/if}
 							</div>
 						{/if}
 					{/snippet}
@@ -414,124 +448,121 @@
 			onPullFinished={() => queryClient.invalidateQueries({ queryKey: queryKeys.images.listPrefix(pageState.scope) })}
 		/>
 
-		<Dialog.Root bind:open={isUploadDialogOpen}>
-			<Dialog.Content class="max-w-2xl">
-				<Dialog.Header>
-					<Dialog.Title>{m.images_upload_image()}</Dialog.Title>
-					<Dialog.Description>{m.images_upload_description()}</Dialog.Description>
-				</Dialog.Header>
-				<div class="space-y-4 py-4">
-					<EnvironmentDestinationSelect
-						bind:value={() => uploadEnvironmentId, (value) => (pickedUploadEnvironmentId = value)}
-						permission="images:upload"
-						variant="field"
-					/>
-					<FileDropZone
-						{onUpload}
-						{onFileRejected}
-						maxFileSize={maxUploadSizeMB === undefined ? undefined : maxUploadSizeMB * MEGABYTE}
-						accept=".tar,.tar.gz,.tgz,.tar.xz"
-						maxFiles={10}
-						fileCount={uploadedFiles.length}
-						disabled={isUploading}
-					/>
-					{#if uploadedFiles.length > 0}
-						<div class="flex flex-col gap-2">
-							{#each uploadedFiles as file, i (file.name)}
-								<div class="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 p-3">
-									<div class="flex flex-col">
-										<span class="text-sm font-medium">{file.name}</span>
-										<span class="text-xs text-muted-foreground">{displaySize(file.size)}</span>
-									</div>
-									<WebuiButton
-										action="base"
-										tone="ghost"
-										size="icon"
-										onclick={() => (uploadedFiles = [...uploadedFiles.slice(0, i), ...uploadedFiles.slice(i + 1)])}
-										disabled={isUploading}
-										icon={CloseIcon}
-									/>
+		<ResponsiveDialog
+			bind:open={isUploadDialogOpen}
+			title={m.images_upload_image()}
+			description={m.images_upload_description()}
+			contentClass="sm:max-w-2xl"
+			dismissible={!isUploading}
+		>
+			<div class="space-y-4 py-4">
+				<EnvironmentDestinationSelect
+					bind:value={() => uploadEnvironmentId, (value) => (pickedUploadEnvironmentId = value)}
+					permission="images:upload"
+					variant="field"
+				/>
+				<FileDropZone
+					{onUpload}
+					{onFileRejected}
+					maxFileSize={maxUploadSizeMB === undefined ? undefined : maxUploadSizeMB * MEGABYTE}
+					accept=".tar,.tar.gz,.tgz,.tar.xz"
+					maxFiles={10}
+					fileCount={uploadedFiles.length}
+					disabled={isUploading}
+				/>
+				{#if uploadedFiles.length > 0}
+					<div class="flex flex-col gap-2">
+						{#each uploadedFiles as file, i (file.name)}
+							<div class="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/50 p-3">
+								<div class="flex min-w-0 flex-1 flex-col">
+									<span class="truncate text-sm font-medium">{file.name}</span>
+									<span class="text-xs text-muted-foreground">{displaySize(file.size)}</span>
 								</div>
-							{/each}
-						</div>
-					{/if}
-					{#if isUploading}
-						<div class="flex flex-col gap-2">
-							<div class="flex items-center gap-2 text-sm text-muted-foreground">
-								<Spinner class="size-4" />{m.images_uploading()}
-								{#if uploadProgress}
-									<span class="ml-auto tabular-nums">
-										{Math.round((uploadProgress.bytesDone / uploadProgress.totalBytes) * 100)}%
-									</span>
-								{/if}
+								<WebuiButton
+									action="base"
+									tone="ghost"
+									size="icon"
+									class="touch-hit relative shrink-0"
+									onclick={() => (uploadedFiles = [...uploadedFiles.slice(0, i), ...uploadedFiles.slice(i + 1)])}
+									disabled={isUploading}
+									icon={CloseIcon}
+								/>
 							</div>
+						{/each}
+					</div>
+				{/if}
+				{#if isUploading}
+					<div class="flex flex-col gap-2">
+						<div class="flex items-center gap-2 text-sm text-muted-foreground">
+							<Spinner class="size-4" />{m.images_uploading()}
 							{#if uploadProgress}
-								<Progress value={(uploadProgress.bytesDone / uploadProgress.totalBytes) * 100} class="h-1.5" />
+								<span class="ml-auto tabular-nums">
+									{Math.round((uploadProgress.bytesDone / uploadProgress.totalBytes) * 100)}%
+								</span>
 							{/if}
 						</div>
-					{/if}
-				</div>
-				<div class="flex justify-end gap-3">
-					<WebuiButton
-						action="cancel"
-						onclick={() => {
-							isUploadDialogOpen = false;
-							uploadedFiles = [];
-							pickedUploadEnvironmentId = '';
-						}}
-						disabled={isUploading}
-					/>
-					<WebuiButton
-						action="create"
-						onclick={handleUploadImages}
-						disabled={isUploading || uploadedFiles.length === 0}
-						loading={isUploading}
-						customLabel={m.images_upload_image()}
-					/>
-				</div>
-			</Dialog.Content>
-		</Dialog.Root>
+						{#if uploadProgress}
+							<Progress value={(uploadProgress.bytesDone / uploadProgress.totalBytes) * 100} class="h-1.5" />
+						{/if}
+					</div>
+				{/if}
+			</div>
+			{#snippet footer()}
+				<WebuiButton
+					action="cancel"
+					onclick={() => {
+						isUploadDialogOpen = false;
+						uploadedFiles = [];
+						pickedUploadEnvironmentId = '';
+					}}
+					disabled={isUploading}
+				/>
+				<WebuiButton
+					action="create"
+					onclick={handleUploadImages}
+					disabled={isUploading || uploadedFiles.length === 0}
+					loading={isUploading}
+					customLabel={m.images_upload_image()}
+				/>
+			{/snippet}
+		</ResponsiveDialog>
 
-		<Dialog.Root bind:open={isConfirmPruneDialogOpen}>
-			<Dialog.Content>
-				<Dialog.Header>
-					<Dialog.Title>{m.images_prune_confirm_title()}</Dialog.Title>
-					<Dialog.Description>
-						{m.images_prune_confirm_description({ mode: imagePruneMode })}
-						{acrossEnvironmentsNote(actionEnvironments('images:prune'))}
-					</Dialog.Description>
-				</Dialog.Header>
-				<SettingsSection variant="plain" class="py-4">
-					<SettingsRow
-						class="p-0"
-						label={m.images()}
-						description={m.prune_images_dialog_description()}
-						layout="wide"
-						contentClass="flex justify-center"
-					>
-						{#snippet children({ describedBy })}
-							<PruneModePicker
-								modeOptions={imagePruneModes}
-								bind:value={imagePruneMode}
-								bind:untilValue={imagePruneUntil}
-								disabled={isPruning}
-								aria-describedby={describedBy}
-							/>
-						{/snippet}
-					</SettingsRow>
-				</SettingsSection>
-				<div class="flex justify-end gap-3 pt-6">
-					<WebuiButton action="cancel" onclick={() => (isConfirmPruneDialogOpen = false)} disabled={isPruning} />
-					<WebuiButton
-						action="prune"
-						onclick={handlePruneImages}
-						disabled={isPruning}
-						loading={isPruning}
-						customLabel={m.prune_images()}
-						loadingLabel={m.common_action_pruning()}
-					/>
-				</div>
-			</Dialog.Content>
-		</Dialog.Root>
+		<ResponsiveDialog
+			bind:open={isConfirmPruneDialogOpen}
+			title={m.images_prune_confirm_title()}
+			description={`${m.images_prune_confirm_description({ mode: imagePruneMode })} ${acrossEnvironmentsNote(actionEnvironments('images:prune'))}`.trim()}
+			dismissible={!isPruning}
+		>
+			<SettingsSection variant="plain" class="py-4">
+				<SettingsRow
+					class="p-0"
+					label={m.images()}
+					description={m.prune_images_dialog_description()}
+					layout="wide"
+					contentClass="flex justify-center"
+				>
+					{#snippet children({ describedBy })}
+						<PruneModePicker
+							modeOptions={imagePruneModes}
+							bind:value={imagePruneMode}
+							bind:untilValue={imagePruneUntil}
+							disabled={isPruning}
+							aria-describedby={describedBy}
+						/>
+					{/snippet}
+				</SettingsRow>
+			</SettingsSection>
+			{#snippet footer()}
+				<WebuiButton action="cancel" onclick={() => (isConfirmPruneDialogOpen = false)} disabled={isPruning} />
+				<WebuiButton
+					action="prune"
+					onclick={handlePruneImages}
+					disabled={isPruning}
+					loading={isPruning}
+					customLabel={m.prune_images()}
+					loadingLabel={m.common_action_pruning()}
+				/>
+			{/snippet}
+		</ResponsiveDialog>
 	{/snippet}
 </ResourcePageLayout>

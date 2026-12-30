@@ -20,12 +20,10 @@ import (
 
 	mobyClient "github.com/moby/moby/client"
 
-	apikeyInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/apikey"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/common"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/database"
 	environmentInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/environment"
-	groupInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/group"
 	roleInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/role"
 	sessionInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/session"
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
@@ -52,10 +50,6 @@ func setupAuthServiceTestDB(t *testing.T) *database.DB {
 		&environmentInternal.Environment{},
 		&roleInternal.Role{},
 		&roleInternal.UserRoleAssignment{},
-		&groupInternal.GroupMember{},
-		&groupInternal.GroupRoleAssignment{},
-		&apikeyInternal.ApiKey{},
-		&roleInternal.ApiKeyPermission{},
 	))
 	return &database.DB{DB: db}
 }
@@ -65,9 +59,8 @@ func newAuthTestUserService(t *testing.T, db *database.DB) *userInternal.UserSer
 	roles := roleInternal.NewRoleService(db)
 	t.Cleanup(roles.Stop)
 	users := userInternal.NewUserService(userInternal.UserServiceParams{
-		DB:                   db,
-		RoleService:          roles,
-		RevokeSessionsExcept: sessionInternal.RevokeAllUserSessionsExceptInDB,
+		DB:          db,
+		RoleService: roles,
 	})
 	t.Cleanup(users.Stop)
 	return users
@@ -225,13 +218,12 @@ func TestVerifyToken_ValidClaims(t *testing.T) {
 	s.sessionService = sessionInternal.NewSessionService(db)
 
 	localUser := &userInternal.User{
-		ID:          "u123",
+		BaseModel:   database.BaseModel{ID: "u123"},
 		Username:    "alice",
 		Email:       new("a@example.com"),
 		DisplayName: new("Alice"),
 	}
-	_, err := userSvc.CreateUser(t.Context(), localUser)
-	require.NoError(t, err)
+	require.NoError(t, db.Create(localUser).Error)
 
 	exp := time.Now().Add(5 * time.Minute)
 	localSession, _ := createTestSession(t, db, "u123", exp)
@@ -288,16 +280,15 @@ func TestVerifyToken_Expired(t *testing.T) {
 	s.sessionService = sessionInternal.NewSessionService(db)
 
 	localUser := &userInternal.User{
-		ID:       "u1",
-		Username: "bob",
+		BaseModel: database.BaseModel{ID: "u1"},
+		Username:  "bob",
 	}
-	_, err := userSvc.CreateUser(t.Context(), localUser)
-	require.NoError(t, err)
+	require.NoError(t, db.Create(localUser).Error)
 
 	exp := time.Now().Add(-1 * time.Minute)
 	token := makeAccessToken(t, s.signingKey, "access", "u1", "bob", []string{"user"}, "", "", exp)
 
-	_, _, _, err = s.VerifyToken(t.Context(), token)
+	_, _, _, err := s.VerifyToken(t.Context(), token)
 
 	assert.ErrorIs(t, err, common.ErrExpiredToken,
 		"want ErrExpiredToken, got %v", err)
@@ -363,11 +354,10 @@ func TestRefreshToken_Valid(t *testing.T) {
 	s.sessionService = sessionInternal.NewSessionService(db)
 
 	localUser := &userInternal.User{
-		ID:       "u-refresh",
-		Username: "refresh-user",
+		BaseModel: database.BaseModel{ID: "u-refresh"},
+		Username:  "refresh-user",
 	}
-	_, err = userSvc.CreateUser(t.Context(), localUser)
-	require.NoError(t, err)
+	require.NoError(t, db.Create(localUser).Error)
 
 	exp := time.Now().Add(5 * time.Minute)
 	localSession, refreshJTI := createTestSession(t, db, "u-refresh", exp)
@@ -404,11 +394,10 @@ func TestRefreshToken_VersionMismatchRotates(t *testing.T) {
 	s.sessionService = sessionInternal.NewSessionService(db)
 
 	localUser := &userInternal.User{
-		ID:       "u-versionmismatch",
-		Username: "versionmismatch-user",
+		BaseModel: database.BaseModel{ID: "u-versionmismatch"},
+		Username:  "versionmismatch-user",
 	}
-	_, err = userSvc.CreateUser(t.Context(), localUser)
-	require.NoError(t, err)
+	require.NoError(t, db.Create(localUser).Error)
 
 	exp := time.Now().Add(5 * time.Minute)
 	localSession, refreshJTI := createTestSession(t, db, localUser.ID, exp)
@@ -462,11 +451,10 @@ func TestVerifyToken_RejectsRevokedSession(t *testing.T) {
 	s.sessionService = sessionInternal.NewSessionService(db)
 
 	localUser := &userInternal.User{
-		ID:       "u-revoked",
-		Username: "revoked-user",
+		BaseModel: database.BaseModel{ID: "u-revoked"},
+		Username:  "revoked-user",
 	}
-	_, err := userSvc.CreateUser(t.Context(), localUser)
-	require.NoError(t, err)
+	require.NoError(t, db.Create(localUser).Error)
 
 	exp := time.Now().Add(5 * time.Minute)
 	localSession, _ := createTestSession(t, db, localUser.ID, exp)
@@ -499,15 +487,14 @@ func TestVerifyToken_RejectsMissingSessionID(t *testing.T) {
 	s.sessionService = sessionInternal.NewSessionService(db)
 
 	localUser := &userInternal.User{
-		ID:       "u-no-sid",
-		Username: "no-sid-user",
+		BaseModel: database.BaseModel{ID: "u-no-sid"},
+		Username:  "no-sid-user",
 	}
-	_, err := userSvc.CreateUser(t.Context(), localUser)
-	require.NoError(t, err)
+	require.NoError(t, db.Create(localUser).Error)
 
 	token := makeAccessToken(t, s.signingKey, "access", localUser.ID, localUser.Username, []string{"user"}, "", "", time.Now().Add(5*time.Minute))
 
-	_, _, _, err = s.VerifyToken(t.Context(), token)
+	_, _, _, err := s.VerifyToken(t.Context(), token)
 	require.ErrorIs(t, err, common.ErrTokenValidation)
 }
 
@@ -520,18 +507,17 @@ func TestRevokeSessionThenVerifyTokenFails(t *testing.T) {
 	s.sessionService = sessionInternal.NewSessionService(db)
 
 	localUser := &userInternal.User{
-		ID:       "u-logout",
-		Username: "logout-user",
+		BaseModel: database.BaseModel{ID: "u-logout"},
+		Username:  "logout-user",
 	}
-	_, err := userSvc.CreateUser(t.Context(), localUser)
-	require.NoError(t, err)
+	require.NoError(t, db.Create(localUser).Error)
 
 	exp := time.Now().Add(5 * time.Minute)
 	localSession, _ := createTestSession(t, db, localUser.ID, exp)
 	token := makeAccessToken(t, s.signingKey, "access", localUser.ID, localUser.Username, []string{"user"}, "", "", exp, localSession.ID)
 	require.NoError(t, s.RevokeSession(t.Context(), localSession.ID))
 
-	_, _, _, err = s.VerifyToken(t.Context(), token)
+	_, _, _, err := s.VerifyToken(t.Context(), token)
 	require.ErrorIs(t, err, common.ErrSessionRevoked)
 }
 
@@ -544,17 +530,16 @@ func TestVerifyToken_RejectsRevokedCachedSession(t *testing.T) {
 	s.sessionService = sessionInternal.NewSessionService(db)
 
 	localUser := &userInternal.User{
-		ID:       "u-cached-revoked",
-		Username: "cached-revoked-user",
+		BaseModel: database.BaseModel{ID: "u-cached-revoked"},
+		Username:  "cached-revoked-user",
 	}
-	_, err := userSvc.CreateUser(t.Context(), localUser)
-	require.NoError(t, err)
+	require.NoError(t, db.Create(localUser).Error)
 
 	exp := time.Now().Add(5 * time.Minute)
 	sessionRecord, _ := createTestSession(t, db, localUser.ID, exp)
 	token := makeAccessToken(t, s.signingKey, "access", localUser.ID, localUser.Username, []string{"user"}, "", "", exp, sessionRecord.ID)
 
-	_, _, _, err = s.VerifyToken(t.Context(), token)
+	_, _, _, err := s.VerifyToken(t.Context(), token)
 	require.NoError(t, err)
 	require.NoError(t, s.RevokeSession(t.Context(), sessionRecord.ID))
 
@@ -574,11 +559,10 @@ func TestRefreshToken_RotatesJTI(t *testing.T) {
 	s.sessionService = sessionInternal.NewSessionService(db)
 
 	localUser := &userInternal.User{
-		ID:       "u-rotate",
-		Username: "rotate-user",
+		BaseModel: database.BaseModel{ID: "u-rotate"},
+		Username:  "rotate-user",
 	}
-	_, err = userSvc.CreateUser(t.Context(), localUser)
-	require.NoError(t, err)
+	require.NoError(t, db.Create(localUser).Error)
 
 	exp := time.Now().Add(5 * time.Minute)
 	localSession, refreshJTI := createTestSession(t, db, localUser.ID, exp)
@@ -604,11 +588,10 @@ func TestRefreshToken_AcceptsBrowserRefreshToken(t *testing.T) {
 	s.sessionService = sessionInternal.NewSessionService(db)
 
 	localUser := &userInternal.User{
-		ID:       "u-browser-refresh",
-		Username: "browser-refresh-user",
+		BaseModel: database.BaseModel{ID: "u-browser-refresh"},
+		Username:  "browser-refresh-user",
 	}
-	_, err = userSvc.CreateUser(t.Context(), localUser)
-	require.NoError(t, err)
+	require.NoError(t, db.Create(localUser).Error)
 
 	exp := time.Now().Add(5 * time.Minute)
 	localSession, refreshJTI := createTestSession(t, db, localUser.ID, exp)
@@ -626,7 +609,7 @@ func TestRefreshToken_AcceptsBrowserRefreshToken(t *testing.T) {
 	_, err = s.RefreshToken(t.Context(), first.BrowserRefresh, types.SessionMeta{})
 	require.ErrorIs(t, err, common.ErrInvalidToken)
 
-	require.NoError(t, s.RevokeSessionByRefreshToken(t.Context(), second.BrowserRefresh))
+	require.NoError(t, s.RevokeSession(t.Context(), localSession.ID))
 	_, err = s.RefreshToken(t.Context(), second.BrowserRefresh, types.SessionMeta{})
 	require.ErrorIs(t, err, common.ErrSessionRevoked)
 }
@@ -643,11 +626,10 @@ func TestRefreshToken_RejectsRevokedSession(t *testing.T) {
 	s.sessionService = sessionInternal.NewSessionService(db)
 
 	localUser := &userInternal.User{
-		ID:       "u-refresh-revoked",
-		Username: "refresh-revoked-user",
+		BaseModel: database.BaseModel{ID: "u-refresh-revoked"},
+		Username:  "refresh-revoked-user",
 	}
-	_, err = userSvc.CreateUser(t.Context(), localUser)
-	require.NoError(t, err)
+	require.NoError(t, db.Create(localUser).Error)
 
 	exp := time.Now().Add(5 * time.Minute)
 	localSession, refreshJTI := createTestSession(t, db, localUser.ID, exp)
@@ -656,89 +638,6 @@ func TestRefreshToken_RejectsRevokedSession(t *testing.T) {
 
 	_, err = s.RefreshToken(t.Context(), token, types.SessionMeta{})
 	require.ErrorIs(t, err, common.ErrSessionRevoked)
-}
-
-func TestChangePassword_RevokesAllSessions(t *testing.T) {
-	db := setupAuthServiceTestDB(t)
-	userSvc := newAuthTestUserService(t, db)
-
-	settingsSvc, err := newSettingsServiceForAuthTest(t, t.Context(), db)
-	require.NoError(t, err)
-	s := newTestAuthService(t)
-	s.userService = userSvc
-	s.settingsService = settingsSvc
-	s.sessionService = sessionInternal.NewSessionService(db)
-
-	passwordHash, err := userSvc.HashPassword(t.Context(), "old-password")
-	require.NoError(t, err)
-	localUser := &userInternal.User{
-		ID:           "u-password",
-		Username:     "password-user",
-		PasswordHash: passwordHash,
-	}
-	_, err = userSvc.CreateUser(t.Context(), localUser)
-	require.NoError(t, err)
-
-	sessionA, _ := createTestSession(t, db, localUser.ID, time.Now().Add(time.Hour))
-	sessionB, _ := createTestSession(t, db, localUser.ID, time.Now().Add(time.Hour))
-
-	require.NoError(t, s.ChangePassword(t.Context(), ChangePasswordRequest{
-		UserID:          localUser.ID,
-		CurrentPassword: "old-password",
-		NewPassword:     "New-password1!",
-	}))
-
-	sessionA, err = s.sessionService.GetSessionByID(t.Context(), sessionA.ID)
-	require.NoError(t, err)
-	sessionB, err = s.sessionService.GetSessionByID(t.Context(), sessionB.ID)
-	require.NoError(t, err)
-	require.NotNil(t, sessionA.RevokedAt)
-	require.NotNil(t, sessionB.RevokedAt)
-}
-
-func TestChangePassword_KeepsCurrentSessionAlive(t *testing.T) {
-	db := setupAuthServiceTestDB(t)
-	userSvc := newAuthTestUserService(t, db)
-
-	settingsSvc, err := newSettingsServiceForAuthTest(t, t.Context(), db)
-	require.NoError(t, err)
-	s := newTestAuthService(t)
-	s.userService = userSvc
-	s.settingsService = settingsSvc
-	s.sessionService = sessionInternal.NewSessionService(db)
-
-	passwordHash, err := userSvc.HashPassword(t.Context(), "old-password")
-	require.NoError(t, err)
-	localUser := &userInternal.User{
-		ID:                     "u-keep",
-		Username:               "keep-user",
-		PasswordHash:           passwordHash,
-		RequiresPasswordChange: true,
-	}
-	_, err = userSvc.CreateUser(t.Context(), localUser)
-	require.NoError(t, err)
-
-	current, _ := createTestSession(t, db, localUser.ID, time.Now().Add(time.Hour))
-	other, _ := createTestSession(t, db, localUser.ID, time.Now().Add(time.Hour))
-
-	require.NoError(t, s.ChangePassword(t.Context(), ChangePasswordRequest{
-		UserID:           localUser.ID,
-		CurrentPassword:  "old-password",
-		NewPassword:      "New-password1!",
-		CurrentSessionID: current.ID,
-	}))
-
-	current, err = s.sessionService.GetSessionByID(t.Context(), current.ID)
-	require.NoError(t, err)
-	other, err = s.sessionService.GetSessionByID(t.Context(), other.ID)
-	require.NoError(t, err)
-	require.Nil(t, current.RevokedAt, "current session should remain active")
-	require.NotNil(t, other.RevokedAt, "other sessions should be revoked")
-
-	reloaded, err := userSvc.GetUserByID(t.Context(), localUser.ID)
-	require.NoError(t, err)
-	require.False(t, reloaded.RequiresPasswordChange)
-	require.NoError(t, s.RequirePasswordChanged(reloaded, "create-user"))
 }
 
 func TestRequirePasswordChanged(t *testing.T) {
@@ -751,11 +650,10 @@ func TestRequirePasswordChanged(t *testing.T) {
 	}{
 		{name: "flagged user reads own identity", user: &userInternal.User{RequiresPasswordChange: true}, operationID: "get-current-user"},
 		{name: "flagged user loads bootstrap", user: &userInternal.User{RequiresPasswordChange: true}, operationID: "get-session-bootstrap"},
-		{name: "flagged user changes password", user: &userInternal.User{RequiresPasswordChange: true}, operationID: "change-password"},
-		{name: "flagged user logs out", user: &userInternal.User{RequiresPasswordChange: true}, operationID: "logout"},
-		{name: "flagged user creates user", user: &userInternal.User{RequiresPasswordChange: true}, operationID: "create-user", wantErr: common.ErrForbidden},
+		{name: "flagged user reads permissions manifest", user: &userInternal.User{RequiresPasswordChange: true}, operationID: "get-permissions-manifest"},
+		{name: "flagged user on other operation", user: &userInternal.User{RequiresPasswordChange: true}, operationID: "list-containers", wantErr: common.ErrForbidden},
 		{name: "flagged user on echo route", user: &userInternal.User{RequiresPasswordChange: true}, wantErr: common.ErrForbidden},
-		{name: "unflagged user creates user", user: &userInternal.User{}, operationID: "create-user"},
+		{name: "unflagged user on other operation", user: &userInternal.User{}, operationID: "list-containers"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -786,73 +684,6 @@ func TestRefreshToken_RejectsNonHMACAlg(t *testing.T) {
 		"want common.ErrInvalidToken, got %v", err)
 }
 
-func TestAuthenticateLocalPrimary_EmailFallback(t *testing.T) {
-	db := setupAuthServiceTestDB(t)
-	userSvc := newAuthTestUserService(t, db)
-
-	settingsSvc, err := newSettingsServiceForAuthTest(t, t.Context(), db)
-	require.NoError(t, err)
-	s := newTestAuthService(t)
-	s.userService = userSvc
-	s.settingsService = settingsSvc
-
-	hash, err := userSvc.HashPassword(t.Context(), "hunter22!")
-	require.NoError(t, err)
-	dupHash, err := userSvc.HashPassword(t.Context(), "dup-two-pass!")
-	require.NoError(t, err)
-	for _, u := range []*userInternal.User{
-		{ID: "u-email-login", Username: "bob", Email: new("bob@example.com"), PasswordHash: hash},
-		{ID: "u-dup-1", Username: "dup1", Email: new("dup@example.com"), PasswordHash: hash},
-		{ID: "u-carol", Username: "carol@example.com", Email: new("carol@example.com"), PasswordHash: hash},
-		{ID: "u-col-a", Username: "owner@example.com", PasswordHash: hash},
-		{ID: "u-col-b", Username: "colb", Email: new("owner@example.com"), PasswordHash: dupHash},
-	} {
-		_, err = userSvc.CreateUser(t.Context(), u)
-		require.NoError(t, err)
-	}
-
-	require.NoError(t, db.Create(&userInternal.User{ID: "u-unicode", Username: "José", Email: new("josé@example.com"), PasswordHash: hash}).Error)
-	require.NoError(t, db.Create(&userInternal.User{ID: "u-decomposed", Username: "Jose\u0301", Email: new("jose\u0301@example.com"), PasswordHash: hash}).Error)
-	require.NoError(t, db.Create(&userInternal.User{ID: "u-dup-2", Username: "dup2", Email: new("dup@example.com"), PasswordHash: dupHash}).Error)
-	require.NoError(t, db.Create(&userInternal.User{
-		ID: "u-legacy-spaces", Username: " Jose\u0301 ", Email: new(" spaced@example.com "), PasswordHash: hash,
-	}).Error)
-
-	tests := []struct {
-		wantErr  error
-		name     string
-		login    string
-		password string
-		wantID   string
-	}{
-		{name: "composed username", login: "José", password: "hunter22!", wantID: "u-unicode"},
-		{name: "decomposed username stays distinct", login: "Jose\u0301", password: "hunter22!", wantID: "u-decomposed"},
-		{name: "composed email", login: "josé@example.com", password: "hunter22!", wantID: "u-unicode"},
-		{name: "decomposed email stays distinct", login: "jose\u0301@example.com", password: "hunter22!", wantID: "u-decomposed"},
-		{name: "legacy username whitespace", login: " Jose\u0301 ", password: "hunter22!", wantID: "u-legacy-spaces"},
-		{name: "legacy email whitespace", login: " spaced@example.com ", password: "hunter22!", wantID: "u-legacy-spaces"},
-		{name: "username whitespace is not a new alias", login: " José ", password: "hunter22!", wantErr: ErrInvalidCredentials},
-		{name: "email whitespace is not a new alias", login: " josé@example.com ", password: "hunter22!", wantErr: ErrInvalidCredentials},
-		{name: "password not trimmed", login: "José", password: " hunter22! ", wantErr: ErrInvalidCredentials},
-		{name: "email resolves user", login: "bob@example.com", password: "hunter22!", wantID: "u-email-login"},
-		{name: "unknown email", login: "nobody@example.com", password: "hunter22!", wantErr: ErrInvalidCredentials},
-		{name: "duplicate email rejected", login: "dup@example.com", password: "dup-two-pass!", wantErr: ErrInvalidCredentials},
-		{name: "username equal to own email", login: "carol@example.com", password: "hunter22!", wantID: "u-carol"},
-		{name: "username-email collision rejected", login: "owner@example.com", password: "dup-two-pass!", wantErr: ErrInvalidCredentials},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got, authenticateLocalPrimaryErr := s.AuthenticateLocalPrimary(t.Context(), tc.login, tc.password)
-			if tc.wantErr != nil {
-				require.ErrorIs(t, authenticateLocalPrimaryErr, tc.wantErr)
-				return
-			}
-			require.NoError(t, authenticateLocalPrimaryErr)
-			require.Equal(t, tc.wantID, got.ID)
-		})
-	}
-}
-
 func TestGetSessionBootstrap(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -879,11 +710,10 @@ func TestGetSessionBootstrap(t *testing.T) {
 			db := setupAuthServiceTestDB(t)
 			userSvc := newAuthTestUserService(t, db)
 
-			_, err := userSvc.CreateUser(t.Context(), &userInternal.User{
-				ID:       "u-bootstrap",
-				Username: "bootstrap",
-			})
-			require.NoError(t, err)
+			require.NoError(t, db.Create(&userInternal.User{
+				BaseModel: database.BaseModel{ID: "u-bootstrap"},
+				Username:  "bootstrap",
+			}).Error)
 			require.NoError(t, db.Create(&[]environmentInternal.Environment{
 				{ID: "env-a", Name: "A", Enabled: true},
 				{ID: "env-b", Name: "B", Enabled: true},

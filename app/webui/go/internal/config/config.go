@@ -42,7 +42,6 @@ type (
 		TLSKeyFile           string         `env:"WEBUI_TLS_KEY_FILE" default:""`
 		Environment          AppEnvironment `env:"WEBUI_ENVIRONMENT" default:"production"`
 		EncryptionKey        string         `env:"WEBUI_ENCRYPTION_KEY" default:"" options:"file"`
-		AdminStaticAPIKey    string         `env:"WEBUI_ADMIN_STATIC_API_KEY" default:"" options:"file"`
 		DefaultAdminUsername string         `env:"WEBUI_DEFAULT_ADMIN_USERNAME" default:"rosetta"`
 		DefaultAdminPassword string         `env:"WEBUI_DEFAULT_ADMIN_PASSWORD" default:"" options:"file"`
 		DockerConfig         string         `env:"DOCKER_CONFIG" default:""`

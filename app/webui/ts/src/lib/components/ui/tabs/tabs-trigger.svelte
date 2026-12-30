@@ -18,7 +18,7 @@
 <TabsPrimitive.Trigger
 	bind:ref
 	class={cn(
-		'inline-flex items-center justify-center gap-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground ring-offset-background transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50',
+		'inline-flex items-center justify-center gap-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground ring-offset-background transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 pointer-coarse:min-h-touch-target',
 		variant !== 'underline' &&
 			'rounded-sm px-3 py-1.5 hover:text-primary-text data-[state=active]:bg-primary/30 data-[state=active]:text-foreground data-[state=active]:shadow-sm data-[state=active]:ring-1 data-[state=active]:ring-primary/60',
 		variant === 'underline' &&

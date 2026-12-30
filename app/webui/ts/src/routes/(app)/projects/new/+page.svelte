@@ -417,43 +417,50 @@
 	</div>
 {/snippet}
 
+{#snippet workspaceLayoutSwitch(id: string)}
+	<div class="flex shrink-0 items-center gap-2">
+		<label for={id} class="cursor-pointer text-xs text-muted-foreground" title={m.project_view_description()}>
+			{m.workspace()}
+		</label>
+		<Switch
+			{id}
+			checked={layoutMode === 'tree'}
+			aria-label={m.project_view_description()}
+			onCheckedChange={(checked) => {
+				layoutMode = checked ? 'tree' : 'classic';
+				workspaceDraft.openTab('compose');
+			}}
+		/>
+	</div>
+{/snippet}
+
 <div class="flex h-full min-h-0 flex-col">
-	<div class="sticky top-0 mb-2 border-b">
-		<div class="mx-auto flex h-16 max-w-full items-center justify-between gap-4 px-6">
-			<div class="flex items-center gap-4">
+	<div
+		class="sticky top-(--rosetta-inset-top) z-(--webui-z-sticky) -mx-3 mb-2 border-b bg-background/95 backdrop-blur-sm sm:mx-0 desktop-layout:top-0"
+	>
+		<div class="mx-auto flex h-14 max-w-full items-center justify-between gap-2 px-2 sm:h-16 sm:gap-4 sm:px-6">
+			<div class="flex min-w-0 items-center gap-2 sm:gap-4">
 				<WebuiButton
 					action="base"
 					tone="ghost"
 					href="/projects"
-					class="gap-2 bg-transparent"
-					icon={ArrowLeftIcon}
-					customLabel={m.common_back()}
-				/>
+					aria-label={m.common_back()}
+					title={m.common_back()}
+					class="shrink-0 gap-2 bg-transparent max-sm:px-2"
+				>
+					<ArrowLeftIcon class="size-4" />
+					<span class="hidden sm:inline">{m.common_back()}</span>
+				</WebuiButton>
 				<div class="hidden h-4 w-px bg-border sm:block"></div>
-				<div class="hidden items-center gap-3 sm:flex">
+				<div class="hidden min-w-0 items-center gap-3 sm:flex">
 					{@render projectNameField('inline')}
 					<ProjectTagEditor bind:tags={newProjectTags} availableTags={availableProjectTags} canEdit={!ui.saving} />
 				</div>
 			</div>
 
-			<div class="flex items-center gap-2">
-				<div class="mr-2 flex items-center gap-2">
-					<label
-						for="new-project-layout-mode-toggle"
-						class="cursor-pointer text-xs text-muted-foreground"
-						title={m.project_view_description()}
-					>
-						{m.workspace()}
-					</label>
-					<Switch
-						id="new-project-layout-mode-toggle"
-						checked={layoutMode === 'tree'}
-						aria-label={m.project_view_description()}
-						onCheckedChange={(checked) => {
-							layoutMode = checked ? 'tree' : 'classic';
-							workspaceDraft.openTab('compose');
-						}}
-					/>
+			<div class="flex shrink-0 items-center gap-2">
+				<div class="mr-2 hidden sm:flex">
+					{@render workspaceLayoutSwitch('new-project-layout-mode-toggle')}
 				</div>
 				<ComposeCreateMenu
 					tooltipOpen={!effectiveName && !createMenuBusy ? undefined : false}
@@ -495,9 +502,12 @@
 	<div class="flex min-h-0 flex-1 overflow-hidden">
 		<div class="mx-auto h-full w-full max-w-full min-w-0">
 			<div class="flex h-full min-h-0 flex-col gap-4">
-				<div class="flex shrink-0 items-center justify-between gap-2 px-1 py-2 sm:hidden">
+				<div class="flex shrink-0 flex-wrap items-center justify-between gap-2 px-1 py-2 sm:hidden">
 					{@render projectNameField('block')}
-					<ProjectTagEditor bind:tags={newProjectTags} availableTags={availableProjectTags} canEdit={!ui.saving} class="shrink-0" />
+					<div class="flex shrink-0 items-center gap-3">
+						{@render workspaceLayoutSwitch('new-project-layout-mode-toggle-mobile')}
+						<ProjectTagEditor bind:tags={newProjectTags} availableTags={availableProjectTags} canEdit={!ui.saving} class="shrink-0" />
+					</div>
 				</div>
 
 				{#if loadNotices.length > 0}

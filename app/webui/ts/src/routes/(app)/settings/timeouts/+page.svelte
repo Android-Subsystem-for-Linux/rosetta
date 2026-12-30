@@ -17,7 +17,6 @@
 		'httpClientTimeout',
 		'registryTimeout',
 		'registryTagTimeout',
-		'proxyRequestTimeout',
 		'containerOperationTimeout',
 		'imageOperationTimeout',
 		'volumeOperationTimeout',
@@ -26,7 +25,7 @@
 		'gitSyncTimeout'
 	]}
 >
-	{#snippet content({ formInputs, mixed, lock })}
-		<TimeoutsTab {formInputs} {mixed} {lock} />
+	{#snippet content({ formInputs, lock })}
+		<TimeoutsTab {formInputs} {lock} />
 	{/snippet}
 </EnvironmentSettingsPage>

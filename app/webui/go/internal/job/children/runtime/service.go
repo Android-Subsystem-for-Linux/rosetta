@@ -125,7 +125,6 @@ func ProjectRunOutcome(run types.SchedulerRun) types.SchedulerRun {
 	return types.SchedulerRun{ //exhaustruct:enforce
 		ActivityEnvironmentID: run.ActivityEnvironmentID,
 		ActivityID:            run.ActivityID,
-		RequestedWithKey:      run.RequestedWithKey,
 		ID:                    run.ID,
 		JobID:                 run.JobID,
 		EnvironmentID:         run.EnvironmentID,

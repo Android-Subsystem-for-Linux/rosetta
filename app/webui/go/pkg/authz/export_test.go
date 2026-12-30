@@ -18,12 +18,12 @@ func TestBuildPermissionExport(t *testing.T) {
 	}
 
 	huma.Register(api, huma.Operation{
-		OperationID: "list-users",
+		OperationID: "list-templates",
 		Method:      http.MethodGet,
-		Path:        "/users",
-		Summary:     "List users",
-		Tags:        []string{"Users"},
-		Metadata:    map[string]any{MetaRequiredPermission: PermUsersList},
+		Path:        "/templates",
+		Summary:     "List templates",
+		Tags:        []string{"Templates"},
+		Metadata:    map[string]any{MetaRequiredPermission: PermTemplatesList},
 	}, handler)
 	huma.Register(api, huma.Operation{
 		OperationID: "backup-action",
@@ -167,12 +167,12 @@ func TestBuildPermissionExport(t *testing.T) {
 		},
 		{
 			Method:      http.MethodGet,
-			Path:        "/users",
-			OperationID: "list-users",
-			Summary:     "List users",
-			Tags:        []string{"Users"},
+			Path:        "/templates",
+			OperationID: "list-templates",
+			Summary:     "List templates",
+			Tags:        []string{"Templates"},
 			Access:      EndpointAccessPermission,
-			Permission:  PermUsersList,
+			Permission:  PermTemplatesList,
 		},
 		{
 			Method:      http.MethodGet,
@@ -193,11 +193,11 @@ func TestBuildPermissionExport(t *testing.T) {
 	require.Equal(t, []PermissionExportEndpointRef{
 		{
 			Method:      http.MethodGet,
-			Path:        "/users",
-			OperationID: "list-users",
-			Summary:     "List users",
+			Path:        "/templates",
+			OperationID: "list-templates",
+			Summary:     "List templates",
 		},
-	}, actions[PermUsersList].Endpoints)
+	}, actions[PermTemplatesList].Endpoints)
 	require.Equal(t, []PermissionExportEndpointRef{
 		{
 			Method:      http.MethodPost,
@@ -233,12 +233,12 @@ func TestBuildPermissionExport(t *testing.T) {
 			Condition: new(diagnosticsConditions[0]),
 		},
 	}, actions[PermDiagnosticsProfile].Endpoints)
-	require.Equal(t, []string{PermUsersList}, actions[PermUsersRead].Requires)
-	require.Contains(t, actions[PermUsersCreate].RequiresExpanded, PermUsersList)
-	require.NotContains(t, actions[PermUsersCreate].RequiresExpanded, PermUsersCreate)
+	require.Equal(t, []string{PermTemplatesList}, actions[PermTemplatesRead].Requires)
+	require.Contains(t, actions[PermTemplatesCreate].RequiresExpanded, PermTemplatesList)
+	require.NotContains(t, actions[PermTemplatesCreate].RequiresExpanded, PermTemplatesCreate)
 
-	require.Contains(t, export.UnreferencedPermissions, PermUsersDelete)
-	require.NotContains(t, export.UnreferencedPermissions, PermUsersList)
+	require.Contains(t, export.UnreferencedPermissions, PermTemplatesDelete)
+	require.NotContains(t, export.UnreferencedPermissions, PermTemplatesList)
 	require.NotContains(t, export.UnreferencedPermissions, PermSystemBackupsRestore)
 	require.NotContains(t, export.UnreferencedPermissions, PermContainersLogs)
 	require.NotContains(t, export.UnreferencedPermissions, PermImagesPush)

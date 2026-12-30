@@ -6,7 +6,6 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import android.view.Window
-import android.webkit.CookieManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
@@ -15,27 +14,22 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import com.github.asl.binder.BinderRpc
 import com.github.asl.dashboard.proto.ViewportUpdate
+import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.grpcjsb.webview.WebViewOriginPolicy
 import com.github.asl.process.Supervisor
-import com.github.asl.process.SupervisorClient
 import com.github.asl.rosetta.di.ProcessScope
 import com.github.asl.rosetta.webui.WebUiClient
 import com.github.asl.rosetta.webui.WebUiControl
 import com.github.asl.startup.StartupEngine
 import com.github.asl.sys.engine.EngineControl
-import com.github.asl.sys.engine.EngineControlBinder
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,11 +38,6 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 
 /**
  * Process-scoped UI coordinator bridging [com.github.asl.rosetta.MainFragment] and the
@@ -119,19 +108,21 @@ class DashboardHost @Inject constructor(
         val schemeKnown: Boolean = false,
     )
 
-    /** Safe-area, hinge, posture, and typography scale CSS state sent to the dashboard document. */
+    /** Safe-area, hinge, posture, IME, and typography scale CSS state sent to the dashboard. */
     data class ViewportState(
         val insets: Map<String, String> = emptyMap(),
         val hinge: Map<String, String> = emptyMap(),
         val posture: String = "flat",
         val systemDark: Boolean = false,
-        val fontScale: Float = DEFAULT_FONT_SCALE,
+        val fontScale: Float = DashboardShellActions.DEFAULT_FONT_SCALE,
+        val imeOpen: Boolean = false,
     ) {
         fun toProto(): ViewportUpdate = ViewportUpdate.newBuilder()
             .putAllCssProperties(insets + hinge)
             .putCssProperties("--rosetta-font-scale", String.format(Locale.US, "%.3f", fontScale))
             .setPosture(posture)
             .setSystemDark(systemDark)
+            .setImeOpen(imeOpen)
             .build()
     }
 
@@ -139,9 +130,7 @@ class DashboardHost @Inject constructor(
     private val _surfaceState = MutableStateFlow(BrowserSurfaceState())
     private val viewportState = MutableStateFlow(ViewportState())
     private val _pageFailure = MutableStateFlow<Exception?>(null)
-    private val connectionLock = Any()
-    private var connectionGeneration = 0L
-    private var activeConnection: EngineConnection? = null
+    private val engineConnector = DashboardEngineConnector()
 
     private var ui: UiHost? = null
     private var container: FrameLayout? = null
@@ -151,6 +140,24 @@ class DashboardHost @Inject constructor(
     private var bridge: DashboardBridge? = null
     private var freshSessionPending = false
     private var handedOver = false
+
+    private val backendRecovery = DashboardBackendRecovery(
+        mainScope = mainScope,
+        isHandedOver = { handedOver },
+        isUiStarted = ::isUiStarted,
+        activeSession = { activeSession },
+        currentLastUrl = { browser?.lastUrl },
+        onPrepareRecovery = ::prepareBackendRecovery,
+        reloadDashboard = {
+            startupEngine.awaitTask<DashboardBridge>(DashboardStartupTasks.TASK_DASHBOARD_LOAD)
+        },
+        onRecoveryFailed = ::onBackendRecoveryFailed,
+        syncCookies = { origin, cookies ->
+            val activeBrowser = browser ?: return@DashboardBackendRecovery false
+            DashboardShellActions.syncResponseCookies(activeBrowser.cookieManager, origin, cookies)
+            true
+        },
+    )
 
     val surfaceState: StateFlow<BrowserSurfaceState> = _surfaceState.asStateFlow()
     val pageFailure: StateFlow<Exception?> = _pageFailure.asStateFlow()
@@ -166,6 +173,7 @@ class DashboardHost @Inject constructor(
         get() {
             val activeBrowser = browser ?: return false
             return handedOver && page != null &&
+                !backendRecovery.hasPendingOrActiveRecovery &&
                 (activeBrowser.isShowing || activeBrowser.hasRestorePending) &&
                 activeSession?.isAlive() == true
         }
@@ -182,55 +190,17 @@ class DashboardHost @Inject constructor(
                 bridge?.sendViewport(viewport.toProto())
             }
         }
+        mainScope.launch {
+            WebUiClient.state.collect(backendRecovery::onWebUiStateChanged)
+        }
     }
 
     fun isSameOrigin(uri: Uri): Boolean = activeOriginPolicy?.matches(uri) == true
 
-    internal suspend fun connectEngine(): EngineConnection {
-        val generation = synchronized(connectionLock) { connectionGeneration }
-        val lease = SupervisorClient.acquire(startForeground = true)
-        val connection = try {
-            val supervisor = withTimeout(ENGINE_TIMEOUT) { lease.awaitSupervisor() }
-            val engine = awaitEngine(supervisor)
-            EngineConnection(
-                supervisor = supervisor,
-                engine = engine,
-                socketPath = engine.socketPath(),
-                supervisorLease = lease,
-            )
-        } catch (error: Throwable) {
-            lease.close()
-            throw error
-        }
-        val stale: EngineConnection?
-        val superseded: Boolean
-        synchronized(connectionLock) {
-            if (connectionGeneration != generation) {
-                superseded = true
-                stale = connection
-            } else {
-                superseded = false
-                stale = activeConnection
-                activeConnection = connection
-            }
-        }
-        runCatching { stale?.close() }.onFailure {}
-        if (superseded) {
-            throw CancellationException("Engine connection invalidated during retry")
-        }
-        return connection
-    }
+    internal suspend fun connectEngine(): EngineConnection = engineConnector.connect()
 
-    internal suspend fun ensureLoopbackDefaultIp(engine: EngineControl) {
-        val raw = engine.readConfig().trim()
-        val parsed = JSON.parseToJsonElement(raw.ifEmpty { "{}" }).jsonObject
-        if (parsed.containsKey("ip")) return
-        val updated = buildJsonObject {
-            for ((k, v) in parsed) put(k, v)
-            put("ip", JsonPrimitive("127.0.0.1"))
-        }
-        engine.updateConfig(updated.toString())
-    }
+    internal suspend fun ensureLoopbackDefaultIp(engine: EngineControl) =
+        engineConnector.ensureLoopbackDefaultIp(engine)
 
     internal suspend fun startWebUi(webUi: WebUiControl, connection: EngineConnection): Session {
         val port = webUi.ensureStarted(connection.socketPath)
@@ -251,8 +221,10 @@ class DashboardHost @Inject constructor(
         val activeContext = ui?.activity ?: context
         viewportState.update {
             it.copy(
-                systemDark = isNightMode(activeContext),
-                fontScale = clampFontScale(activeContext.resources.configuration.fontScale),
+                systemDark = DashboardShellActions.isNightMode(activeContext),
+                fontScale = DashboardShellActions.clampFontScale(
+                    activeContext.resources.configuration.fontScale,
+                ),
             )
         }
         val created = DashboardBrowser(
@@ -264,6 +236,7 @@ class DashboardHost @Inject constructor(
             onFailed = ::onBrowserFailure,
             onRestoring = ::onRestoring,
             onPainted = ::onPainted,
+            onActivityStarted = backendRecovery::maybeRecoverOnForeground,
         )
         browser = created
         ui?.let { active ->
@@ -281,7 +254,11 @@ class DashboardHost @Inject constructor(
     internal fun loadDashboard(session: Session, browser: DashboardBrowser): DashboardBridge {
         activeSession = session
         activeOriginPolicy = WebViewOriginPolicy.of(session.origin)
-        syncResponseCookies(browser.cookieManager, session.origin, session.cookies)
+        DashboardShellActions.syncResponseCookies(
+            browser.cookieManager,
+            session.origin,
+            session.cookies,
+        )
         hasOverlay = false
         bridge?.close()
         val nextBridge = DashboardBridge(
@@ -293,15 +270,25 @@ class DashboardHost @Inject constructor(
             onOverlay = { hasOverlay = it },
             onDownload = ::onDownload,
             onPickDocument = ::pickDocument,
+            onRefreshLocalSession = backendRecovery::refreshLocalSession,
+            onReadClipboard = ::onReadClipboard,
+            onWriteClipboard = ::onWriteClipboard,
+            onOpenExternalUrl = ::onOpenExternalUrl,
             onOpenDisplay = ::onOpenDisplay,
             onOpenPermissions = ::onOpenPermissions,
         )
         bridge = nextBridge
         val fresh = freshSessionPending
         freshSessionPending = false
+        val recoveryPath = backendRecovery.consumeRecoveryPath()
+        val targetUrl = if (recoveryPath != null) {
+            "${session.origin}$recoveryPath"
+        } else {
+            session.landingUrl
+        }
         browser.load(
             origin = session.origin,
-            url = session.landingUrl,
+            url = targetUrl,
             page = nextBridge,
             freshSession = fresh,
         )
@@ -310,11 +297,13 @@ class DashboardHost @Inject constructor(
 
     fun attachUi(next: UiHost) {
         ui = next
+        val recovering = backendRecovery.maybeRecoverOnForeground()
         browser?.attachActivity(
             DashboardBrowser.ActivityHost(
                 activity = next.activity,
                 prompts = next.prompts,
             ),
+            suppressRestore = recovering,
         )
     }
 
@@ -367,7 +356,7 @@ class DashboardHost @Inject constructor(
 
     fun onConfigurationChanged(config: Configuration) {
         browser?.onConfigurationChanged(config)
-        val clamped = clampFontScale(config.fontScale)
+        val clamped = DashboardShellActions.clampFontScale(config.fontScale)
         viewportState.update { it.copy(fontScale = clamped) }
     }
 
@@ -385,13 +374,15 @@ class DashboardHost @Inject constructor(
         posture: String,
         dark: Boolean,
         fontScale: Float,
+        imeOpen: Boolean,
     ) {
         viewportState.value = ViewportState(
             insets = insets,
             hinge = hinge,
             posture = posture,
             systemDark = dark,
-            fontScale = clampFontScale(fontScale),
+            fontScale = DashboardShellActions.clampFontScale(fontScale),
+            imeOpen = imeOpen,
         )
     }
 
@@ -410,7 +401,10 @@ class DashboardHost @Inject constructor(
      */
     suspend fun awaitFirstFrame(lifecycle: Lifecycle): DashboardBridge.Frame {
         withContext(Dispatchers.Main.immediate) {
-            if (activeSession?.isAlive() == false) {
+            val wasRecovering = backendRecovery.hasPendingOrActiveRecovery
+            backendRecovery.cancel()
+            handedOver = false
+            if (wasRecovering || activeSession?.isAlive() == false) {
                 resetBackend()
             }
         }
@@ -431,6 +425,7 @@ class DashboardHost @Inject constructor(
 
     /** Invalidates only the affected startup subgraph and requests a fresh WebView on reload. */
     fun retry() {
+        backendRecovery.cancel()
         freshSessionPending = true
         _pageFailure.value = null
         handedOver = false
@@ -440,61 +435,61 @@ class DashboardHost @Inject constructor(
         resetBackend()
     }
 
-    private fun releaseConnection() {
-        val previous = synchronized(connectionLock) {
-            connectionGeneration++
-            activeConnection.also { activeConnection = null }
-        }
-        runCatching { previous?.close() }.onFailure {}
-    }
-
     private fun resetBackend() {
         val engineConn = startupEngine.getCompletedOrNull<EngineConnection>(
             DashboardStartupTasks.TASK_SUPERVISOR_ENGINE,
         )
         val engineAlive = engineConn != null && engineConn.isAlive()
+        val cachedWebUi = startupEngine.getCompletedOrNull<WebUiControl>(
+            DashboardStartupTasks.TASK_WEBUI_CONNECT,
+        )
+        val cachedWebUiAlive = cachedWebUi != null && BinderRpc.binderOf(cachedWebUi).isBinderAlive
         val webUiAlive = WebUiClient.isAlive()
         activeSession = null
         activeOriginPolicy = null
         if (!engineAlive) {
-            releaseConnection()
+            engineConnector.release()
             runCatching { engineConn?.close() }.onFailure {}
             startupEngine.invalidate(DashboardStartupTasks.TASK_SUPERVISOR_ENGINE)
         }
         if (!webUiAlive) {
             WebUiClient.reconnect()
             startupEngine.invalidate(DashboardStartupTasks.TASK_WEBUI_CONNECT)
+        } else if (!cachedWebUiAlive) {
+            startupEngine.invalidate(DashboardStartupTasks.TASK_WEBUI_CONNECT)
         }
-        if (engineAlive && webUiAlive) {
+        if (engineAlive && webUiAlive && cachedWebUiAlive) {
             startupEngine.invalidate(DashboardStartupTasks.TASK_WEBUI_READY)
         }
     }
 
-    private suspend fun awaitEngine(supervisor: Supervisor): EngineControl =
-        withTimeout(ENGINE_TIMEOUT) {
-            var interval = POLL_INITIAL_INTERVAL
-            var endpoint = supervisor.find(ENGINE_ROLE_NAME)?.endpoint
-            while (endpoint == null) {
-                delay(interval)
-                interval = nextPollInterval(interval)
-                endpoint = supervisor.find(ENGINE_ROLE_NAME)?.endpoint
-            }
-            EngineControlBinder.asClient(endpoint)
-        }
+    private fun isUiStarted(): Boolean {
+        val active = ui ?: return false
+        return active.activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+    }
 
-    private fun syncResponseCookies(
-        cookieManager: CookieManager,
-        url: String,
-        cookies: List<String>,
-    ) {
-        if (cookies.isEmpty()) return
-        for (cookie in cookies) cookieManager.setCookie(url, cookie)
-        cookieManager.flush()
+    private fun prepareBackendRecovery() {
+        freshSessionPending = true
+        hasOverlay = false
+        onRestoring()
+        resetBackend()
+    }
+
+    private fun onBackendRecoveryFailed(error: Exception) {
+        handedOver = false
+        _pageFailure.value = error
     }
 
     private fun onBrowserFailure(error: Exception) {
         Log.e(TAG, "Dashboard page failed", error)
-        if (bridge?.fail(error) == true) return
+        if (!handedOver && bridge?.fail(error) == true) return
+        val recoveringDeadBackend = backendRecovery.hasPendingOrActiveRecovery ||
+            activeSession?.isAlive() == false
+        if (handedOver && recoveringDeadBackend) {
+            backendRecovery.scheduleRecovery()
+            return
+        }
+        bridge?.fail(error)
         handedOver = false
         _pageFailure.value = error
     }
@@ -515,6 +510,18 @@ class DashboardHost @Inject constructor(
         ui?.prompts?.save(name, data)
     }
 
+    private fun onReadClipboard(): String =
+        DashboardShellActions.readClipboard(ui?.activity ?: ProcessContext.application)
+
+    private fun onWriteClipboard(text: String) {
+        DashboardShellActions.writeClipboard(ui?.activity ?: ProcessContext.application, text)
+    }
+
+    private fun onOpenExternalUrl(url: String) {
+        val activity = ui?.activity ?: return
+        DashboardShellActions.openExternalUrl(activity, url)
+    }
+
     private suspend fun pickDocument(mimeTypes: Array<String>): Uri? =
         withContext(Dispatchers.Main) {
             ui?.prompts?.pickDocument(mimeTypes)
@@ -533,26 +540,9 @@ class DashboardHost @Inject constructor(
         ui?.onOpenPermissions?.invoke()
     }
 
-    private fun clampFontScale(scale: Float): Float = scale.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE)
-
-    private fun isNightMode(context: Context): Boolean =
-        (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-
-    private fun nextPollInterval(current: Duration): Duration =
-        (current * 2).coerceAtMost(POLL_MAX_INTERVAL)
-
     private companion object {
         const val TAG = "DashboardHost"
         const val LOOPBACK_SCHEME = "http"
         const val LOOPBACK_HOST = "127.0.0.1"
-        const val ENGINE_ROLE_NAME = "engine"
-        const val DEFAULT_FONT_SCALE = 1.0f
-        const val MIN_FONT_SCALE = 0.85f
-        const val MAX_FONT_SCALE = 1.30f
-        val JSON = Json { ignoreUnknownKeys = true }
-        val POLL_INITIAL_INTERVAL = 25.milliseconds
-        val POLL_MAX_INTERVAL = 250.milliseconds
-        val ENGINE_TIMEOUT = 45.seconds
     }
 }

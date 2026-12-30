@@ -15,6 +15,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.commitNow
@@ -50,6 +53,8 @@ class MainFragment : Fragment() {
     private val model by viewModels<MainViewModel>()
 
     private var dashboardContainer: FrameLayout? = null
+    private var imeBottomPx = 0
+    private var showingDisplay = false
 
     val isDashboardReady: Boolean get() = host.isReady
 
@@ -97,6 +102,12 @@ class MainFragment : Fragment() {
         bars.enableTransparentEdgeToEdge()
         dashboard.start(onRequestOpenDisplay = ::openDisplay)
         host.attachContainer(webContainer)
+        ViewCompat.setOnApplyWindowInsetsListener(webContainer) { _, insets ->
+            imeBottomPx = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            syncWebContainerImePadding()
+            insets
+        }
+        ViewCompat.requestApplyInsets(webContainer)
         windowEvents.addOnWindowFocusChangedListener(viewLifecycleOwner, ::onWindowFocusChanged)
         shell.displayExtension?.syncSurfaceActive(model.display.value != null)
         for (contributor in ApkServiceLoader.load(MainFragmentContributor::class.java)) {
@@ -107,8 +118,13 @@ class MainFragment : Fragment() {
     override fun onDestroyView() {
         shell.displayExtension?.dispose()
         host.setPaused(false)
-        dashboardContainer?.let(host::detachContainer)
+        dashboardContainer?.let { container ->
+            ViewCompat.setOnApplyWindowInsetsListener(container, null)
+            host.detachContainer(container)
+        }
         dashboardContainer = null
+        imeBottomPx = 0
+        showingDisplay = false
         super.onDestroyView()
     }
 
@@ -155,6 +171,11 @@ class MainFragment : Fragment() {
         val isExiting = ext?.isExiting == true
         val isCoveringEnter = ext?.isCoveringEnter == true
 
+        LaunchedEffect(showingDisplay) {
+            this@MainFragment.showingDisplay = showingDisplay
+            syncWebContainerImePadding()
+        }
+
         LaunchedEffect(showingDisplay, isExiting, surface.dark, surface.oled) {
             val pageColor = RosettaTheme.tokensFor(surface.dark, surface.oled).page.toArgb()
             webContainer.setBackgroundColor(pageColor)
@@ -176,6 +197,14 @@ class MainFragment : Fragment() {
                 model = model,
                 webContainer = webContainer,
             )
+        }
+    }
+
+    private fun syncWebContainerImePadding() {
+        val webContainer = dashboardContainer ?: return
+        val targetBottom = if (!showingDisplay && imeBottomPx > 0) imeBottomPx else 0
+        if (webContainer.paddingBottom != targetBottom) {
+            webContainer.updatePadding(bottom = targetBottom)
         }
     }
 
