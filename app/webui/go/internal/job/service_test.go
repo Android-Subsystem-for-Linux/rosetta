@@ -288,7 +288,7 @@ func TestJobService_ListJobs_UsesRuntimeScheduleAndNextRun(t *testing.T) {
 	outcome, runErr := classifyOutcome("gitops-sync:project", types.SchedulerOutcome{}, cloneErr)
 	require.ErrorIs(t, runErr, cloneErr)
 	require.Equal(t, types.RunStatusFailed, outcome.Status)
-	outcome, runErr = classifyOutcome("environment-health:0", types.SchedulerOutcome{}, context.DeadlineExceeded)
+	outcome, runErr = classifyOutcome("image-polling", types.SchedulerOutcome{}, context.DeadlineExceeded)
 	require.ErrorIs(t, runErr, context.DeadlineExceeded)
 	require.Equal(t, types.RunStatusRetrying, outcome.Status)
 	outcome, runErr = classifyOutcome("auto-update", types.SchedulerOutcome{Status: types.RunStatusPartial}, cloneErr)
@@ -432,37 +432,14 @@ func TestJobService_UpdateJobSchedules_SkipsManagerOnlyJobsOnAgent(t *testing.T)
 	settingsSvc, err := newSettingsServiceForTest(t, ctx, db)
 	require.NoError(t, err)
 
-	fakeScheduler := newFakeJobScheduler("environment-health")
+	fakeScheduler := newFakeJobScheduler("expired-sessions-cleanup")
 	jobSvc := newJobServiceForTest(t, ctx, db, settingsSvc, &config.Config{AgentEnabled: true}, fakeScheduler)
 
 	_, err = jobSvc.UpdateJobSchedules(ctx, types.JobScheduleConfig{
-		EnvironmentHealthInterval: "*/5 * * * *",
-	}, map[string]bool{"environmentHealthInterval": true})
+		ExpiredSessionsCleanupInterval: "0 */12 * * *",
+	}, map[string]bool{"expiredSessionsCleanupInterval": true})
 	require.NoError(t, err)
 
-	require.Empty(t, fakeScheduler.rescheduled)
-}
-
-func TestJobService_UpdateJobSchedules_DelegatesEnvironmentHealthReschedule(t *testing.T) {
-	ctx := t.Context()
-	db := setupSettingsTestDB(t)
-
-	settingsSvc, err := newSettingsServiceForTest(t, ctx, db)
-	require.NoError(t, err)
-
-	fakeScheduler := newFakeJobScheduler()
-	jobSvc := newJobServiceForTest(t, ctx, db, settingsSvc, &config.Config{}, fakeScheduler)
-
-	rescheduled := 0
-	jobSvc.OnEnvironmentHealthReschedule = func(context.Context) { // keep: bootstrap wires this callback after construction
-		rescheduled++
-	}
-
-	_, err = jobSvc.UpdateJobSchedules(ctx, types.JobScheduleConfig{
-		EnvironmentHealthInterval: "*/5 * * * *",
-	}, map[string]bool{"environmentHealthInterval": true})
-	require.NoError(t, err)
-	require.Equal(t, 1, rescheduled)
 	require.Empty(t, fakeScheduler.rescheduled)
 }
 
@@ -471,6 +448,7 @@ func TestJobService_Submit_PersistsImageUpdateWatcherRun(t *testing.T) {
 	db := setupSettingsTestDB(t)
 	settingsSvc, err := newSettingsServiceForTest(t, ctx, db)
 	require.NoError(t, err)
+	require.NoError(t, settingsSvc.SetBoolSetting(ctx, "pollingEnabled", true))
 	fakeScheduler := newFakeJobScheduler()
 	jobSvc := newJobServiceForTest(t, ctx, db, settingsSvc, &config.Config{LocalDockerEnabled: true}, fakeScheduler)
 	require.NoError(t, db.AutoMigrate(&userInternal.User{}, &roleInternal.Role{}, &roleInternal.UserRoleAssignment{}, &groupInternal.GroupMember{}, &groupInternal.GroupRoleAssignment{}))
@@ -787,12 +765,6 @@ func TestJobActivityVisibilityAndGrouping(t *testing.T) {
 		},
 		{
 			job:         "image-polling",
-			trigger:     "scheduled",
-			environment: "0",
-			visible:     false,
-		},
-		{
-			job:         "environment-health:0",
 			trigger:     "scheduled",
 			environment: "0",
 			visible:     false,

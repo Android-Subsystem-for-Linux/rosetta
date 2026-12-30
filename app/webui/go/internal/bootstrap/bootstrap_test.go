@@ -21,7 +21,10 @@ import (
 	projectInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/project"
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	systemInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/system"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/cookie"
 )
+
+const testGateToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 func newTestSettingsModule(t *testing.T, cfg *config.Config) *settingsInternal.Module {
 	t.Helper()
@@ -83,13 +86,25 @@ func TestNewHTTPServerServesHealth(t *testing.T) {
 			Settings:  newTestSettingsModule(t, cfg),
 		},
 		AuthMiddleware: authInternal.NewAuthMiddleware(nil, cfg),
+		GateToken:      testGateToken,
 	})
 	addr := startTestHTTPServer(t, &config.Config{
 		Listen: "127.0.0.1",
 		Port:   "0",
 	}, router)
 
-	resp, err := http.Get("http://" + addr + "/api/health")
+	// Without gate cookie, even /api/health is rejected with 403 Forbidden.
+	blockedResp, err := http.Get("http://" + addr + "/api/health")
+	require.NoError(t, err)
+	_, err = io.ReadAll(blockedResp.Body)
+	require.NoError(t, err)
+	require.NoError(t, blockedResp.Body.Close())
+	require.Equal(t, http.StatusForbidden, blockedResp.StatusCode)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr+"/api/health", http.NoBody)
+	require.NoError(t, err)
+	req.AddCookie(&http.Cookie{Name: cookie.GateCookieName, Value: testGateToken})
+	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
 

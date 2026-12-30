@@ -29,6 +29,7 @@ go_library(
         "//app/webui/go/internal/system/children/host",
         "//app/webui/go/internal/user",
         "//app/webui/go/pkg/activity",
+        "//app/webui/go/pkg/cookie",
         "//app/webui/go/pkg/francis",
         "//app/webui/go/pkg/httpx",
         "//app/webui/go/pkg/paths",
@@ -65,7 +66,6 @@ go_test(
         "staticfs_test.go",
     ],
     deps = [
-        "//app/webui/go/pkg/httpx",
         "@com_github_erofs_go_erofs//:go-erofs",
         "@com_github_labstack_echo_v5//:echo",
     ],

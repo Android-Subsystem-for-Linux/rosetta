@@ -83,11 +83,18 @@ func TestValidateWebSocketOrigin(t *testing.T) {
 			want:   false,
 		},
 		{
-			name:   "localhost cross-port allowed",
-			appURL: "http://localhost:3552",
-			host:   "localhost:3552",
+			name:   "localhost cross-port rejected",
+			appURL: "http://127.0.0.1:3552",
+			host:   "127.0.0.1:3552",
 			origin: "http://localhost:3000",
-			want:   true,
+			want:   false,
+		},
+		{
+			name:   "localhost alias for 127.0.0.1 rejected",
+			appURL: "http://127.0.0.1:3552",
+			host:   "127.0.0.1:3552",
+			origin: "http://localhost:3552",
+			want:   false,
 		},
 		{
 			name:   "unrelated origin rejected",

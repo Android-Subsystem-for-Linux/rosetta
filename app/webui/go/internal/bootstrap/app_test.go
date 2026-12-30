@@ -29,6 +29,7 @@ import (
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	userInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/user"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/activity"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/cookie"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/paths"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/timeouts"
@@ -42,6 +43,7 @@ func buildProductionAppOptions(
 	cfg *config.Config,
 	db *database.DB,
 	encryptionKey string,
+	gateToken string,
 	httpListener net.Listener,
 	onReady func(*authInternal.AuthService, *userInternal.UserService, *dockerInternal.DockerClientService),
 ) []fx.Option {
@@ -70,6 +72,7 @@ func buildProductionAppOptions(
 			db,
 			cancelApp,
 			fx.Annotated{Name: "encryptionKey", Target: encryptionKey},
+			fx.Annotated{Name: "gateToken", Target: gateToken},
 		),
 		fx.Provide(provides...),
 		di.ActorOptions,
@@ -99,7 +102,7 @@ func TestFullAppGraphValidates(t *testing.T) {
 	defer cancelApp(nil)
 
 	cfg := config.DefaultHostConfig()
-	opts := buildProductionAppOptions(appCtx, cancelApp, cfg, nil, "test-encryption-key", nil, nil)
+	opts := buildProductionAppOptions(appCtx, cancelApp, cfg, nil, "test-encryption-key", "test-gate-token", nil, nil)
 	require.NoError(t, fx.ValidateApp(opts...))
 }
 
@@ -107,6 +110,7 @@ type testAppHandle struct {
 	ctx           context.Context
 	loopbackBase  string
 	localhostBase string
+	gateCookie    *http.Cookie
 	adminCookies  []*http.Cookie
 	httpClient    *http.Client
 }
@@ -125,10 +129,8 @@ func startTestApp(t *testing.T, localDocker bool, dockerHost string) testAppHand
 	require.NoError(t, err)
 	httpPort := ln.Addr().(*net.TCPAddr).Port
 
-	udpPC, err := net.ListenPacket("udp", "127.0.0.1:0")
+	gateToken, err := cookie.GenerateGateToken()
 	require.NoError(t, err)
-	francisPort := udpPC.LocalAddr().(*net.UDPAddr).Port
-	require.NoError(t, udpPC.Close())
 
 	const testEncryptionKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	const adminUsername = "rosetta"
@@ -138,7 +140,7 @@ func startTestApp(t *testing.T, localDocker bool, dockerHost string) testAppHand
 	cfg.AppUrl = "http://127.0.0.1:" + strconv.Itoa(httpPort)
 	cfg.Port = strconv.Itoa(httpPort)
 	cfg.Listen = "127.0.0.1"
-	cfg.ActorPort = strconv.Itoa(francisPort)
+	cfg.ActorPort = "3551"
 	cfg.DataDir = dataDir
 	cfg.ProjectsDir = projectsDir
 	cfg.TemplatesDir = filepath.Join(dataDir, "templates")
@@ -183,6 +185,7 @@ func startTestApp(t *testing.T, localDocker bool, dockerHost string) testAppHand
 		cfg,
 		db,
 		resolvedKey,
+		gateToken,
 		ln,
 		func(a *authInternal.AuthService, u *userInternal.UserService, _ *dockerInternal.DockerClientService) {
 			authSvc = a
@@ -211,7 +214,7 @@ func startTestApp(t *testing.T, localDocker bool, dockerHost string) testAppHand
 		"",
 	)
 	require.NoError(t, err)
-	setCookies := pair.CookieHeaders(false)
+	setCookies := append([]string{cookie.BuildGateCookieString(gateToken)}, pair.CookieHeaders(false)...)
 	require.NotEmpty(t, setCookies)
 	parsedCookies := (&http.Response{Header: http.Header{"Set-Cookie": setCookies}}).Cookies()
 	require.NotEmpty(t, parsedCookies)
@@ -220,6 +223,7 @@ func startTestApp(t *testing.T, localDocker bool, dockerHost string) testAppHand
 		ctx:           appCtx,
 		loopbackBase:  "http://127.0.0.1:" + strconv.Itoa(httpPort),
 		localhostBase: "http://localhost:" + strconv.Itoa(httpPort),
+		gateCookie:    parsedCookies[0],
 		adminCookies:  parsedCookies,
 		httpClient: &http.Client{
 			Timeout: 5 * time.Second,
@@ -291,23 +295,46 @@ func startMockDockerUnixServer(t *testing.T) string {
 func TestFullAppStartAndHTTP(t *testing.T) {
 	app := startTestApp(t, false, "")
 
-	// 1. Public version endpoint responds 200 on 127.0.0.1.
-	verReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, app.loopbackBase+"/api/app/version", http.NoBody)
-	require.NoError(t, err)
-	resp, err := app.httpClient.Do(verReq)
-	require.NoError(t, err)
-	_ = resp.Body.Close()
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	// 1. Every route (including /api/health, /api/app/version, /api/openapi.json, /login, /)
+	// returns 403 Forbidden without a valid Gate Cookie.
+	for _, endpoint := range []string{"/api/health", "/api/app/version", "/api/openapi.json", "/login", "/"} {
+		blockedReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, app.loopbackBase+endpoint, http.NoBody)
+		require.NoError(t, err)
+		blockedResp, err := app.httpClient.Do(blockedReq)
+		require.NoError(t, err)
+		_ = blockedResp.Body.Close()
+		assert.Equal(t, http.StatusForbidden, blockedResp.StatusCode, "missing gate cookie on %s", endpoint)
 
-	// 2. Protected endpoint rejects unauthenticated caller with 401.
+		wrongReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, app.loopbackBase+endpoint, http.NoBody)
+		require.NoError(t, err)
+		wrongReq.AddCookie(&http.Cookie{Name: cookie.GateCookieName, Value: "invalid-token"})
+		wrongResp, err := app.httpClient.Do(wrongReq)
+		require.NoError(t, err)
+		_ = wrongResp.Body.Close()
+		assert.Equal(t, http.StatusForbidden, wrongResp.StatusCode, "wrong gate cookie on %s", endpoint)
+	}
+
+	// 2. Public version and health endpoints respond 200 on 127.0.0.1 with the Gate Cookie.
+	for _, endpoint := range []string{"/api/health", "/api/app/version"} {
+		verReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, app.loopbackBase+endpoint, http.NoBody)
+		require.NoError(t, err)
+		verReq.AddCookie(app.gateCookie)
+		resp, err := app.httpClient.Do(verReq)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		assert.Equal(t, http.StatusOK, resp.StatusCode, "valid gate cookie on %s", endpoint)
+	}
+
+	// 3. Protected endpoint rejects unauthenticated caller with 401 even when Gate Cookie is present.
 	envReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, app.loopbackBase+"/api/agents", http.NoBody)
 	require.NoError(t, err)
-	resp, err = app.httpClient.Do(envReq)
+	envReq.AddCookie(app.gateCookie)
+	resp, err := app.httpClient.Do(envReq)
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 
-	// 3. Minted local admin session accesses /api/auth/me and /api/auth/bootstrap with 200 (not 403).
+	// 4. Minted local admin session (Gate Cookie + auth cookies) accesses /api/auth/me and /api/auth/bootstrap with 200.
 	for _, endpoint := range []string{"/api/auth/me", "/api/auth/bootstrap"} {
 		req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, app.loopbackBase+endpoint, http.NoBody)
 		require.NoError(t, reqErr)
@@ -320,15 +347,26 @@ func TestFullAppStartAndHTTP(t *testing.T) {
 		assert.Equal(t, http.StatusOK, authResp.StatusCode, "endpoint %s", endpoint)
 	}
 
-	// 4. localhost origin is accepted with matching CORS header.
-	corsReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, app.localhostBase+"/api/app/version", http.NoBody)
+	// 5. External browser localhost origin is not reflected by CORS; only exact 127.0.0.1 origin is allowed.
+	localhostReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, app.loopbackBase+"/api/app/version", http.NoBody)
 	require.NoError(t, err)
-	corsReq.Header.Set("Origin", app.localhostBase)
-	corsResp, err := app.httpClient.Do(corsReq)
+	localhostReq.AddCookie(app.gateCookie)
+	localhostReq.Header.Set("Origin", app.localhostBase)
+	localhostResp, err := app.httpClient.Do(localhostReq)
 	require.NoError(t, err)
-	_ = corsResp.Body.Close()
-	assert.Equal(t, http.StatusOK, corsResp.StatusCode)
-	assert.Equal(t, app.localhostBase, corsResp.Header.Get("Access-Control-Allow-Origin"))
+	_ = localhostResp.Body.Close()
+	assert.Equal(t, http.StatusOK, localhostResp.StatusCode)
+	assert.Empty(t, localhostResp.Header.Get("Access-Control-Allow-Origin"))
+
+	loopbackReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, app.loopbackBase+"/api/app/version", http.NoBody)
+	require.NoError(t, err)
+	loopbackReq.AddCookie(app.gateCookie)
+	loopbackReq.Header.Set("Origin", app.loopbackBase)
+	loopbackResp, err := app.httpClient.Do(loopbackReq)
+	require.NoError(t, err)
+	_ = loopbackResp.Body.Close()
+	assert.Equal(t, http.StatusOK, loopbackResp.StatusCode)
+	assert.Equal(t, app.loopbackBase, loopbackResp.Header.Get("Access-Control-Allow-Origin"))
 }
 
 func TestAllSafeGETRoutesNo500(t *testing.T) {
@@ -337,6 +375,7 @@ func TestAllSafeGETRoutesNo500(t *testing.T) {
 
 	specReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, app.loopbackBase+"/api/openapi.json", http.NoBody)
 	require.NoError(t, err)
+	specReq.AddCookie(app.gateCookie)
 	specResp, err := app.httpClient.Do(specReq)
 	require.NoError(t, err)
 	defer func() { _ = specResp.Body.Close() }()

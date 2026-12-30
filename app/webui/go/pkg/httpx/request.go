@@ -61,7 +61,7 @@ func ValidateWebSocketOrigin(appURL string) func(r *http.Request) bool {
 			return r.TLS == nil || originScheme == "https"
 		}
 
-		return IsLoopbackHost(originURL.Host) && IsLoopbackHost(r.Host)
+		return false
 	}
 }
 

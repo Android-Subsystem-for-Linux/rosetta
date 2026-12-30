@@ -8,7 +8,6 @@ go_library(
         "auto_patch_job.go",
         "auto_update_job.go",
         "backup_repository_prune_job.go",
-        "docker_client_refresh_job.go",
         "event_cleanup_job.go",
         "expired_sessions_cleanup_job.go",
         "filesystem_watcher_job.go",

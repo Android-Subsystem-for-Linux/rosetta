@@ -44,28 +44,6 @@ type (
 )
 
 var jobMetadataRegistry = map[string]JobMetadata{
-	"environment-health": {
-		ID:             "environment-health",
-		Name:           "Environment Health",
-		Description:    "Checks the health and connectivity of all enabled environments",
-		Category:       "monitoring",
-		SettingsKey:    "environmentHealthInterval",
-		ManagerOnly:    true,
-		IsContinuous:   false,
-		CanRunManually: true,
-		Prerequisites:  []JobPrerequisiteMetadata{},
-	},
-	"docker-client-refresh": {
-		ID:             "docker-client-refresh",
-		Name:           "Docker Client Refresh",
-		Description:    "Refreshes the cached Docker client API version after daemon restarts or upgrades",
-		Category:       "monitoring",
-		SettingsKey:    "dockerClientRefreshInterval",
-		ManagerOnly:    false,
-		IsContinuous:   false,
-		CanRunManually: true,
-		Prerequisites:  []JobPrerequisiteMetadata{},
-	},
 	"event-cleanup": {
 		ID:             "event-cleanup",
 		Name:           "Event Cleanup",

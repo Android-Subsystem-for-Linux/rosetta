@@ -2,6 +2,8 @@ package cookie
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"strings"
@@ -18,9 +20,11 @@ type (
 const (
 	tokenCookieChunkSize = 3072
 	tokenCookieMaxChunks = 4
+	gateTokenBytes       = 32
 )
 
 var (
+	GateCookieName            = "rosetta_gate" // #nosec G101: cookie name label, not a credential
 	TokenCookieName           = "__Host-token" // #nosec G101: cookie name label, not a credential
 	InsecureTokenCookieName   = "token"        // #nosec G101: cookie name label, not a credential
 	OidcStateCookieName       = "oidc_state"
@@ -144,4 +148,24 @@ func BuildOidcStateCookieString(value string, maxAgeInSeconds int, secure bool) 
 
 func BuildClearOidcStateCookieString(secure bool) string {
 	return buildCookieString(OidcStateCookieName, "/", "", -1, secure, http.SameSiteLaxMode)
+}
+
+// GenerateGateToken generates a random 256-bit hex token for the WebView loopback gate cookie.
+func GenerateGateToken() (string, error) {
+	buf := make([]byte, gateTokenBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate gate token: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+// BuildGateCookieString builds the HttpOnly SameSite=Strict session gate cookie header for loopback WebView requests.
+func BuildGateCookieString(token string) string {
+	return (&http.Cookie{
+		Name:     GateCookieName,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	}).String()
 }

@@ -263,14 +263,7 @@ func appendDynamicJobStatuses(
 	for _, registeredJob := range registered {
 		parentID, _, dynamic := strings.Cut(registeredJob.Name(), ":")
 		parentIndex := slices.IndexFunc(jobs, func(job types.JobStatus) bool { return job.ID == parentID })
-		if !dynamic || parentID == "environment-health" {
-			if registeredJob.Name() == "environment-health:0" && parentIndex >= 0 {
-				record, err := LoadRecord(ctx, coordinator, environmentID, records, registeredJob.Name())
-				if err != nil {
-					return nil, nil, err
-				}
-				jobs[parentIndex] = dynamicJobStatus(ctx, coordinator, record, registeredJob, jobs[parentIndex].Name, "monitoring", true)
-			}
+		if !dynamic {
 			continue
 		}
 		category, managerOnly, supported := func() (string, bool, bool) {

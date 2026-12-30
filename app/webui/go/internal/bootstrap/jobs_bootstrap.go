@@ -43,7 +43,6 @@ type (
 
 		AutoUpdate             *flow.Job `name:"auto-update"`
 		ImageUpdateWatcher     *scheduler.ImageUpdateWatcher
-		DockerClientRefresh    *scheduler.DockerClientRefreshJob
 		EventCleanup           *scheduler.EventCleanupJob
 		PruningVolumeHelper    *scheduler.PruningVolumeHelperJob
 		ScheduledPrune         *scheduler.ScheduledPruneJob
@@ -222,7 +221,6 @@ func reconcileCoordinatorStartup(ctx context.Context, p StartJobSchedulerParams,
 func RegisterJobs(params RegisterJobsParams) error {
 	jobs := []types.SchedulerJob{
 		params.AutoUpdate,
-		params.DockerClientRefresh,
 		params.EventCleanup,
 		params.ScheduledPrune,
 		params.VulnerabilityScan,
@@ -298,7 +296,7 @@ func setupSettingsSubscriptions(params settingsSubscriptionsParams) error {
 		}
 	})
 	rescheduleOn([]string{"autoUpdate", "autoUpdateInterval"}, params.AutoUpdate)
-	subscribe([]string{"dockerClientRefreshInterval", "environmentHealthInterval", "eventCleanupInterval", "expiredSessionsCleanupInterval"}, func(updates []types.SettingUpdate) {
+	subscribe([]string{"eventCleanupInterval", "expiredSessionsCleanupInterval"}, func(updates []types.SettingUpdate) {
 		changedKeys := make([]string, 0, len(updates))
 		for _, update := range updates {
 			changedKeys = append(changedKeys, update.Key)

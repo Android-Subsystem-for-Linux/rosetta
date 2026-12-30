@@ -226,7 +226,7 @@ func TestConfig_DockerSecretsFileSupport(t *testing.T) {
 		setEnv(t, "WEBUI_PORT_FILE", portFile)
 
 		cfg := mustLoad(t)
-		assert.Equal(t, "3552", cfg.Port)
+		assert.Equal(t, "0", cfg.Port)
 	})
 }
 
@@ -278,7 +278,7 @@ func TestConfig_ListenAddr(t *testing.T) {
 			name:     "empty port falls back to default",
 			listen:   "127.0.0.1",
 			port:     "",
-			expected: "127.0.0.1:3552",
+			expected: "127.0.0.1:0",
 		},
 	}
 

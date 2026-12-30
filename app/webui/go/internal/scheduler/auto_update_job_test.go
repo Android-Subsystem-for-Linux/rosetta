@@ -40,6 +40,9 @@ func TestAutoUpdateJob_ShouldSchedule_RequiresAutoUpdateAndPolling(t *testing.T)
 	require.False(t, job.ShouldSchedule(ctx))
 
 	require.NoError(t, settingsSvc.SetBoolSetting(ctx, "autoUpdate", true))
+	require.False(t, job.ShouldSchedule(ctx))
+
+	require.NoError(t, settingsSvc.SetBoolSetting(ctx, "pollingEnabled", true))
 	require.True(t, job.ShouldSchedule(ctx))
 
 	require.NoError(t, settingsSvc.SetBoolSetting(ctx, "pollingEnabled", false))

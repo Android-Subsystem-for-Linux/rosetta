@@ -208,6 +208,17 @@ diff --git a/components/standalone/standalone-sqlite.go b/components/standalone/
  	return nil
  }
  
+@@ -262,7 +223,10 @@
+ // Run executes the standalone provider while maintaining a database owner lease so external CLI restores refuse to split-brain a running runtime
+ func (s *StandaloneSQLiteBacked) Run(ctx context.Context) error {
++	if s.Cfg.MaxHosts == 1 {
++		return s.Provider.Run(ctx)
++	}
+ 	err := s.writeOwnerLease(ctx)
+ 	if err != nil {
+ 		s.log.WarnContext(ctx, "Failed to write standalone owner lease", slog.Any("error", err))
+ 	}
+ 
 diff --git a/components/standalone/BUILD.bazel b/components/standalone/BUILD.bazel
 --- a/components/standalone/BUILD.bazel
 +++ b/components/standalone/BUILD.bazel
@@ -223,3 +234,75 @@ diff --git a/components/standalone/BUILD.bazel b/components/standalone/BUILD.baz
          "@com_github_jackc_pgx_v5//:pgx",
          "@com_github_jackc_pgx_v5//pgxpool",
          "@io_k8s_utils//clock",
+diff --git a/host/local/host.go b/host/local/host.go
+--- a/host/local/host.go
++++ b/host/local/host.go
+@@ -285,19 +285,21 @@
+ 	// The peer server serves invocations of actors owned by this host over WebTransport
+ 	// It reports our host ID so it can reject invocations aimed at a stale placement, and requires a host certificate from every caller
+ 	// Draining is wired so callers receive a retry-later response rather than a hard reset during graceful shutdown
+-	h.peerServer = peer.NewServer(peer.ServerConfig{
+-		Bind:                      h.bind,
+-		TLSConfig:                 hosttls.PeerServerTLSConfig(holder, floor),
+-		Handler:                   h.peerInvokeObject,
+-		StreamHandler:             h.peerInvokeStream,
+-		Log:                       options.Logger,
+-		HostID:                    h.HostID,
+-		Draining:                  func() bool { return h.draining.Load() },
+-		ManagementHandler:         h.handleManagement,
+-		ManagementResponseWritten: h.managementResponseWritten,
+-		MaxInFlightRequests:       options.MaxInFlightRequests,
+-		MaxRequestBodySize:        options.MaxRequestBodySize,
+-	})
++	if options.MaxHosts != 1 {
++		h.peerServer = peer.NewServer(peer.ServerConfig{
++			Bind:                      h.bind,
++			TLSConfig:                 hosttls.PeerServerTLSConfig(holder, floor),
++			Handler:                   h.peerInvokeObject,
++			StreamHandler:             h.peerInvokeStream,
++			Log:                       options.Logger,
++			HostID:                    h.HostID,
++			Draining:                  func() bool { return h.draining.Load() },
++			ManagementHandler:         h.handleManagement,
++			ManagementResponseWritten: h.managementResponseWritten,
++			MaxInFlightRequests:       options.MaxInFlightRequests,
++			MaxRequestBodySize:        options.MaxRequestBodySize,
++		})
++	}
+ 
+ 	// Follow the cluster feature floor as it rises: log the raise, then let each feature react to it
+ 	floor.Subscribe(h.onFeatureFloorRaised)
+@@ -441,8 +443,12 @@
+ 	// The peer server runs under its own context, so it keeps serving while local actors drain and the host unregisters
+ 	// Throughout that window it rejects new invocations with a retry-later error, and it can still write the reply to an administrative drain
+ 	// Registered before the unregister and halt defers, so it runs after both (LIFO)
+-	stopPeer, watchPeer := runDetached(parentCtx, "peer server", h.peerServer.Run)
+-	defer stopPeer()
++	var watchPeer servicerunner.Service
++	if h.peerServer != nil {
++		var stopPeer func()
++		stopPeer, watchPeer = runDetached(parentCtx, "peer server", h.peerServer.Run)
++		defer stopPeer()
++	}
+ 
+ 	// Upon returning, we unregister the host so it can be removed cleanly
+ 	// If the application crashes and this code isn't executed, eventually the host will be removed for not sending health checks periodically
+@@ -507,13 +513,15 @@
+ 		h.runLeaseRenewal,
+ 		h.runCertRenewal,
+ 
+-		// Stop the host if the peer server, which runs on its own context, exits early
+-		watchPeer,
+-
+ 		// Run the actor provider
+ 		h.actorProvider.Run,
+ 	}
+ 
++	// Stop the host if the peer server, which runs on its own context, exits early
++	if watchPeer != nil {
++		services = append(services, watchPeer)
++	}
++
+ 	// Serve the management API when it is enabled
+ 	if h.management != nil {
+ 		services = append(services, h.management.Run)

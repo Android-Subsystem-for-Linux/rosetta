@@ -7,11 +7,9 @@ import type { JobListResponse, JobScheduleConfig } from '#lib/types/jobschedule.
 import { environmentScope, readEachEnvironment } from '#lib/utils/environments.js';
 
 const EMPTY_SCHEDULES: JobScheduleConfig = {
-	environmentHealthInterval: '',
 	eventCleanupInterval: '',
 	expiredSessionsCleanupInterval: '',
 	autoUpdateInterval: '',
-	dockerClientRefreshInterval: '',
 	pollingInterval: '',
 	scheduledPruneInterval: '',
 	vulnerabilityScanInterval: '',

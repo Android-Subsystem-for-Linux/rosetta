@@ -643,8 +643,11 @@ func TestSettingsServiceActorNotifiesSubscriberOnceForMultipleMatchingKeys(t *te
 		notified <- updates
 	})
 
+	require.False(t, svc.GetBoolSetting(ctx, "pollingEnabled"))
+	require.False(t, svc.GetBoolSetting(ctx, "vulnerabilityThreatIntelEnabled"))
+
 	err = svc.UpdateSettings(ctx, types.SettingsUpdate{
-		"pollingEnabled":  "false",
+		"pollingEnabled":  "true",
 		"pollingInterval": "*/5 * * * *",
 	})
 	require.NoError(t, err)

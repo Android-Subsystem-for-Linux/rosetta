@@ -11,11 +11,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"os"
 	"slices"
 	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/italypaleale/francis/actor"
@@ -85,9 +83,6 @@ func New(cfg Config) (*Runtime, error) {
 		if err != nil {
 			return nil, err
 		}
-	}
-	if _, set := os.LookupEnv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING"); !set {
-		_ = os.Setenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING", "true")
 	}
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(portNumber))
 	runtime := &Runtime{
@@ -196,32 +191,10 @@ func (r *Runtime) Start(ctx, appCtx context.Context, onFailure func(error)) erro
 	runCtx, cancel := context.WithCancel(appCtx)
 	r.cancel = cancel
 	r.mu.Unlock()
-	var listenerConfig net.ListenConfig
-	listener, err := listenerConfig.ListenPacket(ctx, "udp", r.address)
-	if err != nil {
-		cancel()
-		err = fmt.Errorf("bind actor loopback UDP listener: %w", err)
-		r.finish(err)
-		return err
-	}
-	listenerClosed := false
-	defer func() {
-		if !listenerClosed {
-			_ = listener.Close()
-		}
-	}()
 	if !r.useMemoryProvider {
 		if cleanupErr := prepareStore(ctx, r.storeURL, r.address, r.workflows); cleanupErr != nil {
 			slog.WarnContext(ctx, "Failed to prepare actor store before startup", "error", cleanupErr)
 		}
-	}
-	listenerClosed = true
-	if err = listener.Close(); err != nil {
-		cancel()
-		r.finish(err)
-		return err
-	}
-	if !r.useMemoryProvider {
 		providerDB, openErr := openStoreDB(r.storeURL)
 		if openErr != nil {
 			cancel()
@@ -234,7 +207,6 @@ func (r *Runtime) Start(ctx, appCtx context.Context, onFailure func(error)) erro
 	}
 	startupCtx, startupCancel := context.WithTimeout(ctx, hostStartupTimeout)
 	defer startupCancel()
-	bindRetries := 0
 
 	for {
 		host, errCh, runHostErr := r.runHost(runCtx)
@@ -261,9 +233,6 @@ func (r *Runtime) Start(ctx, appCtx context.Context, onFailure func(error)) erro
 			runHostErr = errors.New("actor host stopped during startup")
 		}
 		switch {
-		case errors.Is(runHostErr, syscall.EADDRINUSE) && bindRetries < 3:
-			bindRetries++
-			slog.WarnContext(ctx, "Retrying actor host after a UDP port conflict", "error", runHostErr, "retry", bindRetries)
 		case errors.Is(runHostErr, components.ErrClusterFull), errors.Is(runHostErr, components.ErrHostAlreadyRegistered):
 			slog.WarnContext(ctx, "Waiting for the previous actor host registration to expire", "error", runHostErr)
 		default:

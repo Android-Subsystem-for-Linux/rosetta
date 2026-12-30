@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/labstack/echo/v5"
@@ -35,6 +34,7 @@ import (
 	settingsInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/settings"
 	userInternal "github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/user"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/activity"
+	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/cookie"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/francis"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/startup"
@@ -45,9 +45,7 @@ import (
 )
 
 const (
-	defaultHTTPPort    = 3552
-	defaultFrancisPort = 3551
-	stopTimeout        = francis.ShutdownGracePeriod + 3*time.Second
+	stopTimeout = francis.ShutdownGracePeriod + 3*time.Second
 )
 
 // MemoryInfo reports host memory metrics supplied by Android ActivityManager.
@@ -70,6 +68,7 @@ type Host interface {
 //gobind:object
 type Server struct {
 	port             int32
+	gateToken        string
 	dockerSocketPath string
 	adminUsername    string
 	cancelApp        context.CancelCauseFunc
@@ -138,8 +137,8 @@ func Start(
 
 	installHostStatsBridge(host)
 
-	// Step 5: Pre-bind HTTP listener on 127.0.0.1:3552, falling back to 127.0.0.1:0 on EADDRINUSE.
-	httpListener, actualPort, err := listenLoopbackTCP(defaultHTTPPort)
+	// Step 5: Bind an ephemeral loopback port (127.0.0.1:0) and generate a 256-bit gate cookie token.
+	httpListener, actualPort, err := listenLoopbackEphemeral()
 	if err != nil {
 		return nil, fmt.Errorf("webui: bind HTTP listener: %w", err)
 	}
@@ -150,10 +149,9 @@ func Start(
 		}
 	}()
 
-	// Step 6: Probe Francis UDP port on explicit 127.0.0.1:<port> (never :port/0.0.0.0).
-	francisPort, err := pickLoopbackUDPPort(defaultFrancisPort)
+	gateToken, err := cookie.GenerateGateToken()
 	if err != nil {
-		return nil, fmt.Errorf("webui: pick Francis UDP port: %w", err)
+		return nil, fmt.Errorf("webui: generate gate token: %w", err)
 	}
 
 	appURL := "http://127.0.0.1:" + strconv.Itoa(actualPort)
@@ -162,7 +160,6 @@ func Start(
 	cfg.AppUrl = appURL
 	cfg.Port = strconv.Itoa(actualPort)
 	cfg.Listen = "127.0.0.1"
-	cfg.ActorPort = strconv.Itoa(francisPort)
 	cfg.DatabaseURL = databaseURL
 	cfg.DataDir = hp.DataDir
 	cfg.ProjectsDir = hp.ProjectsDir
@@ -237,6 +234,7 @@ func Start(
 			db,
 			cancelApp,
 			fx.Annotated{Name: "encryptionKey", Target: resolvedKey},
+			fx.Annotated{Name: "gateToken", Target: gateToken},
 		),
 		fx.Provide(
 			fx.Annotated{Name: "httpListener", Target: func() net.Listener { return httpListener }},
@@ -287,9 +285,10 @@ func Start(
 
 	closeListenerOnErr = false
 	closeDBOnErr = false
-	slog.InfoContext(appCtx, "WebUI server started", "port", actualPort, "francisPort", francisPort)
+	slog.InfoContext(appCtx, "WebUI server started", "port", actualPort)
 	return &Server{
 		port:             int32(actualPort),
+		gateToken:        gateToken,
 		dockerSocketPath: dockerSocketPath,
 		adminUsername:    adminUsername,
 		cancelApp:        cancelApp,
@@ -330,7 +329,11 @@ func (s *Server) MintLocalSession(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("webui: mint local session: %w", err)
 	}
-	return pair.CookieHeaders(false), nil
+	sessionCookies := pair.CookieHeaders(false)
+	headers := make([]string, 0, 1+len(sessionCookies))
+	headers = append(headers, cookie.BuildGateCookieString(s.gateToken))
+	headers = append(headers, sessionCookies...)
+	return headers, nil
 }
 
 // EngineStatus returns local Docker engine status JSON matching DashboardBridge.buildStatus().
@@ -405,12 +408,8 @@ func (s *Server) Stop() error {
 	return s.stopErr
 }
 
-func listenLoopbackTCP(preferredPort int) (net.Listener, int, error) {
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(preferredPort))
-	ln, err := net.Listen("tcp", addr)
-	if err != nil && errors.Is(err, syscall.EADDRINUSE) {
-		ln, err = net.Listen("tcp", "127.0.0.1:0")
-	}
+func listenLoopbackEphemeral() (net.Listener, int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, 0, err
 	}
@@ -420,23 +419,6 @@ func listenLoopbackTCP(preferredPort int) (net.Listener, int, error) {
 		return nil, 0, fmt.Errorf("unexpected listener address %T", ln.Addr())
 	}
 	return ln, tcpAddr.Port, nil
-}
-
-func pickLoopbackUDPPort(preferredPort int) (int, error) {
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(preferredPort))
-	pc, err := net.ListenPacket("udp", addr)
-	if err != nil {
-		pc, err = net.ListenPacket("udp", "127.0.0.1:0")
-		if err != nil {
-			return 0, err
-		}
-	}
-	defer func() { _ = pc.Close() }()
-	udpAddr, ok := pc.LocalAddr().(*net.UDPAddr)
-	if !ok {
-		return 0, fmt.Errorf("unexpected packet addr %T", pc.LocalAddr())
-	}
-	return udpAddr.Port, nil
 }
 
 func installCACerts(runDir, caCertsPath string, caCertsPEM []byte) error {

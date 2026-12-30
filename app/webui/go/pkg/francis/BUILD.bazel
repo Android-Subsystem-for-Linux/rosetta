@@ -15,7 +15,6 @@ go_library(
         "@com_github_italypaleale_francis//actor",
         "@com_github_italypaleale_francis//builtin/workflow",
         "@com_github_italypaleale_francis//components",
-        "@com_github_italypaleale_francis//components/sqlite",
         "@com_github_italypaleale_francis//components/standalone",
         "@com_github_italypaleale_francis//host/local",
         "@com_github_mattn_go_sqlite3//:go-sqlite3",

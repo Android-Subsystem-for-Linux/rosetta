@@ -23,8 +23,6 @@ export type Settings = {
 	imageEventWatcherEnabled: boolean;
 	pollingInterval: number;
 	githubToken?: string;
-	dockerClientRefreshInterval?: string;
-	environmentHealthInterval: number;
 	activityHistoryRetentionDays: number;
 	activityHistoryMaxEntries: number;
 	maxConcurrentActivities: number;

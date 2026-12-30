@@ -43,6 +43,7 @@ func TestNewRouter_DecodesPathParams(t *testing.T) {
 			Settings:  newTestSettingsModule(t, cfg),
 		},
 		AuthMiddleware: authInternal.NewAuthMiddleware(nil, cfg),
+		GateToken:      testGateToken,
 	})
 	humaAPI := humaecho.NewWithGroup(router, router.Group("/api"), huma.DefaultConfig("test", "1.0.0"))
 
@@ -64,6 +65,7 @@ func TestNewRouter_DecodesPathParams(t *testing.T) {
 	for _, segment := range []string{"sha256:abc", "sha256%3Aabc", "%73ha256:abc"} {
 		got = ""
 		req := httptest.NewRequest(http.MethodGet, "/api/agents/0/images/"+segment, http.NoBody)
+		req.AddCookie(&http.Cookie{Name: cookie.GateCookieName, Value: testGateToken})
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -88,9 +90,11 @@ func TestNewRouter_RejectsRemoteEnvironmentID(t *testing.T) {
 			Settings:  newTestSettingsModule(t, cfg),
 		},
 		AuthMiddleware: authInternal.NewAuthMiddleware(nil, cfg),
+		GateToken:      testGateToken,
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/agents/remote-1/containers", http.NoBody)
+	req.AddCookie(&http.Cookie{Name: cookie.GateCookieName, Value: testGateToken})
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
@@ -165,6 +169,7 @@ func TestEveryAPIRouteIsInPermissionExport(t *testing.T) {
 			Settings:  newTestSettingsModule(t, cfg),
 		},
 		AuthMiddleware: authInternal.NewAuthMiddleware(nil, cfg),
+		GateToken:      testGateToken,
 	})
 
 	toExportPath := func(path string) string {

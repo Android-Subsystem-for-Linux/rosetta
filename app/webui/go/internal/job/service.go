@@ -49,9 +49,7 @@ type (
 		cfg         *config.Config
 		location    *time.Location
 
-		OnEnvironmentHealthReschedule func(ctx context.Context)
-		RunEnvironmentHealthNow       func(ctx context.Context) error
-		activityMu                    sync.Mutex
+		activityMu sync.Mutex
 	}
 
 	JobServiceParams struct {
@@ -89,11 +87,9 @@ func NewJobService(p JobServiceParams) *JobService {
 
 func (s *JobService) GetJobSchedules(ctx context.Context) types.JobScheduleConfig {
 	return types.JobScheduleConfig{
-		EnvironmentHealthInterval:      s.settings.GetStringSetting(ctx, "environmentHealthInterval"),
 		EventCleanupInterval:           s.settings.GetStringSetting(ctx, "eventCleanupInterval"),
 		ExpiredSessionsCleanupInterval: s.settings.GetStringSetting(ctx, "expiredSessionsCleanupInterval"),
 		AutoUpdateInterval:             s.settings.GetStringSetting(ctx, "autoUpdateInterval"),
-		DockerClientRefreshInterval:    s.settings.GetStringSetting(ctx, "dockerClientRefreshInterval"),
 		PollingInterval:                s.settings.GetStringSetting(ctx, "pollingInterval"),
 		ScheduledPruneInterval:         s.settings.GetStringSetting(ctx, "scheduledPruneInterval"),
 		VulnerabilityScanInterval:      s.settings.GetStringSetting(ctx, "vulnerabilityScanInterval"),
@@ -111,11 +107,6 @@ func (s *JobService) UpdateJobSchedules(ctx context.Context, updates types.JobSc
 		update  string
 	}{
 		{
-			key:     "environmentHealthInterval",
-			current: current.EnvironmentHealthInterval,
-			update:  updates.EnvironmentHealthInterval,
-		},
-		{
 			key:     "eventCleanupInterval",
 			current: current.EventCleanupInterval,
 			update:  updates.EventCleanupInterval,
@@ -129,11 +120,6 @@ func (s *JobService) UpdateJobSchedules(ctx context.Context, updates types.JobSc
 			key:     "autoUpdateInterval",
 			current: current.AutoUpdateInterval,
 			update:  updates.AutoUpdateInterval,
-		},
-		{
-			key:     "dockerClientRefreshInterval",
-			current: current.DockerClientRefreshInterval,
-			update:  updates.DockerClientRefreshInterval,
 		},
 		{
 			key:     "pollingInterval",
@@ -219,17 +205,6 @@ func (s *JobService) RescheduleJobsForSettingKeys(ctx context.Context, changedKe
 			continue
 		}
 
-		// environment-health fans out to per-environment dynamic jobs; delegate the
-		// reschedule to environment.EnvironmentService instead of looking up a single job.
-		if jobID == "environment-health" {
-			if s.OnEnvironmentHealthReschedule == nil {
-				rescheduleErrors = append(rescheduleErrors, errors.New("environment-health rescheduler not initialized"))
-				continue
-			}
-			s.OnEnvironmentHealthReschedule(s.lifecycleCtx)
-			continue
-		}
-
 		// Continuous bus watchers have no cron entry to reschedule; notify the
 		// watcher so it re-reads its poll schedule instead.
 		if jobMeta.IsContinuous {
@@ -277,7 +252,6 @@ func requiresLocalDocker(jobID string) bool {
 		"scheduled-prune",
 		"vulnerability-scan",
 		"image-polling",
-		"docker-client-refresh",
 		"filesystem-watcher",
 	}, jobID)
 }
@@ -310,7 +284,7 @@ func (s *JobService) ListJobs(ctx context.Context) (*types.JobListResponse, erro
 			return nil, err
 		}
 		_, registered := s.scheduler.GetJob(jobMeta.ID)
-		useRuntimeState := !localDockerOff && registered && (jobMeta.SettingsKey != "" || jobMeta.ID == "upgrade-log-cleanup") && jobMeta.ID != "environment-health"
+		useRuntimeState := !localDockerOff && registered && (jobMeta.SettingsKey != "" || jobMeta.ID == "upgrade-log-cleanup")
 		nextRun, nextRunErr := s.runs.NextRun(ctx, kit.Ternary(useRuntimeState, record, types.SchedulerQueueRecord{}))
 		jobs = append(jobs, jobMeta.ToJobStatus(
 			cmp.Or(kit.Ternary(useRuntimeState && nextRunErr == nil, record.Schedule, ""), spec),
@@ -481,7 +455,7 @@ func (s *JobService) validateLocalJob(ctx context.Context, jobID string) error {
 		if slices.ContainsFunc(s.evaluatePrerequisites(ctx, metadata), func(prereq types.JobPrerequisite) bool { return !prereq.IsMet }) {
 			return errors.New("job prerequisites are not met")
 		}
-		if metadata.IsContinuous || jobID == "environment-health" {
+		if metadata.IsContinuous {
 			return nil
 		}
 	}
@@ -531,9 +505,6 @@ func (s *JobService) executeRun(ctx context.Context, run types.SchedulerRun) (re
 		}
 	}
 	ctx = s.runs.ExecutionContext(ctx, run, "")
-	if run.JobID == "environment-health" && s.RunEnvironmentHealthNow != nil {
-		return classifyOutcome(run.JobID, types.SchedulerOutcome{}, s.RunEnvironmentHealthNow(ctx))
-	}
 	if metadata, ok := types.GetJobMetadata(run.JobID); ok && metadata.IsContinuous {
 		if err := s.validateLocalJob(ctx, run.JobID); err != nil {
 			return types.SchedulerOutcome{Status: types.RunStatusCanceled}, err
@@ -590,11 +561,11 @@ func classifyOutcome(jobID string, outcome types.SchedulerOutcome, err error) (t
 
 func safeJob(jobID string) bool {
 	switch jobID {
-	case "image-polling", "environment-health", "docker-client-refresh", "event-cleanup", "expired-sessions-cleanup", "activity-sweep", "upload-sessions-cleanup",
+	case "image-polling", "event-cleanup", "expired-sessions-cleanup", "activity-sweep", "upload-sessions-cleanup",
 		"git-clone-scratch-cleanup", "analytics-heartbeat", "vulnerability-scan":
 		return true
 	}
-	return strings.HasPrefix(jobID, "environment-health:")
+	return false
 }
 
 func (s *JobService) reconcileRun(ctx context.Context, run types.SchedulerRun) (types.SchedulerOutcome, error) {

@@ -15,8 +15,6 @@ import (
 
 	goerofs "github.com/erofs/go-erofs"
 	"github.com/labstack/echo/v5"
-
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 )
 
 const (
@@ -134,10 +132,6 @@ func (a *apkStaticFS) serveFont(c *echo.Context) error {
 	hdr := c.Response().Header()
 	hdr.Set("Content-Type", contentType)
 	hdr.Set("Cache-Control", "public, max-age=31536000, immutable")
-	if origin := c.Request().Header.Get("Origin"); httpx.IsLoopbackOrigin(origin) {
-		hdr.Set("Access-Control-Allow-Origin", origin)
-		hdr.Add("Vary", "Origin")
-	}
 	return c.Blob(http.StatusOK, contentType, data)
 }
 

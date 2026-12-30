@@ -15,7 +15,7 @@ import (
 
 	"github.com/italypaleale/francis/builtin/workflow"
 	"github.com/italypaleale/francis/components"
-	"github.com/italypaleale/francis/components/sqlite"
+	"github.com/italypaleale/francis/components/standalone"
 	"github.com/italypaleale/francis/host/local"
 	_ "github.com/mattn/go-sqlite3"
 
@@ -99,7 +99,7 @@ func openStoreDB(storeURL string) (*sql.DB, error) {
 }
 
 func providerOption(db *sql.DB) local.HostOption {
-	return local.WithSQLiteProvider(sqlite.SQLiteProviderOptions{DB: db, TablePrefix: TablePrefix})
+	return local.WithStandaloneSQLiteProvider(standalone.StandaloneSQLiteOptions{DB: db, TablePrefix: TablePrefix})
 }
 
 func openProvider(ctx context.Context, storeURL string) (components.ActorProvider, error) {
@@ -110,7 +110,7 @@ func openProvider(ctx context.Context, storeURL string) (components.ActorProvide
 	cfg := components.NewProviderConfig()
 	cfg.HostHealthCheckDeadline = hostHealthCheckDeadline
 	cfg.MaxHosts = 1
-	provider, err := sqlite.NewSQLiteProvider(slog.Default(), sqlite.SQLiteProviderOptions{DB: db, TablePrefix: TablePrefix}, cfg)
+	provider, err := standalone.NewStandaloneSQLiteBacked(slog.Default(), standalone.StandaloneSQLiteOptions{DB: db, TablePrefix: TablePrefix}, cfg)
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}

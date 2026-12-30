@@ -101,7 +101,6 @@ type (
 
 		AutoUpdate             *flow.Job `name:"auto-update"`
 		ImageUpdateWatcher     *scheduler.ImageUpdateWatcher
-		DockerClientRefresh    *scheduler.DockerClientRefreshJob
 		EventCleanup           *scheduler.EventCleanupJob
 		PruningVolumeHelper    *scheduler.PruningVolumeHelperJob
 		ExpiredSessionsCleanup *scheduler.ExpiredSessionsCleanupJob

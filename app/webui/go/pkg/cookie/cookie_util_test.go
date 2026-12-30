@@ -109,3 +109,25 @@ func readSetCookieHeaders(t *testing.T, headers ...string) []*http.Cookie {
 	}
 	return resp.Cookies()
 }
+
+func TestGenerateAndBuildGateCookie(t *testing.T) {
+	first, err := GenerateGateToken()
+	require.NoError(t, err)
+	second, err := GenerateGateToken()
+	require.NoError(t, err)
+
+	assert.Len(t, first, 64)
+	assert.Len(t, second, 64)
+	assert.NotEqual(t, first, second)
+
+	header := BuildGateCookieString(first)
+	cookies := readSetCookieHeaders(t, header)
+	require.Len(t, cookies, 1)
+	assert.Equal(t, GateCookieName, cookies[0].Name)
+	assert.Equal(t, first, cookies[0].Value)
+	assert.Equal(t, "/", cookies[0].Path)
+	assert.True(t, cookies[0].HttpOnly)
+	assert.False(t, cookies[0].Secure)
+	assert.Equal(t, http.SameSiteStrictMode, cookies[0].SameSite)
+	assert.Zero(t, cookies[0].MaxAge)
+}

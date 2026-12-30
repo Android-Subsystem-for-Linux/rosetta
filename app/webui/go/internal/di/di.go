@@ -230,7 +230,6 @@ var (
 		fx.Provide(
 			fx.Annotate(scheduler.NewAutoUpdateJob, fx.ResultTags(`name:"auto-update"`)),
 			scheduler.NewImageUpdateWatcher,
-			scheduler.NewDockerClientRefreshJob,
 			scheduler.NewEventCleanupJob,
 			scheduler.NewMetricsSamplerWatcher,
 			scheduler.NewPruningVolumeHelperJob,

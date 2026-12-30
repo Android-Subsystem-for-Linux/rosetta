@@ -1,11 +1,9 @@
 import type { SchedulerRun, SchedulerWorkerHealth } from './scheduler';
 
 export type JobScheduleConfig = {
-	environmentHealthInterval: string;
 	eventCleanupInterval: string;
 	expiredSessionsCleanupInterval: string;
 	autoUpdateInterval: string;
-	dockerClientRefreshInterval: string;
 	pollingInterval: string;
 	scheduledPruneInterval: string;
 	vulnerabilityScanInterval: string;

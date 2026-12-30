@@ -152,8 +152,8 @@ func TestStaticFSServesFontsFromNonZeroOffset(t *testing.T) {
 	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
 		t.Fatalf("Cache-Control = %q", got)
 	}
-	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "http://127.0.0.1:3552" {
-		t.Fatalf("ACAO = %q", got)
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("ACAO = %q, want empty", got)
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/__rosetta_fonts/HarmonyOS_Sans_SC_Regular.ttf", nil)

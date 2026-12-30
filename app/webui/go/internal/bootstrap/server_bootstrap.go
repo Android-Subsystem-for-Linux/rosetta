@@ -44,6 +44,7 @@ type (
 		HandlerDeps    api.HandlerDeps
 		ManagerDeps    api.ManagerHandlerDeps
 		AuthMiddleware *authInternal.AuthMiddleware
+		GateToken      string `name:"gateToken"`
 	}
 
 	HTTPServerParams struct {
@@ -104,6 +105,7 @@ func newRouter(p RouterParams) *echo.Echo {
 	e := echo.NewWithConfig(echo.Config{
 		Router: echo.NewRouter(echo.RouterConfig{AllowOverwritingRoute: true, UnescapePathParamValues: true}),
 	})
+	e.Pre(middleware.NewGateCookieMiddleware(p.GateToken))
 
 	var trustedProxyNets []*net.IPNet
 	trustOpts := []echo.TrustOption{echo.TrustLoopback(false), echo.TrustLinkLocal(false), echo.TrustPrivateNet(false)}

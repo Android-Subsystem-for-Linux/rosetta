@@ -36,7 +36,7 @@ type (
 		BuildsDir            string         `env:"WEBUI_BUILDS_DIR" default:""`
 		DockerHost           string         `env:"DOCKER_HOST" default:""`
 		ActorPort            string         `env:"WEBUI_ACTOR_PORT" default:"3551"`
-		Port                 string         `env:"WEBUI_PORT" default:"3552"`
+		Port                 string         `env:"WEBUI_PORT" default:"0"`
 		Listen               string         `env:"WEBUI_LISTEN" default:"127.0.0.1"`
 		TLSCertFile          string         `env:"WEBUI_TLS_CERT_FILE" default:""`
 		TLSKeyFile           string         `env:"WEBUI_TLS_KEY_FILE" default:""`
@@ -74,7 +74,7 @@ const (
 
 func DefaultHostConfig() *Config {
 	return &Config{
-		Port:                 "3552",
+		Port:                 "0",
 		ActorPort:            "3551",
 		Listen:               "127.0.0.1",
 		Environment:          AppEnvironmentProduction,
@@ -271,7 +271,7 @@ func (a AppEnvironment) IsTestEnvironment() bool {
 
 func (c *Config) ListenAddr() string {
 	host := strings.TrimSpace(c.Listen)
-	port := cmp.Or(c.Port, "3552")
+	port := cmp.Or(c.Port, "0")
 	if host == "" {
 		return "127.0.0.1:" + port
 	}
@@ -306,5 +306,5 @@ func (c *Config) TimezoneName() string {
 
 func (c *Config) GetAppURL() string {
 	scheme := kit.Ternary(c.TLSEnabled, "https", "http")
-	return cmp.Or(c.AppUrl, scheme+"://127.0.0.1:"+cmp.Or(c.Port, "3552"))
+	return cmp.Or(c.AppUrl, scheme+"://127.0.0.1:"+cmp.Or(c.Port, "0"))
 }

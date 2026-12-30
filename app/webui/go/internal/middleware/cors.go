@@ -3,7 +3,6 @@ package middleware
 import (
 	"context"
 	"log/slog"
-	"net"
 	"net/url"
 	"strings"
 
@@ -13,7 +12,6 @@ import (
 	kit "kit.getarcane.app"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/internal/config"
-	"github.com/Android-Subsystem-for-Linux/rosetta/app/webui/go/pkg/httpx"
 )
 
 type CORSMiddleware struct {
@@ -68,47 +66,18 @@ func deriveAllowedOrigins(cfg *config.Config, custom []string) []string {
 			if !strings.HasPrefix(appURL, "http://") && !strings.HasPrefix(appURL, "https://") {
 				appURL = "https://" + appURL
 			}
-			if u, err := url.Parse(appURL); err == nil {
+			if u, err := url.Parse(appURL); err == nil && u.Host != "" {
 				origins = append(origins, u.Scheme+"://"+u.Host)
-				// Allow 127.0.0.1, localhost, and ::1 equivalents for adb forward and WebView parity.
-				if httpx.IsLoopbackHost(u.Host) {
-					host, port, splitErr := net.SplitHostPort(u.Host)
-					if splitErr != nil {
-						host = strings.Trim(u.Host, "[]")
-					}
-					for _, alt := range []string{"127.0.0.1", "localhost", "::1"} {
-						if strings.EqualFold(alt, host) {
-							continue
-						}
-						switch {
-						case port != "":
-							origins = append(origins, u.Scheme+"://"+net.JoinHostPort(alt, port))
-						case strings.Contains(alt, ":"):
-							origins = append(origins, u.Scheme+"://["+alt+"]")
-						default:
-							origins = append(origins, u.Scheme+"://"+alt)
-						}
-					}
-				}
-			} else {
+			} else if err != nil {
 				slog.WarnContext(ctx, "Failed to parse WEBUI_APP_URL for CORS origins", "url", appURL, "error", err)
 			}
 		}
 	}
 
-	if cfg == nil || cfg.Environment != "production" {
-		origins = append(origins,
-			"http://localhost:3000", "http://127.0.0.1:3000",
-			"http://localhost:3552", "http://127.0.0.1:3552",
-		)
-	}
-
 	origins = kit.Unique(origins)
 	if len(origins) == 0 {
-		if cfg != nil && cfg.Environment == "production" {
-			return []string{"http://127.0.0.1:3552", "http://localhost:3552"}
-		}
-		return []string{"http://localhost:3000"}
+		// Echo treats an empty AllowOrigins slice as wildcard "*"; fail closed with an unroutable origin.
+		return []string{"http://127.0.0.1:0"}
 	}
 	return origins
 }

@@ -135,6 +135,43 @@ func TestSQLiteHostKeepsOtherAddressRegistration(t *testing.T) {
 	require.Equal(t, registered.HostID, hosts[0].HostID)
 }
 
+func TestStandaloneSQLiteDoesNotBindUDPPort(t *testing.T) {
+	databaseURL := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "actors.db"))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	// Occupy a loopback UDP port first to prove single-host Francis never opens a UDP peer listener.
+	var lc net.ListenConfig
+	occupied, err := lc.ListenPacket(ctx, "udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, occupied.Close()) }()
+	port := strings.TrimPrefix(occupied.LocalAddr().String(), "127.0.0.1:")
+
+	rt, err := New(Config{
+		DatabaseURL:   databaseURL,
+		EncryptionKey: "test-encryption-key",
+		InstanceID:    "test-instance",
+		Port:          port,
+	})
+	require.NoError(t, err)
+	require.NoError(t, rt.Start(ctx, ctx, func(runErr error) { t.Errorf("unexpected host failure: %v", runErr) }))
+	t.Cleanup(func() { require.NoError(t, rt.Stop(context.WithoutCancel(ctx))) })
+
+	// Also prove a default-port (3551) runtime leaves 127.0.0.1:3551 unbound for UDP.
+	rtDefault, err := New(Config{
+		DatabaseURL:   "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "actors-default.db")),
+		EncryptionKey: "test-encryption-key",
+		InstanceID:    "test-instance-default",
+		Port:          "3551",
+	})
+	require.NoError(t, err)
+	require.NoError(t, rtDefault.Start(ctx, ctx, func(runErr error) { t.Errorf("unexpected host failure: %v", runErr) }))
+	t.Cleanup(func() { require.NoError(t, rtDefault.Stop(context.WithoutCancel(ctx))) })
+	if probe, probeErr := lc.ListenPacket(ctx, "udp", "127.0.0.1:3551"); probeErr == nil {
+		require.NoError(t, probe.Close())
+	}
+}
+
 func freePort(t *testing.T) string {
 	t.Helper()
 	var lc net.ListenConfig

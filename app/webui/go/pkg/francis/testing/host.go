@@ -2,8 +2,6 @@ package testing
 
 import (
 	"context"
-	"net"
-	"strings"
 	stdtesting "testing"
 	"time"
 
@@ -14,15 +12,6 @@ import (
 
 func New(t stdtesting.TB, databaseURLs ...string) *francis.Runtime {
 	t.Helper()
-	var lc net.ListenConfig
-	listener, err := lc.ListenPacket(t.Context(), "udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := strings.TrimPrefix(listener.LocalAddr().String(), "127.0.0.1:")
-	if closeErr := listener.Close(); closeErr != nil {
-		t.Fatal(closeErr)
-	}
 	options := []local.HostOption{
 		local.WithShutdownGracePeriod(time.Second),
 		local.WithAlarmsPollInterval(110 * time.Millisecond),
@@ -32,7 +21,7 @@ func New(t stdtesting.TB, databaseURLs ...string) *francis.Runtime {
 	cfg := francis.Config{
 		EncryptionKey: "webui-test-actor-key-32-characters",
 		InstanceID:    "test",
-		Port:          port,
+		Port:          "3551",
 		HostOptions:   options,
 	}
 	if len(databaseURLs) > 0 {
