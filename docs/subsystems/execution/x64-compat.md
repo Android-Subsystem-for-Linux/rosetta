@@ -14,7 +14,7 @@
 
 ## `/dev/xta64` 执行接口
 
-可以把 `/dev/xta64` 理解成一张只在初始化时用一次的“门票设备”：任何 A64 用户态程序只需调用一次 `open`、`ioctl` 和 `mmap`，就能把一张 4 KiB 只读执行映像映射到自己地址空间里。准备完成后，后续所有的 ISA 切换与返回都是普通的原生函数跳转，不再经过 Sentry 或 Binder。该映像通过现有的[Executor 通道与映射文件](../ipc/executor-channel.md)以 `DESCRIPTOR_KIND_EXECUTION_IMAGE` 类型交付给 `executor`。
+可以把 `/dev/xta64` 理解成一张只在初始化时用一次的“门票设备”：任何 A64 用户态程序只需调用一次 `open`、`ioctl` 和 `mmap`，就能把一张 16 KiB 只读执行映像（`EXECUTION_IMAGE_SIZE = 16384`，同时兼容 4 KiB 与 16 KiB 宿主页）映射到自己地址空间里。准备完成后，后续所有的 ISA 切换与返回都是普通的原生函数跳转，不再经过 Sentry 或 Binder。该映像通过现有的[Executor 通道与映射文件](../ipc/executor-channel.md)以 `DESCRIPTOR_KIND_EXECUTION_IMAGE` 类型交付给 `executor`。
 
 ```mermaid
 sequenceDiagram
@@ -22,7 +22,7 @@ sequenceDiagram
     participant D as Sentry /dev/xta64
     participant E as executor shim
     P->>D: open + SHIM_PREPARE_EXECUTION
-    D-->>P: 4 KiB 只读执行映像 FD
+    D-->>P: 16 KiB 只读执行映像 FD
     P->>D: mmap PROT_READ | PROT_EXEC
     D->>E: IExecutor.filesUpdated + mmap 交付执行映像
     loop 运行
@@ -34,7 +34,11 @@ sequenceDiagram
 
 ### 执行映像固定入口与调用方矩阵
 
-`SHIM_PREPARE_EXECUTION` 返回带 `O_CLOEXEC` 标志的 4 KiB 只读映像 FD（未知命令返回 `ENOTTY`，非法配置返回 `EINVAL`）。映射时只允许 `PROT_READ | PROT_EXEC`；同一个地址空间只能有一组配置（冲突返回 `EINVAL`），`fork` 时子进程自动继承，`exec` 后允许重设。注意入口身份绑定在特殊映射上——把映像字节拷贝到普通内存去执行只会触发 `UDF`（`SIGILL`）；映像偏移 `+2048`（`EXECUTION_CONFIG`）存放创建时提交的 `ExecutionConfig`。
+`SHIM_PREPARE_EXECUTION` 返回带 `O_CLOEXEC` 标志的 16 KiB 只读映像 FD（未知命令返回 `ENOTTY`，非法配置或未知标志位返回 `EINVAL`）。映射时只允许 `PROT_READ | PROT_EXEC`；同一个地址空间只能有一组配置（冲突返回 `EINVAL`），`fork` 时子进程自动继承，`exec` 后允许重设。注意入口身份绑定在特殊映射上——把映像字节拷贝到普通内存去执行只会触发 `UDF`（`SIGILL`）；映像偏移 `+4096`（`EXECUTION_CONFIG`）存放创建时提交的 `ExecutionConfig`。
+
+`ExecutionBinding::at` 按 `native_code_bitmap` 与 `isa` 对 7 个固定偏移入口实施严格二元分区，未绑定的偏移执行即触发 `UDF`（`SIGILL`）：
+- **`native_code_bitmap != 0`（如 Wine ARM64EC）**：仅绑定 `+0`（`EXECUTION_ENTER`）与 `+24`（`EXECUTION_ENTER_PACKED`），禁止绑定 bridge、直通 syscall 与反向回调入口；
+- **`native_code_bitmap == 0`（如 Linux Box64/Box32 与 Wine WoW64）**：永不绑定 `+24`（`EXECUTION_ENTER_PACKED`）；仅当 `isa` 包含 `EXECUTION_ISA_X64` 时绑定 `+4..+20`，纯 32 位 `EXECUTION_ISA_X86` 仅绑定 `+0`。
 
 | 偏移 | 符号 | ISA | 主要调用方 | 用途 |
 |---|---|---|---|---|
@@ -50,15 +54,19 @@ sequenceDiagram
 
 调用方与 `shim` 之间通过三个结构交互：建映像时一次性传入的不可变配置 `ExecutionConfig`、每次入场传递的现场指针视图 `ExecutionStateView`，以及离场时返回的事件码 `ExecutionExit`。
 
-**`ExecutionConfig`（1048 B，映像建立后不可变）**：
+**`ExecutionConfig`（1064 B，零值即最优默认，映像建立后不可变）**：
 
 | 字段 | 契约 |
 |---|---|
 | `isa` | 位掩码：`EXECUTION_ISA_X64`、`EXECUTION_ISA_X86` 或二者组合（同一映像可按次切换 32/64 位） |
-| `nan_mode` / `round_mode` | `nan_mode`：`0` 精确 / `1` 原生；`round_mode`：`0` 精确 / `1` 原生 / `2` 仅整数转浮点走原生 |
-| `bridge_cache` | `0`，或按 `EXECUTION_BRIDGE_CACHE_ALIGN = 16 KiB` 对齐并独占所在页的 `ExecutionBridgeCache` 地址 |
+| `flags` | 保留为 `0`，非零未知位报 `EINVAL` |
+| `nan_mode` / `round_mode` | `nan_mode`：**`0` 原生（默认）** / `1` 精确；`round_mode`：**`0` 原生（默认）** / `1` 精确 / `2` 仅整数转浮点走原生 |
+| `tso_mode` | x64/x86 内存序档位：**`0` `Relaxed`（默认）** / `1` `StoreRelease` / `2` `ScalarTso` / `3` `Full`，对应[分级 TSO](codegen.md#x64-分级-tso-内存序) |
+| `cpu_features` | `0` 默认（`EXECUTION_CPU_DEFAULT`）；`1 << 0`（`EXECUTION_CPU_DISABLE_AVX`）禁用 AVX/XSAVE 特性门控（`shim` 的 `CPUID` 能力边界见[x86 / x64 前端](x64-frontend.md#系统与-x87fp-状态指令)）；未知位报 `EINVAL` |
+| `bridge_cache` | `0`，或按 `EXECUTION_BRIDGE_CACHE_ALIGN = 16 KiB` 对齐并独占所在页的 `ExecutionBridgeCache` 地址（与 `native_code_bitmap` 互斥） |
 | `native_code_bitmap` | `0`，或按 4 KiB 页对齐的原生 A64 代码位图地址（每 4 KiB 客体页占 1 bit，仅配合 `EXECUTION_ISA_X64` 使用） |
-| `syscall_map` | 512 项 `u16`：`0` 表示交回调用方，`a64_nr + 1` 表示直通对应的 A64 系统调用号，由 Sentry `validConfig` 校验 |
+| `native_code_va_limit` | 排他上界；`0` 表示跟随窗口容量，非零须 4 KiB 对齐且要求 `native_code_bitmap != 0` |
+| `syscall_map` | 512 项 `u16`：`0` 表示交回调用方，`a64_nr + 1` 表示直通对应的 A64 系统调用号，与 `native_code_bitmap` 互斥（非零位图时须全 0），由 Sentry `validConfig` 校验 |
 
 **`ExecutionStateView`（40 B，每次调用指向调用方已有存储）**：
 
@@ -67,7 +75,7 @@ sequenceDiagram
 | `registers` | 656 B `ExecutionRegisters`：16 个 GPR、`flags`、`pc` 以及 `XMM0–15`/`YMM` 高 128 位 |
 | `segments` | 32 B `ExecutionSegments`：`fs`/`gs` 基址以及 6 个 16 位段选择子 `ES..GS` |
 | `floating_point` | 160 B `ExecutionFloatingPoint`：`FCW`/`FSW`/`FTW`/`FOP`、`FCS`/`FDS`、`mxcsr`、`ip`/`dp` 与 8 个物理 x87 槽 |
-| `flags` | `DISABLE_DIRECT_SYSCALL`、`ZERO_YMM`（YMM 高半部全零）、`ZERO_X87`（`FTW == 0xffff` 且 x87 全零）、`MODE_X86`（以 32 位 `Isa::X86` 运行） |
+| `flags` | `DISABLE_DIRECT_SYSCALL`、`ZERO_YMM`（YMM 高半部全零）、`ZERO_X87`（`FTW == 0xffff` 且 x87 全零）、`MODE_X86`（以 32 位 `Isa::X86` 运行）、`VOLATILE_YMM`（仅 `EXECUTION_ENTER_PACKED` 且与 `ZERO_YMM` 互斥：入场与正常 `NativeTarget` 退场跳过 256 B YMM 高半部搬运，冷退仍按实时值完整写回） |
 | `doorbell` | `0` 或 4 B 对齐的客体 `u32` 协作门铃；入场提交前 Acquire 读到非零就立即返回 `Retry` |
 
 读入现场遇缺页会保留 A64 参数重试，写回现场遇缺页则先把状态暂存起来，等 Sentry 建好映射后再补写。**调用方的 A64 信号处理器运行之前，公开状态必然已经写回。**
@@ -108,9 +116,9 @@ Box64 会把许多常见库函数（如 `libc`/`libm`）包装成原生 A64 调�
 | 通道 | 纯汇编热路径行为 | 冷回退（`Gate`）与不变量 |
 |---|---|---|
 | 常规入场与离场（`enter` / `leave`） | 覆盖 `EXECUTION_ENTER`、未命中 `bridge_cache` 的 `INT3` 与状态型 `SYSCALL`。纯汇编完成首尾页探测与按需停放，用纯整数 `shim_interwork_fpcr_from_mxcsr` 替代串行 `MRS FPCR`，无分支物化 8/16/32/64 位延迟标志后直跳 `LookupCache`；当 `ZERO_YMM`/`ZERO_X87` 置位且脏标记干净时，直接跳过 256 B `YMM` 与 128 B `x87` 搬运 | 遇罕见标志、缺页或暂存 `IC` 非空时无副作用退回 `Gate` |
-| 高频 x64 `SYSCALL` 直通 | `shim_interwork_syscall` 核对四项条件：存在外层 `Frame.execution`、非 `EXECUTION_ENTER_PACKED`（`call_packed == 0`）、未置位 `DISABLE_DIRECT_SYSCALL`、`syscall_map[RAX] != 0`。全部满足时保持 `Isa::X64`，直接通过 `DOORBELL_RUN_AFFINE_RET` 零往返拿回结果 | 阻塞迁移或 Checkpoint 恢复到 `EXECUTION_SYSCALL_RESUME`；`SA_RESTART` 恢复到 `EXECUTION_SYSCALL_RESTART`（先重载 A64 浮点寄存器防 `D8..D15` 污染，再推进 `PC += 4` 重发） |
+| 高频 x64 `SYSCALL` 直通 | 因 `EXECUTION_ENTER_PACKED` 入口与 `syscall_map` 在配置期严格互斥，`shim_interwork_syscall` 仅核对三项条件：存在外层 `Frame.execution`、未置位 `DISABLE_DIRECT_SYSCALL`、`syscall_map[RAX] != 0`。全部满足时保持 `Isa::X64`，直接通过 `DOORBELL_RUN_AFFINE_RET` 零往返拿回结果 | 阻塞迁移或 Checkpoint 恢复到 `EXECUTION_SYSCALL_RESUME`；`SA_RESTART` 恢复到 `EXECUTION_SYSCALL_RESTART`（先重载 A64 浮点寄存器防 `D8..D15` 污染，再推进 `PC += 4` 重发） |
 | 反向回调直通（`EXECUTION_CALL`） | 纯汇编校验 `FTW == 0xffff` 并压入 `EXECUTION_CALLBACK_RETURN` 哨兵后直跳 x64；`RET` 命中哨兵时写回 `RAX`/`RDX`/`R12..R15`/`XMM0`/`XMM1`/`x87_status`/`mxcsr` 并恢复 A64 现场返回 `Returned` | x87 栈非空时退回 `Gate::leave`；回调途中若遇 `INT3`、状态型 syscall 或缺页，无缝衔接到调用方循环 |
-| 寄存器直通、原生位图与门铃（`EXECUTION_ENTER_PACKED`） | 把 x64 的 `RAX..R15` 与 `XMM0..15` 原地放在 `x0..x15`/`q0..q15`，省掉 384 B 内存拷贝。x64 出口未命中时经 `INTERWORK_NATIVE_CHECK` 查 `native_code_bitmap`（稀疏缺页由 `source_read_fixup` 视为 `0`），命中置位即零拷贝返回 `NativeTarget` | 入场提交前 Acquire 检查 `doorbell`；任何非 `NativeTarget` 的冷退或异常前，都会把实时寄存器完整写回 `ExecutionStateView` |
+| 寄存器直通、原生位图与门铃（`EXECUTION_ENTER_PACKED`） | 把 x64 的 `RAX..R15` 与 `XMM0..15` 原地放在 `x0..x15`/`q0..q15`，省掉 384 B 内存拷贝；置位 `VOLATILE_YMM` 时入场与正常 `NativeTarget` 退场跳过 256 B YMM 高半部搬运，且 `interwork_packed.S` 始终同步 32 B 浮点头（含 `FCW`/`FSW`/`FTW`/`MXCSR`）、凭 `FTW == 0xffff` 跳过 128 B x87 槽位搬运。x64 出口未命中时经 `INTERWORK_NATIVE_CHECK` 核对 `native_code_va_limit` 并查 `native_code_bitmap`（稀疏缺页由 `source_read_fixup` 视为 `0`），命中置位即零拷贝返回 `NativeTarget` | 入场提交前 Acquire 检查 `doorbell`；任何非 `NativeTarget` 的冷退或异常前，都会把实时寄存器（含 YMM 高半部与 x87）完整写回 `ExecutionStateView` |
 
 ---
 
@@ -123,7 +131,7 @@ Box64 会把许多常见库函数（如 `libc`/`libm`）包装成原生 A64 调�
 | 项目 | 契约 |
 |---|---|
 | 固定基线 | `@box64_src`（`bazel/overlays/remote_deps.MODULE.bazel`）锁定上游 [v0.4.4](https://github.com/ptitSeb/box64/releases/tag/v0.4.4)（`2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a`）；`@guest_glibc`（`bazel/toolchains/deb_packages.MODULE.bazel`）锁定 Debian ARM64 `glibc 2.44-2`、`libgcc-s1 16.2.0-3` |
-| 打包位置 | `//guest/xta64:payload` → `/mnt/asl/opt/xta64/`（含 `boot`、`etc/box64rc`、`licenses/box64`、`wine/asl.xtajit64.dll`、`wine/asl.xtajit.dll`、`SHA256SUMS`）；`@guest_glibc` → `/mnt/asl/opt/glibc/lib/`，见[运行期资产与 rootfs](../kernel/assets-and-rootfs.md) |
+| 打包位置 | `//guest/xta64:payload` → `/mnt/asl/opt/xta64/`（含 `boot`、`etc/box64rc`、`licenses/box64`、来自 `@box64_src` 的 `x64lib/*`（保留 3 条 `libmbed*.so.*` 符号链接）与 `x86lib/*`、`wine/asl.xtajit64.dll`、`wine/asl.xtajit.dll`、`SHA256SUMS`，不携带 Box64 之外的任何第三方运行库）；`@guest_glibc` → `/mnt/asl/opt/glibc/lib/`，见[运行期资产与 rootfs](../kernel/assets-and-rootfs.md) |
 | 跨语言生成 | `/dev/xta64` ABI 的唯一定义源位于 [`contracts/abi/rust/shim/src/lib.rs`](../../../contracts/abi/rust/shim/src/lib.rs)（`asl-abi-shim`），C 头文件由 `//tools/xta64-bindings` 派生，Go 常量由 `//tools/abi-codegen` 派生；Box64/Box32 的 C 签名由 `bindgen` 生成，Rust 导出符号由 `cbindgen` 双向核对 |
 | 产物审计 | `boot` 经 `guest_elf_audit` 强制校验 `PT_INTERP=/mnt/asl/opt/glibc/lib/ld-linux-aarch64.so.1`、零 `DT_RUNPATH`，且不依赖 `libc++.so*` 或 `libc++abi.so*` |
 
@@ -148,9 +156,9 @@ flowchart TB
     I --> C
 ```
 
-- **首次初始化与状态映射**：启动时以 `EXECUTION_ISA_X64 | EXECUTION_ISA_X86` 提交 Box64 浮点选项、`bridge_cache` 与 77 项 64 位直通系统调用表（定义在 `guest/xta64/linux/src/syscalls.rs`，在日志或 Wine 模式下置空）。寄存器视图直接指向 `x64emu_t.regs`（编译期用 `offset_of!` 校验偏移），x87/MMX/MXCSR 按纯整数就近偶数舍入导入和导出。
-- **32/64 位按次切换**：每轮执行前根据 `CS == 0x23` 或 `box64_is32bits` 同步 `EXECUTION_VIEW_MODE_X86`、`running32bits`、段状态与 `emu->sud_enabled`。32 位模式下关闭 64 位直通 syscall，统一通过 `x86Int3` 与 `EmuX86Syscall` 走 `wrapper32`。
-- **零侵入 interop 包装**：通过 `guest/xta64/linux/interop/` 里的 4 个强制包含改名头（`signals.h` 同时包装 `signals.c` 与 `signal32.c`，另含 `bridge.h`、`sysinfo.h`、`dynarec.h`）对接只读的 `@box64_src`，不打补丁改动上游源码。信号处理器在导入到导出的窗口期内会先幂等导出段与浮点状态；`FreeBridge` 卸载库之前只清理对应地址区间的缓存槽。`DynaCall`（`guest/xta64/linux/src/callback.rs`）对 64 位常规回调直接走 `EXECUTION_CALL`，32 位与特殊情形委托给 `xta64_dyna_call`。
+- **首次初始化、环境开关与状态映射**：启动时以 `EXECUTION_ISA_X64 | EXECUTION_ISA_X86` 提交 `ExecutionConfig`——将 Box64 浮点选项（`BOX64_DYNAREC_FASTNAN`/`FASTROUND`）、`BOX64_DYNAREC_STRONGMEM`（默认 `0 = Relaxed`，上游 `0..4` 钳位至 `0..3` → `tso_mode`）、`BOX64_AVX=0`（→ `EXECUTION_CPU_DISABLE_AVX`）、`bridge_cache` 与 77 项 64 位直通系统调用表（定义在 `guest/xta64/linux/src/syscalls.rs`，在日志或 Wine 模式下置空）交由 `/dev/xta64` 固定到地址空间。寄存器视图直接指向 `x64emu_t.regs`（编译期用 `offset_of!` 校验偏移），x87/MMX/MXCSR 按纯整数就近偶数舍入导入和导出。
+- **32/64 位按次切换与信号返回拦截**：每轮执行前根据 `CS == 0x23` 或 `box64_is32bits` 同步 `EXECUTION_VIEW_MODE_X86`、`running32bits`、段状态与 `emu->sud_enabled`。32 位模式下关闭 64 位直通 syscall，统一通过 `x86Int3` 与 `EmuX86Syscall` 走 `wrapper32`。当处于信号处理器回调上下文（`(*emu).flags.quitonlongjmp() == 2`，即 `RunFunctionHandler` / `RunFunctionHandler32`）且客体执行 `sa_restorer` 的 `SYS_rt_sigreturn`（x64 `RAX == 15`）或 `INT 0x80` `SYS_sigreturn`/`SYS_rt_sigreturn`（x86 `EAX == 119 | 173`）时，`run.rs` 直接置 `emu->quit = 1` 交还 Box64 恢复 `xmm`/`ymm` 后再由宿主内核完成信号返回。
+- **零侵入 interop 包装与运行库兜底**：通过 `guest/xta64/linux/interop/` 里的 5 个强制包含改名头（`core.h`、`signals.h`、`bridge.h`、`sysinfo.h`、`dynarec.h`）对接只读的 `@box64_src`（仅带最小上游 ABI/UAF 补丁，见 [`guest/xta64/AGENTS.md`](../../../guest/xta64/AGENTS.md)）。其中 `core.h` 在 `LoadEnvVariables` 后若 `!is_avx_overridden` 则默认置 `box64env.avx = 2`（仍允许 `box64rc` 按应用覆写），并在 `LoadLDPath` 之后、`LoadAndCheckElfHeader` / `LoadNeededLibs` 之前将 `/mnt/asl/opt/xta64/{x64lib,x86lib}` 追加到 `my_context->box64_ld_lib` 末尾，严格保持 **`LD_LIBRARY_PATH` > `BOX64_LD_LIBRARY_PATH` > 容器自有库目录 > `/mnt/asl/opt/xta64/{x64lib,x86lib}`** 兜底优先级（绝不经 binfmt `EnvAdd` 覆写）。`signals.h`（同时包装 `signals.c` 与 `signal32.c`）在导入到导出的窗口期内先幂等导出段与浮点状态；`FreeBridge` 卸载库前只清理对应地址区间的缓存槽；`DynaCall`（`guest/xta64/linux/src/callback.rs`）对 64 位常规回调直接走 `EXECUTION_CALL`，32 位与特殊情形委托给 `xta64_dyna_call`。
 
 ### bridge 直接调用
 
@@ -183,7 +191,7 @@ sequenceDiagram
 | x64 `clone3` | 固定的 Box64 v0.4.4 分派直接返回 `ENOSYS`，不能拿 A64 `clone3` 替代 |
 | 32 位 `fork_32bits`（`tests32/test09`） | 上游 32 位测试源码调用 `usleep(20000)` 而不是 64 位版的 `wait(NULL)`；在 Android 上 `fork` 派生新 Executor 进程常超过 20 ms，导致父进程先打印输出（退出码为 0，功能本身正常） |
 | 32 位 far 跳转与 `SYSENTER` | 支持 Linux `i386` ELF 与 `ARPL`；far `CALL`/`JMP`/`RETF` 与 `SYSENTER`/`SYSEXIT` 会触发 `SIGILL` |
-| 信号与 YMM 现场 | 完整 YMM 信号现场探针尚未通过验收，见[验收结果](../../results/acceptance.md) |
-| 指令与内存序 | 完整 AVX/AVX2 与普通访存 TSO 顺序见 [x86 / x64 前端](x64-frontend.md) |
+| 信号与 YMM 现场 | 64/32 位 `sa_restorer` 信号返回已由 `run.rs` 拦截交还 Box64 恢复现场，64 位 YMM 信号往返门禁 `xta64_signal_ymm` 已纳入 `box64 --arch 64\|all` 与 `box64-suite`（默认 `BOX64_AVX=2`），见[一致性测试](../../testing/conformance.md#box64-官方测试集与-wine-验证) |
+| 指令与内存序 | 4 级 TSO 内存序（`Relaxed`..`Full`）与非对齐 `BUS_ADRALN` 自愈见[分级 TSO](codegen.md#x64-分级-tso-内存序)与[精确恢复](recovery.md#x64-tso-非对齐自愈)；完整 AVX2/FMA3/F16C 指令边界见 [x86 / x64 前端](x64-frontend.md) |
 
 失败归属原则很明确：只要是本系统改变了同一版 Box64 在普通 ARM64 Linux 上的行为，就由本系统修复；属于固定版本 Box64 兼容层自身的缺口，只如实记录边界，不 fork 或魔改原版测试；尚未定位原因的保留失败一律不计通过。完整验证方法见[一致性测试](../../testing/conformance.md#box64-官方测试集与-wine-验证)，指令开销见[普通程序指令执行成本](../../results/shim.md)。

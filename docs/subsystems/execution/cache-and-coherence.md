@@ -45,7 +45,7 @@ flowchart TB
 | 复用键与准入 | `Code.entries` 以 `(入口 PC, ISA)` 为键，A64、x64 与 x86 产物各自独立索引并持有所有权；未准入产物逐段检查 `READ`/`EXEC` 权限与精确字节一致后，才写入跳转表 |
 | 缺边 | 独占活动路径允许先发布已知子图并登记待补缺边（`deferred` 边，区别于 x86/x64 延迟标志），等缺边变得可读后再撤销重建；普通区域不登记缺边 |
 | L1 Arena 满额回收 | 每个实例分配一块 64 MiB 稀疏双映射代码区（刚好落在 ARM64 `B` 指令 ±128 MiB 跳程内，未触碰的页不占物理内存）并顺序追加发布。写满时取得写许可、等执行线程全部安全退出并按 `arena_epoch` 合并同代回收请求，清空索引与目录后把分配指针退回到取码探针之后 |
-| 物理页归还与闲置回收 | 满额回收或整窗 `munmap` 时，对未用代码页调用 `fallocate(FALLOC_FL_PUNCH_HOLE \| FALLOC_FL_KEEP_SIZE)` 打洞归还物理页，对未用 owner 与 4 KiB 页 rank 目录调用 `MADV_DONTNEED`，并唤醒执行线程清空冷恢复 LRU 与执行 `mi_collect(true)`。整窗 `munmap` 还会解除全部跳转表叶并清理改写页与 `deopt_pcs`（16 KiB 平坦 PTE 归还与 `AliasPool` 重置见[双宿主页虚拟化](subpage-virtualization.md#layer-2-executor-子页内存与别名池)） |
+| 物理页归还与闲置回收 | 满额回收或整窗 `munmap` 时，对未用代码页调用 `fallocate(FALLOC_FL_PUNCH_HOLE \| FALLOC_FL_KEEP_SIZE)` 打洞归还物理页，对未用 owner 与 4 KiB 页 rank 目录调用 `MADV_DONTNEED`，并唤醒执行线程清空冷恢复 LRU 与执行 `mi_collect(true)`。`deopt_pcs` 与 `tso_unaligned_pcs` 在满额 `flush` 期间保留；整窗 `munmap` 会解除全部跳转表叶并清理改写页、`deopt_pcs` 与 `tso_unaligned_pcs`（16 KiB 平坦 PTE 归还与 `AliasPool` 重置见[双宿主页虚拟化](subpage-virtualization.md#layer-2-executor-子页内存与别名池)） |
 
 ### 持久缓存的文件
 
@@ -80,8 +80,9 @@ flowchart TB
 | 预扫描快路径 | `Cache::start` 同步 `MAP_SHARED` 映射活跃两代文件，不阻塞 `attach`。冷入口会先跳过可折叠前缀（A64 `ADRP x16`、x64 `INT3`/`JMP/CALL [m64]`/`ENDBR64`、x86 `JMP/CALL [m32]`/`ENDBR32`），在栈上读 16 B 前缀算出 `fast_key` 并无锁探测 `.table`；仅短持 `reader` `RwLock` 拷出匹配块便释锁，避免与 `AddressSpace` 锁反序。核对 128 位精确键命中后，直接跳过整页取码与反汇编，经 5 项校验并原地重定位直通 L1；未命中或含 `deferred` 边则退回完整 `Block::scan` |
 | 后台写盘与短块阈值 | 至少包含 3 条 guest 指令（`MIN_INSTRUCTIONS = 3`）的产物才会通过容量 256 的有界非阻塞队列交给后台线程；后台线程每次批量拉取最多 32 条在锁外压缩，再拿一次目录 `flock` 追加 `.data`，按顺序 Release 发布 `data_tail` 与槽位 `key_lo` |
 | 预算、轮换与崩溃恢复 | 总预算 256 MiB / 524,288 包，两代各占一半（每代 128 MiB / 262,144 包，装载率 ≤ 50%）。单桶 64 次线性探测满（`BucketFull`）只跳过本次写入；只有本代字节数或包数达上限（`GenerationFull`）时才开新一代并推进 `meta.current_gen`。读者看到 `current_gen != mapped_gen` 时惰性重映射，连续 64 次冷未命中后会 `stat` `meta` 的 inode 以感知目录被外部清空；上一代命中的包会零解压直接前移到当前代。每代独立核对 `data_tail <= file_len`，杜绝轮换 ABA 与 `SIGBUS`；写者持锁检查 `lock`/`meta` 的 `(st_dev, st_ino)` 且 `nlink > 0`，目录若被平台清理会自动重建 |
-| 兼容身份与重定位 | 编译器指纹（含离线训练字典 `//runtime/executor/rust:shim_cache_dict`）与完整 `Target` 共同决定 `group` 目录。流式 `Cache::key` 覆盖 `isa`、`entry & 0xfff`、各段相对偏移与字节以及 `deferred` 相对偏移；4 KiB 对齐跨页重定位会平移入口、原子续点、常数出口槽与指令相对数据，位置无关恢复表无需重定位，但普通绝对数据地址仍要求精确 PC。`CachedPackage` 会保留 `has_a64_exclusive` 标志 |
-| 缓存豁免 | JIT 改写页、执行映像入口、含 `Source.reads()` 折叠数据的产物、非默认浮点选项（`FASTNAN`/`FASTROUND`）以及含 Soft-MMU 的去优化产物，均既不查也不写持久缓存；缓存目录不可用时只记一条告警，继续本地编译 |
+| 多 `Target` 缓存池（`CachePool`） | `runtime/executor/rust/src/runtime/cache/pool.rs` 通过进程内共享的 `Arc<CachePool>` 按完整 `Target` 隔离 `SHC3` 实例：命中 attach 时的 `base_target` 零锁直达 `base_cache`，其余 `Target` 在锁外按需懒打开（单进程保活上限 `MAX_ACTIVE_TARGETS = 4`，含 `base_target`；绝不在持锁期间析构或 join 后台线程）。Linux 与 Wine 各自的配置（包括不同浮点、TSO 档位与 CPU 特性门控）均可独立命中 L2 `SHC3` |
+| 兼容身份与重定位 | 编译器指纹（含离线训练字典 `//runtime/executor/rust:shim_cache_dict`）与完整 `Target`（含 `A64Features`、`x64_fast_nan`、`x64_fast_round`、`x64_tso` 与 `x64_cpu_features`）共同决定 `{group}` 目录。流式 `Cache::key` 覆盖 `isa`、`entry & 0xfff`、各段相对偏移与字节以及 `deferred` 相对偏移；4 KiB 对齐跨页重定位会平移入口、原子续点、常数出口槽与指令相对数据，位置无关恢复表无需重定位，但普通绝对数据地址仍要求精确 PC。`CachedPackage` 会保留 `has_a64_exclusive` 标志 |
+| 缓存豁免 | JIT 改写页、执行映像入口、含 `Source.reads()` 折叠数据的产物、短于 `MIN_INSTRUCTIONS = 3` 的块、含局部 Soft-MMU（`deopt_pcs`）或非对齐 TSO 去优化（`tso_unaligned_pcs`）的产物，以及超出 `MAX_ACTIVE_TARGETS = 4` 上限的配置，均既不查也不写持久缓存；含 `deopt_pcs` 或 `tso_unaligned_pcs` 的 4 KiB 页同时绕过预扫描快速探测。缓存目录不可用时只记一条日志，继续本地编译 |
 
 冷启收益见[桌面与长稳实测](../../results/desktop.md)与[普通程序指令执行成本](../../results/shim.md)。
 

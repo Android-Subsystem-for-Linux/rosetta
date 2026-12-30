@@ -28,7 +28,14 @@ flowchart TB
 | 常数直写目的 | 立即数 `MOV`、`ADR`/`ADRP` 与区域内 `BL` 写 `LR` 时，会用多条 `MOVZ`/`MOVK` 直接往目的寄存器写；编译器在序列开头就登记“已完成且目的等于该常数”（guest PC 派生常数随产物重定位），中途被打断时直接提交完整常数并推进 PC |
 | A64 `SP` | 没有单独覆盖记录时，等于硬件 `SP` 减去窗口基址 `B`（Soft-MMU 下的写回改用 `Location::DisplacedSp(delta)`，绝不引用 `Location::GuestAddress(16)`） |
 | 真实同步故障 | 保留宿主 `siginfo` 与 `ESR`（A64 异常原因寄存器），只把故障地址换算回 guest 地址；A64 load 的 `UNKNOWN` 目的按架构规则处理，x86/x64 load 的目的保护见[访存](codegen.md#访存) |
-| 软件异常 | 按已实现的 guest 规则生成，不伪造 `ESR` 或宿主 PC（不等同于完整 x86/x64 Linux 信号 ABI） |
+| 软件异常 | 按已实现的 guest 规则生成，不伪造 `ESR` 或宿主 PC（不等同于完整 x86/x64 Linux 信号 ABI）；多指令 x86/x64 块遇 `TranslateError::Unsupported` 退化为入口单指令线性块后，若入口指令未实现则干净返回 `UnsupportedInstruction`（`SIGILL` / `STATUS_ILLEGAL_INSTRUCTION`），不终止 Executor |
+
+### x64 TSO 非对齐自愈
+
+开启 `StoreRelease` / `ScalarTso` / `Full` 内存序时，ARMv8 硬件对 `LDAPR`/`LDAPUR`、`STLR`/`STLUR` 以及 `LRCPC3` 向量有序访存要求自然对齐；当 x86/x64 客体执行未对齐访存时会触发 `SIGBUS`（`BUS_ADRALN`），且硬件对齐故障的优先级高于地址转换/权限故障。
+
+- **零元数据开销识别**：`runtime/executor/rust/src/runtime/signal/recovery.rs` 在 `in_alias_pool` 判定**之前**检查 x86/x64 产物的 `SIGBUS/BUS_ADRALN`，直接读取故障原生 PC 处的 4 字节 A64 指令字（`is_tso_ordered_load_store`），覆盖 `FEAT_LRCPC`、`STLR*`、`FEAT_LRCPC2` 与 `FEAT_LRCPC3` 四族编码，命中即返回 `NativeOutcome::TsoUnaligned`——不修改客体状态、不膨胀恢复表，也避免 16 KiB `AliasPool` 路径误走 `AliasBusRetry` 陷入重复 `SIGBUS`。
+- **单点降级与生命周期**：Hosted 将精确恢复出的客体 `saved.pc` 登记入与 Soft-MMU `deopt_pcs` 正交的 `tso_unaligned_pcs`，推进 `Code.revision()` 并撤下当前产物；重编时仅对该客体 PC 改发不受对齐限制的 Half-Barrier（`LDR + DMB ISHLD` / `DMB ISH + STR`）后重试执行。`tso_unaligned_pcs` 在满额 Arena `flush` 期间保留、整窗 `munmap` 归池时清空，所在 4 KiB 页不参与 `SHC3` 持久缓存。
 
 ### 冷路径 Rust Helper 跳板与信号中止
 

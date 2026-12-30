@@ -50,7 +50,7 @@ flowchart TB
 | 模块 | 职责 |
 |---|---|
 | `source` | 唯一原始代码来源：记录指令集架构（ISA）与按地址排序的真实客体字节段，只有逐段字节完全相等才算同源 |
-| `target` | 编译条件：显式构造 guest 承诺的 A64 特性与原生特性要求（`DIT`、`LSE`、`AES`、`PMULL`、`CRC`），不探测编译主机 |
+| `target` | 编译条件：显式构造 guest 承诺的 A64 特性与原生特性要求（`DIT`、`LSE`、`AES`、`PMULL`、`CRC`、`LRCPC`、`LRCPC2`、`LRCPC3`），以及 x86/x64 浮点、TSO 内存序档位（`X64TsoMode`）与 CPU 特性门控（`x64_cpu_features`），不探测编译主机 |
 | `frontend` | A64 轻路径尽量保留原编码，只展开需要虚拟化的效果；x86（`Isa::X86`）与 x64（`Isa::X64`）由 `yaxpeax-x86` 统一译码，见 [x86 / x64 前端](x64-frontend.md) 与[代码区域](codegen.md#控制流与代码区域) |
 | `ir` | 共享中间表示（IR）：描述逻辑寄存器、有效地址、TLS、访存次序、运算与标志、控制转移以及 32 位 x86 专用操作；A64 不强制展开为 SSA |
 | `backend` | `Compiler::compile_block(block, target)` 与 `compile_block_with(..., SoftMmuMode)` 消费已译码代码区域，产出包含机器码、恢复记录与衔接偏移的 `Artifact` |
@@ -58,7 +58,7 @@ flowchart TB
 | `helpers` | 用纯 Rust 编写的冷路径 `extern "C"` Helper（无 `unsafe`、不做堆分配、不访问客体内存），通过位置无关跳板调用，详见[冷路径跳板](recovery.md#冷路径-rust-helper-跳板与信号中止) |
 | `recovery` | 用纯 Rust 实现的精确位置解释：根据原生信号现场与入口 `Frame` 重建精确的 guest 架构状态，不读宿主内存也不分配内存 |
 | `state` | guest 现场快照 `Frame`（通用寄存器 GPR、SP、PC、PSTATE/RFLAGS、向量 Q、TLS，以及 x86/x64 的 x87 与 MXCSR）与单次原生调用控制块 `NativeControl` |
-| `execution` | `/dev/xta64` 执行映像在 `shim` 内部的入口身份（`ExecutionEntry` / `ExecutionBinding`），绑定 7 个固定偏移入口与 `ExecutionConfig` |
+| `execution` | `/dev/xta64` 16 KiB 执行映像在 `shim` 内部的入口身份（`ExecutionEntry` / `ExecutionBinding`），按 `native_code_bitmap` 与 `isa` 严格分区绑定固定偏移入口与 `ExecutionConfig` |
 | `bootstrap` | 由 `contracts/proto/` 生成的引导与就绪消息 |
 | `runtime` | 唯一允许 `unsafe` 的层：包含 L1 Arena、执行线程登记、信号处理、跳转表、地址空间与别名池（`AliasPool`）、Soft-MMU 跨页助手、`asl` 协议视图、`Hosted Executor` 与 `IExecutor` NDK Binder 服务端；共享 `wire` 布局常量由 `tools/hosted-abi` 生成到 `crate::abi` |
 
@@ -73,8 +73,8 @@ flowchart TB
 | A64 访存 | 支持整数单/成对、SIMD 单/成对与 structure/lane（`LD1–LD4`/`ST1–ST4`、`LDnR`）、literal、预取、独占、有序与 LSE 原子指令；`LDNP`/`STNP`、`STGP`、`SVE`/`SME`、`LDTR`/`STTR`、`CASP` 会明确报错 |
 | A64 控制流 | 支持代码区域、区域内调用并入与跨产物跳转表衔接；不支持跨冷边界保持硬件独占监视器进展 |
 | A64 系统指令 | 采用显式白名单，见[系统指令](codegen.md#系统指令) |
-| x86 / x64 前端 | 覆盖 32 位 `Isa::X86` 与 64 位 `Isa::X64`；已支持指令与语义差异见 [x86 / x64 前端](x64-frontend.md)，完整 AVX/AVX2、全部 Linux 信号与线程语义尚未验收 |
-| 代码缓存 | 进程内 64 MiB L1 Arena 写满后整体回收；跨进程 L2 `SHC3` 共享 mmap 持久缓存由后台线程落盘并复用兼容产物；普通绝对数据地址重定位与多块组合缓存尚未实现，见[缓存与代码一致性](cache-and-coherence.md) |
+| x86 / x64 前端 | 覆盖 32 位 `Isa::X86` 与 64 位 `Isa::X64`，支持 4 级 x64 TSO 内存序（`Relaxed`..`Full`，含 `LRCPC1/2/3` / Half-Barrier 与 `BUS_ADRALN` 自愈）及多指令块遇 `UnsupportedInstruction` 降级单指令边界返回（不终止 Executor）；已支持指令与完整 AVX2/FMA3/F16C 边界见 [x86 / x64 前端](x64-frontend.md) |
+| 代码缓存 | 进程内 64 MiB L1 Arena 写满后整体回收；跨进程 L2 `SHC3` 共享 mmap 持久缓存由 `CachePool` 按完整 `Target` 分组隔离（单进程最多保活 4 组，Linux 与 Wine 均可命中）并由后台线程落盘复用；普通绝对数据地址重定位与多块组合缓存尚未实现，见[缓存与代码一致性](cache-and-coherence.md) |
 | 线程与进程 | Hosted Create/Start/停止、`fork`、`clone`/`clone3`、pthread、`vfork`、`execve` 均有验证；线程迁移、全部 clone 选项与非局部跳转尚未全量验收 |
 | 产品 | Employee 进程统一使用 `shim`；[验收结果](../../results/acceptance.md)与[分层成本](../../results/shim.md)会分别标注测自产品 APK 还是独立 Hosted 路径 |
 

@@ -57,7 +57,9 @@ flowchart TD
 | 无法 `checkpoint` | 容器快照（checkpoint）只支持普通容器和只开了 `tpm` 的容器；如果开启了显卡、音频、摄像头、蓝牙、USB 等其他硬件扩展，或者使用了 `--network host`、多容器共享沙箱，都不支持快照，见[Checkpoint 限制](../subsystems/kernel/checkpoint.md#契约与限制) |
 | 推理缺包、未走 NPU 或模型加载拒绝符号链接 | 需要安装 `split_inference` 及对应厂商分包（没有对应 NPU 硬件时会自动退回 NNAPI 或 CPU）；`/mnt/inference/models` 强制开启 `O_NOFOLLOW`、拒绝符号链接，见[宿主加速推理](../subsystems/inference/overview.md) |
 | `dev.asl.ca-certs` 下个别工具报证书错或 `docker pull` 未生效 | `apt`、`requests` 和 GnuTLS 版 `git` 需要显式指向 `/mnt/asl/run/ssl/ca-certificates.crt`；手机新增 CA 后运行中容器会自动热更新，但容器引擎拉取镜像要重启应用后才生效 |
-| 找不到程序/解释器或 x86/x64 缺库 | `root.path` 填的是 Android 设备路径，请确认程序与依赖库都已放到位；未被 Box64 包装的 x86/x64 私有库放进 rootfs 并按需设置 `BOX64_LD_LIBRARY_PATH` |
+| 找不到程序/解释器或 x86/x64 缺库 | `root.path` 填的是 Android 设备路径，请确认程序与依赖库都已放到位；x86/x64 库按 `LD_LIBRARY_PATH` > `BOX64_LD_LIBRARY_PATH` > 容器自有库 > `/mnt/asl/opt/xta64/{x64lib,x86lib}` 顺序解析，未被 Box64 包装的私有库放进 rootfs 并按需设置 `BOX64_LD_LIBRARY_PATH` |
+| x86/x64 或 Wine 多线程偶发数据竞争 / 初始化报 `STATUS_INVALID_PARAMETER` | Linux 依赖强内存序的无锁程序可设 `BOX64_DYNAREC_STRONGMEM=2`（或 `3`）；Wine 默认启用 `ScalarTso`/`StoreRelease`，可按需设 `ASL_XTA64_TSO=3`（或 `0` 做对照）。注意 Wine 显式传入超出 `0..3` 的 `ASL_XTA64_TSO` 或非 `0\|1` 的 `ASL_XTA64_DISABLE_AVX` 会直接以 `STATUS_INVALID_PARAMETER` 失败，不做静默回退 |
+| x86/x64 或 Wine 程序因 AVX/AVX2 路径触发异常 | Linux 可设 `BOX64_AVX=0`、Wine 可设 `ASL_XTA64_DISABLE_AVX=1` 关闭 AVX/XSAVE 特性广告以回退 SSE 路径定位排查 |
 | root 属主仍报权限拒、缓存消失、TTY 报错或退后台变慢 | 容器内的 `uid 0` 并不是 Android 宿主 root；持久化数据不要放进 `cache/` 目录；宿主拒绝的 TTY ioctl 会直接报错不做降级；退后台后调度组从 `top-app` 降级属于 Android 正常策略，见[调度组](../subsystems/process/architecture.md#调度组) |
 
 ---

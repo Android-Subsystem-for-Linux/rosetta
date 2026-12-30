@@ -85,7 +85,20 @@ flowchart LR
 | 成对与 SIMD structure/lane | `LDP`/`STP`、`LDPSW` 与 `LD1–LD4`/`ST1–ST4`/`LDnR` 保留单条原生指令及其原子性条件，只替换基址与索引寄存器 |
 | LSE 原子九族 | 平移地址后直接发射单条原生原子指令（`CAS`、`SWP`、`LDADD` 等）；要求宿主支持 LSE，不做软件展开 |
 | `LDXR`/`STXR`、`LDAR`/`STLR` | 发射原生指令；含独占 load 的区域整体留在单个 `Artifact` 内，见[独占访问](#独占访问) |
-| x86 / x64 访存 | 普通访存不插内存屏障，具体内存序见 [x64 内存序](x64-frontend.md#x64-内存序strongmem0)；当 load 的目的寄存器不是实际原生地址寄存器时，先读入暂存寄存器再提交 |
+| x86 / x64 访存 | 按 `Target.x64_tso` 4 级内存序（见下文[x64 分级 TSO 内存序](#x64-分级-tso-内存序)）发射普通或有序访存；当 load 的目的寄存器不是实际原生地址寄存器时，先读入暂存寄存器再提交 |
+
+### x64 分级 TSO 内存序
+
+`runtime/executor/rust/src/backend/memory/tso.rs` 按 `Target.x64_tso`（与 `asl_abi_shim::ExecutionTsoMode` 一一对应）对 x86/x64 普通访存实施 4 档分级有序发射，并在宿主缺少硬件 RCpc 扩展或客体 PC 命中 `tso_unaligned_pcs` 时自动回退到 Half-Barrier：
+
+| 档位（`X64TsoMode`） | 标量 Load | 标量 Store | SIMD / 串操作 | 典型调用方默认值 |
+|---|---|---|---|---|
+| `Relaxed (0)` | 普通 `LDR` | 普通 `STR` | 普通 `LDR Q`/`STR Q` | Linux Box64/Box32（`BOX64_DYNAREC_STRONGMEM=0`） |
+| `StoreRelease (1)` | 普通 `LDR` | `STLUR`（`LRCPC2`）或 `STLR` | 普通 `LDR Q`/`STR Q` | 无 `FEAT_LRCPC` 宿主上的 Wine |
+| `ScalarTso (2)` | `LDAPUR`（`LRCPC2`）/ `LDAPR`（`LRCPC`，有符号扩充接 `SXT*`）/ `LDR + DMB ISHLD`（无 `LRCPC`） | `STLUR`（`LRCPC2`）或 `STLR` | 普通 `LDR Q`/`STR Q` | ARMv8.3+（`FEAT_LRCPC`）宿主上的 Wine |
+| `Full (3)` | 同档位 2 | 同档位 2 | 向量 `LDAPUR`/`STLUR`（`LRCPC3`）或 `LDR Q + DMB ISHLD` / `DMB ISH + STR Q`；`REP MOVS`/`STOS` 补屏障 | 显式 `BOX64_DYNAREC_STRONGMEM=3` 或 `ASL_XTA64_TSO=3` |
+
+若有序访存在运行期遇到未对齐客体地址触发 `SIGBUS/BUS_ADRALN`，信号恢复路径会将其登记进 `tso_unaligned_pcs` 并将该 PC 单点重编为 Half-Barrier（`LDR + DMB ISHLD` / `DMB ISH + STR`），详见[x64 TSO 非对齐自愈](recovery.md#x64-tso-非对齐自愈)。
 
 ### x64 寻址编码与目的寄存器保护
 
@@ -147,4 +160,4 @@ ARM64 的 LL/SC 独占访问（`LDXR`/`LDXP` 配对 `STXR`/`STXP`）要求中间
 
 ## Target 与 CPU 特性
 
-`A64Features` 显式声明五项特性：`DIT`、`LSE`、`AES`、`PMULL` 与 `CRC`。如果 guest 要求某项特性而原生目标不满足，构造阶段会直接失败；发布代码前还会再调 `getauxval(AT_HWCAP)` 核对实际宿主 CPU，不满足就返回 `Unsupported` 且不消耗代码区空间。未向 guest 开放的特性指令一律交付精确 `SIGILL`。
+`A64Features` 以紧凑的 `u16` 位图显式声明 8 项原生与客体特性：`DIT`、`LSE`、`AES`、`PMULL`、`CRC`、`LRCPC`（`AT_HWCAP` `HWCAP_LRCPC`）、`LRCPC2`（`HWCAP_ILRCPC`）与 `LRCPC3`（`AT_HWCAP2` `HWCAP2_LRCPC3`），同时 `Target` 显式携带 x86/x64 地址宽度、浮点模式、`x64_tso` 与 `x64_cpu_features`。如果 guest 要求某项特性而原生目标不满足，构造阶段会直接失败；发布代码前还会通过 `Target::validate_host()` 核对 `getauxval(AT_HWCAP)` / `AT_HWCAP2`，不满足就返回 `Unsupported` 且不消耗代码区空间。未向 guest 开放的特性指令一律交付精确 `SIGILL`。

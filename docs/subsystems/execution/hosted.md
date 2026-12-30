@@ -56,7 +56,7 @@ flowchart TB
 | 地址空间 | 支持 4 KiB 与 16 KiB 宿主页内核（拒绝其他宿主页尺寸），客体逻辑页恒为 4 KiB。首次承诺容量为零时申请 312 GiB 连续 VA，已有承诺时按精确值申请（上限受[跳转表](cache-and-coherence.md#原生分派跳转表与发布同步) 512 GiB 约束）；当 `capacity >= 1 GiB` 时，窗口两端各加 4 GiB `PROT_NONE` 保护带（共保留 320 GiB）。16 KiB 宿主还会额外启用平坦 PTE 表、`AliasPool` 与 4 态调和机，见[Layer 2: Executor 子页内存与别名池](subpage-virtualization.md#layer-2-executor-子页内存与别名池) |
 | 执行线程创建 | `createThread(threadId, interruptFd)` 创建 pthread（要求 `threadId < maximum_threads`），按顺序完成异步信号屏蔽、独立信号栈登记、中断 pipe `F_SETOWN_EX` 绑定、Wake 登记、在 `threads` 锁下继承 `current_nice` 以及安装 [seccomp](../../architecture/security.md)，最后返回 TID 并进入消费循环 |
 | 优先级正向降权 | `set_process_priority(nice)` 只接受 `[base_nice, 19]` 范围内的正向降权（即调低优先级），持 `threads` 锁更新 `current_nice` 并对所有存活的 `a64-exec-*` 线程调用 `setpriority(PRIO_PROCESS, tid, nice)`；线程已退出返回 `ESRCH` 时忽略，遇到 `EPERM`/`EACCES` 记告警而不终止进程 |
-| 执行现场与故障隔离 | `Frame` 属于执行线程，Context 令牌只是临时借用它。亲和快返（`DOORBELL_RUN_AFFINE_RET`）只更新 `X0`，其他路径按 `LastOwnerTID`、`FlagFPDirty` 与 `collect_epoch` 判断是否需要重载 `FPState`。如果 `executor` 的基础设施意外退出，就真实终止整个进程，让 Sentry 立刻确认进程死亡，绝不留下假活 TID |
+| 执行现场与故障隔离 | `Frame` 属于执行线程，Context 令牌只是临时借用它。亲和快返（`DOORBELL_RUN_AFFINE_RET`）只更新 `X0`，其他路径按 `LastOwnerTID`、`FlagFPDirty` 与 `collect_epoch` 判断是否需要重载 `FPState`。多指令 x86/x64 块译码或编译若遇到 `TranslateError::Unsupported`，会退化为入口单指令线性块（`persistent = false`）：入口指令本身未实现时返回 `Stop::Boundary(ExitKind::UnsupportedInstruction)` 交回调用方（`SIGILL` / `STATUS_ILLEGAL_INSTRUCTION`），未走到的冷分支不会波及合法前缀，也不终止 Executor 进程；仅当 `executor` 基础设施自身发生不可恢复故障时才真实终止进程，让 Sentry 立刻确认死亡，绝不留下假活 TID |
 
 ## 原生控制通知
 
@@ -80,7 +80,7 @@ flowchart TB
 | 改变已有代码 / `edit_requires_pre_suspend` | 暂停全部执行线程 → 提交映射（16 KiB 宿主同步调和宿主页） → 撤下相交产物的原生准入 → 释放已撤销产物 → 恢复执行 |
 | `ProtectIfMapped` 纯降权 | `AddressSpace::protect` 只处理单 PMA 降权：遇到 `Ledger` 空洞静默跳过（不报 `ENOMEM`），拒绝 `prot == 0`（`EINVAL`）与提权（`EACCES`），并保留 `Ledger` 里的逻辑 `PROT_EXEC`；提权与混合权限变更由 Sentry 走 `MapFile` 路径 |
 | 首次映射 `/dev/xta64` 或纯 A64 `needs_atomic_sync` | 按需启用 `atomic_sync`：先通过 `RunControl::suspend()` 排空此前跳过原子同步入口的线程，再提交映射或发布需要串行化的 A64 Soft-MMU 原子产物 |
-| 整窗 `munmap`（空闲归池） | 暂停线程，回收 L1 Arena 物理页与全部跳转表叶（见[L1 Arena 与回收](cache-and-coherence.md#取码l1-arena-与-l2-持久缓存)）；在 16 KiB 宿主上清零平坦 PTE 物理页并重置 `AliasPool`；清空 `x64_features`/`rewritten`/`execution_isa`/`native_code_bitmap`/`deopt_pcs`，并触发 `purge_thread_heap` 与 `request_collect()` |
+| 整窗 `munmap`（空闲归池） | 暂停线程，回收 L1 Arena 物理页与全部跳转表叶（见[L1 Arena 与回收](cache-and-coherence.md#取码l1-arena-与-l2-持久缓存)）；在 16 KiB 宿主上清零平坦 PTE 物理页并重置 `AliasPool`；清空 `x64_features`/`rewritten`/`execution_isa`/`native_code_bitmap`/`deopt_pcs`/`tso_unaligned_pcs`，并触发 `purge_thread_heap` 与 `request_collect()` |
 | 只授予 `EXEC`（非预暂停） | 持 AS 锁直接提交，撤下相交产物的原生准入并推进 `revision`，让新变可读的缺边重新校验 |
 | 只改数据页（非预暂停） | 持 AS 锁直接提交 |
 | 任一编辑导致映射不可用 | 先置为不可撤销的停止状态并通知全部执行线程 |
@@ -121,5 +121,5 @@ sequenceDiagram
 |---|---|
 | 取码、L1 Arena、L2 `SHC3`、跳转表与源码一致性 | [缓存与代码一致性](cache-and-coherence.md) |
 | 16 KiB 子页虚拟化、平坦 PTE、`AliasPool` 与 Soft-MMU | [双宿主页虚拟化](subpage-virtualization.md) |
-| Rust 单元与集成测试（`runtime::tests::{hosted,execution,native}`） | 覆盖服务生命周期、跨 Source 全现场、真实故障与窗口尾页、`DC`/`IC`/`DSB`/`ISB`、映射编辑重验、正向优先级降权、`/dev/xta64` 跨 ISA 切换、`EXECUTION_ENTER_PACKED`/`native_code_bitmap`/`doorbell` 与跨产物恢复 |
+| Rust 单元与集成测试（`runtime::tests::{hosted,execution,native,x64_ordering}`） | 覆盖服务生命周期、跨 Source 全现场、真实故障与窗口尾页、`DC`/`IC`/`DSB`/`ISB`、映射编辑重验、正向优先级降权、`/dev/xta64` 跨 ISA 切换、`EXECUTION_ENTER_PACKED`/`native_code_bitmap`/`doorbell`、跨产物恢复，以及多核 x64 TSO 内存序 Litmus（支持 `SHIM_ORDERING_ROUNDS`） |
 | 端到端设备与独立 Hosted 测试 | [tests/hosted](../../../tests/hosted/README.md) · [hosted-tests](../../../tests/hosted/hosted-tests/README.md) |

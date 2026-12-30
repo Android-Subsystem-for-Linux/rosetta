@@ -51,7 +51,7 @@ flowchart TB
 
 | 逻辑名 / `.so` 载体 | 容器挂载点 | 开启条件与内容职责 |
 |---|---|---|
-| `core.erofs` / `libasl.erofs.core.so` | `/mnt/asl/opt/{init,glibc,xta64}` | 始终预挂载：包含静态 ARM64 版 `tini`、私有 AArch64 glibc / `ld-linux` / `libgcc_s`、`xta64` 运行载荷，以及 Wine PE DLL（`asl.xtajit64.dll`、`asl.xtajit.dll`） |
+| `core.erofs` / `libasl.erofs.core.so` | `/mnt/asl/opt/{init,glibc,xta64}` | 始终预挂载：包含静态 ARM64 版 `tini`、私有 AArch64 glibc / `ld-linux` / `libgcc_s`、`xta64` 运行载荷（含来自 `@box64_src` 的 `x64lib/*`（保留 3 条 `libmbed*.so.*` 符号链接）与 `x86lib/*` 兜底运行库及 `licenses/box64`，不携带 Box64 之外的第三方运行库），以及 Wine PE DLL（`asl.xtajit64.dll`、`asl.xtajit.dll`） |
 | `features/graphics.erofs` / `libasl.erofs.features.graphics.so` | `/mnt/asl/opt/graphics` | 开启 `dev.asl.graphics=true` 或配置了 `virtgpu.socket` 时懒挂载：包含 `asl-guest-agent`、`asl-desktop-session`、客体图形驱动与 Vulkan ICD JSON（见[客体渲染栈](../graphics/rendering.md)） |
 | `features/codec.erofs` / `libasl.erofs.features.codec.so` | `/mnt/asl/opt/codec` | 仅在根容器且硬编解码激活时懒挂载：包含客体 VA-API 驱动 `lib/dri/libasl.codec.vaapi.so` 及 `asl_drv_video.so` 符号链接（见[硬件编解码](../media/codec.md)） |
 | `features/audio.erofs` / `libasl.erofs.features.audio.so` | `/mnt/asl/opt/audio` | 开启 `dev.asl.audio=true` 时懒挂载：包含 ALSA 与 PipeWire 客户端只读配置模板 |

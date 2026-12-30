@@ -2,15 +2,16 @@
 
 [文档目录](../README.md) · [测试索引](overview.md) · [验收契约](validation.md) · [验收结果](../results/acceptance.md) · [术语表](../guide/glossary.md)
 
-**本页说明三套未修改外部上游测试集的接入方式与判定规则：gVisor ARM64/x64 系统调用基线、Box64/Box32 与 Wine 11 兼容套件，以及 Linux 原版 `ntsync` 设备测试。** 这三套测试共用一条底线：源码与测试程序由 Bazel 按固定提交声明式构建，开跑前冻结全部输入校验和；运行期间原样保留上游 ELF、参数与判定标准，绝不放宽时限、删减子项或改写上游输出规则。
+**本页说明外部上游测试集与三层 x86/x64/Wine 验收套件的接入方式与判定规则：gVisor ARM64/x64 系统调用基线、FEX-Emu 汇编语义套件、Box64/Box32 与 Wine 11 兼容套件（含真机实装与多核 TSO Litmus），以及 Linux 原版 `ntsync` 设备测试。** 这些测试共用一条底线：源码与测试程序由 Bazel 按固定提交声明式构建，开跑前冻结全部输入校验和；运行期间原样保留上游测试件、参数与判定标准，绝不放宽时限、删减子项或改写上游输出规则。
 
 ```mermaid
 flowchart TB
-    Pin["Bazel 固定上游提交与清单 · @gvisor_upstream_tests · @box64_src · @linux_ntsync_selftests"] --> Freeze["冻结 APK · CLI · 测试件 SHA-256（freeze.json / manifest.json）"]
+    Pin["Bazel 固定上游提交与清单 · @gvisor_upstream_tests · @fex_src · @box64_src · @linux_ntsync_selftests"] --> Freeze["冻结 APK · CLI · 测试件 SHA-256（freeze.json / manifest.json）"]
     Freeze --> Gvisor["gVisor ARM64 基线（Jobs2 · 上游分片与时限）"]
-    Freeze --> Box["Box64 34 项 + Box32 24 项 + Wine 11 端到端"]
+    Freeze --> Fex["Layer 1：FEX-Emu ASM 8 分片 + InstCount 静态守卫"]
+    Freeze --> Box["Layer 2/3：Box64 35 项 + Box32 24 项 · Wine 11 · nodejs-x64 · tso-litmus"]
     Freeze --> Ntsync["Linux ntsync selftests + 补充契约与性能探针"]
-    Gvisor & Box & Ntsync --> Verdict["逐子项覆盖核对 · 零回退比较 · 原始日志归档至 tests/build/reports/"]
+    Gvisor & Fex & Box & Ntsync --> Verdict["逐子项覆盖核对 · 零回退比较 · 原始日志归档至 tests/build/reports/"]
 ```
 
 ---
@@ -84,7 +85,25 @@ UDS `connect` 由 Sentry 里的 decorfs 以普通 App 身份直连固定宿主 s
 
 ## Box64 官方测试集与 Wine 验证
 
-**Linux x86 / x86_64 统一用 Box64 / Box32 官方测试集验收；Windows ARM64EC / WoW64 仿真 DLL 用 `pe_audit`、`wine-probe` 和参考 Wine 11 容器自检三层把关。** 原生 DBT 探针、性能跑分和 ARM64 baseline 都不能折算为官方测试集通过。
+**x86 / x86_64 与 Wine 兼容层按三层验收体系分层把关**：
+1. **Layer 1（指令级语义与生成体积）**：FEX-Emu 上游 `unittests/ASM` + `32Bit_ASM` 位级寄存器/内存/标志比对与宿主机静态 `InstCount` 守卫（RBE `bazel test` 自动化执行）；
+2. **Layer 2（兼容层官方测试集）**：Linux Box64 / Box32 官方测试集（含 `xta64_signal_ymm` 信号与 YMM 往返门禁），以及 Windows ARM64EC / WoW64 的 `pe_audit`、`wine-probe` 与参考 Wine 11 容器自检（含上游 `ntdll_test_{x64,x86}.exe`）；
+3. **Layer 3（真机实装与多核并发）**：官方动态链接 `linux/amd64` Node.js 容器实装验收（`nodejs-x64`）与真机多核 TSO 内存序 Litmus 门禁（`tso-litmus`）。
+
+原生 DBT 探针、性能跑分和 ARM64 baseline 均不能折算为官方测试集通过。
+
+### Layer 1：FEX-Emu 汇编语义套件与 `InstCount` 守卫
+
+`tests/fex_asm/` 通过 Bazel 声明式拉取固定版本 `@fex_src`（`FEX-2612.1`，提交 `89de358992ff7d14a789010f320d067866d9697d`）与 `@nasm_linux_x86_64`（`nasm 3.01`），将全部 2,552 条上游汇编用例（`unittests/ASM` 2,292 条 64 位 + `32Bit_ASM` 260 条 32 位）汇编为紧凑二进制语料，并在 RBE 上自动运行：
+
+| 目标 | 机制与判定契约 |
+|---|---|
+| `//tests/fex_asm:fex_asm_harness` | 8 分片 `qemu_aarch64_test`（`opt` 构建），对严格 `x86-64-v3` 能力分区内的全部有效用例执行位级 GPR / XMM·YMM / 内存 / 标志校验；以 `tests/fex_asm/baseline_xfail.json` 为双向棘轮——任何新增失败或已修复但未收敛的 `xfail` 均判红；按需全量诊断见 `manual` 目标 `//tests/fex_asm:fex_asm_report` |
+| `//tests/fex_asm:inst_count_test` | 纯静态宿主机单测（`#![forbid(unsafe_code)]`，零 QEMU 依赖），校验 24 条热点 x64/x86 指令序列的生成 A64 指令条数上限，拦截后端回归膨胀 |
+
+```sh
+bazel test --build_tests_only //tests/fex_asm:inst_count_test //tests/fex_asm:fex_asm_harness
+```
 
 ### Box64 / Box32 官方测试契约与运行
 
@@ -92,16 +111,16 @@ UDS `connect` 由 Sentry 里的 decorfs 以普通 App 身份直连固定宿主 s
 
 | 项目 | 契约 |
 |---|---|
-| 变体与集合 | 使用启用 `BOX32` 的 Linux ARM64/glibc 变体（不替换为 `_android` 测试件）：包含 64 位 34 项（`tests/test01`–`test35`，上游已停用 `test14`）和 32 位 24 项（`tests32/test01`–`test28`） |
-| 覆盖范围 | syscall、整数/浮点/SIMD、32 位段/BCD/ARPL/x87、线程/TLS、fork、信号/longjmp、多次 `dlopen`、原子锁与页边界 |
-| 环境与判定 | 原样保留原 ELF、参考输出以及 `FASTROUND`/`FASTNAN`/`SYNC_ROUNDING`/`AVX`/`X87DOUBLE` 等上游参数，不继承宿主机 `BOX64_*` 环境变量；固定设置 `BOX64_LOG=0`、`BOX64_NOBANNER=1`、`BOX64_DYNACACHE=0`。只有退出码为 0、stdout 与参考输出逐字节一致，且 `runsc list --quiet` 无残留容器时，才算通过 |
+| 变体与集合 | 使用启用 `BOX32` 的 Linux ARM64/glibc 变体（不替换为 `_android` 测试件）：包含 64 位上游 34 项（`tests/test01`–`test35`，上游已停用 `test14`）与 1 项信号 YMM 往返门禁 **`xta64_signal_ymm`**（`//guest/xta64/linux/tests/guest:signal-ymm`，默认 `BOX64_AVX=2`、无额外环境覆盖，校验退出码 `40` 与 stdout `"xta64 signal ymm: ok\n"`），共 **35 项**；以及 32 位 **24 项**（`tests32/test01`–`test28`） |
+| 覆盖范围 | syscall、整数/浮点/SIMD、32 位段/BCD/ARPL/x87、线程/TLS、fork、信号/longjmp/YMM 信号往返、多次 `dlopen`、原子锁与页边界 |
+| 环境与判定 | 原样保留原 ELF、参考输出以及 `FASTROUND`/`FASTNAN`/`SYNC_ROUNDING`/`AVX`/`X87DOUBLE` 等上游参数，不继承宿主机 `BOX64_*` 环境变量；固定设置 `BOX64_LOG=0`、`BOX64_NOBANNER=1`、`BOX64_DYNACACHE=0`。只有退出码符合预期、stdout 与参考输出逐字节一致，且 `runsc list --quiet` 无残留容器时，才算通过 |
 | 防挂起上限 | 单项设置 600 秒项目防挂起上限（不是上游正确性要求）；超时会回收容器并保留记录，单项失败不会中止其余用例 |
 
 ```sh
-# 仅求值并查看完整上游清单（支持 --arch 64|32|all）
+# 仅求值并查看完整清单（支持 --arch 64|32|all）
 bazel run --config=local //tests/device -- box64 --arch all --list
 
-# 每项独立容器顺序执行：64 位（默认 34 项）、32 位（24 项）或全部（58 项）
+# 每项独立容器顺序执行：64 位（默认 35 项）、32 位（24 项）或全部（59 项）
 bazel run --config=local //tests/device -- box64 --arch all --serial <设备序列号>
 ```
 
@@ -116,9 +135,16 @@ Wine PE 仿真 DLL 的设计与导出契约见 [Wine 兼容层](../subsystems/ex
 | 1. 构建期 `pe_audit` | `bazel build //guest/xta64/wine:asl.xtajit{64,}.dll` | 审计 ARM64EC CHPE v2 的 `LoadConfig` / `RedirectionMetadata`、20/23 项 `.def` 导出表，以及只导入 `ntdll.dll` / `wow64.dll` |
 | 2. 设备 `/dev/xta64` 探针 | `bazel run --config=local //tests/device -- wine-probe --serial <序列号>` | 用静态 A64 客体程序直连 `/dev/xta64`，验证 ARM64EC / WoW64 的 packed、doorbell 与 SMC 快速路径 |
 | 3. 最小冒烟 PE | `bazel build //guest/xta64/wine:smoke_{x64,x86}` | 交叉编译最小的 x64 / x86 Windows PE，用于原生 ARM64 Wine 10/11 容器冒烟 |
-| 4. 参考 Wine 11 容器 E2E | `docker --context asl build -t rosetta-wine:latest tests/images/compat/wine` 后运行 `//tests/device -- wine --serial <序列号>` | 在 Hangover 11.16 + Mono + Gecko + DXVK + VKD3D-Proton 容器里跑 `asl-wine-selftest`，依次核对 `asl.xtajit{64,}.dll` 加载、`/dev/ntsync`、Mono、Gecko、`winevulkan`、DXVK（D3D9/D3D11）、VKD3D-Proton（Vulkan ≥ 1.3），以及由 Bazel 声明式交叉编译的上游 Wine 11.16 `ntdll_test_{x64,x86}.exe`（`ntdll:exception`、`ntdll:thread`、`ntdll:wow64`、`ntdll:virtual`，零未知失败），详见 [tests/images/compat/wine/README.md](../../tests/images/compat/wine/README.md) |
+| 4. 参考 Wine 11 容器 E2E | `docker --context asl build -t rosetta-wine:latest tests/images/compat/wine` 后运行 `//tests/device -- wine --serial <序列号>` | 在 Hangover 11.16 + Mono + Gecko + DXVK + VKD3D-Proton 容器里跑 `asl-wine-selftest`，依次核对 `asl.xtajit{64,}.dll` 加载、`/dev/ntsync`、Mono、Gecko、`winevulkan`、DXVK（D3D9/D3D11）、VKD3D-Proton（Vulkan ≥ 1.3），以及由 Bazel 声明式交叉编译（含内嵌 `testdll.dll` PE 资源）的上游 Wine 11.16 `ntdll_test_{x64,x86}.exe`（`ntdll:exception`、`ntdll:thread`、`ntdll:wow64`、`ntdll:virtual`，受 `winetest_known.json` 零未知失败门禁约束），详见 [tests/images/compat/wine/README.md](../../tests/images/compat/wine/README.md) |
 
-底层 `/dev/xta64` 和 Hosted 隔离探针（`execution`、`floating`、`box64-suite`，不替代 APK 验收）见 [tests/hosted](../../tests/hosted/README.md)。
+### Layer 3：官方 `nodejs-x64` 实装与真机多核 TSO Litmus
+
+| 套件 | 入口与默认参数 | 验证内容与硬约束 |
+|---|---|---|
+| 官方动态 `nodejs-x64` | `bazel run --config=local //tests/device -- nodejs-x64 --serial <序列号>`（默认 `node:20-slim` 与 `node:26-slim`，支持 `--image` / `--pull` / `--https-url` / `--env`） | 强制校验 `linux/amd64` 镜像平台与运行时 `process.arch === "x64"`，在容器内运行自包含 ESM 验证：版本检查、V8 JIT/BigInt 计算、WebAssembly、4 线程 `worker_threads` + `SharedArrayBuffer`/`Atomics`、`crypto` 以及自签证书回环 `https`（验证动态链接器、多线程、信号与 `/mnt/asl/opt/xta64/x64lib` 兜底链端到端可用） |
+| 真机多核 TSO Litmus | `bazel run --config=local //tests/device -- tso-litmus --serial <序列号>`（默认 `--rounds 20000`、Release 构建） | 透传 `SHIM_ORDERING_ROUNDS` 运行 `runtime::tests::x64_ordering::`（强制多核，拒绝单核 `--mask`），在真机多核上验证 `Relaxed`/`StoreRelease`/`ScalarTso`/`Full` 4 级 TSO 内存序及 `LOCK`/屏障对 MP、LB、SB、IRIW 重排的约束 |
+
+底层 `/dev/xta64` 和 Hosted 隔离探针（`execution`、`floating`、`box64-suite`，其中 `box64-suite` 含 `xta64_signal_ymm`，不替代 APK 验收）见 [tests/hosted](../../tests/hosted/README.md)。
 
 ---
 
