@@ -72,7 +72,7 @@ sequenceDiagram
         H->>K: 16 KiB 对齐偏移探测 PROT_READ + MAP_SHARED
         alt 直映成功
             Note over H: 缓存切片至 SentryService.onClose() 并清理 cache/asset-fd/
-        else 重压缩 · 未对齐或拒绝映射
+        else 未对齐或拒绝映射
             H->>H: 按文件指纹原子提取纯 EROFS 载荷至 cache/asset-fd/ 并返回偏移 0
         end
     end

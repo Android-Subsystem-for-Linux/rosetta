@@ -1,6 +1,6 @@
 # Rosetta 文档中心
 
-**Rosetta（Android Subsystem for Linux，ASL）在普通现代 Android 应用内运行未修改的 `arm64`、`x86`、`x86_64` Linux 容器、硬件加速桌面与原生 ARM64 Wine 载荷，无需 Root、KVM 或 ADB。** 全仓共 **63 篇**六层工程文档（外加看板娘视觉规范与远期路线图两份附录），遵循“单一事实源、其余页面链接引用”原则；陌生缩写可随时查[术语表](guide/glossary.md)。
+**Rosetta（Android Subsystem for Linux，ASL）在普通现代 Android 应用内运行未修改的 `arm64`、`x86`、`x86_64` Linux 容器、硬件加速桌面与原生 ARM64 Wine 载荷，无需 Root、KVM 或 ADB。** 全仓共 **63 篇**六层工程文档（外加看板娘视觉规范附录与 `docs/todo/` 两份待办上下文），遵循“单一事实源、其余页面链接引用”原则；陌生缩写可随时查[术语表](guide/glossary.md)。
 
 ```mermaid
 flowchart LR
@@ -142,9 +142,10 @@ flowchart LR
 | [音频性能与开销](results/audio.md) | AAudio MMAP Exclusive 延迟、无锁 Rewind、`memfd + srbchannel` A/B 与空闲归零 |
 | [网络性能与开销](results/network.md) | `hostinet`、`sandbox`、`netring` 网桥与端口发布 7 路径吞吐/延迟与分进程 CPU 归因 |
 
-### 附录
+### 附录与待办
 
 - [Rosetta 看板娘与视觉设定](assets/mascot.md)：对外旗舰 App 视觉形象、色板与构建/文档素材归属边界。
-- [远期能力路线图](roadmap.md)：面向未 Root App UID 的后续 Android 子系统封装方向与 Role/Split 准入原则。
+- [剩余真机验证盲区（`docs/todo/`）](todo/media-and-platform-gaps.md)：尚待在对应真机补测并回填 `docs/results/` 的 5 项验证盲区（全部完成后删除）。
+- [潜在可封装 Android 子系统清单（`docs/todo/`）](todo/android-subsystems.md)：面向未 Root 普通 App UID 的 10 专题独立实现 Unit、权限/风险与推荐落地优先级。
 
 > 仓库协作规约与提交标准见 [AGENTS.md](../AGENTS.md)。

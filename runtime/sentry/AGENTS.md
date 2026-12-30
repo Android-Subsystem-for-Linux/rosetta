@@ -5,7 +5,7 @@
 ## `platform/asl` 执行平台
 
 - `runtime/sentry/go/pkg/sentry/platform/asl` 通过连续共享内存协议区与 `runtime/executor/rust` 协作；轮询/休眠按运行时测量自适应，不写死长自旋。
-- 共享协议布局单源定义在 `contracts/abi/go/hosted/wire.go`（`//tools/hosted-abi` 生成 Rust 侧）；控制面走 `contracts/aidl/executor/IExecutor.aidl` NDK Binder（薄 cgo 调 `BpExecutor`），中断与强杀走绑定线程/进程身份的信号 pipe。
+- 共享协议布局单源定义在 `contracts/abi/go/hosted/wire.go`（`//tools/hosted-abi` 生成 Rust 侧）；控制面走 `contracts/aidl/executor/aidl/com/github/asl/abi/executor/IExecutor.aidl` NDK Binder（薄 cgo 调 `BpExecutor`），中断与强杀走绑定线程/进程身份的信号 pipe。
 - DBT 代码缓存一致性与整窗 `munmap` 清理归执行端，不新增内核通知或专用重置 RPC。
 
 ## 角色边界、复用池与 Go/Kotlin 协作

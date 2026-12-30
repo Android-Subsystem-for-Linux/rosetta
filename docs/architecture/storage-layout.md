@@ -11,7 +11,7 @@
 │   ├── shim/<group>/                # executor（Rust）：SHC3 共享 mmap 翻译缓存
 │   └── inference/                   # InferenceService：模型暂存 staging/ 与编译缓存 ep_context/
 ├── cache/
-│   └── asset-fd/                    # AssetSlices：重压缩/未对齐时的纯 EROFS 回退缓存（直映时为空）
+│   └── asset-fd/                    # AssetSlices：未对齐或映射受限时的纯 EROFS 回退缓存（直映时为空）
 ├── decorfs/                         # framework/decorfs：state 页、l2s.intent 与 buckets/000..255/
 ├── engine/                          # EngineService：daemon.json、containerd.d/、docker/、run/ca-certificates.crt
 ├── run/                             # 跨服务运行时 UDS 端点（排除备份）
