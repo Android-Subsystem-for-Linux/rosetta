@@ -7,5 +7,5 @@ platform_binary(
     src = "//bazel/toolchains/ndk:libc++_shared_so",
     out = "libc++_shared.so",
     compilation_mode = "opt",
-    platform = "//bazel/platforms:android_arm64_api29",
+    platform = "//bazel/platforms:android_arm64_api29_opt",
 )

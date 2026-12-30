@@ -46,9 +46,8 @@ build:android_base --platforms=//bazel/platforms:android_arm64_api29
 
 build:android_debug --config=android_base
 build:android_debug --compilation_mode=fastbuild
-build:android_debug --@rules_rust//rust/settings:extra_rustc_flags=-Copt-level=2
 
-build:android_release --config=android_base
+build:android_release --platforms=//bazel/platforms:android_arm64_api29_opt
 build:android_release --compilation_mode=opt
 build:android_release --stamp
 

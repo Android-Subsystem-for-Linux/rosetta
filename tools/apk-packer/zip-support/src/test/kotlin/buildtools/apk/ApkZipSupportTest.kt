@@ -9,6 +9,7 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -124,5 +125,49 @@ class ApkZipSupportTest {
             assertEquals(ZipEntry.STORED, zf.getEntry("assets/stored.bin").method)
             assertEquals(ZipEntry.DEFLATED, zf.getEntry("assets/text.txt").method)
         }
+    }
+
+    @Test
+    fun isJavaResourcePathMatchesRulesAndroidResourceExtractor() {
+        assertTrue(
+            ApkZipSupport.isJavaResourcePath("kotlin/collections/collections.kotlin_builtins"),
+        )
+        assertTrue(ApkZipSupport.isJavaResourcePath("META-INF/services/com.example.Spi"))
+        assertTrue(
+            ApkZipSupport.isJavaResourcePath("okhttp3/internal/publicsuffix/publicsuffixes.gz"),
+        )
+        assertFalse(ApkZipSupport.isJavaResourcePath("com/example/Foo.class"))
+        assertFalse(ApkZipSupport.isJavaResourcePath("META-INF/MANIFEST.MF"))
+        assertFalse(ApkZipSupport.isJavaResourcePath("META-INF/com.example.version"))
+        assertFalse(ApkZipSupport.isJavaResourcePath("com/example/package.html"))
+        assertFalse(ApkZipSupport.isJavaResourcePath("com/example/.hidden"))
+        assertFalse(ApkZipSupport.isJavaResourcePath("com/example/Foo.java"))
+    }
+
+    @Test
+    fun extractAndReadAarNativeLibsHandlesJniPrefixAndAbiFilters() {
+        val aarZip = tempFolder.newFile("aar_native.zip").toPath()
+        ZipOutputStream(aarZip.toFile().outputStream()).use { zos ->
+            zos.putNextEntry(ZipEntry("jni/arm64-v8a/libjnidispatch.so"))
+            zos.write(byteArrayOf(1, 2, 3))
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("jni/x86_64/libjnidispatch.so"))
+            zos.write(byteArrayOf(4, 5, 6))
+            zos.closeEntry()
+        }
+
+        val abiFilters = setOf("arm64-v8a")
+        assertEquals(
+            setOf("lib/arm64-v8a/libjnidispatch.so"),
+            ApkZipSupport.readAarNativeLibEntries(listOf(aarZip), abiFilters),
+        )
+        val entries = TreeMap<String, ApkZipSupport.EntryData>()
+        ApkZipSupport.extractAarNativeLibs(listOf(aarZip), abiFilters, emptySet(), entries)
+        assertEquals(setOf("lib/arm64-v8a/libjnidispatch.so"), entries.keys)
+        assertTrue(entries.getValue("lib/arm64-v8a/libjnidispatch.so").stored)
+        assertArrayEquals(
+            byteArrayOf(1, 2, 3),
+            entries.getValue("lib/arm64-v8a/libjnidispatch.so").bytes,
+        )
     }
 }

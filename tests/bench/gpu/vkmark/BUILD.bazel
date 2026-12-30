@@ -82,7 +82,7 @@ platform_binary(
     name = "vkmark_android",
     src = ":vkmark_raw",
     compilation_mode = "opt",
-    platform = "//bazel/platforms:android_arm64_api29",
+    platform = "//bazel/platforms:android_arm64_api29_opt",
 )
 
 platform_binary(
@@ -97,7 +97,7 @@ platform_binary(
     src = ":offscreen_raw.so",
     out = "offscreen_android.so",
     compilation_mode = "opt",
-    platform = "//bazel/platforms:android_arm64_api29",
+    platform = "//bazel/platforms:android_arm64_api29_opt",
 )
 
 platform_binary(

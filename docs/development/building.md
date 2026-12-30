@@ -116,7 +116,7 @@ bazel run --config=local //tests/device -- baseline-profile --serial <序列号>
 | 产物 | Debug（`//app:rosetta_debug`） | Release（`//app:rosetta_release`） |
 |---|---|---|
 | DEX 与优化 | 分布式 per-JAR D8（RBE 并行） | `//bazel/rules:dex_r8.bzl` 全程序 R8 + `profgen` 生成 `baseline.prof{,m}`；分包 Release 经 R8 `--feature` 联合编译并共享 `R.jar` |
-| Go 原生库（`engine` / `sentry` / `webui`） | `fastbuild`，保留调试信息 | `opt` + `--stamp`，Go linker `-s -w` |
+| Go 原生库（`engine` / `sentry` / `webui`） | `fastbuild`，保留调试信息 | `opt`（发版按需显式传 `--stamp`），Go linker `-s -w` |
 | 10 个自研宿主 Rust `.so` | `fastbuild` + Rust `-Copt-level=2` | `opt`（`-Copt-level=3`，保留 UniFFI 符号供绑定解析） |
 | `libgfxstream_backend.so` | `opt` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |
 | 其余第三方 C/C++ `.so` | `fastbuild` + `-Wl,-z,max-page-size=16384` | `opt` + `-Wl,-z,max-page-size=16384` |

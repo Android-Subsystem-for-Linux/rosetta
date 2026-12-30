@@ -29,11 +29,13 @@ object ApkPackerMain {
     private data class CliConfig(
         val baseApk: Path,
         val dexZip: Path?,
+        val javaResourcesJar: Path?,
         val baselineProf: Path?,
         val zipalignBin: Path,
         val signing: ApkZipSupport.SigningConfig,
         val outApk: Path,
         val resourceJars: List<Path>,
+        val aarNativeLibZips: List<Path>,
         val abiFilters: Set<String>,
         val storedAssets: Map<String, Path>,
         val compressedAssets: Map<String, Path>,
@@ -50,6 +52,13 @@ object ApkPackerMain {
         val replaceDex = cfg.dexZip != null
 
         ingestBaseApk(cfg.baseApk, replaceDex, cfg.abiFilters, entries, services)
+        cfg.javaResourcesJar?.let { ingestJavaResources(it, entries, services) }
+        ApkZipSupport.extractAarNativeLibs(
+            cfg.aarNativeLibZips,
+            cfg.abiFilters,
+            emptySet(),
+            entries,
+        )
         cfg.dexZip?.let { ApkZipSupport.ingestDexZip(it, entries) }
         mergeServices(cfg.resourceJars, services, entries)
         ApkZipSupport.ingestAssets(
@@ -81,11 +90,13 @@ object ApkPackerMain {
         val cfg = CliConfig(
             baseApk = parser.requirePath("--base-apk"),
             dexZip = parser.path("--dex-zip"),
+            javaResourcesJar = parser.path("--java-resources-jar"),
             baselineProf = parser.path("--baseline-prof"),
             zipalignBin = parser.requirePath("--zipalign"),
             signing = ApkZipSupport.parseSigningConfig(parser),
             outApk = parser.requirePath("--out-apk"),
             resourceJars = parser.paths("--resource-jar"),
+            aarNativeLibZips = parser.paths("--aar-native-libs-zip"),
             abiFilters = parser.strings("--abi-filter").toCollection(LinkedHashSet()),
             storedAssets = parser.keyPaths("--stored-asset"),
             compressedAssets = parser.keyPaths("--compressed-asset"),
@@ -129,6 +140,34 @@ object ApkPackerMain {
                     name.endsWith(".so") ||
                     ze.method == ZipEntry.STORED
                 entries[name] = EntryData(data, stored)
+            }
+        }
+    }
+
+    private fun ingestJavaResources(
+        deployJar: Path,
+        entries: TreeMap<String, EntryData>,
+        services: TreeMap<String, MutableSet<String>>,
+    ) {
+        ZipFile(deployJar.toFile()).use { zf ->
+            for (ze in zf.entries().asIterator()) {
+                if (ze.isDirectory) continue
+                val name = ze.name
+                if (!ApkZipSupport.isJavaResourcePath(name)) continue
+                if (name.startsWith("META-INF/services/")) {
+                    if (name.length > "META-INF/services/".length) {
+                        ApkZipSupport.addServiceLines(
+                            services,
+                            name,
+                            zf.getInputStream(ze).use { it.readAllBytes() },
+                        )
+                    }
+                    continue
+                }
+                if (name !in entries) {
+                    val data = zf.getInputStream(ze).use { it.readAllBytes() }
+                    entries[name] = EntryData(data, stored = name.endsWith(".so"))
+                }
             }
         }
     }

@@ -59,6 +59,7 @@ object FeatureSplitPackerMain {
         val baseJars: List<Path>,
         val featureJars: List<Path>,
         val abiFilters: Set<String>,
+        val baseAarNativeLibZips: List<Path>,
         val aarNativeLibZips: List<Path>,
         val excludedNativeLibs: Set<String>,
         val nativeLibs: Map<String, Path>,
@@ -73,7 +74,9 @@ object FeatureSplitPackerMain {
     fun main(rawArgs: Array<String>) {
         val cfg = parseArgs(rawArgs)
         val scan = assertNoClassOverlap(cfg.splitName, cfg.baseJars, cfg.featureJars)
-        val baseLibEntries = readBaseLibEntries(cfg.baseApk) + cfg.excludedNativeLibs
+        val baseLibEntries = readBaseLibEntries(cfg.baseApk) +
+            ApkZipSupport.readAarNativeLibEntries(cfg.baseAarNativeLibZips, cfg.abiFilters) +
+            cfg.excludedNativeLibs
 
         val entries = TreeMap<String, EntryData>()
         for ((assetPath, content) in collectRelocatedServices(
@@ -240,6 +243,7 @@ object FeatureSplitPackerMain {
             baseJars = parser.paths("--base-jar"),
             featureJars = parser.paths("--feature-jar"),
             abiFilters = parser.strings("--abi-filter").toCollection(LinkedHashSet()),
+            baseAarNativeLibZips = parser.paths("--base-aar-native-libs-zip"),
             aarNativeLibZips = parser.paths("--aar-native-libs-zip"),
             excludedNativeLibs = parser.strings("--excluded-native-lib")
                 .map { rel -> if (rel.startsWith("lib/")) rel else "lib/${rel.trimStart('/')}" }
@@ -412,41 +416,7 @@ object FeatureSplitPackerMain {
         baseLibEntries: Set<String>,
         entries: TreeMap<String, EntryData>,
     ) {
-        for (zipPath in aarZips) {
-            ZipFile(zipPath.toFile()).use { zf ->
-                val names = zf.entries().asSequence()
-                    .filter { !it.isDirectory }
-                    .map { it.name }
-                    .sorted()
-                    .toList()
-                for (name in names) {
-                    val normalized = when {
-                        name.startsWith("lib/") && name.endsWith(".so") -> name
-
-                        name.startsWith("jni/") && name.endsWith(".so") ->
-                            "lib/" + name.removePrefix("jni/")
-
-                        else -> continue
-                    }
-                    if (abiFilters.isNotEmpty()) {
-                        val abi = normalized.removePrefix("lib/").substringBefore('/')
-                        if (abi !in abiFilters) continue
-                    }
-                    check(normalized !in baseLibEntries) {
-                        "Feature AAR native library $normalized (from $zipPath) already exists in base APK"
-                    }
-                    val bytes = zf.getInputStream(zf.getEntry(name)).use { it.readAllBytes() }
-                    val existing = entries[normalized]
-                    if (existing != null) {
-                        check(existing.bytes.contentEquals(bytes)) {
-                            "Conflicting duplicate AAR native library $normalized from $zipPath"
-                        }
-                    } else {
-                        entries[normalized] = EntryData(bytes, stored = true)
-                    }
-                }
-            }
-        }
+        ApkZipSupport.extractAarNativeLibs(aarZips, abiFilters, baseLibEntries, entries)
     }
 
     private fun compileDex(

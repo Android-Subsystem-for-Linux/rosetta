@@ -132,7 +132,7 @@ platform_binary(
     name = "gfxbench4_android",
     src = ":gfxbench4_raw",
     compilation_mode = "opt",
-    platform = "//bazel/platforms:android_arm64_api29",
+    platform = "//bazel/platforms:android_arm64_api29_opt",
 )
 
 platform_binary(
@@ -146,7 +146,7 @@ platform_binary(
     name = "gfxbench5_android",
     src = ":gfxbench5_raw",
     compilation_mode = "opt",
-    platform = "//bazel/platforms:android_arm64_api29",
+    platform = "//bazel/platforms:android_arm64_api29_opt",
 )
 
 platform_binary(

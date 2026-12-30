@@ -168,7 +168,7 @@ _RELEASE_R8_FEATURE_R_JARS = {}
         (
             link_feature_resources(
                 name = "rosetta_release_split_%s_res" % s["name"],
-                base_apk = ":app_base.apk",
+                base_binary = ":app_base",
                 manifest_components = s.get("manifest_components", None),
                 resource_files = s["resource_files"],
                 resource_package = s["resource_package"],
@@ -266,11 +266,12 @@ _APK_VARIANTS = [
                 v["out_dir"],
                 v["out_suffix"],
             ),
-            base_apk = v["binary"] + ".apk",
+            base_binary = v["binary"],
             baseline_profile = ":rosetta_release%s_rewritten_prof" % v["suffix"],
             build_mode = "release",
             compressed_asset_dirs = v["compressed_asset_dirs"],
             compressed_asset_files = v["compressed_asset_files"],
+            deploy_jar = v["binary"] + "_deploy.jar",
             dex_zip = ":rosetta_release%s_dex" % v["suffix"],
             native_libs = v["native_libs"],
             stored_asset_dirs = v["stored_asset_dirs"],
@@ -304,7 +305,7 @@ _APK_VARIANTS = [
             mode,
             s["name"],
         ),
-        base_apk = ":app_base.apk",
+        base_binary = ":app_base",
         base_deps = [
             "//app/base:app_base_lib",
             "//app/base:app_base_pack_lib",

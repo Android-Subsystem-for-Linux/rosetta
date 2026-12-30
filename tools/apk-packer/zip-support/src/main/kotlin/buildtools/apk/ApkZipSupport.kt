@@ -20,6 +20,31 @@ object ApkZipSupport {
     const val DEFAULT_KEY_ALIAS = "androiddebugkey"
     const val DEFAULT_KEY_PASS = "android"
     private val SPLIT_NAME_RE = Regex("^[A-Za-z][A-Za-z0-9_]*$")
+    private val EXCLUDED_RESOURCE_EXTENSIONS = listOf(
+        ".aidl",
+        ".rs",
+        ".fs",
+        ".rsh",
+        ".d",
+        ".java",
+        ".scala",
+        ".class",
+        ".scc",
+        ".swp",
+        ".gwt.xml",
+        "~",
+        "/",
+        ".autodepsmetadata.pb",
+    )
+    private val EXCLUDED_RESOURCE_FILENAMES = setOf(
+        "thumbs.db",
+        "picasa.ini",
+        "package.html",
+        "overview.html",
+        "protobuf.meta",
+        "flags.xml",
+    )
+    private val EXCLUDED_RESOURCE_DIRS = setOf("cvs", ".svn", "sccs", "meta-inf")
 
     class EntryData(val bytes: ByteArray, val stored: Boolean)
 
@@ -104,6 +129,76 @@ object ApkZipSupport {
         val target = services.computeIfAbsent(key) { LinkedHashSet() }
         BridgeSupport.parseServiceEntries(String(data, StandardCharsets.UTF_8))
             .forEach(target::add)
+    }
+
+    /** Matches `rules_android` `resource_extractor.py`'s `IsValidPath` filter for JAR resources. */
+    fun isJavaResourcePath(path: String): Boolean {
+        val lower = path.lowercase()
+        if (EXCLUDED_RESOURCE_EXTENSIONS.any { lower.endsWith(it) }) return false
+        val segments = lower.split('/')
+        val filename = segments.last()
+        if (filename.startsWith(".") || filename in EXCLUDED_RESOURCE_FILENAMES) return false
+        val dirs = segments.dropLast(1)
+        if (dirs.size >= 2 && dirs[0] == "meta-inf" && dirs[1] == "services") return true
+        return dirs.none { it in EXCLUDED_RESOURCE_DIRS }
+    }
+
+    fun normalizeAarNativeLibPath(name: String, abiFilters: Set<String>): String? {
+        val normalized = when {
+            name.startsWith("lib/") && name.endsWith(".so") -> name
+            name.startsWith("jni/") && name.endsWith(".so") -> "lib/" + name.removePrefix("jni/")
+            else -> return null
+        }
+        if (abiFilters.isNotEmpty()) {
+            val abi = normalized.removePrefix("lib/").substringBefore('/')
+            if (abi !in abiFilters) return null
+        }
+        return normalized
+    }
+
+    fun readAarNativeLibEntries(aarZips: List<Path>, abiFilters: Set<String>): Set<String> {
+        val out = HashSet<String>()
+        for (zipPath in aarZips) {
+            ZipFile(zipPath.toFile()).use { zf ->
+                for (ze in zf.entries().asIterator()) {
+                    if (ze.isDirectory) continue
+                    normalizeAarNativeLibPath(ze.name, abiFilters)?.let(out::add)
+                }
+            }
+        }
+        return out
+    }
+
+    fun extractAarNativeLibs(
+        aarZips: List<Path>,
+        abiFilters: Set<String>,
+        forbiddenLibEntries: Set<String>,
+        entries: TreeMap<String, EntryData>,
+    ) {
+        for (zipPath in aarZips) {
+            ZipFile(zipPath.toFile()).use { zf ->
+                val names = zf.entries().asSequence()
+                    .filter { !it.isDirectory }
+                    .map { it.name }
+                    .sorted()
+                    .toList()
+                for (name in names) {
+                    val normalized = normalizeAarNativeLibPath(name, abiFilters) ?: continue
+                    check(normalized !in forbiddenLibEntries) {
+                        "Feature AAR native library $normalized (from $zipPath) already exists in base APK"
+                    }
+                    val bytes = zf.getInputStream(zf.getEntry(name)).use { it.readAllBytes() }
+                    val existing = entries[normalized]
+                    if (existing != null) {
+                        check(existing.bytes.contentEquals(bytes)) {
+                            "Conflicting duplicate AAR native library $normalized from $zipPath"
+                        }
+                    } else {
+                        entries[normalized] = EntryData(bytes, stored = true)
+                    }
+                }
+            }
+        }
     }
 
     fun writeDeterministicZip(entries: TreeMap<String, EntryData>, outZip: Path) {

@@ -99,13 +99,30 @@ platform(
     },
 )
 
-# Android ARM64 API 29 宿主目标平台
+# Android ARM64 API 29 宿主目标平台（默认 debug/clippy 态，统一启用 -Copt-level=2 与 dynamic_mode=off，与 android_binary 内部过渡零分裂）
 platform(
     name = "android_arm64_api29",
     constraint_values = [
         "@platforms//os:android",
         "@platforms//cpu:aarch64",
         ":bionic",
+    ],
+    flags = [
+        "--dynamic_mode=off",
+        "--@rules_rust//rust/settings:extra_rustc_flags=-Copt-level=2",
+    ],
+)
+
+# Android ARM64 API 29 Release opt 目标平台（供原生 .so 与 gfxstream 以 compilation_mode=opt 构建）
+platform(
+    name = "android_arm64_api29_opt",
+    constraint_values = [
+        "@platforms//os:android",
+        "@platforms//cpu:aarch64",
+        ":bionic",
+    ],
+    flags = [
+        "--dynamic_mode=off",
     ],
 )
 

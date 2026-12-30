@@ -116,7 +116,7 @@ platform_binary(
     name = "gfxbench_android",
     src = ":gfxbench_android_raw",
     compilation_mode = "opt",
-    platform = "//bazel/platforms:android_arm64_api29",
+    platform = "//bazel/platforms:android_arm64_api29_opt",
 )
 
 # Pure host unit test for JSONL/stats without bindgen or Linux ARM64 sysroot inputs.

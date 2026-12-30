@@ -1,12 +1,12 @@
 """Contract-enforcing APK, feature split APK, and App Bundle (.aab) packer rules."""
 
-load("@rules_android//providers:providers.bzl", "AndroidLibraryResourceClassJarProvider", "AndroidNativeLibsInfo")
+load("@rules_android//providers:providers.bzl", "AndroidIdeInfo", "AndroidLibraryResourceClassJarProvider", "AndroidNativeLibsInfo")
 load("@rules_java//java/common:java_info.bzl", "JavaInfo")
 load("//bazel/toolchains:android_versions.bzl", "ANDROID_MIN_SDK", "ANDROID_TARGET_SDK")
 load(":dex_r8.bzl", "collect_runtime_jars")
 load(":staging.bzl", "expect_single_file")
 load(":starlark_utils.bzl", "extract_res_root")
-load(":transitions.bzl", "android_arm64_build_transition")
+load(":transitions.bzl", "android_arm64_build_transition", "android_arm64_platform_transition")
 
 ApkPackInfo = provider(
     doc = "Build-derived contract inputs exported by pack_apk and pack_feature_split for zero-hardcode auditing.",
@@ -104,21 +104,46 @@ def _append_asset_and_lib_args(ctx, args, extra_inputs):
         native_libs = expected_native_libs,
     )
 
+def _resolve_base_resource_apk(ctx, rule_name):
+    has_apk = ctx.file.base_apk != None
+    has_bin = ctx.attr.base_binary != None
+    if has_apk == has_bin:
+        fail("%s %s must set exactly one of base_apk or base_binary" % (rule_name, ctx.label))
+    if has_bin:
+        res_apk = ctx.attr.base_binary[AndroidIdeInfo].resource_apk
+        if res_apk == None:
+            fail("%s %s base_binary %s has no AndroidIdeInfo.resource_apk" % (rule_name, ctx.label, ctx.attr.base_binary.label))
+        return res_apk
+    return ctx.file.base_apk
+
 def _pack_apk_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
     out_apk = ctx.actions.declare_file(ctx.attr.name + ".apk")
     resource_jars = collect_runtime_jars(ctx.attr.deps)
+    base_apk_file = _resolve_base_resource_apk(ctx, "pack_apk")
+    using_resource_apk = ctx.attr.base_binary != None
+    if using_resource_apk and not ctx.file.dex_zip:
+        fail("pack_apk %s using base_binary (.ap_) requires dex_zip" % ctx.label)
 
     args = ctx.actions.args()
     args.use_param_file("@%s", use_always = True)
     args.set_param_file_format("multiline")
-    args.add("--base-apk", ctx.file.base_apk.path)
+    args.add("--base-apk", base_apk_file.path)
     args.add("--min-sdk", str(ctx.attr.min_sdk))
 
-    extra_inputs = [ctx.file.base_apk, ctx.file.keystore]
+    extra_inputs = [base_apk_file, ctx.file.keystore]
     if ctx.file.dex_zip:
         args.add("--dex-zip", ctx.file.dex_zip.path)
         extra_inputs.append(ctx.file.dex_zip)
+
+    transitive_inputs = [resource_jars]
+    if using_resource_apk:
+        aar_native_zips = _collect_aar_native_lib_zips(ctx.attr.deps)
+        args.add_all(aar_native_zips, before_each = "--aar-native-libs-zip")
+        transitive_inputs.append(aar_native_zips)
+        if ctx.file.deploy_jar:
+            args.add("--java-resources-jar", ctx.file.deploy_jar.path)
+            extra_inputs.append(ctx.file.deploy_jar)
 
     args.add_all(resource_jars, before_each = "--resource-jar")
     args.add_all(ctx.attr.abi_filters, before_each = "--abi-filter")
@@ -139,7 +164,7 @@ def _pack_apk_impl(ctx):
         executable = ctx.executable._apk_packer,
         tools = [android_sdk.zip_align],
         arguments = [args],
-        inputs = depset(extra_inputs, transitive = [resource_jars]),
+        inputs = depset(extra_inputs, transitive = transitive_inputs),
         outputs = [out_apk],
     )
     return [
@@ -158,18 +183,20 @@ def _pack_apk_impl(ctx):
 
 _pack_apk_raw = rule(
     implementation = _pack_apk_impl,
-    cfg = android_arm64_build_transition,
+    cfg = android_arm64_platform_transition,
     attrs = {
         "abi_filters": attr.string_list(default = ["arm64-v8a"]),
-        "base_apk": attr.label(allow_single_file = [".apk", ".ap_"], mandatory = True),
+        "base_apk": attr.label(allow_single_file = [".apk", ".ap_"]),
+        "base_binary": attr.label(providers = [AndroidIdeInfo]),
         "build_mode": attr.string(default = "debug", values = ["debug", "release"]),
+        "deploy_jar": attr.label(allow_single_file = [".jar"]),
         "dex_zip": attr.label(allow_single_file = [".zip"]),
         "deps": attr.label_list(providers = [JavaInfo], mandatory = True),
         "stored_asset_files": attr.label_keyed_string_dict(allow_files = True),
         "compressed_asset_files": attr.label_keyed_string_dict(allow_files = True),
         "stored_asset_dirs": attr.label_keyed_string_dict(allow_files = True),
         "compressed_asset_dirs": attr.label_keyed_string_dict(allow_files = True),
-        "native_libs": attr.label_keyed_string_dict(allow_files = True),
+        "native_libs": attr.label_keyed_string_dict(allow_files = True, cfg = android_arm64_build_transition),
         "baseline_profile": attr.label(allow_single_file = [".txt"]),
         "keystore": attr.label(
             default = Label("@rules_android//tools/android:debug_keystore"),
@@ -191,6 +218,7 @@ _pack_apk_raw = rule(
 def _pack_feature_split_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
     out_apk = ctx.actions.declare_file(ctx.attr.name + ".apk")
+    base_apk_file = _resolve_base_resource_apk(ctx, "pack_feature_split")
 
     base_jar_list = collect_runtime_jars(ctx.attr.base_deps).to_list()
     base_jar_paths = {f.path: True for f in base_jar_list}
@@ -204,9 +232,10 @@ def _pack_feature_split_impl(ctx):
         if f.path not in base_jar_paths and f.path not in feature_r_jar_paths
     ]
 
+    base_aar_native_zips = _collect_aar_native_lib_zips(ctx.attr.base_deps).to_list()
     base_aar_native_paths = {
         f.path: True
-        for f in _collect_aar_native_lib_zips(ctx.attr.base_deps).to_list()
+        for f in base_aar_native_zips
     }
     feature_aar_native_zips = [
         f
@@ -218,7 +247,7 @@ def _pack_feature_split_impl(ctx):
     args.use_param_file("@%s", use_always = True)
     args.set_param_file_format("multiline")
     args.add("--split-name", ctx.attr.split_name)
-    args.add("--base-apk", ctx.file.base_apk.path)
+    args.add("--base-apk", base_apk_file.path)
     args.add("--android-jar", android_sdk.android_jar.path)
     args.add("--aapt2", android_sdk.aapt2.executable.path)
     args.add("--zipalign", android_sdk.zip_align.executable.path)
@@ -233,7 +262,10 @@ def _pack_feature_split_impl(ctx):
     if ctx.attr.build_mode == "release":
         args.add("--release")
 
-    extra_inputs = [ctx.file.base_apk, android_sdk.android_jar, ctx.file.keystore]
+    extra_inputs = [base_apk_file, android_sdk.android_jar, ctx.file.keystore]
+    if ctx.attr.base_binary != None:
+        args.add_all(base_aar_native_zips, before_each = "--base-aar-native-libs-zip")
+        extra_inputs.extend(base_aar_native_zips)
 
     if ctx.file.dex_zip:
         args.add("--dex-zip", ctx.file.dex_zip.path)
@@ -302,10 +334,11 @@ def _pack_feature_split_impl(ctx):
 
 _pack_feature_split_raw = rule(
     implementation = _pack_feature_split_impl,
-    cfg = android_arm64_build_transition,
+    cfg = android_arm64_platform_transition,
     attrs = {
         "abi_filters": attr.string_list(default = ["arm64-v8a"]),
-        "base_apk": attr.label(allow_single_file = [".apk"], mandatory = True),
+        "base_apk": attr.label(allow_single_file = [".apk", ".ap_"]),
+        "base_binary": attr.label(providers = [AndroidIdeInfo]),
         "base_deps": attr.label_list(providers = [JavaInfo], mandatory = True),
         "build_mode": attr.string(default = "debug", values = ["debug", "release"]),
         "compressed_asset_dirs": attr.label_keyed_string_dict(allow_files = True),
@@ -323,8 +356,8 @@ _pack_feature_split_raw = rule(
         "manifest_components_file": attr.label(allow_single_file = [".xml"]),
         "manifest_components_xml": attr.string(default = ""),
         "min_sdk": attr.int(default = ANDROID_MIN_SDK),
-        "native_lib_files": attr.label_list(allow_files = [".so"]),
-        "native_libs": attr.label_keyed_string_dict(allow_files = True),
+        "native_lib_files": attr.label_list(allow_files = [".so"], cfg = android_arm64_build_transition),
+        "native_libs": attr.label_keyed_string_dict(allow_files = True, cfg = android_arm64_build_transition),
         "resource_files": attr.label_list(allow_files = True),
         "resource_package": attr.string(default = ""),
         "resource_package_id": attr.string(default = "0x80"),
@@ -351,12 +384,13 @@ def _link_feature_resources_impl(ctx):
     android_sdk = ctx.toolchains["@rules_android//toolchains/android_sdk:toolchain_type"].android_sdk_info
     out_linked_apk = ctx.actions.declare_file(ctx.attr.name + "_linked.apk")
     out_r_jar = ctx.actions.declare_file(ctx.attr.name + "_r.jar")
+    base_apk_file = _resolve_base_resource_apk(ctx, "link_feature_resources")
 
     args = ctx.actions.args()
     args.use_param_file("@%s", use_always = True)
     args.set_param_file_format("multiline")
     args.add("--split-name", ctx.attr.split_name)
-    args.add("--base-apk", ctx.file.base_apk.path)
+    args.add("--base-apk", base_apk_file.path)
     args.add("--android-jar", android_sdk.android_jar.path)
     args.add("--aapt2", android_sdk.aapt2.executable.path)
     args.add("--min-sdk", str(ctx.attr.min_sdk))
@@ -365,7 +399,7 @@ def _link_feature_resources_impl(ctx):
     args.add("--resource-package", ctx.attr.resource_package)
     args.add("--resource-package-id", ctx.attr.resource_package_id)
 
-    extra_inputs = [ctx.file.base_apk, android_sdk.android_jar]
+    extra_inputs = [base_apk_file, android_sdk.android_jar]
     if ctx.file.manifest_components_file and ctx.attr.manifest_components_xml:
         fail("link_feature_resources %s cannot set both manifest_components_file and manifest_components_xml" % ctx.label)
     if ctx.file.manifest_components_file:
@@ -402,7 +436,8 @@ def _link_feature_resources_impl(ctx):
 _link_feature_resources_rule = rule(
     implementation = _link_feature_resources_impl,
     attrs = {
-        "base_apk": attr.label(allow_single_file = [".apk"], mandatory = True),
+        "base_apk": attr.label(allow_single_file = [".apk", ".ap_"]),
+        "base_binary": attr.label(providers = [AndroidIdeInfo]),
         "manifest_components_file": attr.label(allow_single_file = [".xml"]),
         "manifest_components_xml": attr.string(default = ""),
         "min_sdk": attr.int(default = ANDROID_MIN_SDK),
