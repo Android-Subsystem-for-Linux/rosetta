@@ -9,6 +9,7 @@ import {
 	LockIcon,
 	NotificationsIcon,
 	DashboardIcon,
+	EnvironmentsIcon,
 	ProjectsIcon,
 	RegistryIcon,
 	ContainersIcon,
@@ -29,6 +30,8 @@ import {
 	StatsIcon,
 	BackupIcon,
 	DockerBrandIcon,
+	GpuIcon,
+	LayersIcon,
 	SecurityIcon,
 	ClockIcon,
 	CodeIcon,
@@ -244,9 +247,14 @@ export const navigationItems: NavigationSections = {
 					accessSurfaceId: 'settings.category.jobschedule'
 				},
 				{
-					title: 'Rosetta',
-					url: resolve('/(app)/settings/rosetta'),
-					icon: MonitorIcon
+					title: m.rosetta_engine_title(),
+					url: resolve('/(app)/settings/engine'),
+					icon: EnvironmentsIcon
+				},
+				{
+					title: m.rosetta_graphics_title(),
+					url: resolve('/(app)/settings/graphics'),
+					icon: GpuIcon
 				}
 			]
 		},
@@ -256,6 +264,11 @@ export const navigationItems: NavigationSections = {
 			icon: MonitorIcon,
 			accessSurfaceId: 'landing.system',
 			items: [
+				{
+					title: m.rosetta_app_modules_title(),
+					url: resolve('/(app)/system/app'),
+					icon: LayersIcon
+				},
 				{
 					title: m.api_key_page_title(),
 					url: resolve('/(app)/system/api-keys'),

@@ -15,9 +15,7 @@
 >
 	<div class="flex min-w-0 items-center gap-2">
 		<span
-			class="size-2 shrink-0 rounded-full"
-			class:bg-success={engine.online}
-			class:bg-warning={!engine.online}
+			class={['size-2 shrink-0 rounded-full', engine.online ? 'bg-success' : 'bg-warning']}
 			aria-hidden="true"
 		></span>
 		<span class="truncate font-medium">
@@ -47,10 +45,10 @@
 		</span>
 
 		<a
-			href={resolve('/(app)/settings/rosetta')}
+			href={resolve('/(app)/settings/engine')}
 			class="rounded-full bg-primary/14 px-2.5 py-0.5 font-sans text-2xs font-semibold text-primary-text transition-colors hover:bg-primary/22 active:scale-96"
 		>
-			Rosetta
+			{m.rosetta_engine_shortcut()}
 		</a>
 	</div>
 </footer>

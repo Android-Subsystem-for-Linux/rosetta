@@ -715,7 +715,7 @@
 							{:else if rosettaDisplayState?.gpuRenderer}
 								{rosettaDisplayState.gpuRenderer}
 							{:else}
-								{m.rosetta_display_worker_ready()}
+								{m.rosetta_display_ready()}
 							{/if}
 						</p>
 					</div>

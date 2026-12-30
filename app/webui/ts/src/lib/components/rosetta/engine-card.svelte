@@ -25,21 +25,19 @@
 {/snippet}
 
 <a
-	href={resolve('/(app)/settings/rosetta')}
+	href={resolve('/(app)/settings/engine')}
 	onclick={onNavigate}
 	data-testid="rosetta-engine-card"
 	class="block rounded-2xl border border-border/80 bg-card p-4 shadow-(--surface-highlight) transition-all duration-150 ease-out active:scale-[0.985] active:bg-muted/60"
 >
 	<div class="flex items-center gap-2.5">
 		<span
-			class="size-2.5 shrink-0 rounded-full ring-2 ring-background"
-			class:bg-success={engine.online}
-			class:bg-warning={!engine.online}
+			class={['size-2.5 shrink-0 rounded-full ring-2 ring-background', engine.online ? 'bg-success' : 'bg-warning']}
 			aria-hidden="true"
 		></span>
-		<span class="text-sm font-semibold tracking-tight">{m.layout_title()}</span>
+		<span class="text-sm font-semibold tracking-tight">{m.rosetta_engine_title()}</span>
 		<span class="truncate text-xs text-muted-foreground">
-			{engine.online ? m.rosetta_engine_running() : m.rosetta_engine_connecting()}
+			{engine.online ? m.common_running() : m.rosetta_engine_connecting()}
 		</span>
 		<ArrowRightIcon class="ml-auto size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
 	</div>
