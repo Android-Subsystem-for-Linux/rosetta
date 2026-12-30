@@ -19,11 +19,19 @@ const IGNORED_SCROLL_SELECTOR =
 export class MobileNavGestures {
 	private swipeDetector: SwipeGestureDetector;
 	private lastScrollY = 0;
+	private scrollDeltaAccum = 0;
+	private lastDirection: -1 | 0 | 1 = 0;
+	private lastEmittedVisible = true;
+	private lastToggleTime = 0;
+	private rafId: number | null = null;
 	private lastWheelTime = 0;
 	private scrollTimeout: ReturnType<typeof setTimeout> | null = null;
 	private flickDetectTimeout: ReturnType<typeof setTimeout> | null = null;
-	private readonly scrollThreshold = 10;
-	private readonly minScrollDistance = 80;
+	private readonly hideThreshold = 28;
+	private readonly showThreshold = 20;
+	private readonly minScrollDistance = 72;
+	private readonly nearTopShowDistance = 48;
+	private readonly toggleCooldownMs = 180;
 	private readonly flickVelocityThreshold = 3;
 
 	private handlers: GestureHandlers;
@@ -47,52 +55,77 @@ export class MobileNavGestures {
 		);
 	}
 
-	handleScroll = (e: Event) => {
-		const currentScrollY = window.scrollY;
+	private emitVisibility(next: boolean, force = false) {
+		if (next === this.lastEmittedVisible) return;
+		const now = performance.now();
+		if (!force && now - this.lastToggleTime < this.toggleCooldownMs) return;
+		this.lastEmittedVisible = next;
+		this.lastToggleTime = now;
+		this.scrollDeltaAccum = 0;
+		this.handlers.onVisibilityChange(next);
+	}
+
+	private processScroll = () => {
+		this.rafId = null;
+		const currentScrollY = Math.max(0, window.scrollY);
 		if (this.options.menuOpen || hasOpenOverlay()) {
 			this.lastScrollY = currentScrollY;
+			this.scrollDeltaAccum = 0;
 			return;
 		}
 
-		if (e.target instanceof Element) {
-			if (e.target.closest(IGNORED_SCROLL_SELECTOR)) {
-				return;
-			}
-			if (e.target !== document.documentElement && e.target !== document.body && e.target.scrollLeft > 0) {
-				return;
-			}
-		}
-
-		const prevScrollY = this.lastScrollY;
-		const scrollDiff = currentScrollY - prevScrollY;
+		const scrollDiff = currentScrollY - this.lastScrollY;
+		this.lastScrollY = currentScrollY;
 		if (scrollDiff === 0) return;
 
-		if (this.scrollTimeout) {
-			clearTimeout(this.scrollTimeout);
+		if (currentScrollY <= this.nearTopShowDistance) {
+			this.emitVisibility(true, true);
+			this.scrollDeltaAccum = 0;
+			return;
+		}
+
+		const docEl = document.documentElement;
+		const atBottom = currentScrollY + docEl.clientHeight >= docEl.scrollHeight - 8;
+		if (atBottom) {
+			this.scrollDeltaAccum = 0;
+			return;
+		}
+
+		const direction: -1 | 1 = scrollDiff > 0 ? 1 : -1;
+		if (direction !== this.lastDirection) {
+			this.lastDirection = direction;
+			this.scrollDeltaAccum = scrollDiff;
+		} else {
+			this.scrollDeltaAccum += scrollDiff;
+		}
+
+		if (this.scrollDeltaAccum >= this.hideThreshold && currentScrollY > this.minScrollDistance) {
+			this.emitVisibility(false);
+		} else if (this.scrollDeltaAccum <= -this.showThreshold) {
+			this.emitVisibility(true);
+		}
+
+		if (this.scrollTimeout) clearTimeout(this.scrollTimeout);
+		this.scrollTimeout = setTimeout(() => {
 			this.scrollTimeout = null;
-		}
+			if (!this.options.menuOpen && !hasOpenOverlay() && window.scrollY < this.minScrollDistance) {
+				this.emitVisibility(true, true);
+			}
+		}, 160);
+	};
 
-		const scrollHeight = document.documentElement.scrollHeight;
-		const clientHeight = document.documentElement.clientHeight;
-		const atBottom = currentScrollY + clientHeight >= scrollHeight - 5;
-
-		if (scrollDiff < 0 && !atBottom) {
-			this.handlers.onVisibilityChange(true);
-			this.lastScrollY = currentScrollY;
-		} else if (scrollDiff > this.scrollThreshold && currentScrollY > this.minScrollDistance && !atBottom) {
-			this.handlers.onVisibilityChange(false);
-			this.lastScrollY = currentScrollY;
-		} else if (Math.abs(scrollDiff) > this.scrollThreshold) {
-			this.lastScrollY = currentScrollY;
-		}
-
-		if (!atBottom) {
-			this.scrollTimeout = setTimeout(() => {
-				this.scrollTimeout = null;
-				if (!this.options.menuOpen && !hasOpenOverlay() && window.scrollY < this.minScrollDistance) {
-					this.handlers.onVisibilityChange(true);
+	handleScroll = (e: Event) => {
+		const target = e.target;
+		if (target && target !== document && target !== document.documentElement && target !== document.body) {
+			if (target instanceof Element) {
+				if (target.closest(IGNORED_SCROLL_SELECTOR) || target.scrollLeft > 0) {
+					return;
 				}
-			}, 150);
+			}
+		}
+
+		if (this.rafId === null) {
+			this.rafId = requestAnimationFrame(this.processScroll);
 		}
 	};
 
@@ -118,8 +151,16 @@ export class MobileNavGestures {
 	};
 
 	reset() {
-		this.lastScrollY = typeof window !== 'undefined' ? window.scrollY : 0;
+		this.lastScrollY = typeof window !== 'undefined' ? Math.max(0, window.scrollY) : 0;
+		this.scrollDeltaAccum = 0;
+		this.lastDirection = 0;
+		this.lastEmittedVisible = true;
+		this.lastToggleTime = 0;
 		this.lastWheelTime = 0;
+		if (this.rafId !== null) {
+			cancelAnimationFrame(this.rafId);
+			this.rafId = null;
+		}
 		if (this.scrollTimeout) clearTimeout(this.scrollTimeout);
 		if (this.flickDetectTimeout) clearTimeout(this.flickDetectTimeout);
 		this.scrollTimeout = null;
@@ -127,11 +168,13 @@ export class MobileNavGestures {
 	}
 
 	attach = (element: HTMLElement) => {
-		this.lastScrollY = window.scrollY;
+		this.lastScrollY = Math.max(0, window.scrollY);
 		this.swipeDetector.setElement(element);
 		const removeWheelListener = on(element, 'wheel', this.handleWheel, { passive: false });
+		const removeScrollListener = on(window, 'scroll', this.handleScroll, { passive: true, capture: true });
 
 		return () => {
+			removeScrollListener();
 			removeWheelListener();
 			this.swipeDetector.setElement(null);
 			this.reset();

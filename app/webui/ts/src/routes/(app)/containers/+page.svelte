@@ -46,6 +46,8 @@
 		updatesAvailable: 0
 	};
 
+	const PLACEHOLDER_CLEARED = Symbol('placeholderCleared');
+
 	const containersQuery = createQuery(() => {
 		const scope = pageState.scope;
 		const options = { ...pageState.requestOptions, groupByProject };
@@ -55,9 +57,9 @@
 				if (query?.queryKey[1] !== scope || !previous) return undefined;
 				const picked = environmentFilterIds(options.filters?.[ENVIRONMENT_FILTER]);
 				if (picked.length === 0 || previous.data.every((row) => picked.includes(row.environmentId))) return previous;
-				return { ...previous, data: [], groups: [] };
+				return Object.assign({ ...previous, data: [], groups: [] }, { [PLACEHOLDER_CLEARED]: true as const });
 			},
-			select: (value) => ({ envId: scope, value })
+			select: (value) => ({ envId: scope, value, cleared: PLACEHOLDER_CLEARED in value })
 		};
 	});
 
@@ -224,7 +226,7 @@
 						bind:selectedIds={pageState.selectedIds}
 						bind:requestOptions={pageState.requestOptions}
 						bind:groupByProject
-						loading={containersQuery.isPlaceholderData}
+						loading={containersQuery.isPlaceholderData && containersQuery.data?.cleared === true}
 						onRowClick={handleContainerRowClick}
 						activeRowId={isSplitLayout.current ? inspectedId : null}
 						onRetry={refreshContainers}

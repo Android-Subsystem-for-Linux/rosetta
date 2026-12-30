@@ -843,6 +843,47 @@ html[data-rosetta-ime='open'] {
 	--rosetta-status-bar-height: 0px;
 }
 
+/* Pure GPU-composited slide/fade for mobile floating chrome (avoids Tailwind v4 translate: vs transform: mismatch and C83 var() main-thread fallback). */
+.rosetta-mobile-floating-nav {
+	transform: translate3d(-50%, 0, 0);
+	opacity: 1;
+	pointer-events: auto;
+	will-change: transform, opacity;
+	transition:
+		transform 240ms cubic-bezier(0.2, 0, 0, 1),
+		opacity 190ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.rosetta-mobile-floating-nav[data-visible='false'] {
+	transform: translate3d(-50%, calc(100% + 3.5rem), 0);
+	opacity: 0;
+	pointer-events: none;
+}
+
+.rosetta-mobile-floating-nav-backdrop {
+	opacity: 1;
+	will-change: opacity;
+	transition: opacity 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.rosetta-mobile-floating-nav-backdrop[data-visible='false'] {
+	opacity: 0;
+}
+
+.rosetta-mobile-form-actions {
+	transform: translate3d(0, 0, 0);
+	will-change: transform;
+	transition: transform 240ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.rosetta-mobile-form-actions[data-nav-visible='true'] {
+	transform: translate3d(
+		0,
+		calc(-1 * (var(--mobile-floating-nav-offset, 5rem) - var(--rosetta-inset-bottom, 0px) - 0.25rem)),
+		0
+	);
+}
+
 /* Visually hide floating chrome without collapsing --mobile-floating-nav-offset so scrollHeight/scrollY stay steady. */
 html[data-rosetta-ime='open'] [data-testid='mobile-floating-nav'],
 html[data-rosetta-ime='open'] [data-testid='mobile-floating-nav-backdrop'] {
@@ -852,7 +893,7 @@ html[data-rosetta-ime='open'] [data-testid='mobile-floating-nav-backdrop'] {
 }
 
 html[data-rosetta-ime='open'] [data-testid='mobile-form-actions-bar'] {
-	--bar-bottom: 0.5rem !important;
+	transform: translate3d(0, 0, 0) !important;
 }
 
 html[data-rosetta-ime='open'] [data-testid='rosetta-status-bar'] {

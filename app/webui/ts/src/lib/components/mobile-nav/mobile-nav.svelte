@@ -112,43 +112,37 @@
 	const navClasses = $derived(
 		cn(
 			// Capture vertical gestures so opening the sheet doesn't scroll the page; keep items tappable above the gesture layer.
-			'isolate origin-bottom transform-gpu touch-pan-x touch-pinch-zoom overscroll-contain subpixel-antialiased will-change-transform contain-layout contain-paint contain-style backface-hidden',
+			'rosetta-mobile-floating-nav isolate touch-pan-x touch-pinch-zoom overscroll-contain subpixel-antialiased backface-hidden',
 			pinnedItems.length > 0 ? 'w-49/50' : 'w-auto',
 			'max-w-[min(28rem,calc(100vw-var(--rosetta-inset-left,0px)-var(--rosetta-inset-right,0px)-1rem))]',
 			'[&_:is(button,a)]:relative [&_:is(button,a)]:isolate [&_:is(button,a)]:z-(--webui-z-raised) [&_:is(button,a)]:touch-manipulation pointer-fine:[&_:is(button,a)]:cursor-pointer',
 			'motion-reduce:transition-none motion-reduce:[&_button]:transform-none!',
-			'fixed left-[calc(50%+(var(--rosetta-inset-left,0px)-var(--rosetta-inset-right,0px))/2)] z-(--webui-z-app-chrome) -translate-x-1/2 pointer-fine:hover:border-border pointer-fine:hover:shadow-lg',
+			'fixed left-[calc(50%+(var(--rosetta-inset-left,0px)-var(--rosetta-inset-right,0px))/2)] z-(--webui-z-app-chrome) pointer-fine:hover:border-border pointer-fine:hover:shadow-lg',
 			shortViewport.current
 				? 'bottom-[calc(var(--rosetta-inset-bottom,env(safe-area-inset-bottom,0px))+0.5rem)]'
 				: 'bottom-floating-nav',
-			'border-border/90 bg-card/94 backdrop-blur-xl',
-			'shadow-surface transition-[transform,opacity,background-color,border-color,box-shadow] duration-250 ease-[cubic-bezier(0.2,0,0,1)] select-none',
+			'border-border/90 bg-card/98 shadow-surface select-none',
 			'flex items-center',
 			'rounded-3xl border',
 			showLabels ? 'gap-1.5 px-2 py-1.5 sm:gap-2 sm:px-2.5 sm:py-2' : 'gap-2 px-2.5 py-1 sm:gap-2.5 sm:px-3 sm:py-1.5',
-			visible
-				? 'pointer-events-auto translate-y-0 scale-100 opacity-100 [&_:is(button,a)]:pointer-events-auto'
-				: 'pointer-events-none translate-y-full scale-95 opacity-0 [&_:is(button,a)]:pointer-events-none',
 			className
 		)
 	);
 </script>
 
-<svelte:window onscrollcapture={gestures.handleScroll} />
-
-{#if visible}
-	<div
-		aria-hidden="true"
-		data-testid="mobile-floating-nav-backdrop"
-		class="pointer-events-none fixed inset-x-0 bottom-0 z-[calc(var(--webui-z-app-chrome)-1)] bg-linear-to-t from-background via-background/85 to-transparent transition-opacity duration-200 ease-[cubic-bezier(0.2,0,0,1)]"
-		style="height: var(--mobile-floating-nav-offset, 5.5rem)"
-	></div>
-{/if}
+<div
+	aria-hidden="true"
+	data-testid="mobile-floating-nav-backdrop"
+	data-visible={visible ? 'true' : 'false'}
+	class="rosetta-mobile-floating-nav-backdrop pointer-events-none fixed inset-x-0 bottom-0 z-[calc(var(--webui-z-app-chrome)-1)] bg-linear-to-t from-background via-background/85 to-transparent"
+	style="height: var(--mobile-floating-nav-offset, 5.5rem)"
+></div>
 
 <nav
 	{@attach gestures.attach}
 	{@attach measureOffset}
 	class={navClasses}
+	data-visible={visible ? 'true' : 'false'}
 	inert={!visible || undefined}
 	aria-hidden={!visible || undefined}
 	data-testid="mobile-floating-nav"
