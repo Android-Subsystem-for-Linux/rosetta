@@ -148,5 +148,5 @@ Android socket 不可达错误由网关翻译为路由器 ICMP/ICMPv6 报文：`
 |---|---|
 | `contracts/abi/go/netring` · `framework/netstack/netring` | `netring` 共享内存环线协议与 `stack.LinkEndpoint` |
 | `framework/netstack/gateway` | NAT 网关、64 KiB GSO `memLinkPair`、`android_res_nsend` DNS、`LocalDNS`、多网络绑定与端口转发 |
-| `framework/foundation/kotlin/.../net/` | `NetworkBindSpec` 与引用计数 `AndroidNetworkTracker` |
+| `framework/foundation/kotlin/net` | `NetworkBindSpec` 与引用计数 `AndroidNetworkTracker` |
 | `runtime/sentry/go/pkg/sentry/boot/` | `sandbox`/`none`/`host`（`hostinet` + `getifaddrs`）装配、动态 `netring` 与 `Connect`/`Redirect` |

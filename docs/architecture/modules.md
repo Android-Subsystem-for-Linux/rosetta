@@ -42,7 +42,7 @@ flowchart TB
 | 工程基础设施 | `tools/` | 20 个离线构建期代码生成、打包与 Android Studio 桥接工具 | 仅 `contracts/` |
 | 工程基础设施 | `tests/` | 15 个独立测试与真机编排套件（`tests/build/` 为被忽略报告目录） | 按需消费被测层 |
 | 外部与文档 | `3rdparty/` | 8 个只读组织 fork 子模块（分支 `rosetta`），构建期零写入 | — |
-| 外部与文档 | `docs/` | 六层读者文档、文档静态资产（`docs/assets/`）与远期路线图，禁放 `BUILD.bazel` / `.bzl` | — |
+| 外部与文档 | `docs/` | 六层读者文档、文档静态资产（`docs/assets/`）与临时 `todo/`，禁放 `BUILD.bazel` / `.bzl` | — |
 
 ### 2. 模块内语言目录与归属规则（Level 1 → Level 2）
 

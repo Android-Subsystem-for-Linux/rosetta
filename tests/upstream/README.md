@@ -15,8 +15,17 @@ bazel run --config=rbe_run //tests/device -- upstream --serial <设备> --supple
 bazel run --config=rbe_run //tests/device -- upstream --serial <设备> --report <本轮>/single-runs/sigstop_test sigstop_test
 bazel run --config=rbe_run //tests/device -- upstream-compare --reference-run <参考轮>/summary.json <本轮>/summary.json
 
-# 3. 可选：预热测试包 / x64 主动诊断 / 独立硬件探针
+# 3. 可选：预热测试包 / x64 主动诊断 / 全部 8 个独立硬件探针（非 GTest，不计入 baseline）
 bazel build //tests/upstream:bundle_{arm64,x86_64}
 bazel run --config=rbe_run //tests/device -- upstream --serial <设备> --arch x86_64 --supplemental-timeout 900
-bazel run --config=rbe_run //tests/device -- upstream --serial <设备> --probe exclusive_linear_test x18_guest_test jit_coherence_guest_test
+bazel run --config=rbe_run //tests/device -- upstream --serial <设备> --probe \
+  exclusive_linear_test exclusive_branch_test x18_guest_test x18_memory_guest_test \
+  ld2_post_guest_test cache_maintenance_guest_test literal_guest_test jit_coherence_guest_test
 ```
+
+## 必填约束与防误用
+
+- `--supplemental-timeout 900` **必填**（缺省直接拒绝运行）：仅作用于缺少上游声明的补充诊断 ELF，不覆盖上游目标预算。
+- `--report <目录>` 必须指向新目录，**已冻结报告目录不可覆盖**。
+- `--filter` 会把过滤条件写入结果摘要，**不可冒充完整目标通过**。
+- 8 个 `--probe` 独立探针（独占指令线性/分支、`x18` 寄存器与访存、`ld2` 后增量、缓存维护、字面量与 JIT 一致性）非 GTest 且不计入 baseline 成绩。

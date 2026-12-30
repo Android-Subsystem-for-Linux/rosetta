@@ -11,7 +11,7 @@
 
 ## 关键不变量与雷区
 
-- **无头渲染与呈现**：`libgfxstream_backend.so` 绝不建窗口 `EGLSurface` 或调 `eglTerminate(EGL_DEFAULT_DISPLAY)`；拒绝软件 GPU；Tier 1 HWC（≤8 层）与 Tier 2 EGL（复用 `asl_ndk_compat::egl` + `asl_media::egl_blitter`，`debug.asl.presenter=egl` 回归）独占 `asl-vsync`，静态桌面零唤醒。
-- **Kumquat 与 AHB**：`KumquatServer` 限并发 `MAX_ACTIVE_CLIENTS = 128`；外部 AHB 复用 `asl_media::ahb_pool`（单测用 `MockAhbTransport`，无 macOS 模拟层）。
+- **无头渲染与呈现**：`libgfxstream_backend.so` 绝不建窗口 `EGLSurface` 或调 `eglTerminate(EGL_DEFAULT_DISPLAY)`；拒绝软件 GPU；Tier 1 HWC（≤8 层）与 Tier 2 EGL（复用 `asl_ndk_compat::egl` + `asl_media::egl_blitter`，`debug.asl.presenter=egl` 回归）独占 `asl-vsync`，静态桌面零唤醒。`KmsServer` / `VsyncPresenter` 按 `(cb_handle, ahb_generation)` 追踪可变槽位更新。
+- **自定义 Vulkan 驱动校验与 Kumquat**：自定义驱动按需 `dlopen("libadrenotools.so")`（支持 `apk!/lib/arm64-v8a/` 直映）并在 **`/proc/self/maps` 校验文件 `(dev, ino)` 及映射偏移区间**杜绝静默回落系统驱动。`KumquatServer` 限并发 `MAX_ACTIVE_CLIENTS = 128`；外部 AHB 复用 `asl_media::ahb_pool`（单测用 `MockAhbTransport`，无 macOS 模拟层）。
 - **7 节点 `evdev`、手写笔与外接投屏**：暴露 `/dev/input/event0..6`（触控/键盘/相对鼠/绝对指针/手写笔/数位板/触控板）；支持单输出 `Presentation`、OLED 伴侣与 Pointer Capture；识别 `AKEYCODE_STYLUS_BUTTON_TAIL` (311)，OPPO `DOUBLE_CLICK` 权限声明于 `kotlin/client/src/main/AndroidManifest.xml`（不给 `registerReceiver` 加权限）。
-- **剪贴板与驱动 API 下限**：宿客全发端强制 **128 KiB** 与 `text/*` 限流。Turnip/RADV 需 API 30+ `@LIBC_R`，PanVK 支持 API 29+（`panvk_bifrost_so` `DT_SONAME=libvulkan_panfrost.so`）；所有 `.so` 须过 ELF 审计与 `no_handwritten_c_ffi`。
+- **剪贴板与驱动导出/API 下限**：宿客全发端强制 **128 KiB** 与 `text/*` 限流。`libvulkan_freedreno.so`（Turnip，API 30+ `@LIBC_R`）**仅导出 `HMI`**；`libvulkan_radeon.so`（RADV，API 30+ `@LIBC_R`）与 PanVK（API 29+，`panvk_bifrost_so` `DT_SONAME=libvulkan_panfrost.so`）均导出 `vk_icdGetInstanceProcAddr` 与 `HMI`；所有 `.so` 须过 ELF 审计与 `no_handwritten_c_ffi`。

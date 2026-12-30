@@ -18,6 +18,7 @@
 
 - 容器挂载路径常量与 `dev.asl.*` 键定义在 `framework/container/go/mountspec`；业务层仅依赖 `runtime/sentry/go/assets` 抽象（零 `guest/` 或 `embedsrcs` 依赖，不按 GOOS/构建标签切换）。
 - 16 KiB 无压缩 EROFS 均套 16 KiB ELF64 头存于 `lib/arm64-v8a/libasl.erofs.*.so`（绝不 `dlopen`，禁 `assets/**/*.erofs` 残留）；`SentryService` 进程内持 `AssetSlices.Pool` 交付切片 FD 供 `fsimpl/erofs` 直映（零 AppFuse，无 `DEFLATED` 分支，仅非对齐/映射受限时落盘 `cache/asset-fd/`）。
-- `/mnt/asl` 建 `0555` `tmpfs` 骨架，按需懒挂特征 EROFS、`fsimpl/hostfonts`（零常驻 FD）与原子热更新 CA 证书，装配完以 `SetMountReadOnly` 封口。
+- `/mnt/asl` 建 `0555` `tmpfs` 骨架，按需懒挂特征 EROFS、`fsimpl/hostfonts`（零常驻 FD，**启用 `dev.asl.fonts` 的容器禁用 checkpoint/restore**）与原子热更新 CA 证书（**开启 `dev.asl.ca-certs=true` 时禁止 `spec.Mounts` 覆盖 `/mnt/asl/run/ssl` 的祖先或子路径**），装配完以 `SetMountReadOnly` 封口。
+- 非 APK `standalone` 探针与测试经 `assets.NewMemory(...)` 注入内存 EROFS，但 **standalone 内存验证不能替代 Android 进程内真机 `AssetSlices` 验证**。
 - VFS 薄适配 `fsimpl/decorfs` 直接封装 `framework/decorfs/`（rootfs/overlay 走 `Exclusive`，bind 走 `Shared`；无 Gofer/LISAFS 回退）。动态 `MemoryFile` 仅用普通 `memfd`，创建失败即报错，无文件降级。
 - `runtime/sentry/kotlin` 原生交互优先公开 SDK，其次隐藏 API，直接调用 NDK 走 `framework/foundation/kotlin/core` 授权 JNA；内核原生能力在 Go 用 cgo 直调。

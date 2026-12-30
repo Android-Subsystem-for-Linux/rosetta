@@ -5,7 +5,7 @@
 ## 架构边界与单层执行红线
 
 - **统一经 `/dev/xta64` 交 `shim` 单层执行**：不做双重翻译、不留解释器或 dynarec 回退。`shim`、`runtime/` 与 `framework/` 保持平台中立，绝不引入 `x64emu_t`、Box64 或 Wine/Windows 私有概念。
-- **Linux ELF 兼容层（`guest/xta64/linux/`）**：基于启用 `BOX32` 的只读 `@box64_src`（仅带最小上游缺陷补丁 `box64_x64_abi_and_xcb.patch`），由 `bazel/overlays/box64.BUILD.bazel` 编排，仅保留 ELF32/64 装载器、符号解析、A64 库包装、信号与线程；不构建/链接 Box64 解释器或 dynarec，不改上游 `CMakeLists.txt`。
+- **Linux ELF 兼容层（`guest/xta64/linux/`）**：基于启用 `BOX32` 的只读 `@box64_src`（仅带最小上游缺陷补丁 `box64_x64_abi_and_xcb.patch`，修两项确定性缺陷：① 64 位 `SetupInitialStack`/`callback.c`/`EmuCall`/`signals.c` System V AMD64 16 B 栈对齐；② `wrappedlibxcb_private.h` `xcb_disconnect` `vFEb`→`vFEp` 双重翻译/UAF），由 `bazel/overlays/box64.BUILD.bazel` 编排，仅保留 ELF32/64 装载器、符号解析、A64 库包装、信号与线程；不构建/链接 Box64 解释器或 dynarec，不改上游 `CMakeLists.txt`。
 - **原生 ARM64 Wine PE 仿真器（`guest/xta64/wine/`）**：复用 NDK LLVM（`lld-link`/`llvm-dlltool`/`llvm-readobj`）与 `rustc` Windows 目标交叉构建两份无 CRT 薄 PE DLL——`asl.xtajit64.dll`（ARM64EC，CHPE v2）与 `asl.xtajit.dll`（WoW64），直发 AArch64 `svc #0` 对接 `/dev/xta64`（热路径零 `svc #0`）。
 
 ## 契约生成与产物门禁

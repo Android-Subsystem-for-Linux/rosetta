@@ -68,7 +68,7 @@ flowchart LR
 
 ### 密钥分层与 AndroidKeyStore 静态加密
 
-所有落盘文件与快照密文统一采用 `framework/foundation/kotlin` 的 `KeyStoreEnvelope`（`ASLK` v1 头 + 12 B IV + AES-256-GCM 密文与认证标签），绑定槽位 AAD 防跨槽位/跨文件重放；全部密钥设 `setUserAuthenticationRequired(false)` 支持后台静默运行，且 Android 备份与换机规则排除 `{dataDir}/tpm/`：
+所有落盘文件与快照密文统一采用 `framework/foundation/kotlin/core` 的 `KeyStoreEnvelope`（`ASLK` v1 头 + 12 B IV + AES-256-GCM 密文与认证标签），绑定槽位 AAD 防跨槽位/跨文件重放；全部密钥设 `setUserAuthenticationRequired(false)` 支持后台静默运行，且 Android 备份与换机规则排除 `{dataDir}/tpm/`：
 
 | 状态类别 | 磁盘路径 | AndroidKeyStore 别名 | 生命周期 |
 | --- | --- | --- | --- |
@@ -89,7 +89,7 @@ vTPM 接入 Sentry [Checkpoint 与 Restore](../kernel/checkpoint.md) 流程，�
 
 | 模块 | 职责 |
 | --- | --- |
-| `framework/foundation/kotlin` | `KeyStoreEnvelope` AndroidKeyStore AES-256-GCM 共享信封 |
+| `framework/foundation/kotlin/core` | `KeyStoreEnvelope` AndroidKeyStore AES-256-GCM 共享信封 |
 | `bindings/libtpms` | 16 KiB 对齐独立 `libcrypto.so` 与 `libtpms.so` 及 `bindgen` 封装 |
 | `contracts/dbus`、`framework/dbus` | `dev.asl.Tpm1` P2P D-Bus 单源契约与服务端底座 |
 | `runtime/tpm/{rust,kotlin}` | `libasl.tpm.so`（`tpm2-protocol` 帧解析）、`TpmService`、`EncryptedTpmStateStore` 与 `TpmDriver` |

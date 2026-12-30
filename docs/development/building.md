@@ -42,7 +42,16 @@ git submodule update --init --recursive
 | **远端编译 + 本地运行** | `--config=rbe_run` | 远端交叉编译宿主工具，仅下载顶层可执行文件到本机运行 |
 | **强制本地** | `--config=local` | 关闭远端执行与缓存，用于需写本机工作区的命令（如 `//bazel/lint:format`）或设备编排（`//tests/device`） |
 
-本机 BuildBuddy 凭证写入被忽略的仓库根 `.bazelrc.user`（格式：`build --config=rbe`、`build --remote_download_outputs=minimal` 与 `remote_header`/`bes_header` API Key）。GitHub Actions CI 配置 `BUILDBUDDY_API_KEY` 后自动启用 RBE，详见[质量检查 — CI 流程](quality.md#ci-流程)。
+本机 BuildBuddy 凭证写入被忽略的仓库根 `.bazelrc.user`：
+
+```text
+build --config=rbe
+build --remote_download_outputs=minimal
+build:rbe --remote_header=x-buildbuddy-api-key=<你的 API Key>
+build:rbe --bes_header=x-buildbuddy-api-key=<你的 API Key>
+```
+
+GitHub Actions CI 配置 `BUILDBUDDY_API_KEY` 后自动启用 RBE，详见[质量检查 — CI 流程](quality.md#ci-流程)。
 
 ---
 
@@ -65,6 +74,9 @@ bazel build //devtools/python/cli:devtools
 # 编译并安装 APK 到已连接设备（支持 --release、--splits 与 --features=...）
 bazel run --config=local //tests/device -- install --serial <序列号>
 
+# 在真机重新采集 Baseline / Startup Profile
+bazel run --config=local //tests/device -- baseline-profile --serial <序列号>
+
 # 经 Gradle IDE 桥接同步、校验插件或委托 Bazel 出包
 ./gradlew -p tools/gradle-bridge check
 ./gradlew help -Pbazel.ide.sync=true
@@ -72,7 +84,7 @@ bazel run --config=local //tests/device -- install --serial <序列号>
 ./gradlew :app:base:bundleRelease
 ```
 
-统一质量门（`bazel test --build_tests_only //...`）与格式化命令见[质量检查](quality.md)，设备测试入口见[测试索引](../testing/overview.md#测试层次)，运行与设备准备见[运行指南](../guide/running.md#1-安装与快速启动)。
+统一质量门（`bazel test --build_tests_only //...`）与格式化命令见[质量检查](quality.md)，设备测试入口见[测试索引](../testing/overview.md#测试层次)，运行与设备准备见[运行指南](../guide/running.md#1-安装与快速启动)。`cmd package compile -m speed -f com.github.asl.rosetta` 请求系统预编译字节码（dexopt），实际状态受 ROM 与 `debuggable` 影响，性能报告须如实记录。
 
 ### 关键产物固定位置
 

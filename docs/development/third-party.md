@@ -16,8 +16,31 @@
 | **2. 未 fork 的 C/C++ 归档（仅在无可用官方 AAR 或须打补丁/裁剪时）** | 独立共享库（`bindings/<lib>/`）与客体/基准构建叠加层 | [remote_deps.MODULE.bazel](../../bazel/overlays/remote_deps.MODULE.bazel)（Bazel 9 `facts` 摘要自动锁于 `MODULE.bazel.lock`），构建定义就近置于 `bindings/<lib>/overlay.BUILD.bazel`（客体/基准位于 `bazel/overlays/`） |
 | **3. 组织 fork 子模块** | 必须携带树内补丁的 8 个只读上游项目（统一 `rosetta` 分支） | `3rdparty/` 子模块指针，核心接缝与升级流程见[上游子模块分支](forks.md#当前分支基线总览) |
 
-- **零重复动态库**：凡被 ≥ 2 个 `.so` 共用或上游为独立共享库的第三方原生依赖，均在 `bindings/<lib>/` 拆分为独立 `.so` 并经 `android_elf_audit` 审计（例如 `bindings/sqlite/` 经 `androidx.sqlite:sqlite-bundled` 提供全 APK 唯一 `libsqliteJni.so`，并与头文件、宿主 `go_test`、`speedtest1` 四方锁定同一 SQLite 版本，详见 [bindings/AGENTS.md](../../bindings/AGENTS.md)）。
-- **干净锁文件**：`MODULE.bazel.lock` 禁止包含本机绝对路径；`tools/stateify` 使用独立 `go.mod` 避开与本地 gVisor fork 的冲突；本地 macOS 编译采用声明式动态工具链 `bazel/toolchains/macos_cc/`（无补丁、无硬编码 SDK 路径）。
+- **零重复动态库与构建避坑**：凡被 ≥ 2 个 `.so` 共用或上游为独立共享库的第三方原生依赖，均在 `bindings/<lib>/` 拆分为独立 `.so` 并经 `android_elf_audit` 审计（例如 `bindings/sqlite/` 经 `androidx.sqlite:sqlite-bundled` 提供全 APK 唯一 `libsqliteJni.so`，并与头文件、宿主 `go_test`、`speedtest1` 四方锁定同一 SQLite 版本，详见 [bindings/AGENTS.md](../../bindings/AGENTS.md)）。其中 `@mimalloc` 须启用 `MI_SHARED_LIB` 并显式加 `-ftls-model=local-dynamic` 编译为独立 `libmimalloc.so`（作 `libasl.executor.so` 全局分配器），防止 Bionic `dlopen` 命中 `DF_STATIC_TLS`。
+- **干净锁文件与隔离模块**：`MODULE.bazel.lock` 禁止包含本机绝对路径；`tools/stateify` 保留独立 `go.mod` 以避免与本地 `3rdparty/gvisor` fork 模块路径冲突；本地 macOS 编译采用声明式动态工具链 `bazel/toolchains/macos_cc/`（无补丁、无硬编码 SDK 路径）。
+
+---
+
+## 树外第三方补丁台账（`bazel/patches/`）
+
+对未 fork 的外部依赖仅在存在明确硬障碍时施加最小树外补丁，上游合入修复并完成升级后应立刻删除对应补丁：
+
+| 补丁文件 | 目标模块 / 依赖 | 用途与根因 |
+|---|---|---|
+| `acfs_android_seccomp_openat2.patch` | `kit.getarcane.app/acfs` | Android App seccomp 拦截 `openat2(2)` 直接发 `SIGSYS` 而非 `ENOSYS`，在 `Seccomp != 0` 时跳过探测 |
+| `box64_x64_abi_and_xcb.patch` | `@box64_src` | 修复 SysV AMD64 初始栈奇偶 `argc+envc` 16 B 未对齐及 `xcb_disconnect` 包装层 UAF |
+| `dbus_codegen_go_signal_store.patch` | `dbus-codegen-go` | 信号解码改用 `dbus.Store(...)` 替代单值类型断言，支持复合体与 FD 信号参数 |
+| `francis_sqlite3.patch` | `github.com/italypaleale/francis` | 将 `modernc.org/sqlite` 切至 `mattn/go-sqlite3` 共享全 APK 唯一 `libsqliteJni.so`，并在 `MaxHosts==1` 单机模式跳过 10 s 租约写盘心跳与 UDP `3551` 监听 |
+| `go_sqlite3_shared_lib.patch` | `github.com/mattn/go-sqlite3` | 以 `-DUSE_LIBSQLITE3` 在 Android 动态链接 `libsqliteJni.so`、宿主 `go_test` 静态链接 `@bench_sqlite//:sqlite3_host` |
+| `godbus_unix_fd_array.patch` | `github.com/godbus/dbus/v5` | 支持 `[]UnixFD`/嵌套 `SCM_RIGHTS` FD 数组并在丢弃/错误路径回收未消费 FD |
+| `http_rfc3986_pct_encoded_host.patch` | Rust `http` crate | 允许 RFC 3986 reg-name 中的 `%XX` 百分号编码，支持 gRPC over UDS `:authority` |
+| `kishonti_gfxbench_headless_vk.patch` | `@kishonti_gfxbench` | 补齐 Linux `libGLESv2.so.2` 回退与无头离屏 Vulkan/GLES 基准支持（供 `gpubench`） |
+| `libadrenotools_apk_zip_path.patch` | `@libadrenotools` | 支持 `<apkPath>!/lib/arm64-v8a/<lib>` ZIP 偏移路径校验，实现 Split APK 驱动零落盘直映 |
+| `oboe.patch` | `@oboe` | 在 `oboe::AudioStream` 暴露 `getDeviceSampleRate()` 与 `isMMapUsed()` 供音频域遥测 |
+| `rules_android_bootclasspath.patch` | `rules_android` | 新增 `core_for_system_modules_jar` `label_flag` 以支持自定义 Android SDK 工具链覆盖 bootclasspath |
+| `rules_android_dex_min_sdk.patch` | `rules_android` | 在 D8 dexing/desugaring 中尊重显式 `min_sdk_version` 下限 |
+| `rules_jvm_external_android.patch` | `rules_jvm_external` | 在 Gradle 解析器中支持 Android AAR 产物解析（`rje.android` / `RJE_ANDROID`） |
+| `rules_kotlin_extra_warnings.patch` | `rules_kotlin` | 增加 `extra_warnings` 选项向 `kotlinc` 透传 `-Wextra` |
 
 ---
 

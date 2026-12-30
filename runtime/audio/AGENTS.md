@@ -5,7 +5,7 @@
 ## 模块边界
 
 - `runtime/audio/kotlin` 仅依赖 `framework/{foundation/kotlin/core,process/api,container/kotlin/driver}` 与 `contracts/parcel/process`，零其他 `runtime/*` 兄弟模块或 `//app` 依赖；归属可选 `split_audio`（缺装抛 `FeatureNotInstalledException`）。
-- `AudioService` 为按需共享单例（`SharedSingleton`、`retainSelf = true`，复用空令牌 `Binder` 零 `@BinderService`），全局运行唯一 `pa_core`（`asl_output` 48 kHz 立体声 / `asl_input` 48 kHz 单声道），监听 `<dataDir>/run/audio/pulse/native`——**必须保留目录 inode 仅重建 `native` socket**，防破坏已有容器 `decorfs` 挂载。
+- `AudioService` 为按需共享单例（`SharedSingleton`、`retainSelf = true`，复用空令牌 `Binder` 零 `@BinderService`），全局运行唯一 `pa_core`（`asl_output` 48 kHz 立体声 / `asl_input` 48 kHz 单声道，后者经 `pa_core_set_configured_default_source` 锁定为默认源且**绝不污染 `core->default_sample_spec` 或设 `PA_AVAILABLE_NO`**），监听 `<dataDir>/run/audio/pulse/native`——**必须保留目录 inode 仅重建 `native` socket**，防破坏已有容器 `decorfs` 挂载。
 - 嵌入式 PulseAudio 17.0、`libsndfile`、`libspeexdsp` 与 Google Oboe 1.11.2 分别由 `//bindings/pulseaudio` 与 `//bindings/oboe`（就近 `overlay.BUILD.bazel`）拆为独立 `.so` 并通过 API 29 / 16 KiB ELF 审计；客体配置打包至 `libasl.erofs.features.audio.so`。
 
 ## 关键不变量与雷区

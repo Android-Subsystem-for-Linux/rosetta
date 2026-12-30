@@ -32,13 +32,13 @@ flowchart TB
 
 ## 1. 虚拟 DRM/KMS 热插拔
 
-Sentry `virtgpu` 与宿主 `KmsServer` 暴露 `virtio_gpu` 平台 Atomic KMS（1× `Connector` `DSI-1`、1× `Encoder`、1× `CRTC`、4× `Plane`：`Primary` + 2×`Overlay` + `Cursor`），完整支持 `DPMS`/`link-status`/`OUT_FENCE_PTR`/`IN_FENCE_FD`/`FB_DAMAGE_CLIPS`/`HOTSPOT_X,Y` 与 1500 MHz 像素时钟 EDID 1.4（覆盖 4K@120Hz 与 2K/带鱼屏 144Hz）：
+Sentry `virtgpu` 与宿主 `KmsServer` 暴露 `virtio_gpu` 平台 Atomic KMS（`/dev/dri/card0` 与 `/dev/dri/renderD128` 挂于 `/sys/devices/platform/virtio_gpu/drm/`，支持 `SET_MASTER`/`DROP_MASTER`、`GETMAGIC`/`AUTH_MAGIC` 与 `Epollable` 异步事件；1× `Connector` `DSI-1`、1× `Encoder`、1× `CRTC`、4× `Plane`：`Primary` + 2×`Overlay` + `Cursor`），完整支持 `DPMS`/`link-status`/`OUT_FENCE_PTR`/`IN_FENCE_FD`/`FB_DAMAGE_CLIPS`/`HOTSPOT_X,Y` 与 1500 MHz 像素时钟 EDID 1.4（覆盖 4K@120Hz 与 2K/带鱼屏 144Hz）：
 
 | 机制 | 行为细节 |
 |---|---|
-| **初始模式与 2D Dumb** | `GraphicsService` 启动即按 Android 默认显示物理像素、刷新率与缩放比下发初始 `KmsDisplayConfig`，保证合成器首帧即按原生 HiDPI 设模；`CREATE_DUMB` 经 `Native2dStore` 惰性 4 槽 AHB（稳态 2 槽）按脏区上传 |
-| **wlroots 原地切模** | 绑定 `zwlr_output_manager_v1` 的合成器（Phosh、`sway`、`labwc`）由 `asl-guest-agent` 在 `DSI-1` 原地切换横竖屏、外接预设与 1/120 量化缩放，Sentry 保持 `link-status = Good` 不拆毁活跃输出 |
-| **KWin / Mutter 热插拔** | 未启用 `zwlr_output_manager_v1` 时，Sentry 更新 EDID 与 sysfs、置位 `link-status = Bad`（下次 `ALLOW_MODESET` 清回 `Good`），并向 `NETLINK_KOBJECT_UEVENT` 组 1（kernel）与组 2（`libudev` 40 B 二进制头 + MurmurHash2 + Bloom）广播 `HOTPLUG=1` |
+| **初始模式与 2D Dumb** | `GraphicsService` 启动即按 Android 默认显示物理像素、刷新率（mHz）与缩放比下发初始 `KmsDisplayConfig`，保证合成器首帧即按原生 HiDPI 设模；`CREATE_DUMB` 经 `Native2dStore` 惰性 4 槽 AHB（稳态 2 槽）按脏区上传并响应 `DIRTYFB` |
+| **wlroots 原地切模** | 绑定 `zwlr_output_manager_v1` 的合成器（Phosh、`sway`、`labwc`）由 `asl-guest-agent` 在 `DSI-1` 原地切换横竖屏、外接预设与 1/120 量化缩放，Sentry 保持 `link-status = Good (0)` 不拆毁活跃输出 |
+| **KWin / Mutter 热插拔** | 未启用 `zwlr_output_manager_v1` 时，Sentry 更新 EDID 与 sysfs、置位 `link-status = Bad (1)`（下次 `ALLOW_MODESET` 清回 `Good`），并向 `NETLINK_KOBJECT_UEVENT` 组 1（kernel ASCII）与组 2（`libudev` 40 B 二进制头，含 `0xfeedcafe`、MurmurHash2 与 Tag Bloom）广播 `HOTPLUG=1` |
 
 ---
 
@@ -73,9 +73,10 @@ Android 软键盘与底部辅助键栏展开时，本机屏按客体能力自动
 统一入口 `/mnt/asl/opt/graphics/bin/asl-desktop-session` 自动完成三步引导：
 
 1. **会话总线与 `login1`**：拉起容器独立 `dbus-daemon --system` 与 `asl-guest-agent --session-broker`，按 `ASL_SESSION_UID` 准备 `/run/systemd/{seats,sessions,users}`。
-2. **环境变量与时区**：导出 `XDG_SESSION_TYPE=wayland`、`WLR_DRM_DEVICES`/`KWIN_DRM_DEVICES=/dev/dri/card0`、`MUTTER_DEBUG_KMS_THREAD_TYPE=user`、`PULSE_SERVER` 与 `MG_DIR_PATH`；未设 `TZ` 时自动读取 `/mnt/asl/run/graphics/host.env` 中的 `ASL_HOST_TZ`。
-3. **合成器与触控板默认配置**：按桌面一次性初始化 `asl-touchpad` 的轻点点击与自然滚动（`gnome`/`phosh` 由 `${XDG_CONFIG_HOME}/asl/touchpad-defaults-v1` 保护首次写入，`plasma` 防重写入 `kcminputrc`）；设 `ASL_SESSION_USER` 时经 `setpriv` 降权启动（搭配 `--label dev.asl.allow-suid=true` 支持免密 `sudo`）。
+2. **环境变量与时区**：导出 `XDG_SESSION_TYPE=wayland`、`GTK_A11Y=none`、`WLR_DRM_DEVICES`/`KWIN_DRM_DEVICES=/dev/dri/card0`、`MUTTER_DEBUG_KMS_THREAD_TYPE=user`、`PULSE_SERVER` 与 `MG_DIR_PATH`；未设 `TZ` 时自动读取 `/mnt/asl/run/graphics/host.env` 中的 `ASL_HOST_TZ`。
+3. **合成器与触控板默认配置**：按桌面一次性初始化 `asl-touchpad` 的轻点点击与自然滚动（`gnome`/`phosh` 由 `${XDG_CONFIG_HOME}/asl/touchpad-defaults-v1` 保护首次写入 `gsettings` `tap-to-click=true`/`natural-scroll=true`，`plasma` 防重写入 `kcminputrc` 的 `[Libinput][6900][22][asl-touchpad]` `NaturalScroll=true`，无按钮触控板在 KWin 6 / Sway / Hyprland 下由 `libinput` 零配置默认启用轻点点击）；设 `ASL_SESSION_USER` 时经 `setpriv --reuid --regid --init-groups` 降权启动（搭配 `--label dev.asl.allow-suid=true` 支持免密 `sudo`）。
 
+- **无 systemd 边界**：`--session-broker` 仅提供 DRM/输入会话所需的最小 `login1` 子集，不模拟 systemd 服务管理。
 - **参考桌面镜像**（未修改 Debian Trixie ARM64，UID 1000）：
   - **Phosh**：[`tests/desktop/phosh/Dockerfile`](../../../tests/desktop/phosh/Dockerfile)
   - **Plasma Mobile**：[`tests/desktop/plasma-mobile/Dockerfile`](../../../tests/desktop/plasma-mobile/Dockerfile)

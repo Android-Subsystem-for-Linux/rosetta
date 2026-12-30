@@ -71,12 +71,15 @@
 
 | 驱动配置（`dev.asl.graphics.vulkan-driver`） | 宿主探测与客体 `vulkaninfo` | `HOST_CAP_ZINK` 与门禁验证 |
 |---|---|---|
-| 默认 `system`（高通原厂） | `Adreno (TM) 619`，Vulkan `1.1.128`（63 扩展，`AndroidAhb` 零拷贝） | `zink_capable=false`；`-e ASL_GL_BACKEND=zink` 与非法值均硬失败 `exit 125` |
-| `builtin:turnip`（开源 Mesa Turnip） | `libvulkan_freedreno.so`（`faux123-1.3.1`），Vulkan **`1.3.359`**（158 扩展，`AndroidAhb` 零拷贝） | **`zink_capable=true`**，注入 Zink `LD_LIBRARY_PATH` 与 `MESA_LOADER_DRIVER_OVERRIDE=zink` |
+| 默认 `system`（高通原厂） | `Adreno (TM) 619`，Vulkan `1.1.128`（63 扩展，`AndroidAhb` 零拷贝，一致性 `1.2.0.1`） | `zink_capable=false`（缺 `logicOp`、`transform_feedback`、`robustness2(nullDescriptor)`、`timeline_semaphore`）；`-e ASL_GL_BACKEND=zink` 与非法值均硬失败 `exit 125` |
+| `builtin:turnip`（开源 Mesa Turnip） | `libvulkan_freedreno.so`（`faux123-1.3.1-32dfa03f0d`），`Turnip Adreno (TM) 619`，Vulkan **`1.3.359`**（158 扩展，`AndroidAhb` 零拷贝，一致性 `1.2.7.1`） | **`zink_capable=true`**，注入 `LD_LIBRARY_PATH=/mnt/asl/opt/graphics/lib/zink:/mnt/asl/opt/graphics/lib` 与 `MESA_LOADER_DRIVER_OVERRIDE=zink` |
 
-- `builtin:turnip` + `ASL_GL_BACKEND=zink` 下，`eglinfo -B` 与 `Xwayland` `glxinfo -B` 均报告 **`4.6 (Core/Compat) Mesa 27.0.0-devel`** 与 **`OpenGL ES 3.2`**；独立无头 C 探针在 GL 4.6 Core/Compat 回读像素零误差；`probe_gl gl150` 与 `gfxbench desktop_gl_mobileglues` 在 MobileGlues GL 4.0（**2,281.93 FPS**）与 Zink GL 4.6（**113.92 FPS**）间逐比特一致。
+- **OpenGL 4.6 Core / Compat 与 ES 3.2 正确性**：`builtin:turnip` + `ASL_GL_BACKEND=zink` 下，`eglinfo -B`（GBM / Surfaceless / Platform Device 三平台）与 `Xwayland` `:0` `glxinfo -B` 均报告 **`4.6 (Core Profile) Mesa 27.0.0-devel`（GLSL `4.60`）**、**`4.6 (Compatibility Profile) Mesa 27.0.0-devel`（GLSL `4.60`）** 与 **`OpenGL ES 3.2 Mesa 27.0.0-devel`（GLSL ES `3.20`）**，渲染器为 `zink Vulkan 1.3(Virtio-GPU GFXStream (Turnip Adreno (TM) 619) (MESA_TURNIP))`。
+- **像素回读与跨后端逐比特核对**：独立无头 C 探针在 GL 4.6 Core（`#version 460 core` + `std430` SSBO + `glDrawArraysInstancedBaseInstance`）回读 `RGBA=[51,102,204,255]`，在 GL 4.6 Compat（固定管线 `glBegin(GL_QUADS)/glEnd`）回读 `RGBA=[204,102,51,255]`，均 `glGetError=0x0`；`probe_gl gl150`（`FNV1A=0xece8e5c5`）与 `gfxbench desktop_gl_mobileglues`（校验和 `3163364679332930341`）在 `system` MobileGlues GL 4.0（**2,281.93 FPS**，p95 **0.50 ms**）与 `builtin:turnip` Zink GL 4.6（**113.92 FPS**，p95 **9.10 ms**，`EGL_PLATFORM=surfaceless`）之间逐比特一致。
 
 ### 3.2 Vulkan ASG 吞吐对照（原生 Qualcomm vs `system` vs `builtin:turnip`）
+
+条件：同第 3 节，单轮测量；`vkmark 2025.01`（全 13 场景 × 5 s 离屏），`GFXBench 5.0` Aztec Ruins（硬件 ASTC，64.5–68.1 s 离屏）。
 
 | 基准 / 场景 | 原生 Android（高通） | ASL `system`（高通） | ASL `builtin:turnip`（Turnip 1.3） | `builtin:turnip` / 对照 |
 |---|---:|---:|---:|---:|
@@ -86,9 +89,9 @@
 | `vkmark` 800×600：`vertex(dev)` / `texture(0)` / `phong` | 6,357 / 6,070 / 3,344 | 6,071 / 5,656 / 3,246 | 1,799 / 1,623 / 1,440 | 28.3% / 26.7% / 43.1% |
 | **`vkmark` 1080×1920 总分**（全 13 场景） | **1,562** | **1,512**（96.8%） | **814** | **52.1%**（对原生） |
 | `vkmark` 1080×1920：`cube` / `clear` / `effect2d:edge` | 2,412 / 2,599 / 584 | 2,326 / 2,548 / 583 | 2,312 / 2,580 / **938** | **95.9% / 99.3% / 160.6%** |
-| **`GFXBench 5.0` `vulkan_5_normal_off`**（1080p Vulkan） | **19.36 FPS** | **19.22 FPS**（99.3%） | **17.80 FPS** | **91.9%**（对原生） |
-| **`GFXBench 5.0` `vulkan_5_high_off`**（1440p Vulkan） | **7.07 FPS** | **7.06 FPS**（99.9%） | **6.89 FPS** | **97.5%**（对原生） |
-| **`GFXBench 5.0` `gl_5_normal_off`**（1080p ES 3.2） | — | **18.20 FPS**（直通 GLES） | **15.47 FPS**（Zink ES 3.2） | **85.0%**（Zink 对直通） |
+| **`GFXBench 5.0` `vulkan_5_normal_off`**（1080p Vulkan） | **19.36 FPS** | **19.22 FPS**（99.3%） | **17.80 FPS** | **91.9%**（对原生，92.6% 对 `system`） |
+| **`GFXBench 5.0` `vulkan_5_high_off`**（1440p Vulkan） | **7.07 FPS** | **7.06 FPS**（99.9%） | **6.89 FPS** | **97.5%**（对原生，97.6% 对 `system`） |
+| **`GFXBench 5.0` `gl_5_normal_off`**（1080p ES 3.2） | — | **18.20 FPS**（直通 GLES） | **15.47 FPS**（Zink ES 3.2） | **85.0%**（Zink 对直通 GLES） |
 
 ### 3.3 `glmark2-wayland` 与 `Xwayland` DRI3 / Vulkan WSI（当前绝对成本）
 
@@ -105,14 +108,14 @@
 | `glmark2-es2-wayland --fullscreen`（1080×2306） | `system` 直通 GLES 3.2 | **74** | 87 | 84 | 83 | 44 | 74 | 34 | 73 | 78 |
 | `glmark2-es2-wayland --fullscreen`（1080×2306） | `turnip` Zink ES 3.2 | **46**（62.2%） | 62 | 61 | 42 | 19 | 37 | 11 | 42 | 42 |
 
-- **`Xwayland` glamor + GLX DRI3**：`/proc/<Xwayland>/maps` 实证硬件 `glamor` 绑定 `libasl.graphics.{egl,gbm}.so`（零 `llvmpipe`），`DRI3`/`Present`/`GLX`/`MIT-SHM` 全启用；`glxgears -info` 达 **59.24 FPS**（实屏 SF `AslLayer-0` **57.70 FPS**，p50 16.71 ms）。
-- **Vulkan WSI**：`vkcube --wsi xcb --c 200` 在 `builtin:turnip` 达 **67.92 FPS**、`system` 达 **71.16 FPS**（0% jank）；`--wsi wayland` 分别达 **79.81 / 80.07 FPS**（p50 8.80 / 8.93 ms，Tier 1 `AslLayer-0` 直扫）。
+- **`Xwayland` glamor + GLX DRI3**：`/proc/<Xwayland>/maps` 实证硬件 `glamor` 绑定 `libasl.graphics.{egl,gbm}.so`、`libGLESv2_emulation.so` 与 `libepoxy.so.0`（零 `llvmpipe`），`xdpyinfo` 确认 `DRI3`/`Present`/`GLX`/`MIT-SHM` 全启用；随包 `libGL_zink.so` 输出 `direct rendering: Yes`、`Accelerated: yes`、`4.6 (Core/Compat) Mesa 27.0.0-devel`；`glxgears -info` 达 **59.24 FPS**（实屏 SF `AslLayer-0` **57.70 FPS**，p50 16.71 ms，p95 25.03 ms，帧差分非黑且 RGB 正确）。
+- **Vulkan WSI（XCB DRI3 vs Wayland）**：`vkcube --wsi xcb --c 200` 在 `builtin:turnip` 达实屏 SF **67.92 FPS**（p50 16.69 ms，p95 16.77 ms，0% jank），`system` 达 **71.16 FPS**（p50 16.68 ms，p95 16.77 ms，0% jank）；`--wsi wayland --c 200` 分别达 **79.81 / 80.07 FPS**（p50 8.80 / 8.93 ms，0% jank，Tier 1 `AslLayer-0` 直扫）。
 
 ---
 
 ## 4. Box64 x86_64 3D 渲染与隔离实测（Release APK）
 
-条件：同第 3 节（合入 `bazel/patches/box64_x64_abi_and_xcb.patch`），同屏 Phosh KMS 桌面对比 `x86_64`（经 `/mnt/asl/opt/graphics/lib/xta64/`）与同机 `ARM64` 客体。
+条件：同第 3 节（合入 `bazel/patches/box64_x64_abi_and_xcb.patch`），同屏 Phosh KMS 桌面（`1080×2306 @ 120 Hz`）对比 `x86_64`（经 `/mnt/asl/opt/xta64/boot` 与 `/mnt/asl/opt/graphics/lib/xta64/`）与同机 `ARM64` 客体；`vkmark --winsys headless --size 800x600` 统一 13 场景 × 2 s 离屏，`glmark2` 离屏 800×600 / 全屏 1080×2306。
 
 | 工作负载与渲染栈 | `system` x64 | `system` ARM64 | x64 / ARM64 | `builtin:turnip` x64 | `builtin:turnip` ARM64 | x64 / ARM64 |
 |---|---:|---:|---:|---:|---:|---:|
@@ -126,7 +129,11 @@
 | `glmark2-wayland --off-screen`（800×600） | **175**（MobileGlues 4.0） | 172 | **101.7%** | **107**（Zink GL 4.6） | 109 | **98.2%** |
 | `glmark2-wayland --fullscreen`（1080×2306） | **80**（SF 94.4–103.2） | 74 | **108.1%** | **46**（SF 62.4–66.2，*`AslFallback`*） | 45 | **102.2%** |
 
-- **纯 `linux/amd64` 零 ARM64 依赖与隔离审计**：不含 `/usr/lib/aarch64-linux-gnu/` 的纯 `amd64` 容器下，`probe_gles2`/`probe_gl`/`probe_vulkan` 与同机 ARM64 逐比特一致（无头 6 场景 `vkmark` 得 `system` **274**、`builtin:turnip` **337**）；全 10 份 `/proc/<pid>/maps` 证实 x86_64 3D 进程全部走 `/mnt/asl/opt/graphics/lib/xta64/*`，零混载容器库、零软件回退；`extra_env=0..3` 对齐检查 **16/16 `rc=0`**，同包 Box64 官方测试 **34/34 x64**、**24/24 x86 `rc=0`**。
+*注：`builtin:turnip` 下全屏 Wayland Zink 直接扫描输出触发已知的格式 `5`（`HAL_PIXEL_FORMAT_BGRA_8888`）`AslFallback` 边界（p50 16.7 ms、0% jank）；`glxgears`、`vkcube`（Wayland / XCB）与全部 `system` 实屏项均命中 Tier 1 `AslLayer-0`（`DEVICE`，`AslFallback=0`）。*
+
+- **纯 `linux/amd64` 零 ARM64 依赖实证**：不含任何 `/usr/lib/aarch64-linux-gnu/` 共享库的纯 `amd64` 容器下（`EGL_PLATFORM=surfaceless`），`system` 与 `builtin:turnip` + Zink 双驱动均完整通过：`probe_gles2`（`FNV1A=0x02263dc5`）、`probe_gl` `gl150` / `core46` / `compat46`（`0xece8e5c5` / `0x8e5e1dc5` / `0x826f9dc5`）与 `probe_vulkan`（`RGBA=[51,102,153,255]`）全部与同机 ARM64 逐比特一致（`GL_ERR=0x0`）；无头 6 场景 `vkmark` 800×600 得 `system` **274**、`builtin:turnip` **337**。
+- **`/mnt/asl/opt/graphics/lib/xta64/` 隔离审计**：全 10 份运行期 `/proc/<pid>/maps` 与 `BOX64_LOG=1` 证实全部 x86_64 3D 进程经 `/mnt/asl/opt/xta64/boot` `DT_RPATH` 自发现 `/mnt/asl/opt/graphics/lib/xta64/*` 与 `lib/{private,zink/private}/*`，零混载容器库、零回落 `llvmpipe`/`lavapipe`；`DISPLAY=:0 glxinfo -B` 在 x86_64 内报告 `direct rendering: Yes`、`4.6 (Core Profile) Mesa 27.0.0-devel` 与 `OpenGL ES 3.2`。
+- **ABI 稳定性与 `EGL mtrack` 显存审计**：`extra_env=0..3` 奇偶环境变量对齐检查 **16/16 `rc=0`**，`vkcube --wsi xcb` 与 `vulkaninfo(DISPLAY=:0)` 双驱动 `rc=0` 干净退场；同包 Box64 官方测试 **34/34 x64 逐字节通过**、**24/24 x86 `rc=0`**（23 项逐字节通过，`fork_32bits` 仅父子 stdout 行序不同）。显存方面，`system` 全套跑后 `GraphicsService` `EGL mtrack` 为 `9,836 → 10,348 KiB`（**`+512 KiB`**）；`builtin:turnip` 为 `9,836 → 25,054 KiB`（**`+15,218 KiB`**，即全屏 Zink 首次触发 `AslFallback` 分配的单份 `OffscreenRing`，SurfaceFlinger 同步 `+14,706 KiB`）。
 
 ---
 

@@ -33,7 +33,7 @@ Layer 1 在 gVisor 内核与 `platform/asl` 层解耦客体页（`PageSize = 409
 | 4 KiB / 16 KiB Checkpoint 互通 | 同一构建的 `checkpoint.img` 在 4 KiB 与 16 KiB 宿主页内核间互通：保存前通过 `MemoryFile.StartEvictions` 排空 `PhaseCache`，恢复时 `pgalloc` `LoadFrom` 自动对账 `subreleased16k`，见 [Checkpoint 与 Restore](../kernel/checkpoint.md) |
 | 扩展设备宿主页缓冲对齐 | `extensions/internal/hostdev` 提供 `HostPageRoundUp(size)` 向上取整至 `hostarch.HostPageSize`，统一约束 `virtgpu`（GEM / DRM ioctl）与 `v4l2`（摄像头与硬编解码队列 mmap）；USB 直通池 `usb/urb_pool.go` 通过 `urbSmallBucket() = max(4 KiB, HostPageSize)` 对齐离堆 URB 缓冲 |
 
-gVisor 树内补丁明细见[上游子模块分支与补丁维护](../../development/forks.md)。
+gVisor 树内接缝主题与基线查法见[上游子模块分支与补丁维护](../../development/forks.md#当前分支基线总览)。
 
 ---
 

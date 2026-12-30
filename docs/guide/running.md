@@ -28,8 +28,10 @@ flowchart LR
 adb devices -l
 DEVICE_SERIAL=<设备序列号>
 
-# 安装单体包（可选加 --release，或 --splits --features=graphics,audio 按需装分包）
+# 安装单体包（可选加 --release）
 bazel run --config=local //tests/device -- install --serial "$DEVICE_SERIAL"
+# 可选：按需仅装 base + 指定分包（全部 13 项可选分包名：graphics,graphics_turnip,graphics_panvk,graphics_radv,audio,codec,camera,bluetooth,tpm,inference,inference_qnn,inference_neuropilot,devtools）
+# bazel run --config=local //tests/device -- install --splits --features=graphics,audio --serial "$DEVICE_SERIAL"
 adb -s "$DEVICE_SERIAL" shell am start -n com.github.asl.rosetta/.MainShellActivity
 ```
 
@@ -55,7 +57,7 @@ adb -s "$DEVICE_SERIAL" shell am start -n com.github.asl.rosetta/.MainShellActiv
 ```sh
 adb -s "$DEVICE_SERIAL" shell -T content read \
   --uri content://com.github.asl.rosetta.devtools/host/devtools > devtools.new
-chmod +x devtools.new && mv devtools.new devtools
+chmod +x devtools.new && ./devtools.new runsc --version && mv devtools.new devtools
 ./devtools --device "$DEVICE_SERIAL" docker
 ```
 

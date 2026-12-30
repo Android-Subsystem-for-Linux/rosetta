@@ -15,23 +15,23 @@ flowchart TB
 
 ## 当前分支基线总览
 
-随时在仓库根运行以下命令查看任意子模块当前的实时基线与全部树内补丁：
+随时在仓库根运行以下命令查看任意子模块当前的实时基线与全部树内补丁（将 `<上游基线>` 替换为下表对应提交/tag，例如 `git -C 3rdparty/gvisor log --oneline 6ef94a750..HEAD`）：
 
 ```sh
 git submodule status
 git -C 3rdparty/<子模块名> log --oneline <上游基线>..HEAD
 ```
 
-| 子模块 | 为什么必须 fork（核心树内接缝主题） | 严格留在树外的部分 |
-|---|---|---|
-| `3rdparty/gvisor` | 共享 `pkg/hostcompat` Android syscall 回退、`cpuid` Android `auxv` 读取、Kernel 级 binfmt 接缝、`overlay` OCI `.wh.*` 与 dentry 缓存、`hostinet` 可插拔接口/路由与受限 `/proc/net`、进程名/优先级观察者、按需导出 `tmpfs` `memfd` 与 `eventfd` 非阻塞探测、动态 `sysfs`/`NETLINK_KOBJECT_UEVENT`、蓝牙 `RawSockAddr`、`uname` release 覆写、受限窗口 ASLR 钳位、非零偏移 `erofs` 挂载、4 KiB / 16 KiB 双宿主页解耦与 `SendMsg` `MSG_CMSG_CLOEXEC` 兼容 | 执行平台 `platform/asl`（`runtime/sentry/go/`）、`decorfs`（`framework/decorfs/`）、全部虚拟外设扩展；上游 `gofer` 零定制 |
-| `3rdparty/moby` | Android 普通 App UID 身份与 `linux` 容器平台、嵌入式 `containerd`/BuildKit/checkpoint（禁宿主 `mount`/`runc`/`os/exec` 防 seccomp）、经 embedder 访问合并文件系统、接入 Sentry netstack 与多网络 DNS、绕开受限 `/proc/stat` 的容器统计，以及按 `dev.asl.*` 前缀转发标签至 OCI annotations | 引擎业务层、扁平 L2 网桥、decorfs 解层与 HTTP/2 API 隧道（均在 `runtime/engine/go/`）；Linux 路径保持原样 |
-| `3rdparty/buildkit` | 无宿主 `mount(2)` 的分层快照/导出（`SnapshotFS` / `asl` differ）与 Android 平台/资源采样适配 | 具体解层与容器启动（`runtime/engine/go/`） |
-| `3rdparty/platforms` | `GOOS=android` 下默认容器 OS 设为 `linux` | — |
-| `3rdparty/sys` | `GOOS=android` 下禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止 | — |
-| `3rdparty/mobileglues` | `-DMG_NO_PUBLIC_EGL` 隐藏 EGL 分派与 GLX 桩、旧版 GLSL / Qt6 兼容与 32 MiB 持久化缓存、FBO/RBO 补全、热路径/`GL_EXT_buffer_storage` 与原生 Bzlmod 目标 | 客体 EGL/GBM 与打包审计（`guest/graphics/`） |
-| `3rdparty/gfxstream` | 外部 `libvulkan.so` 注入与旧系统加载器 `apiVersion` 保真、Android AHB/`DmaBuf` 零拷贝、按客体 `ShareGroup` 隔离宿主 EGL 共享组、Mesa `glcpp` 预处理与硬件压缩纹理直通、2 MiB `virtio-gpu-asg` 与真内核 `sync_file` Out-Fence、GLES 3.2 热路径与 `-Wl,-Bsymbolic-functions` | 无头呈现器、`KmsServer`、`InputHub` 与 `KumquatServer` 编排（`runtime/graphics/rust/server/`） |
-| `3rdparty/mesa` | 客体 Linux virtgpu Vulkan ICD、Wayland/X11 DRI3 WSI（含非 PCI DRM 节点匹配）与 `drm-syncobj`/`sync_file`、`AddressSpaceStream` Dekker 同步、禁用 glibc `initial-exec` TLS 与 `VK_EXT_map_memory_placed`（Wine WoW64） | 客体打包、Zink 切换与符号门禁（`guest/graphics/`） |
+| 子模块 | 上游基线 | 为什么必须 fork（核心树内接缝主题） | 严格留在树外的部分 |
+|---|---|---|---|
+| `3rdparty/gvisor` | `6ef94a750`（`release-20261214.0` `go` 合并点） | 共享 `pkg/hostcompat` Android syscall 回退、`cpuid` Android `auxv` 读取、Kernel 级 binfmt 接缝、`overlay` OCI `.wh.*` 与 dentry 缓存、`hostinet` 可插拔接口/路由与受限 `/proc/net`、进程名/优先级观察者、按需导出 `tmpfs` `memfd` 与 `eventfd` 非阻塞探测、动态 `sysfs`/`NETLINK_KOBJECT_UEVENT`、蓝牙 `RawSockAddr`、`uname` release 覆写、受限窗口 ASLR 钳位、非零偏移 `erofs` 挂载、4 KiB / 16 KiB 双宿主页解耦与 `SendMsg` `MSG_CMSG_CLOEXEC` 兼容 | 执行平台 `platform/asl`（`runtime/sentry/go/`）、`decorfs`（`framework/decorfs/`）、全部虚拟外设扩展；上游 `gofer` 零定制 |
+| `3rdparty/moby` | `d47b472234`（`docker-v29.10.1` + 26，containerd `2.4.x`） | Android 普通 App UID 身份与 `linux` 容器平台、嵌入式 `containerd`/BuildKit/checkpoint（禁宿主 `mount`/`runc`/`os/exec` 防 seccomp）、经 embedder 访问合并文件系统、接入 Sentry netstack 与多网络 DNS、绕开受限 `/proc/stat` 的容器统计，以及按 `dev.asl.*` 前缀转发标签至 OCI annotations | 引擎业务层、扁平 L2 网桥、decorfs 解层与 HTTP/2 API 隧道（均在 `runtime/engine/go/`）；Linux 路径保持原样 |
+| `3rdparty/buildkit` | `44bd8481a`（`v0.35.1` + 12） | 无宿主 `mount(2)` 的分层快照/导出（`SnapshotFS` / `asl` differ）与 Android 平台/资源采样适配 | 具体解层与容器启动（`runtime/engine/go/`） |
+| `3rdparty/platforms` | `v1.0.0-rc.5`（`94edf53`） | `GOOS=android` 下默认容器 OS 设为 `linux` | — |
+| `3rdparty/sys` | `mount/v0.3.5`（`8d586cf`） | `GOOS=android` 下禁用 `mount(2)`/`umount2(2)` 防 seccomp 终止 | — |
+| `3rdparty/mobileglues` | MobileGlues `2.0.1`（`e341beb`） | `-DMG_NO_PUBLIC_EGL` 隐藏 EGL 分派与 GLX 桩、旧版 GLSL / Qt6 兼容与 32 MiB 持久化缓存、FBO/RBO 补全、热路径/`GL_EXT_buffer_storage` 与原生 Bzlmod 目标 | 客体 EGL/GBM 与打包审计（`guest/graphics/`） |
+| `3rdparty/gfxstream` | `google/gfxstream`（`d13e5bf9`） | 外部 `libvulkan.so` 注入与旧系统加载器 `apiVersion` 保真、Android AHB/`DmaBuf` 零拷贝、按客体 `ShareGroup` 隔离宿主 EGL 共享组、Mesa `glcpp` 预处理与硬件压缩纹理直通、2 MiB `virtio-gpu-asg` 与真内核 `sync_file` Out-Fence、GLES 3.2 热路径与 `-Wl,-Bsymbolic-functions` | 无头呈现器、`KmsServer`、`InputHub` 与 `KumquatServer` 编排（`runtime/graphics/rust/server/`） |
+| `3rdparty/mesa` | `mesa/mesa`（`a5976c17`） | 客体 Linux virtgpu Vulkan ICD、Wayland/X11 DRI3 WSI（含非 PCI DRM 节点匹配）与 `drm-syncobj`/`sync_file`、`AddressSpaceStream` Dekker 同步、禁用 glibc `initial-exec` TLS 与 `VK_EXT_map_memory_placed`（Wine WoW64） | 客体打包、Zink 切换与符号门禁（`guest/graphics/`） |
 
 ---
 
