@@ -4,11 +4,13 @@
 
 > 对应代码：`runtime/executor/rust/src/runtime/` · `contracts/abi/go/hosted/` · `contracts/aidl/executor/` · `tests/hosted/`
 
-Hosted 是 `shim` 在 executor 进程中承接 `platform/asl` 的运行形态。Go Sentry 经 NDK Binder 引导与单一连续共享协议区将 A64 Context 交给 Rust 执行线程；执行线程取码、编译或复用产物、跨产物原生衔接，再经亲和门铃把 syscall、故障与中断交回 Sentry。本页说明 Executor 内部的对象所有权、线程生命周期、无锁暂停许可、映射编辑与关闭；共享协议区字节布局（`ProtocolBytes = 0x814000`）与门铃状态机见 [asl 执行平台](../kernel/asl-platform.md)，16 KiB 子页内存与别名池见[双宿主页虚拟化](subpage-virtualization.md#layer-2-executor-子页内存与别名池)。
+Hosted 是 `shim` 在 `executor` 进程里对接 `platform/asl` 的运行模式。整体协作分两步：Sentry（用 Go 编写的容器内核）先通过 NDK Binder 完成进程引导，再通过一块连续的共享协议内存区，把待运行的 guest A64 Context 交给 `executor` 进程中由 Rust 侧托管的原生执行线程。执行线程负责取码、编译或复用产物、在产物间原生跳转，遇到系统调用、内存故障或中断时再通过亲和门铃交回 Sentry。本页介绍 Executor 内部的对象所有权、线程生命周期、无锁暂停许可、映射编辑与安全关闭；共享协议区字节布局（`ProtocolBytes = 0x814000`）与门铃状态机见 [asl 执行平台](../kernel/asl-platform.md)，16 KiB 子页内存与别名池见[双宿主页虚拟化](subpage-virtualization.md#layer-2-executor-子页内存与别名池)。
 
 ## 所有权与生命周期
 
 ### 跨语言接入与控制面
+
+Executor 的进程壳在 Kotlin（`ExecutorService`），核心执行引擎用 Rust 编写，而控制它的 Sentry 用 Go 编写。三者通过 UniFFI 与 C++ NDK Binder 打通控制面，全程零手工 JNI：
 
 ```mermaid
 flowchart LR
@@ -23,11 +25,13 @@ flowchart LR
     S <-->|"asl 共享协议区"| EX
 ```
 
-- **UniFFI 入口**：`shim` 仅向 `ExecutorService` 导出单函数 `create_executor_binder(max_threads, trusted_uid, cache_dir) -> u64`，返回带 `+1` 引用计数的 `AIBinder*` 指针值，Kotlin 经 JNA 转为 `IBinder` 交回 Sentry。
-- **NDK Binder 桥接**：`IExecutor` 由单源 `.aidl`（`aidl --lang=ndk --min_sdk_version=29`）生成 C++ 绑定，经 `cxx` 转发到 Rust `EndpointState`，Go 与 Rust 均不导出手工 JNI 函数。
-- **Rust 内部控制接口**：`Executor` 仅向 Rust 侧（`EndpointState`、`hosted_peer` 与测试）公开 `open`、`ready`、`create_thread`、`files_updated`、`set_process_name`、`set_process_priority` 与 `close`，其中 `close` 与 `Drop` 共用停止与线程 join 逻辑。
+- **UniFFI 入口**：`shim` 只向 `ExecutorService` 导出一个函数 `create_executor_binder(max_threads, trusted_uid, cache_dir) -> u64`，返回带 `+1` 引用计数的 `AIBinder*` 指针值，Kotlin 再经 JNA 转成 `IBinder` 交回 Sentry。
+- **NDK Binder 桥接**：`IExecutor` 由唯一定义的 `.aidl` 文件（`aidl --lang=ndk --min_sdk_version=29`）生成 C++ 绑定，通过 `cxx` 转发给 Rust 侧的 `EndpointState`；Go 侧与 Rust 侧都不导出手工 JNI 函数。
+- **Rust 内部控制接口**：`Executor` 只向 Rust 内部调用方（`EndpointState`、`hosted_peer` 与测试）公开 `open`、`ready`、`create_thread`、`files_updated`、`set_process_name`、`set_process_priority` 与 `close`，其中 `close` 与 `Drop` 共用同一套停止和线程 join 逻辑。
 
 ### 进程内对象所有权
+
+为了确保进程关闭时所有后台线程都能被干净 join、不会因循环引用泄漏，`Executor` 统一持有对外生命周期与线程句柄，而工作线程只持共享的 `Arc<State>`，绝不反向持有 `Executor`：
 
 ```mermaid
 flowchart TB
@@ -43,43 +47,45 @@ flowchart TB
     B --> N["JumpTables（每 ISA 非拥有两级入口表）"]
 ```
 
-`Executor` 持有原生线程 join、Wake 强引用与 `a64-syscall` 服务线程；工作线程只持 `Arc<State>`，不反向持有 `Executor`。
+`Executor` 持有原生线程 join 句柄、Wake 强引用与 `a64-syscall` 服务线程；各工作线程仅持有 `Arc<State>`。
 
-| 对象 | 发布、活期与失败语义 |
+| 对象 | 发布、生命周期与失败语义 |
 |---|---|
-| Attach 输入与输出 | 接收 `memoryFile` 与 `kill` pipe 两个 FD（见 [Executor 通道与映射文件](../ipc/executor-channel.md)）；非法或配置失败时释放已接管副本。成功时打开 `/proc/self/fd` 与 `/proc/self/limits` 经 `ExecutorAttachResult` 一次性移交 Sentry 并立即关闭本地副本。单进程仅允许一次成功 Attach |
-| Bootstrap 与协议区 | 引导消息来自 `contracts/proto/`；静态协议区布局（`ProtocolAlign = 16 KiB`、`ProtocolBytes = 0x814000`，详见 [asl 执行平台](../kernel/asl-platform.md)）由 `tools/hosted-abi` 从 `contracts/abi/go/hosted` 编译期生成至 `crate::abi`。冷构造校验 `protocol_file_offset` 与 `minimum_capacity` 16 KiB 对齐、`maximum_threads` 及基准 `base_nice = min(thread_priority, 19)`；`Attach` 在 `StubStart..StubEnd` 一次性固定整段 `ProtocolRegion`，启动 `a64-syscall` 线程后回报 PID/TID 与容量 |
-| 地址空间 | 支持 4 KiB 与 16 KiB 宿主页内核（拒绝其余宿主页尺寸），客体逻辑页恒为 4 KiB。首次承诺为零时申请 312 GiB 连续 VA，已有承诺则精确申请（上限受[跳转表](cache-and-coherence.md#原生分派跳转表与发布同步) 512 GiB 约束）；`capacity >= 1 GiB` 时两端各设 4 GiB `PROT_NONE` 保护带（总保留 320 GiB）。16 KiB 宿主额外启用平坦 PTE 表、`AliasPool` 与 4 态调和机，见[Layer 2: Executor 子页内存与别名池](subpage-virtualization.md#layer-2-executor-子页内存与别名池) |
-| 执行线程创建 | `createThread(threadId, interruptFd)` 创建 pthread（`threadId < maximum_threads`），依次完成信号屏蔽、独立信号栈、中断 pipe `F_SETOWN_EX`、Wake 登记、`threads` 锁下继承 `current_nice` 与安装 [seccomp](../../architecture/security.md)，返回 TID 并进入消费循环 |
-| 优先级正向降权 | `set_process_priority(nice)` 仅接受 `[base_nice, 19]` 正向降权，持 `threads` 锁更新 `current_nice` 并对存活 `a64-exec-*` 调用 `setpriority(PRIO_PROCESS, tid, nice)`；忽略 `ESRCH`，`EPERM`/`EACCES` 记告警而不终止进程 |
-| 执行现场与故障隔离 | `Frame` 归执行线程，Context 令牌仅借用它；亲和快返（`DOORBELL_RUN_AFFINE_RET`）只更新 `X0`，其余路径按 `LastOwnerTID`、`FlagFPDirty` 与 `collect_epoch` 决定是否重载 `FPState`。executor 角色基础设施意外退出时真实终止进程，让 Sentry 立即确认死亡，不留假活 TID |
+| Attach 输入与输出 | 接收 `memoryFile` 与 `kill` pipe 两个 FD（见 [Executor 通道与映射文件](../ipc/executor-channel.md)）；参数非法或配置失败时释放已接管副本。成功后打开 `/proc/self/fd` 与 `/proc/self/limits`，通过 `ExecutorAttachResult` 一次性移交给 Sentry 并立刻关闭本地副本。单个进程只允许一次成功 Attach |
+| Bootstrap 与协议区 | 引导消息由 `contracts/proto/` 生成；静态协议区布局（`ProtocolAlign = 16 KiB`、`ProtocolBytes = 0x814000`，详见 [asl 执行平台](../kernel/asl-platform.md)）由 `tools/hosted-abi` 从 `contracts/abi/go/hosted` 编译期生成到 `crate::abi`。初始化构造阶段检查 `protocol_file_offset` 与 `minimum_capacity` 的 16 KiB 对齐、`maximum_threads` 及基准优先级 `base_nice = min(thread_priority, 19)`；`Attach` 在 `StubStart..StubEnd` 一次性固定整段 `ProtocolRegion`，启动 `a64-syscall` 线程后回报 PID/TID 与容量 |
+| 地址空间 | 支持 4 KiB 与 16 KiB 宿主页内核（拒绝其他宿主页尺寸），客体逻辑页恒为 4 KiB。首次承诺容量为零时申请 312 GiB 连续 VA，已有承诺时按精确值申请（上限受[跳转表](cache-and-coherence.md#原生分派跳转表与发布同步) 512 GiB 约束）；当 `capacity >= 1 GiB` 时，窗口两端各加 4 GiB `PROT_NONE` 保护带（共保留 320 GiB）。16 KiB 宿主还会额外启用平坦 PTE 表、`AliasPool` 与 4 态调和机，见[Layer 2: Executor 子页内存与别名池](subpage-virtualization.md#layer-2-executor-子页内存与别名池) |
+| 执行线程创建 | `createThread(threadId, interruptFd)` 创建 pthread（要求 `threadId < maximum_threads`），按顺序完成异步信号屏蔽、独立信号栈登记、中断 pipe `F_SETOWN_EX` 绑定、Wake 登记、在 `threads` 锁下继承 `current_nice` 以及安装 [seccomp](../../architecture/security.md)，最后返回 TID 并进入消费循环 |
+| 优先级正向降权 | `set_process_priority(nice)` 只接受 `[base_nice, 19]` 范围内的正向降权（即调低优先级），持 `threads` 锁更新 `current_nice` 并对所有存活的 `a64-exec-*` 线程调用 `setpriority(PRIO_PROCESS, tid, nice)`；线程已退出返回 `ESRCH` 时忽略，遇到 `EPERM`/`EACCES` 记告警而不终止进程 |
+| 执行现场与故障隔离 | `Frame` 属于执行线程，Context 令牌只是临时借用它。亲和快返（`DOORBELL_RUN_AFFINE_RET`）只更新 `X0`，其他路径按 `LastOwnerTID`、`FlagFPDirty` 与 `collect_epoch` 判断是否需要重载 `FPState`。如果 `executor` 的基础设施意外退出，就真实终止整个进程，让 Sentry 立刻确认进程死亡，绝不留下假活 TID |
 
 ## 原生控制通知
 
-Sentry 的中断 pipe 由执行线程自行绑定（见 [Executor 通道与映射文件](../ipc/executor-channel.md)），Hosted 另建内部 socketpair（`Wake`）用于暂停与停止。两类通知统一置位**粘滞待处理标记**，保留至 Rust 确认：
+来自 Sentry 的中断通知（执行线程自行绑定的中断 pipe，见 [Executor 通道与映射文件](../ipc/executor-channel.md)）和来自进程内部的暂停/停止通知（Hosted 内部 socketpair `Wake`）随时可能打断正在运行的线程。为了既不丢信号又不破坏中间状态，两类通知都会先置位**粘滞待处理标记**，一直保留到 Rust 侧明确确认：
 
 | 通知到达位置 | 处理方式 |
 |---|---|
-| PC 在生成码内 | 执行端没有共享原生分派例程，信号处理器按代码区登记表定位当前产物并依恢复点精确离场 |
-| PC 在 Rust 或离场汇编内 | 处理器仅留下待处理标记，由下一次入场门检查；返回 Rust 后统一确认通知并核对 `RunControl` 与 `ContextSlot.Interrupt` |
+| PC 落在生成码内 | 执行端没有共享原生分派例程；信号处理器按代码区登记表查到当前产物，再依据恢复点精确离场 |
+| PC 落在 Rust 或离场汇编内 | 信号处理器只置位待处理标记，留给下一次入场门检查；回到 Rust 后统一确认通知并核对 `RunControl` 与 `ContextSlot.Interrupt` |
 
 ## 暂停、入场与关闭
 
-`RunControl` 由本地原子命令字（停止 / 暂停）与按 64 B 缓存行隔离的每线程读者槽位（256 槽 + 溢出计数）组成，使用 `SeqCst` 消除多核共享引用计数争用并闭合 ARMv8.3 `+rcpc` 乱序窗口。执行许可覆盖取码、编译与整条原生执行链，AS 锁仅用于映射编辑或快照读取。
+当 Sentry 要修改 guest 内存映射时，必须保证不会和正在全速跑原生代码的执行线程撞车；但如果在每次进出原生代码时都抢一把全局锁，多核争用又会把吞吐拖垮。为此，`RunControl` 用一个本地原子命令字（标记停止或暂停）配合按 64 B 缓存行隔离的每线程读者槽位（256 槽 + 溢出计数），并使用 `SeqCst` 消除多核争用、堵住 ARMv8.3 `+rcpc` 乱序窗口。线程拿到的“执行许可”覆盖取码、编译和整条原生执行链，而 `AddressSpace`（AS）锁只在改映射或读快照时持有。
 
-映射编辑在 AS 锁下先判断是否影响已有代码或共享别名槽。产物只取自 guest `EXEC` 页且宿主页从不带 `EXEC`，因此 4 KiB 宿主上仅授予 `EXEC` 或仅改数据页的编辑不暂停执行线程，由内核原子切换映射（fork 后地址空间重建大多走此无暂停路径）。凡改变已有 `EXEC` 页、越出投影、首次启用 `/dev/xta64`、整窗 `munmap`，或在 16 KiB 宿主上触发 [`edit_requires_pre_suspend`](subpage-virtualization.md#layer-2-executor-子页内存与别名池) 的编辑，必须先经 `RunControl::suspend()` 暂停全部执行线程：因为内核在 `mprotect`/`munmap` 返回前已完成 TLB 失效，若仅撤销跳转入口，留在旧产物循环内的线程会继续跑旧代码直到出口。
+修改内存映射时，系统会在 AS 锁下先判断是否影响已有代码或共享别名槽，借此把操作分为“无需暂停”和“必须暂停”两类：
+- **无需暂停**：编译产物只取自 guest `EXEC` 页，而宿主页本身从不带 `EXEC` 权限。因此在 4 KiB 宿主页内核上，仅仅授予 `EXEC` 权限或只修改数据页的编辑，可以直接让内核原子切换映射，不需要暂停执行线程（`fork` 后重建地址空间大多走这条无暂停路径）。
+- **必须暂停**：凡是改变已有 `EXEC` 页、越出投影范围、首次启用 `/dev/xta64`、执行整窗 `munmap`，或者在 16 KiB 宿主上触发 [`edit_requires_pre_suspend`](subpage-virtualization.md#layer-2-executor-子页内存与别名池) 的编辑，都必须先调用 `RunControl::suspend()` 暂停并等全部执行线程安全退出来。因为内核在 `mprotect`/`munmap` 返回前已经冲掉了旧 TLB，如果只撤掉跳转表入口而不暂停线程，停留在旧产物循环里的线程还会继续跑旧代码直到循环出口。
 
 | 编辑类型 | 处理 |
 |---|---|
-| 改变已有代码 / `edit_requires_pre_suspend` | 暂停全部执行线程、提交映射（16 KiB 宿主同步调和宿主页）、撤下相交产物原生准入、释放已撤销产物、恢复执行 |
-| `ProtectIfMapped` 纯降权 | `AddressSpace::protect` 仅处理单 PMA 降权：静默跳过 `Ledger` 空洞（不报 `ENOMEM`）、拒绝 `prot == 0`（`EINVAL`）与提权（`EACCES`）、保留 `Ledger` 逻辑 `PROT_EXEC`；提权与混合权限变更由 Sentry 走 `MapFile` 路径 |
-| 首次映射 `/dev/xta64` 或纯 A64 `needs_atomic_sync` | 按需启用 `atomic_sync`（先经 `RunControl::suspend()` 排空此前跳过原子同步入口的线程），再提交映射或发布需串行化的 A64 Soft-MMU 原子产物 |
-| 整窗 `munmap`（空闲归池） | 暂停、回收 L1 Arena 物理页与全部跳转表叶（见[L1 Arena 与回收](cache-and-coherence.md#取码l1-arena-与-l2-持久缓存)）、在 16 KiB 宿主清零平坦 PTE 物理页并重置 `AliasPool`、清空 `x64_features`/`rewritten`/`execution_isa`/`native_code_bitmap`/`deopt_pcs`、触发 `purge_thread_heap` 与 `request_collect()` |
-| 只授予 `EXEC`（非预暂停） | 持 AS 锁直接提交，撤下相交产物原生准入并推进 `revision`，使新可读缺边重验 |
+| 改变已有代码 / `edit_requires_pre_suspend` | 暂停全部执行线程 → 提交映射（16 KiB 宿主同步调和宿主页） → 撤下相交产物的原生准入 → 释放已撤销产物 → 恢复执行 |
+| `ProtectIfMapped` 纯降权 | `AddressSpace::protect` 只处理单 PMA 降权：遇到 `Ledger` 空洞静默跳过（不报 `ENOMEM`），拒绝 `prot == 0`（`EINVAL`）与提权（`EACCES`），并保留 `Ledger` 里的逻辑 `PROT_EXEC`；提权与混合权限变更由 Sentry 走 `MapFile` 路径 |
+| 首次映射 `/dev/xta64` 或纯 A64 `needs_atomic_sync` | 按需启用 `atomic_sync`：先通过 `RunControl::suspend()` 排空此前跳过原子同步入口的线程，再提交映射或发布需要串行化的 A64 Soft-MMU 原子产物 |
+| 整窗 `munmap`（空闲归池） | 暂停线程，回收 L1 Arena 物理页与全部跳转表叶（见[L1 Arena 与回收](cache-and-coherence.md#取码l1-arena-与-l2-持久缓存)）；在 16 KiB 宿主上清零平坦 PTE 物理页并重置 `AliasPool`；清空 `x64_features`/`rewritten`/`execution_isa`/`native_code_bitmap`/`deopt_pcs`，并触发 `purge_thread_heap` 与 `request_collect()` |
+| 只授予 `EXEC`（非预暂停） | 持 AS 锁直接提交，撤下相交产物的原生准入并推进 `revision`，让新变可读的缺边重新校验 |
 | 只改数据页（非预暂停） | 持 AS 锁直接提交 |
-| 任一编辑导致映射不可用 | 先置不可撤销停止状态并通知全部执行线程 |
+| 任一编辑导致映射不可用 | 先置为不可撤销的停止状态并通知全部执行线程 |
 
-每次映射编辑成功后，Hosted 同步最新 `execution_isa` 与 `native_code_bitmap`，并将仍可写可执行的 x86/x64 监视页重新去写，见[x86 与 x64 自修改代码](cache-and-coherence.md#x86-与-x64-自修改代码)。
+每次映射编辑成功后，Hosted 会同步最新的 `execution_isa` 与 `native_code_bitmap`，并把仍然可写可执行的 x86/x64 监视页重新去掉写权限，见[x86 与 x64 自修改代码](cache-and-coherence.md#x86-与-x64-自修改代码)。
 
 ```mermaid
 sequenceDiagram
@@ -98,16 +104,16 @@ sequenceDiagram
     T->>R: 重新取得许可并按恢复 PC 继续
 ```
 
-暂停等待使用命令字上的 futex，无周期轮询。无论编辑完全成功还是部分失败，只要涉及代码改变或授予 `EXEC` 均撤下相交产物准入；产物仍留在目录中，下次入场按实际字节与权限重验，未变化者直接重新准入。
+暂停等待直接挂在命令字的 futex 上，没有定时轮询。无论编辑完全成功还是中途部分失败，只要涉及代码改变或授予 `EXEC`，就会撤下相交产物的准入；产物仍保留在目录里，下次入场时按真实字节和权限重新检查，没变的直接重新准入。
 
 ### 入场顺序、许可移交与关闭
 
-每次从 Rust 入场严格按以下顺序执行：`确认旧通知 → 检查暂停/停止 → 读取并清除 ContextSlot.Interrupt → 原生入口`：
+每次从 Rust 侧切入原生代码，都严格按四步顺序执行：**确认旧通知 → 检查暂停/停止 → 读取并清除 `ContextSlot.Interrupt` → 跳入原生入口**：
 
-- **亲和许可原位移交**：亲和自旋与 `DOORBELL_RUN_AFFINE_RET` 续跑直接移交已持有的 `ExecutionPermit`，省去重复加解锁读者槽；进入 `flush_code`、`flush_pending_ic`、`futex_wait` 或检测到暂停/停止前释放许可并完成两步脱绑，确保 `suspend()` 零竞态。
-- **原子排他按需启用与双层许可**：进程内 `atomic_sync` 在首次映射 `/dev/xta64`、发布 `needs_atomic_sync` 产物或独立无表入口时进入读者槽，纯 A64 Uniform 执行零原子同步开销。x86/x64 跨 16 字节原子访存使用[进程内原子排他](x64-frontend.md#x64-原子访存与跨-16-字节排他路径)会话许可覆盖普通访存，外层 `RunControl` 保持取码与映射稳定，两者均不修改共享 `ContextSlot` 协议。
-- **晚到通知**：晚于入场检查到达的通知由粘滞待处理标记接住；内部 `Interrupted` 保留 Context 令牌，已形成的 syscall 或故障照常回交。
-- **关闭语义**：先置停止标志，再循环触发条件唤醒与内部通知，待全部线程真实退出后逐一 join。若停止无法兑现且仍有活读者，真实终止角色进程，绝不释放活线程仍在使用的映射。
+- **亲和许可原位移交**：亲和自旋与 `DOORBELL_RUN_AFFINE_RET` 续跑直接把已持有的 `ExecutionPermit` 原位移交下去，省掉重复加解锁读者槽；但在进入 `flush_code`、`flush_pending_ic`、`futex_wait` 或检测到暂停/停止之前，会先归还许可并完成两步脱绑，保证 `suspend()` 零竞态。
+- **原子排他按需启用与双层许可**：进程内的 `atomic_sync` 只有在首次映射 `/dev/xta64`、发布 `needs_atomic_sync` 产物或走独立无表入口时才启用，因此纯 A64 Uniform 执行全程零原子同步开销。x86/x64 跨 16 字节原子访存使用[进程内原子排他](x64-frontend.md#x64-原子访存与跨-16-字节排他路径)会话许可覆盖普通访存，外层 `RunControl` 则负责保持取码与映射稳定，两者都不改动共享 `ContextSlot` 协议。
+- **晚到通知**：晚于入场检查才到达的通知由粘滞待处理标记接住；内部 `Interrupted` 会保留 Context 令牌，已经形成的 syscall 或故障照常交回 Sentry。
+- **关闭语义**：先置位停止标志，再循环触发条件唤醒与内部通知，等所有执行线程真实退出后再逐一 join。如果停止无法兑现且还有活跃读者，就真实终止整个角色进程，绝不释放活线程仍在使用的内存映射。
 
 ## 相关文档与验证入口
 
