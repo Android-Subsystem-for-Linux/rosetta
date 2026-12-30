@@ -5,6 +5,7 @@ package decorfs
 import (
 	"bytes"
 	"encoding/binary"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"testing"
@@ -162,14 +163,14 @@ func TestTableTornWriteKeepsOldValue(t *testing.T) {
 	_, secondGen, secondOK := readSlotCopy(at[copySize:])
 	target := at[:copySize]
 	authoritative := firstGen
-	if secondOK && (!firstOK || secondGen > firstGen) {
+	if secondOK && (!firstOK || int32(secondGen-firstGen) > 0) {
 		target, authoritative = at[copySize:], secondGen
 	}
 	other := at[:copySize]
 	if len(target) == len(at[:copySize]) && &target[0] == &at[0] {
 		other = at[copySize:]
 	}
-	binary.LittleEndian.PutUint64(other[copyOffGen:], authoritative+1)
+	binary.LittleEndian.PutUint32(other[copyOffGen:], nextSlotGen(authoritative)-1)
 	binary.LittleEndian.PutUint64(other[copyOffDev:], 0xdead)
 	slot, found, err := table.slot(id)
 	if err != nil || !found {
@@ -261,7 +262,7 @@ func TestSlotChecksumRejectsCorruption(t *testing.T) {
 	_, firstGen, firstOK := readSlotCopy(at[:copySize])
 	_, secondGen, secondOK := readSlotCopy(at[copySize:])
 	target := at[:copySize]
-	if secondOK && (!firstOK || secondGen > firstGen) {
+	if secondOK && (!firstOK || int32(secondGen-firstGen) > 0) {
 		target = at[copySize:]
 	}
 	target[copyOffUID] ^= 0xff
@@ -270,7 +271,7 @@ func TestSlotChecksumRejectsCorruption(t *testing.T) {
 	}
 }
 
-func readSlotCopy(src []byte) (metaSlot, uint64, bool) {
+func readSlotCopy(src []byte) (metaSlot, uint32, bool) {
 	gen := loadSlotGen(src)
 	if gen == 0 || gen&1 != 0 {
 		return metaSlot{}, 0, false
@@ -363,5 +364,129 @@ func TestSlotCorruptNewerCopyFallsBackAndRecoversOnStore(t *testing.T) {
 	slot, found, err = table.slot(id)
 	if err != nil || !found || slot.uid != 300 {
 		t.Fatalf("recovered slot = %+v found=%v err=%v, want uid=300", slot, found, err)
+	}
+}
+
+func TestSlotLayoutAndFull32BitCRC32C(t *testing.T) {
+	if copySize != 64 || metaSlotSize != 128 {
+		t.Fatalf("slot geometry = %d/%d, want 64/128", copySize, metaSlotSize)
+	}
+	if copyOffGen != 0 || copyOffCRC != 4 || copyOffDev != 8 || copyOffIno != 16 || copyOffReserved != 38 {
+		t.Fatalf("unexpected offsets: gen=%d crc=%d dev=%d ino=%d reserved=%d",
+			copyOffGen, copyOffCRC, copyOffDev, copyOffIno, copyOffReserved)
+	}
+
+	var buf [copySize]byte
+	// Pre-fill reserved bytes with non-zero garbage to verify encodeSlotBody clears them.
+	buf[copyOffReserved] = 0xaa
+	buf[copyOffReserved+1] = 0x55
+	want := metaSlot{
+		dev:     0x1122334455667788,
+		ino:     0x8877665544332211,
+		uid:     1000,
+		gid:     2000,
+		links:   3,
+		flags:   metaFlagUID | metaFlagGID | metaFlagXattr,
+		blobOff: 8192,
+		blobLen: 128,
+		object:  [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+	}
+	encodeSlotBody(buf[:], want)
+	if buf[copyOffReserved] != 0 || buf[copyOffReserved+1] != 0 {
+		t.Fatalf("reserved bytes not zeroed: %x %x", buf[copyOffReserved], buf[copyOffReserved+1])
+	}
+	wantCRC := crc32.Checksum(buf[copyOffDev:copySize], tableCRC)
+	if gotCRC := binary.LittleEndian.Uint32(buf[copyOffCRC:]); gotCRC != wantCRC {
+		t.Fatalf("stored CRC32C = %#x, want %#x", gotCRC, wantCRC)
+	}
+	got, ok := verifySlotCopy(buf[:])
+	if !ok || got != want {
+		t.Fatalf("verifySlotCopy = %+v ok=%v, want %+v", got, ok, want)
+	}
+
+	// Flipping any byte in the 32-bit CRC (including upper 16 bits at +2/+3) or
+	// anywhere in the contiguous payload [8..64) must fail verification.
+	for off := copyOffCRC; off < copySize; off++ {
+		corrupt := buf
+		corrupt[off] ^= 0x01
+		if _, ok := verifySlotCopy(corrupt[:]); ok {
+			t.Fatalf("verifySlotCopy accepted 1-bit flip at offset %d", off)
+		}
+	}
+}
+
+func TestSlotGenUint32WraparoundAndABA(t *testing.T) {
+	table, _ := newTestTable(t, 7)
+	id := testID(77)
+	if _, _, err := table.put(id, metaSlot{uid: 1, flags: metaFlagUID}, nil, false); err != nil {
+		t.Fatalf("initial put: %v", err)
+	}
+	m := table.current()
+	index, slot, _, exists := m.probe(id)
+	if !exists {
+		t.Fatal("slot not found")
+	}
+	at := m.slotIndex(index)
+
+	seedCopies := func(g0, g1 uint32, uid0, uid1 uint32) {
+		clear(at)
+		s0 := slot
+		s0.uid = uid0
+		s1 := slot
+		s1.uid = uid1
+		encodeSlotBody(at[:copySize], s0)
+		storeSlotGen(at[:copySize], g0)
+		encodeSlotBody(at[copySize:], s1)
+		storeSlotGen(at[copySize:], g1)
+	}
+
+	// Crossing the signed int32 boundary (0x7ffffffe -> 0x80000000).
+	seedCopies(0x7ffffffe, 0x7ffffffc, 10, 9)
+	slot.uid = 11
+	m.storeSlot(index, slot)
+	got, gen, second, ok := selectSlotCopy(at)
+	if !ok || !second || gen != 0x80000000 || got.uid != 11 {
+		t.Fatalf("signed boundary store: uid=%d gen=%#x second=%v ok=%v", got.uid, gen, second, ok)
+	}
+
+	// Crossing 2^32 wraparound: 0xfffffffe -> skip 0 -> 2 -> 4.
+	seedCopies(0xfffffffe, 0xfffffffc, 20, 19)
+	slot.uid = 21
+	m.storeSlot(index, slot)
+	got, gen, second, ok = selectSlotCopy(at)
+	if !ok || !second || gen != 2 || got.uid != 21 {
+		t.Fatalf("wraparound store (copy 1): uid=%d gen=%#x second=%v ok=%v, want uid=21 gen=2", got.uid, gen, second, ok)
+	}
+	if loadSlotGen(at[:copySize]) != 0xfffffffe || loadSlotGen(at[copySize:]) != 2 {
+		t.Fatalf("unexpected gens after wrap: g0=%#x g1=%#x", loadSlotGen(at[:copySize]), loadSlotGen(at[copySize:]))
+	}
+
+	// Next write advances cleanly to gen=4 on copy 0.
+	slot.uid = 22
+	m.storeSlot(index, slot)
+	got, gen, second, ok = selectSlotCopy(at)
+	if !ok || second || gen != 4 || got.uid != 22 {
+		t.Fatalf("post-wrap store (copy 0): uid=%d gen=%#x second=%v ok=%v, want uid=22 gen=4", got.uid, gen, second, ok)
+	}
+
+	// Symmetric orientation: copy 0 wrapped to 2, copy 1 still at 0xfffffffe.
+	seedCopies(2, 0xfffffffe, 31, 30)
+	got, gen, second, ok = selectSlotCopy(at)
+	if !ok || second || gen != 2 || got.uid != 31 {
+		t.Fatalf("symmetric wrap select: uid=%d gen=%#x second=%v ok=%v, want uid=31 gen=2 copy0", got.uid, gen, second, ok)
+	}
+
+	// Corrupting the wrapped copy (gen=2) falls back to 0xfffffffe, and the
+	// next storeSlot overwrites the corrupted copy with gen=2 again.
+	at[copyOffCRC+3] ^= 0x80
+	got, gen, second, ok = selectSlotCopy(at)
+	if !ok || !second || gen != 0xfffffffe || got.uid != 30 {
+		t.Fatalf("corrupt wrapped fallback: uid=%d gen=%#x second=%v ok=%v, want uid=30 gen=0xfffffffe", got.uid, gen, second, ok)
+	}
+	slot.uid = 32
+	m.storeSlot(index, slot)
+	got, gen, second, ok = selectSlotCopy(at)
+	if !ok || second || gen != 2 || got.uid != 32 {
+		t.Fatalf("recovery after corrupt wrap: uid=%d gen=%#x second=%v ok=%v, want uid=32 gen=2", got.uid, gen, second, ok)
 	}
 }

@@ -19,6 +19,7 @@ type ScrubReport struct {
 	SettledLeases       int
 	RemovedTempTables   int
 	RestoredDAC         int
+	RecoveredL2SIntents int
 	RemovedOrphanBodies int
 	RepairedLinks       int
 	PrunedSlots         int
@@ -29,7 +30,8 @@ type ScrubReport struct {
 // Repaired reports whether any inconsistency was repaired or compacted.
 func (r ScrubReport) Repaired() bool {
 	return r.SettledLeases > 0 || r.RemovedTempTables > 0 || r.RestoredDAC > 0 ||
-		r.RemovedOrphanBodies > 0 || r.RepairedLinks > 0 || r.PrunedSlots > 0 || r.CompactedBuckets > 0
+		r.RecoveredL2SIntents > 0 || r.RemovedOrphanBodies > 0 || r.RepairedLinks > 0 ||
+		r.PrunedSlots > 0 || r.CompactedBuckets > 0
 }
 
 // NeedsScrub reports whether the host state recovered from an interrupted
@@ -46,22 +48,15 @@ func (fs *Host) NeedsScrub(interval time.Duration) bool {
 	return time.Since(time.Unix(last, 0)) >= interval
 }
 
-// quickScrub runs at OpenHost without blocking live peers: it clears dead
-// conversion flags, settles odd bucket leases whose owner died, deletes
-// leftover m.new files on those buckets, and restores interrupted DAC records.
-func (fs *Host) quickScrub() (ScrubReport, error) {
+// quickScrub runs at OpenHost (tryOnly=true, nonblocking) and at the start of
+// Scrub (tryOnly=false for l2s intent recovery): it settles odd bucket leases
+// whose owner died, deletes leftover m.new files on those buckets, restores
+// interrupted DAC records, and rolls back any interrupted l2s first-conversion
+// intent before clearing the conversion flag.
+func (fs *Host) quickScrub(tryOnly bool) (ScrubReport, error) {
 	var report ScrubReport
 	var failures []error
 	state := fs.store.state
-	if state.l2sConverting() != 0 {
-		fs.l2sMu.Lock()
-		if err := state.flock(unix.LOCK_EX | unix.LOCK_NB); err == nil {
-			state.setL2SConverting(0)
-			report.SettledLeases++
-			_ = state.flock(unix.LOCK_UN)
-		}
-		fs.l2sMu.Unlock()
-	}
 	anyDAC := state.anyDACPending()
 	for i := range bucketCount {
 		idx := uint8(i)
@@ -93,7 +88,55 @@ func (fs *Host) quickScrub() (ScrubReport, error) {
 			}
 		}
 	}
+	if state.l2sConverting() != 0 || fs.hasL2SIntent() {
+		if err := fs.quickScrubL2S(tryOnly, &report); err != nil {
+			failures = append(failures, err)
+		}
+	}
 	return report, errors.Join(failures...)
+}
+
+func (fs *Host) quickScrubL2S(tryOnly bool, report *ScrubReport) error {
+	state := fs.store.state
+	fs.l2sMu.Lock()
+	defer fs.l2sMu.Unlock()
+	lockOp := unix.LOCK_EX
+	if tryOnly {
+		lockOp |= unix.LOCK_NB
+	}
+	if err := state.flock(lockOp); err != nil {
+		if tryOnly && (errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN)) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = state.flock(unix.LOCK_UN) }()
+	recovered, cleaned, busy, err := fs.recoverL2SIntentLocked(tryOnly)
+	if err != nil {
+		return err
+	}
+	if busy {
+		if state.l2sConverting() == 0 {
+			state.setL2SConverting(1)
+		}
+		return nil
+	}
+	if recovered {
+		report.RecoveredL2SIntents++
+	}
+	if state.l2sConverting() != 0 || cleaned {
+		state.setL2SConverting(0)
+		report.SettledLeases++
+	}
+	return nil
+}
+
+type scrubFence struct {
+	attr        [bucketCount]uint32
+	rename      uint32
+	converting  uint32
+	convertSeq  uint32
+	intentClean bool
 }
 
 type scrubScan struct {
@@ -118,17 +161,21 @@ func (fs *Host) Scrub(roots ...string) (ScrubReport, error) {
 	}
 	defer fs.lifetime.RUnlock()
 
-	report, err := fs.quickScrub()
+	report, err := fs.quickScrub(false)
 	var failures []error
 	if err != nil {
 		failures = append(failures, err)
 	}
 
-	var beforeAttr [bucketCount]uint32
-	for i := range bucketCount {
-		beforeAttr[i] = fs.store.state.attrEpoch(uint8(i))
+	fence := scrubFence{
+		rename:      fs.store.state.renameEpoch(),
+		converting:  fs.store.state.l2sConverting(),
+		convertSeq:  fs.store.state.l2sConvertSeq(),
+		intentClean: !fs.hasL2SIntent(),
 	}
-	beforeRename := fs.store.state.renameEpoch()
+	for i := range bucketCount {
+		fence.attr[i] = fs.store.state.attrEpoch(uint8(i))
+	}
 
 	var scan *scrubScan
 	if len(roots) > 0 {
@@ -152,7 +199,7 @@ func (fs *Host) Scrub(roots ...string) (ScrubReport, error) {
 	var totalCaps uint32
 	for i := range bucketCount {
 		idx := uint8(i)
-		bucketCaps, leaseAfter, bErr := fs.scrubBucket(idx, scan, beforeAttr[idx], beforeRename, &report)
+		bucketCaps, leaseAfter, bErr := fs.scrubBucket(idx, scan, &fence, &report)
 		afterLease[i] = leaseAfter
 		totalCaps += uint32(bucketCaps)
 		if bErr != nil {
@@ -163,7 +210,11 @@ func (fs *Host) Scrub(roots ...string) (ScrubReport, error) {
 		fs.store.state.reconcileCapTotal(&afterLease, totalCaps)
 	}
 	report.CapabilityCount = totalCaps
-	if len(roots) > 0 && scan != nil && len(failures) == 0 && fs.store.state.renameEpoch() == beforeRename {
+	if len(roots) > 0 && scan != nil && len(failures) == 0 &&
+		fence.converting == 0 && fence.intentClean &&
+		fs.store.state.renameEpoch() == fence.rename &&
+		fs.store.state.l2sConverting() == 0 &&
+		fs.store.state.l2sConvertSeq() == fence.convertSeq {
 		fs.store.state.setLastScrub(time.Now().Unix())
 		fs.recoveredDirty = false
 	}
@@ -317,7 +368,7 @@ func (fs *Host) scrubRecordAlias(dir *HostFile, name string, scan *scrubScan) er
 	return nil
 }
 
-func (fs *Host) scrubBucket(idx uint8, scan *scrubScan, beforeAttr, beforeRename uint32, report *ScrubReport) (uint16, uint32, error) {
+func (fs *Host) scrubBucket(idx uint8, scan *scrubScan, fence *scrubFence, report *ScrubReport) (uint16, uint32, error) {
 	var failures []error
 	if fs.store.state.dacPending(idx) {
 		if restored, err := fs.restoreDAC(idx, false); err != nil {
@@ -339,8 +390,12 @@ func (fs *Host) scrubBucket(idx uint8, scan *scrubScan, beforeAttr, beforeRename
 	}
 
 	canPrune := scan != nil &&
-		fs.store.state.renameEpoch() == beforeRename &&
-		fs.store.state.attrEpoch(idx) == beforeAttr
+		fence.converting == 0 &&
+		fence.intentClean &&
+		fs.store.state.l2sConverting() == 0 &&
+		fs.store.state.l2sConvertSeq() == fence.convertSeq &&
+		fs.store.state.renameEpoch() == fence.rename &&
+		fs.store.state.attrEpoch(idx) == fence.attr[idx]
 	if canPrune {
 		if err := fs.scrubBucketBodiesLocked(idx, scan, report); err != nil {
 			failures = append(failures, err)
@@ -420,9 +475,12 @@ func (fs *Host) scrubBucketBodiesLocked(idx uint8, scan *scrubScan, report *Scru
 		}
 		bodyID := fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}
 		if scan.aliasCounts[bodyID] == 0 {
+			if fs.store.state.l2sConverting() != 0 || fs.hasL2SIntent() {
+				continue
+			}
 			if err := os.Remove(bodyPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 				failures = append(failures, err)
-			} else {
+			} else if err == nil {
 				report.RemovedOrphanBodies++
 			}
 		}

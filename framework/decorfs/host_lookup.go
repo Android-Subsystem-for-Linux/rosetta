@@ -11,8 +11,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func (*HostFile) validName(name string) bool {
+func validEntryName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
+}
+
+func (*HostFile) validName(name string) bool {
+	return validEntryName(name)
 }
 
 // hidden reports the private l2s directory. Mounts never resolve into it and

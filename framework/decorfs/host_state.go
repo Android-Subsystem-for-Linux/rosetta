@@ -48,6 +48,7 @@ type Host struct {
 	l2sMu          sync.Mutex
 	buckets        [bucketCount]bucket
 	onDAC          func(point string, id fileID)
+	onL2S          func(point string)
 	recoveredDirty bool
 	closed         bool
 	closeOnce      sync.Once
@@ -114,7 +115,7 @@ func (fs *Host) open(dataDir string) (*Host, error) {
 		return nil, err
 	}
 	fs.linkParent = fileID{unix.Mkdev(parent.Dev_major, parent.Dev_minor), parent.Ino}
-	if report, err := fs.quickScrub(); err != nil {
+	if report, err := fs.quickScrub(true); err != nil {
 		log.Printf("decorfs quick scrub: %v", err)
 	} else if report.Repaired() {
 		fs.recoveredDirty = true

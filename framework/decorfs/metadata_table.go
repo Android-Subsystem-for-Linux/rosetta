@@ -15,13 +15,14 @@ import (
 // and the emulated link count share a slot because one bucket lock serializes
 // every writer that can change any of them.
 //
-// Two 64-byte copies per slot with monotonic sequence numbers and CRC32C guard
-// against a writer killed mid-update: readers fall back to the intact copy.
+// Two 64-byte copies per slot with wrapping uint32 sequence numbers and full
+// 32-bit CRC32C guard against a writer killed mid-update: readers fall back to
+// the intact copy.
 const (
 	metaPageSize = 4096
 	metaSlotSize = 128
 	metaMagic    = 0x324d4641 // "AFM2"
-	metaVersion  = 2
+	metaVersion  = 3
 	metaMinSlots = 64
 	metaMaxSlots = 1 << 22
 	metaMaxFile  = 1 << 31
@@ -34,19 +35,21 @@ const (
 	metaOffWaste    = 24
 	metaOffTombs    = 32
 
-	// One 64-byte copy: gen, identity, attributes, checksum, blob and object.
-	copyOffGen     = 0
-	copyOffDev     = 8
-	copyOffIno     = 16
-	copyOffUID     = 24
-	copyOffGID     = 28
-	copyOffLinks   = 32
-	copyOffFlags   = 36
-	copyOffCRC     = 38
-	copyOffBlob    = 40
-	copyOffBlobLen = 44
-	copyOffObject  = 48
-	copySize       = 64
+	// One 64-byte copy: 32-bit generation, full 32-bit CRC32C over [8..64),
+	// 8-byte-aligned dev/ino identity, attributes, 2 reserved bytes, blob and object.
+	copyOffGen      = 0
+	copyOffCRC      = 4
+	copyOffDev      = 8
+	copyOffIno      = 16
+	copyOffUID      = 24
+	copyOffGID      = 28
+	copyOffLinks    = 32
+	copyOffFlags    = 36
+	copyOffReserved = 38
+	copyOffBlob     = 40
+	copyOffBlobLen  = 44
+	copyOffObject   = 48
+	copySize        = 64
 
 	// Guest uid/gid overrides exist only when the value differs from what the
 	// host inode already reports, so an ordinary root-owned file needs no slot.
@@ -165,22 +168,28 @@ const (
 	slotTomb
 )
 
-func loadSlotGen(copyBuf []byte) uint64 {
+func loadSlotGen(copyBuf []byte) uint32 {
 	// SAFETY: copyBuf is a 64-byte slot copy inside a page-aligned MAP_SHARED
 	// tableMapping at offset metaPageSize + index*metaSlotSize (+ copySize),
-	// so copyBuf[copyOffGen] is always 8-byte aligned.
-	return atomic.LoadUint64((*uint64)(unsafe.Pointer(&copyBuf[copyOffGen])))
+	// so copyBuf[copyOffGen] is always 4-byte aligned.
+	return atomic.LoadUint32((*uint32)(unsafe.Pointer(&copyBuf[copyOffGen])))
 }
 
-func storeSlotGen(copyBuf []byte, gen uint64) {
+func storeSlotGen(copyBuf []byte, gen uint32) {
 	// SAFETY: same mapping and alignment invariant as loadSlotGen.
-	atomic.StoreUint64((*uint64)(unsafe.Pointer(&copyBuf[copyOffGen])), gen)
+	atomic.StoreUint32((*uint32)(unsafe.Pointer(&copyBuf[copyOffGen])), gen)
+}
+
+func nextSlotGen(authoritative uint32) uint32 {
+	gen := authoritative + 2
+	if gen == 0 {
+		return 2
+	}
+	return gen
 }
 
 func verifySlotCopy(src []byte) (metaSlot, bool) {
-	sum := crc32.Checksum(src[copyOffDev:copyOffCRC], tableCRC)
-	sum = crc32.Update(sum, tableCRC, src[copyOffBlob:copySize])
-	if uint16(sum) != binary.LittleEndian.Uint16(src[copyOffCRC:]) {
+	if crc32.Checksum(src[copyOffDev:copySize], tableCRC) != binary.LittleEndian.Uint32(src[copyOffCRC:]) {
 		return metaSlot{}, false
 	}
 	slot := metaSlot{
@@ -197,9 +206,11 @@ func verifySlotCopy(src []byte) (metaSlot, bool) {
 	return slot, true
 }
 
-// selectSlotCopy validates the copy with the higher valid generation first and
-// only checks the older copy if the newer copy fails CRC validation.
-func selectSlotCopy(at []byte) (metaSlot, uint64, bool, bool) {
+// selectSlotCopy validates the copy with the newer valid generation first and
+// only checks the older copy if the newer copy fails CRC validation. Even
+// non-zero uint32 generations are ordered by signed modular difference so
+// wraparound across 2^32 (skipping 0) stays ABA-free.
+func selectSlotCopy(at []byte) (metaSlot, uint32, bool, bool) {
 	first, second := at[:copySize], at[copySize:]
 	g0 := loadSlotGen(first)
 	g1 := loadSlotGen(second)
@@ -208,7 +219,7 @@ func selectSlotCopy(at []byte) (metaSlot, uint64, bool, bool) {
 	if !v0 && !v1 {
 		return metaSlot{}, 0, false, false
 	}
-	if v1 && (!v0 || g1 > g0) {
+	if v1 && (!v0 || int32(g1-g0) > 0) {
 		if slot, ok := verifySlotCopy(second); ok {
 			return slot, g1, true, true
 		}
@@ -237,12 +248,12 @@ func encodeSlotBody(dst []byte, slot metaSlot) {
 	binary.LittleEndian.PutUint32(dst[copyOffGID:], slot.gid)
 	binary.LittleEndian.PutUint32(dst[copyOffLinks:], slot.links)
 	binary.LittleEndian.PutUint16(dst[copyOffFlags:], slot.flags)
+	binary.LittleEndian.PutUint16(dst[copyOffReserved:], 0)
 	binary.LittleEndian.PutUint32(dst[copyOffBlob:], slot.blobOff)
 	binary.LittleEndian.PutUint32(dst[copyOffBlobLen:], slot.blobLen)
 	copy(dst[copyOffObject:copyOffObject+16], slot.object[:])
-	sum := crc32.Checksum(dst[copyOffDev:copyOffCRC], tableCRC)
-	sum = crc32.Update(sum, tableCRC, dst[copyOffBlob:copySize])
-	binary.LittleEndian.PutUint16(dst[copyOffCRC:], uint16(sum))
+	sum := crc32.Checksum(dst[copyOffDev:copySize], tableCRC)
+	binary.LittleEndian.PutUint32(dst[copyOffCRC:], sum)
 }
 
 func (m *tableMapping) readSlot(index uint64) (metaSlot, slotState) {
@@ -265,7 +276,7 @@ func (m *tableMapping) storeSlot(index uint64, slot metaSlot) {
 	if ok && !secondCopy {
 		target = at[copySize:]
 	}
-	gen := authoritative + 2
+	gen := nextSlotGen(authoritative)
 	storeSlotGen(target, gen-1)
 	memoryFenceWrites()
 	encodeSlotBody(target, slot)

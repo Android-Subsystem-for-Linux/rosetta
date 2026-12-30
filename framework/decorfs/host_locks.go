@@ -196,6 +196,8 @@ func (fs *Host) tryAcquireBuckets(indices ...uint8) (func(), bool, error) {
 
 // lockL2SConvert serializes first-time l2s hardlink conversions across
 // processes via the state page file descriptor, ahead of any bucket lock.
+// If a previous converter died mid-conversion, its intent is recovered before
+// the new conversion begins.
 func (fs *Host) lockL2SConvert() (func(), error) {
 	fs.lifetime.RLock()
 	if fs.closed {
@@ -208,6 +210,14 @@ func (fs *Host) lockL2SConvert() (func(), error) {
 		fs.lifetime.RUnlock()
 		return nil, err
 	}
+	if fs.store.state.l2sConverting() != 0 || fs.hasL2SIntent() {
+		if _, _, _, err := fs.recoverL2SIntentLocked(false); err != nil {
+			_ = fs.store.state.flock(unix.LOCK_UN)
+			fs.l2sMu.Unlock()
+			fs.lifetime.RUnlock()
+			return nil, err
+		}
+	}
 	fs.store.state.bumpL2SConvertSeq()
 	fs.store.state.setL2SConverting(1)
 	return func() {
@@ -219,7 +229,7 @@ func (fs *Host) lockL2SConvert() (func(), error) {
 }
 
 // waitL2SConvert waits for any in-flight first-time l2s conversion to finish,
-// or clears the flag immediately if the previous converter died.
+// or recovers any interrupted intent and clears the flag if the converter died.
 func (fs *Host) waitL2SConvert() error {
 	if fs.store.state.l2sConverting() == 0 {
 		return nil
@@ -232,19 +242,24 @@ func (fs *Host) waitL2SConvert() error {
 	defer fs.lifetime.RUnlock()
 	fs.l2sMu.Lock()
 	defer fs.l2sMu.Unlock()
-	err := fs.store.state.flock(unix.LOCK_EX | unix.LOCK_NB)
-	if err == nil {
-		fs.store.state.setL2SConverting(0)
+	for fs.store.state.l2sConverting() != 0 {
+		err := fs.store.state.flock(unix.LOCK_EX | unix.LOCK_NB)
+		if err == nil {
+			_, _, _, recErr := fs.recoverL2SIntentLocked(false)
+			if recErr == nil {
+				fs.store.state.setL2SConverting(0)
+			}
+			_ = fs.store.state.flock(unix.LOCK_UN)
+			return recErr
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
+			return err
+		}
+		if err := fs.store.state.flock(unix.LOCK_SH); err != nil {
+			return err
+		}
 		_ = fs.store.state.flock(unix.LOCK_UN)
-		return nil
 	}
-	if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
-		return err
-	}
-	if err := fs.store.state.flock(unix.LOCK_SH); err != nil {
-		return err
-	}
-	_ = fs.store.state.flock(unix.LOCK_UN)
 	return nil
 }
 

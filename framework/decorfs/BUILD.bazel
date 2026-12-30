@@ -45,6 +45,7 @@ go_test(
         "concurrency_test.go",
         "filesystem_test.go",
         "host_metadata_test.go",
+        "links_intent_test.go",
         "links_test.go",
         "metadata_table_test.go",
         "performance_test.go",
