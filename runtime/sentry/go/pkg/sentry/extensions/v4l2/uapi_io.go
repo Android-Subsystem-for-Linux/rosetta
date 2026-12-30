@@ -68,20 +68,9 @@ func encodePixFmt(buf []byte, bufType, w, h, fourcc, bpl, sizeImage uint32, c v4
 		hostdev.Put32(buf, offFormatFmt+8, fourcc)
 		hostdev.Put32(buf, offFormatFmt+12, v4l2FieldNone)
 		hostdev.Put32(buf, offFormatFmt+16, c.colorspace)
-		if fourcc == pixFmtNV12M {
-			ySize := bpl * h
-			uvBpl := ((w + 1) / 2) * 2
-			uvSize := uvBpl * ((h + 1) / 2)
-			hostdev.Put32(buf, offFormatFmt+offMplanePlaneFmt+0, ySize)
-			hostdev.Put32(buf, offFormatFmt+offMplanePlaneFmt+4, bpl)
-			hostdev.Put32(buf, offFormatFmt+offMplanePlaneFmt+sizePlanePixFormat+0, uvSize)
-			hostdev.Put32(buf, offFormatFmt+offMplanePlaneFmt+sizePlanePixFormat+4, uvBpl)
-			buf[offFormatFmt+offMplaneNumPlanes] = 2
-		} else {
-			hostdev.Put32(buf, offFormatFmt+offMplanePlaneFmt+0, sizeImage)
-			hostdev.Put32(buf, offFormatFmt+offMplanePlaneFmt+4, bpl)
-			buf[offFormatFmt+offMplaneNumPlanes] = 1
-		}
+		hostdev.Put32(buf, offFormatFmt+offMplanePlaneFmt+0, sizeImage)
+		hostdev.Put32(buf, offFormatFmt+offMplanePlaneFmt+4, bpl)
+		buf[offFormatFmt+offMplaneNumPlanes] = 1
 		buf[offFormatFmt+offMplaneYcbcrEnc] = c.ycbcrEnc
 		buf[offFormatFmt+offMplaneQuantization] = c.quantization
 		buf[offFormatFmt+offMplaneXferFunc] = c.xferFunc

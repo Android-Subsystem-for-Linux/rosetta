@@ -1,11 +1,12 @@
-# 硬件视频编解码与零拷贝录屏实测
+# 硬件视频编解码与摄像头零拷贝实测
 
-[文档目录](../README.md) · [硬件编解码架构](../subsystems/media/codec.md) · [GPU 基准](gpu.md) · [桌面与长稳实测](desktop.md) · [音频实测](audio.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [硬件编解码架构](../subsystems/media/codec.md) · [摄像头架构](../subsystems/media/camera.md) · [GPU 基准](gpu.md) · [桌面与长稳实测](desktop.md) · [音频实测](audio.md) · [术语表](../guide/glossary.md)
 
-**在 Redmi 22101317C（Snapdragon 4 Gen 1 / Qualcomm Venus，Android 14）上，独立单例 `CodecService` 全面跑通了 1080p60 硬件解码、无头硬编、VA-API 零拷贝转码和桌面零拷贝录屏。** 核心数据一览：
+**在 Redmi 22101317C（Snapdragon 4 Gen 1 / Qualcomm Venus，Android 14）与 Honor 20 Pro（`YAL-AL10`，Kirin 980 / Mali-G76，Android 10）上，独立单例 `CodecService` 与 `CameraService` 全面跑通了 1080p60 硬件解码、无头硬编、VA-API 零拷贝转码、桌面零拷贝录屏与摄像头零拷贝预览/录制闭环。** 核心数据一览：
 
 - **硬件解码与编码**：1080p60 硬件解码达 **171 FPS**（与软解逐比特一致，`PSNR=inf`）；无头 `/dev/video33` 硬编达 **52.15 / 47.92 FPS**，客体 CPU 比软编低 **13.0× / 30.0×**；VA-API 同进程 0 跳转码达 **34.14 / 37.15 FPS**。
 - **桌面录屏与隔离**：Phosh KMS 零拷贝录屏达 **92.32 FPS**（V4L2）与 **30.66 FPS**（VA-API），全路径退出后 `EGL mtrack` 显存零泄漏（`+0 KiB`）；未安装 `split_codec` 分包时，开启 `dev.asl.graphics=true` 也能静默正常启动。
+- **摄像头采集与零拷贝录制**：Honor 20 Pro 跑通 `/dev/video0..5` 零开镜枚举、未授权 `-EACCES` 门禁、CPU `MMAP` 三格式（**26.9–29.9 FPS**）、`HW_AHB` 零拷贝预览（**29.7–29.8 FPS**）以及 `v4l2src io-mode=dmabuf ! v4l2h264enc output-io-mode=dmabuf-import` 前后摄 90/90 帧硬编录制（**27.7 / 30.3 FPS**，`EGL mtrack` `+0 KiB`），停流 20–27 ms 关镜、空闲 60 s 自动退出并透明自愈。
 
 ---
 
@@ -85,11 +86,32 @@
 
 ---
 
+## 5. 摄像头真机采集与零拷贝编码闭环（`CameraService`）
+
+**本节在具备多颗后摄与前摄的真机上实测 `CameraService`（`/dev/video0..N`）的零开镜枚举、权限门禁、CPU `MMAP` 三格式旋转/镜像、`HW_AHB` 零拷贝预览与直连 `/dev/video33` 硬编录制，以及停流关镜与 60 s 空闲自愈。** 结论：全部 9 个维度一次跑通，GStreamer `v4l2src io-mode=dmabuf ! v4l2h264enc output-io-mode=dmabuf-import` 全程 0 `memfd` 映射、零告警、退出后 `EGL mtrack` 归零（`+0 KiB`）；API 29 真机不含 Android 12+ 系统绿点，该视觉项与 `camera` FGS 租约尚待在 API 31+ 真机上补验。
+
+- **设备与产物**：Honor 20 Pro（`YAL-AL10`，Kirin 980 / Mali-G76，6 颗物理摄像头含主后摄与前摄，Android 10 / API 29），`rosetta-release.apk`（SHA-256 `6bb2245f…968e`，`cmd package compile -m speed -f`，ARM64 8 核前台；为保留容器镜像 `asl-cam-test:bookworm` 采用 `adb install -r` 覆盖安装并重置 `CAMERA` 权限，不作为升级兼容结论），基于提交 `a926e512` 并合入多摄主后/主前固定排序与标准分辨率保留、`/dev/video0..N` `ENUMINPUT`/`G_INPUT`/`S_INPUT`/`CROPCAP`/`G_SELECTION`、客体 `CLOCK_MONOTONIC` 时间戳锚定与 `/dev/video33` 单平面 `NV12` 统一修复。
+
+| 验证维度 | 实测结果 | 关键数据与证据 |
+|---|---|---|
+| 零开镜枚举与排序（未授 `CAMERA` 权限） | **PASS** | `v4l2-ctl --list-devices` 严格映射 `/dev/video0`（`ASL Back Camera 1`）、`/dev/video1`（`ASL Front Camera`）、`/dev/video2..5`（辅助后摄）；`1280×720`/`1920×1080`/`640×480`/`320×240` 与 `ENUMINPUT`/`G_INPUT`/`CROPCAP` 完整应答；`dumpsys media.camera` 全部 6 颗镜头保持 `closed` |
+| 运行期 `CAMERA` 权限门禁 | **PASS** | 未授 `CAMERA` 权限调用 `VIDIOC_STREAMON` 立即返回 `EACCES (13)`，不打开任何硬件相机 |
+| CPU `MMAP` 后摄 `/dev/video0`（`1280×720` × 60 帧） | **PASS** | `NV12` **27.41 FPS**（`STREAMOFF` 25.0 ms）、`YU12` **26.90 FPS**（18.1 ms）、`YUYV` **27.20 FPS**（13.2 ms），帧时间戳严格单调（`non_mono=0`） |
+| CPU `MMAP` 前摄 `/dev/video1`（三格式 + VGA） | **PASS** | `1280×720`：`NV12` **29.69 FPS**、`YU12` **29.37 FPS**、`YUYV` **29.89 FPS**；`640×480 NV12` **29.73 FPS**（30/30 帧，460,800 B）；实拍样张核验竖屏旋正与前摄水平镜像均正确 |
+| `ffmpeg -f v4l2` 直连抓拍与横竖屏旋转 | **PASS** | `ffmpeg -f v4l2 -input_format nv12 -video_size 1280x720 -i /dev/video{0,1} -frames:v 1` 直接出图；`user_rotation 0→1→0` 下前摄 `30.63 FPS`，实拍样张按 90° 顺时针旋正并保持前摄镜像 |
+| 同镜头多客户端扇出与跨镜头抢占 | **PASS** | 双进程并发读 `/dev/video0`（`NV12` **27.05 FPS** + `YU12` **26.55 FPS**）共享单一 CameraX 用例；`/dev/video0` 流活跃时启动 `/dev/video1`，旧流明确收到 `EBUSY (16)`，新流以 **29.43 FPS** 正常接管 |
+| `HW_AHB` 零拷贝预览与 `mmap()` 拒绝 | **PASS** | 预 `EXPBUF` 后 `STREAMON` 命中 `HW_AHB`，活动期 `v4l2 mmap()` 与 `dmabuf mmap()` 均返回 `EINVAL`；`DRM_IOCTL_PRIME_FD_TO_HANDLE` 60/60 帧（后摄 **29.83 FPS**、前摄 **29.71 FPS**）；`EGL_LINUX_DMA_BUF_EXT` + `GL_TEXTURE_EXTERNAL_OES`（`GraphicsService`）30/30 帧读回画面与 CPU 样张朝向/镜像/色彩完全一致 |
+| GStreamer 零拷贝录制（`v4l2src io-mode=dmabuf ! v4l2h264enc output-io-mode=dmabuf-import`） | **PASS** | `1280×720` × 90 帧：后摄 `/dev/video0` **90/90 帧**（**27.69 FPS**，2.13 Mbps，864.8 KB），前摄 `/dev/video1` **90/90 帧**（**30.28 FPS**，3.71 Mbps，1.38 MB）；全程零 `CROPCAP`/时钟脱钩告警；录中审计 `/proc/<gst>/maps` 仅持 `/dev/video*` 与 `anon_inode:dmabuf`（**0** `memfd` 映射），宿主 `asl-cam-gl-1` + `asl-ahb-*` + `asl-enc-gl-4` 活跃；解码抽帧与 CPU/EGL 样张一致；退出后 `CameraService` 与 `CodecService` `EGL mtrack` 均归 `0 KiB`（**`+0 KiB`**）；同步复验 `ffmpeg h264_v4l2m2m` 60/60 帧零回退 |
+| 停流即刻关镜、60 s 空闲回收与自愈 | **PASS** | `STREAMOFF` 立即触发主线程 `unbindAll()`，Camera2 HAL 在 **20.2–26.5 ms** 内关闭（`CXCP#CameraDevice-{0,1}#close`），`dumpsys media.camera` 归零；空闲满 60 s 后进程自动退出（`Idle singleton camera timed out after 1m`）；同容器内下次 `open("/dev/video0")` + `STREAMON` 在 **356.4 ms** 内透明唤醒新进程并完成 15/15 帧采集（**27.02 FPS**） |
+
+---
+
 ## 成本归因与覆盖缺口
 
 - **硬编卸载与同进程转码**：独立 GL 线程配合 Qualcomm Venus 硬编，把 1080p60 客体 CPU 压低了 **13.0×–30.0×**。VA-API 0 跳转码把解码帧直接留在同进程的 `LocalFrameStore` 里，同时设 `priority=1` 避开实时配额抢占，消除跨进程拷贝。
 - **消除高通色彩偏移**：`EglBlitter` 先按输入源矩阵正确解码，再在输出端同步配置 `smpte170m` VUI 和 `0x10c40000` dataspace，彻底解决 Qualcomm `QC2C2DEngine` 按 BT.601 Limited 转换造成的色偏。
+- **摄像头零拷贝直连编码**：`/dev/video33` 收口为单平面 `NV12` 与 6 种 32bpp 格式后，GStreamer `v4l2h264enc output-io-mode=dmabuf-import` 直接导入 `/dev/video0..N` 导出的单 FD `cameraDmaBufFD`，全程经 `CameraService`（`asl-cam-gl-*`）→ `AhbBroker` → `CodecService`（`asl-enc-gl-*`）零拷贝闭环，客体进程零 `memfd` 映射。
 
 | 未覆盖项 | 当前边界 |
 |---|---|
-| `CameraService` 真机采集闭环 | `/dev/video0..N` 不开镜直接列举、CPU `MMAP`（旋转/镜像）、`HW_AHB` 零拷贝预览与 `v4l2src io-mode=dmabuf ! v4l2h264enc` 录制以及停流 0 ms 熄灯的真机数据尚待补采 |
+| Android 12+ `camera` FGS 与系统隐私绿点真机复验 | Honor 20 Pro（API 29）已验证 `STREAMOFF` 20–27 ms 立即关镜、60 s 空闲回收与自愈，`camera` FGS 租约与撤销状态机由单测 `CameraSessionHostTest` 覆盖；Android 12+（API 31+）系统状态栏摄像头绿点 0 ms 熄灭与 `camera` FGS 租约尚待在 API 31+ 真机上补验 |

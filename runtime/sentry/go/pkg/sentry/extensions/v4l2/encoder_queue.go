@@ -79,25 +79,9 @@ func (e *encoderFD) freeCaptureSlotsLocked(ctx context.Context) {
 }
 
 func (e *encoderFD) allocOutputSlotsLocked(count, memory uint32) error {
-	var totalAligned, uvMmapOff uint64
-	if e.outFourCC == pixFmtNV12M {
-		yAligned, ok := hostdev.HostPageRoundUp(uint64(e.outStrideY) * uint64(e.outHeight))
-		if !ok {
-			return linuxerr.EINVAL
-		}
-		uvSize := uint64(e.outStrideUV) * ((uint64(e.outHeight) + 1) / 2)
-		var ok2 bool
-		totalAligned, ok2 = hostdev.HostPageRoundUp(yAligned + uvSize)
-		if !ok2 {
-			return linuxerr.EINVAL
-		}
-		uvMmapOff = yAligned
-	} else {
-		var ok bool
-		totalAligned, ok = hostdev.HostPageRoundUp(uint64(max(e.outSizeImage, calcFrameSize(e.outFourCC, e.outWidth, e.outHeight))))
-		if !ok {
-			return linuxerr.EINVAL
-		}
+	totalAligned, ok := hostdev.HostPageRoundUp(uint64(max(e.outSizeImage, calcFrameSize(e.outFourCC, e.outWidth, e.outHeight))))
+	if !ok {
+		return linuxerr.EINVAL
 	}
 
 	memfdName := ""
@@ -111,10 +95,9 @@ func (e *encoderFD) allocOutputSlotsLocked(count, memory uint32) error {
 	slots := make([]*encOutputSlot, len(base))
 	for i := range base {
 		slots[i] = &encOutputSlot{
-			queueSlot:    base[i],
-			memory:       memory,
-			uvMmapOffset: uvMmapOff,
-			dmabufFDNum:  -1,
+			queueSlot:   base[i],
+			memory:      memory,
+			dmabufFDNum: -1,
 		}
 	}
 	e.outSlots = slots
@@ -138,22 +121,10 @@ func (e *encoderFD) allocCaptureSlotsLocked(count uint32) error {
 	return nil
 }
 
-func (e *encoderFD) outputPlanesForSlotLocked(s *encOutputSlot, bufType uint32) []bufferPlaneData {
+func outputPlanesForSlot(s *encOutputSlot) []bufferPlaneData {
 	memOrFD0 := uint32(s.mmapOffset)
 	if s.memory == v4l2MemoryDmaBuf {
 		memOrFD0 = uint32(s.dmabufFDNum)
-	}
-	if isMplaneType(bufType) && e.outFourCC == pixFmtNV12M {
-		yLen := e.outStrideY * e.outHeight
-		uvLen := e.outStrideUV * ((e.outHeight + 1) / 2)
-		memOrFD1 := uint32(s.mmapOffset + s.uvMmapOffset)
-		if s.memory == v4l2MemoryDmaBuf {
-			memOrFD1 = uint32(s.dmabufFDNum)
-		}
-		return []bufferPlaneData{
-			{bytesUsed: s.bytesUsed, length: yLen, memOrFD: memOrFD0},
-			{bytesUsed: s.uvBytesUsed, length: uvLen, memOrFD: memOrFD1, dataOffset: s.uvDataOffset},
-		}
 	}
 	return []bufferPlaneData{{
 		bytesUsed: s.bytesUsed,
@@ -177,7 +148,7 @@ func (e *encoderFD) ioctlQueryBuf(ctx context.Context, io usermem.IO, addr hosta
 			return linuxerr.EINVAL
 		}
 		s := e.outSlots[idx]
-		return writeBufferOutPlanes(ctx, io, addr, buf[:], bufType, s.memory, s.stateFlags(v4l2BufFlagTimestampCopy), s.ptsUs, s.sequence, e.outputPlanesForSlotLocked(s, bufType))
+		return writeBufferOutPlanes(ctx, io, addr, buf[:], bufType, s.memory, s.stateFlags(v4l2BufFlagTimestampCopy), s.ptsUs, s.sequence, outputPlanesForSlot(s))
 	}
 	if isCaptureType(bufType) {
 		if int(idx) >= len(e.capSlots) {
@@ -239,25 +210,14 @@ func (e *encoderFD) qbufOutputLocked(
 		if dmabufFile == nil {
 			return linuxerr.EBADF
 		}
-	} else {
-		if uint64(planes[0].dataOffset)+uint64(planes[0].bytesUsed) > s.length {
-			return linuxerr.EINVAL
-		}
-		if len(planes) > 1 && (s.uvMmapOffset > s.length || uint64(planes[1].dataOffset)+uint64(planes[1].bytesUsed) > s.length-s.uvMmapOffset) {
-			return linuxerr.EINVAL
-		}
+	} else if uint64(planes[0].dataOffset)+uint64(planes[0].bytesUsed) > s.length {
+		return linuxerr.EINVAL
 	}
 
 	s.queued = true
 	s.done = false
 	s.sentHost = false
 	s.bytesUsed = planes[0].bytesUsed
-	s.uvBytesUsed = 0
-	s.uvDataOffset = 0
-	if len(planes) > 1 {
-		s.uvBytesUsed = planes[1].bytesUsed
-		s.uvDataOffset = planes[1].dataOffset
-	}
 	s.ptsUs = ptsUs
 	s.flags = 0
 	if e.pendingForceKF {
@@ -287,7 +247,7 @@ func (e *encoderFD) qbufOutputLocked(
 			return err
 		}
 	}
-	return writeBufferOutPlanes(t, io, addr, buf, bufType, s.memory, s.stateFlags(v4l2BufFlagTimestampCopy), s.ptsUs, s.sequence, e.outputPlanesForSlotLocked(s, bufType))
+	return writeBufferOutPlanes(t, io, addr, buf, bufType, s.memory, s.stateFlags(v4l2BufFlagTimestampCopy), s.ptsUs, s.sequence, outputPlanesForSlot(s))
 }
 
 func (e *encoderFD) qbufCaptureLocked(
@@ -323,7 +283,7 @@ func (e *encoderFD) ioctlDQBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr
 			flags |= v4l2BufFlagError
 		}
 		hostdev.Put32(buf[:], 0, idx)
-		return writeBufferOutPlanes(t, io, addr, buf[:], bufType, s.memory, flags, s.ptsUs, s.sequence, e.outputPlanesForSlotLocked(s, bufType))
+		return writeBufferOutPlanes(t, io, addr, buf[:], bufType, s.memory, flags, s.ptsUs, s.sequence, outputPlanesForSlot(s))
 	}
 	if isCaptureType(bufType) {
 		return e.dqbufCaptureLocked(

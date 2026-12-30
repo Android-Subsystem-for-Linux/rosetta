@@ -31,7 +31,6 @@ func TestCalcFrameSizeChecked(t *testing.T) {
 		wantOK bool
 	}{
 		{name: "nv12_1080p", fourcc: pixFmtNV12, stride: 1920, height: 1080, want: 3110400, wantOK: true},
-		{name: "nv12m_720p", fourcc: pixFmtNV12M, stride: 1280, height: 720, want: 1382400, wantOK: true},
 		{name: "yu12_vga", fourcc: pixFmtYU12, stride: 640, height: 480, want: 460800, wantOK: true},
 		{name: "yuyv_vga", fourcc: pixFmtYUYV, stride: 640, height: 480, want: 614400, wantOK: true},
 		{name: "abgr32_720p", fourcc: pixFmtABGR32, stride: 1280, height: 720, want: 3686400, wantOK: true},

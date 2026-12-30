@@ -28,12 +28,10 @@ const (
 type encRawFmtDesc struct {
 	fourcc uint32
 	desc   string
-	mplane bool
 }
 
 var encInputFormats = []encRawFmtDesc{
 	{fourcc: pixFmtNV12, desc: "Y/UV 4:2:0"},
-	{fourcc: pixFmtNV12M, desc: "Y/UV 4:2:0 (N-C)", mplane: true},
 	{fourcc: pixFmtABGR32, desc: "32-bit BGRA 8-8-8-8"},
 	{fourcc: pixFmtXBGR32, desc: "32-bit BGRX 8-8-8-8"},
 	{fourcc: pixFmtARGB32, desc: "32-bit ARGB 8-8-8-8"},
@@ -148,17 +146,14 @@ func (e *encoderFD) initFromCap(cap0 encCap) {
 
 type encOutputSlot struct {
 	queueSlot
-	memory       uint32
-	uvMmapOffset uint64
-	registered   bool
-	uvBytesUsed  uint32
-	uvDataOffset uint32
-	ptsUs        int64
-	flags        uint32
-	errStatus    int32
-	dmabufFDNum  int32
-	dmabufFile   *vfs.FileDescription
-	gpuBuf       hostdev.GpuExportableDmaBuf
+	memory      uint32
+	registered  bool
+	ptsUs       int64
+	flags       uint32
+	errStatus   int32
+	dmabufFDNum int32
+	dmabufFile  *vfs.FileDescription
+	gpuBuf      hostdev.GpuExportableDmaBuf
 }
 
 type encCaptureSlot struct {
@@ -240,15 +235,12 @@ func (e *encoderFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) erro
 			continue
 		}
 		if opts.Offset == s.mmapOffset {
-			return s.configureMMap(opts, 0)
-		}
-		if s.uvMmapOffset > 0 && opts.Offset == s.mmapOffset+s.uvMmapOffset {
-			return s.configureMMap(opts, s.uvMmapOffset)
+			return s.configureMMap(opts)
 		}
 	}
 	for _, s := range e.capSlots {
 		if opts.Offset == s.mmapOffset {
-			return s.configureMMap(opts, 0)
+			return s.configureMMap(opts)
 		}
 	}
 	return linuxerr.EINVAL

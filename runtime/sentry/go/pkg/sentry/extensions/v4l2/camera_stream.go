@@ -279,6 +279,8 @@ func (c *cameraFD) prepareStreamOnLocked() (camStartParams, []camSlotSnapshot, b
 		numSlots:    uint32(len(c.slots)),
 	}
 	c.fatalErr = nil
+	c.hasBaseTS = false
+	c.lastGuestTSNs = 0
 	snap := make([]camSlotSnapshot, len(c.slots))
 	for i, s := range c.slots {
 		if mode == camStreamModeCPUMemfd && s.obj != nil {

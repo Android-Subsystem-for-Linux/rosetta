@@ -29,14 +29,7 @@ func (e *encoderFD) sendEncMmapInputLocked(s *encOutputSlot) error {
 	pixfmt, _ := encPixFmtToWire(e.outFourCC)
 	uvOff := e.outUVOffset
 	length := s.bytesUsed
-	if e.outFourCC == pixFmtNV12M {
-		uvOff = uint32(s.uvMmapOffset)
-		if length == 0 {
-			length = uint32(s.length)
-		} else {
-			length = uvOff + s.uvBytesUsed
-		}
-	} else if length == 0 {
+	if length == 0 {
 		length = e.outSizeImage
 	}
 	params := encQueueInputParams{
@@ -72,9 +65,6 @@ func (e *encoderFD) sendEncDmaBufInputLocked(ctx context.Context, s *encOutputSl
 
 	pixfmt, _ := encPixFmtToWire(e.outFourCC)
 	uvOff := e.outUVOffset
-	if s.uvDataOffset > 0 {
-		uvOff = s.uvDataOffset
-	}
 	length := s.bytesUsed
 	if length == 0 {
 		length = e.outSizeImage
@@ -310,14 +300,10 @@ func (e *encoderFD) ensureEncoderLocked() error {
 			profile, level = e.hevcProfile, e.hevcLevel
 		}
 		colorStd, colorXfer, colorRange := v4l2ColorToWire(resolveEncoderColor(e.color, e.outWidth, e.outHeight))
-		uvOff := e.outUVOffset
-		if e.outFourCC == pixFmtNV12M && len(e.outSlots) > 0 && e.outSlots[0].uvMmapOffset > 0 {
-			uvOff = uint32(e.outSlots[0].uvMmapOffset)
-		}
 		req := encCreateParams{
 			codecID: c.codecID, pixfmt: pixfmt,
 			width: e.outWidth, height: e.outHeight,
-			strideY: e.outStrideY, strideUV: e.outStrideUV, uvOffset: uvOff,
+			strideY: e.outStrideY, strideUV: e.outStrideUV, uvOffset: e.outUVOffset,
 			bitrate: e.bitrate, bitrateMode: e.bitrateMode,
 			fpsNum: fpsNum, fpsDen: fpsDen, gopSize: e.gopSize,
 			profile: profile, level: level, prependSPSPPS: e.prependSPSPPS,

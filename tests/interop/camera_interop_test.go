@@ -48,7 +48,7 @@ func TestCameraInteropEndToEnd(t *testing.T) {
 	}
 
 	env := newInteropEnv(t, func(k *kernel.Kernel) error {
-		dev := v4l2.NewCameraDevice(sock, 0, infos[0], nil, nil)
+		dev := v4l2.NewCameraDevice(sock, 0, infos[0], nil, nil, nil)
 		return dev.Register(k.VFS())
 	})
 	camFD := env.openDev(t, "/video0")

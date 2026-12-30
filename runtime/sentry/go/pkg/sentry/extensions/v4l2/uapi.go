@@ -29,10 +29,14 @@ const (
 	vidiocStreamOff          = 0x40045613
 	vidiocGParm              = 0xc0cc5615
 	vidiocSParm              = 0xc0cc5616
+	vidiocEnumInput          = 0xc050561a
 	vidiocGCtrl              = 0xc008561b
 	vidiocSCtrl              = 0xc008561c
 	vidiocQueryCtrl          = 0xc0445624
 	vidiocQueryMenu          = 0xc02c5625
+	vidiocGInput             = 0x80045626
+	vidiocSInput             = 0xc0045627
+	vidiocCropCap            = 0xc02c563a
 	vidiocTryFmt             = 0xc0d05640
 	vidiocGExtCtrls          = 0xc0205647
 	vidiocSExtCtrls          = 0xc0205648
@@ -59,6 +63,8 @@ const (
 	sizePlane             = 64
 	sizeExportBuffer      = 64
 	sizeSelection         = 64
+	sizeInput             = 80
+	sizeCropCap           = 44
 	sizeEvent             = 136
 	sizeEventSubscription = 32
 	sizeEncoderCmd        = 40
@@ -112,6 +118,7 @@ const (
 	v4l2M2MDeviceCaps     = v4l2CapVideoM2MMplane | v4l2CapVideoM2M | v4l2CapStreaming
 	v4l2CameraDeviceCaps  = v4l2CapVideoCapture | v4l2CapStreaming
 	v4l2CapTimePerFrame   = 0x1000
+	v4l2InputTypeCamera   = 2
 
 	// V4L2 buffer types.
 	v4l2BufTypeVideoCapture       = 1
@@ -218,7 +225,6 @@ const (
 	pixFmtAV1      = 0x31305641 // 'AV01'
 	pixFmtAV1Frame = 0x46315641 // 'AV1F'
 	pixFmtNV12     = 0x3231564e // 'NV12'
-	pixFmtNV12M    = 0x32314d4e // 'NM12'
 	pixFmtP010     = 0x30313050 // 'P010'
 	pixFmtYU12     = 0x32315559 // 'YU12'
 	pixFmtYUYV     = 0x56595559 // 'YUYV'
@@ -290,8 +296,6 @@ func encPixFmtToWire(fourcc uint32) (uint32, bool) {
 	switch fourcc {
 	case pixFmtNV12:
 		return pixfmtNV12, true
-	case pixFmtNV12M:
-		return pixfmtNV12M, true
 	case pixFmtABGR32:
 		return pixfmtABGR32, true
 	case pixFmtXBGR32:

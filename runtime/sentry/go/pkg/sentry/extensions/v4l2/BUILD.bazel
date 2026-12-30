@@ -68,6 +68,7 @@ go_library(
         "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
         "@dev_gvisor_gvisor//pkg/sentry/kernel",
         "@dev_gvisor_gvisor//pkg/sentry/kernel/auth",
+        "@dev_gvisor_gvisor//pkg/sentry/ktime",
         "@dev_gvisor_gvisor//pkg/sentry/memmap",
         "@dev_gvisor_gvisor//pkg/sentry/vfs",
         "@dev_gvisor_gvisor//pkg/state",  # keep
@@ -98,6 +99,7 @@ go_test(
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",
         "@dev_gvisor_gvisor//pkg/hostarch",
         "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
+        "@dev_gvisor_gvisor//pkg/sentry/ktime",
         "@dev_gvisor_gvisor//pkg/sentry/memmap",
         "@dev_gvisor_gvisor//pkg/sentry/vfs",
         "@dev_gvisor_gvisor//pkg/usermem",

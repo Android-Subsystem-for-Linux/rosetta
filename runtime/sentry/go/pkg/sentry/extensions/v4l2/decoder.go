@@ -194,12 +194,12 @@ func (v *videoFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error 
 	defer v.mu.Unlock()
 	for _, s := range v.outSlots {
 		if opts.Offset == s.mmapOffset {
-			return s.configureMMap(opts, 0)
+			return s.configureMMap(opts)
 		}
 	}
 	for _, s := range v.capSlots {
 		if opts.Offset == s.mmapOffset {
-			if err := s.configureMMap(opts, 0); err != nil {
+			if err := s.configureMMap(opts); err != nil {
 				return err
 			}
 			v.captureMapped = true

@@ -1,10 +1,10 @@
 # 摄像头子系统（CameraX / V4L2 Capture）
 
-[文档目录](../../README.md) · [显示与图形总体架构](../graphics/architecture.md) · [硬件视频编解码](codec.md) · [服务、进程树与管理链](../process/architecture.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [显示与图形总体架构](../graphics/architecture.md) · [硬件视频编解码](codec.md) · [服务、进程树与管理链](../process/architecture.md) · [编解码与摄像头实测](../../results/codec.md) · [术语表](../../guide/glossary.md)
 
 > 对应代码：`runtime/camera/` · `framework/media/` · `bindings/libyuv/` · `contracts/dbus/` · `runtime/sentry/go/pkg/sentry/extensions/v4l2/`
 
-**ASL 为开启 `dev.asl.camera=true` 的容器暴露标准 Linux V4L2 采集设备 `/dev/video0..N`，由独立的按需单例 `CameraService`（归属可选 `split_camera` 分包）基于 CameraX 1.7.0 提供采集能力。** 设备号按固定顺序映射：后置摄像头固定为 `video0`，前置为 `video1`，外接摄像头依次递增。只查询摄像头参数时不会打开真实相机，也不会点亮系统隐私绿点；真正开始取流时，系统再根据容器的缓冲用法，确定性地选择 CPU 共享内存（`memfd`）或硬件 `AHardwareBuffer` 跨进程零拷贝。
+**ASL 为开启 `dev.asl.camera=true` 的容器暴露标准 Linux V4L2 采集设备 `/dev/video0..N`，由独立的按需单例 `CameraService`（归属可选 `split_camera` 分包）基于 CameraX 1.7.0 提供采集能力。** 设备号按固定顺序映射：主后置摄像头固定为 `video0`，主前置固定为 `video1`，其余辅助与外接摄像头依次递增。只查询摄像头参数时不会打开真实相机，也不会点亮系统隐私绿点；真正开始取流时，系统再根据容器的缓冲用法，确定性地选择 CPU 共享内存（`memfd`）或硬件 `AHardwareBuffer` 跨进程零拷贝。
 
 ## 整体架构
 
@@ -44,7 +44,7 @@ flowchart TB
 | 维度 | 契约说明 |
 | --- | --- |
 | **OCI 标签** | `dev.asl.camera="true"`（默认关闭） |
-| **容器内设备节点** | `/dev/video0..N`（`81:0..N`，后摄 `video0`、前摄 `video1`、外接摄像头依次递增）、`/sys/class/video4linux/video*` 与只读 `/run/udev/data/c81:0..N` |
+| **容器内设备节点** | `/dev/video0..N`（`81:0..N`，主后摄 `video0`、主前摄 `video1`、其余辅助/外接摄像头依次递增）、`/sys/class/video4linux/video*` 与只读 `/run/udev/data/c81:0..N` |
 | **宿主机进程与分包** | `SharedSingleton`（`EmployeeType("camera")`、`idleTimeout = 60s`、`retainSelf = true`），归属可选 `split_camera` 分包（内含 CameraX 1.7.0 的两个 16 KiB 对齐 JNI 库 `libimage_processing_util_jni.so` 与 `libsurface_util_jni.so`）；未安装分包时抛出 `FeatureNotInstalledException` |
 | **权限与 FGS** | `CameraPermission`（`order = 400`）声明 `CAMERA` 权限，仅在调用 `STREAMON` 启动取流时实时校验，并通过 `acquireForegroundService` 租用 `camera` FGS；若未授权或冷后台启动被拒，立即返回 `-EACCES` |
 | **多容器与 Checkpoint** | 共享网络子容器不能单独开启摄像头；启用 `dev.asl.camera` 的容器不支持 Checkpoint / Restore，执行时会被明确拒绝（见 `boot/devices.go`） |
@@ -82,9 +82,9 @@ v4l2-ctl --list-devices
 v4l2-ctl -d /dev/video0 --list-formats-ext
 
 # 摄像头直连硬件编码零拷贝录制（需 dev.asl.camera=true 与 dev.asl.codec=true）
-gst-launch-1.0 v4l2src device=/dev/video0 io-mode=dmabuf ! \
+gst-launch-1.0 -e v4l2src device=/dev/video0 io-mode=dmabuf ! \
   video/x-raw,format=NV12,width=1280,height=720,framerate=30/1 ! \
-  v4l2h264enc ! h264parse ! matroskamux ! filesink location=cam.mkv
+  v4l2h264enc output-io-mode=dmabuf-import ! h264parse ! matroskamux ! filesink location=cam.mkv
 
 # FFmpeg 抓拍单帧（CPU MMAP 通路）
 ffmpeg -f v4l2 -input_format nv12 -video_size 1280x720 -i /dev/video0 -frames:v 1 frame.jpg

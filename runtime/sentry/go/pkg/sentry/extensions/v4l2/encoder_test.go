@@ -173,20 +173,24 @@ func TestEncoderAlignmentControlsAndStreamParm(t *testing.T) {
 	ctx := context.Background()
 	const argOff = 64
 
-	// S_FMT OUTPUT_MPLANE with unaligned 1919x1079 -> aligns up to 16-pixel multiples (1920x1088).
+	// S_FMT OUTPUT_MPLANE with unaligned 1919x1079 -> aligns up to 16-pixel multiples (1920x1088)
+	// and negotiates single-plane NV12 (num_planes=1) for 1-FD dma-buf import interoperability.
 	clear(buf[argOff : argOff+sizeFormat])
 	hostdev.Put32(buf, argOff, v4l2BufTypeVideoOutputMplane)
 	hostdev.Put32(buf, argOff+offFormatFmt+0, 1919)
 	hostdev.Put32(buf, argOff+offFormatFmt+4, 1079)
-	hostdev.Put32(buf, argOff+offFormatFmt+8, pixFmtNV12M)
+	hostdev.Put32(buf, argOff+offFormatFmt+8, 0x32314d4e) // unsupported 'NM12' negotiates to 'NV12'
 	if err := e.ioctlSetOrTryFmt(ctx, mem, hostarch.Addr(argOff), true); err != nil {
 		t.Fatalf("S_FMT OUTPUT_MPLANE: %v", err)
 	}
 	if w, h := hostdev.U32At(buf, argOff+offFormatFmt+0), hostdev.U32At(buf, argOff+offFormatFmt+4); w != 1920 || h != 1088 {
 		t.Fatalf("aligned dims = %dx%d, want 1920x1088", w, h)
 	}
-	if planes := buf[argOff+offFormatFmt+offMplaneNumPlanes]; planes != 2 {
-		t.Fatalf("NV12M num_planes = %d, want 2", planes)
+	if got := hostdev.U32At(buf, argOff+offFormatFmt+8); got != pixFmtNV12 {
+		t.Fatalf("negotiated fourcc = %#x, want NV12 (%#x)", got, pixFmtNV12)
+	}
+	if planes := buf[argOff+offFormatFmt+offMplaneNumPlanes]; planes != 1 {
+		t.Fatalf("NV12 num_planes = %d, want 1", planes)
 	}
 
 	// MIN_BUFFERS_FOR_CAPTURE == 16, MIN_BUFFERS_FOR_OUTPUT == 2, and B_FRAMES max == 0.
@@ -380,25 +384,21 @@ func TestEncoderDmaBufFourWayDispatch(t *testing.T) {
 	srv.mu.Unlock()
 }
 
-func TestEncoderQBufOutputPlane1BoundsCheck(t *testing.T) {
+func TestEncoderQBufOutputBoundsCheck(t *testing.T) {
 	dev := NewEncoderDevice("", nil, nil)
 	e := newEncoderFD(dev)
 	e.outMemory = v4l2MemoryMmap
 	e.outSlots = []*encOutputSlot{{
-		queueSlot:    queueSlot{index: 0, length: 8192},
-		memory:       v4l2MemoryMmap,
-		uvMmapOffset: 4096,
+		queueSlot: queueSlot{index: 0, length: 4096},
+		memory:    v4l2MemoryMmap,
 	}}
 	buf := make([]byte, sizeBuffer)
 	mem := &usermem.BytesIO{Bytes: make([]byte, 256)}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	planes := []bufferPlaneData{
-		{bytesUsed: 4096, dataOffset: 0},
-		{bytesUsed: 4097, dataOffset: 0}, // exceeds s.length - s.uvMmapOffset (4096)
-	}
+	planes := []bufferPlaneData{{bytesUsed: 4097, dataOffset: 0}}
 	if err := e.qbufOutputLocked(nil, mem, 0, buf, v4l2BufTypeVideoOutputMplane, v4l2MemoryMmap, 0, planes, 0); !linuxerr.Equals(linuxerr.EINVAL, err) {
-		t.Fatalf("plane-1 overflow qbufOutputLocked err = %v, want EINVAL", err)
+		t.Fatalf("plane-0 overflow qbufOutputLocked err = %v, want EINVAL", err)
 	}
 }
 

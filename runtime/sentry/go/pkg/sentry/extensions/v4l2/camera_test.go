@@ -17,6 +17,7 @@ import (
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
+	"gvisor.dev/gvisor/pkg/sentry/ktime"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/usermem"
 	"gvisor.dev/gvisor/pkg/waiter"
@@ -174,7 +175,7 @@ func TestCameraLazyMetadataAndDeterministicRouting(t *testing.T) {
 	connsAfterProbe := srv.conns.Load()
 
 	broker := hostdev.NewAhbBroker()
-	dev := NewCameraDevice(sock, 0, infos[0], nil, broker)
+	dev := NewCameraDevice(sock, 0, infos[0], nil, broker, nil)
 	c := newTestCameraFD(dev)
 	defer c.Release(context.Background())
 
@@ -297,7 +298,7 @@ func TestCameraPermissionDeniedAndAsyncError(t *testing.T) {
 		SupportsHWZeroCopy: true,
 		Sizes:              []CameraSize{{Width: 640, Height: 480, MaxFPS: 30}},
 	}
-	dev := NewCameraDevice(sock, 0, info, nil, nil)
+	dev := NewCameraDevice(sock, 0, info, nil, nil, nil)
 	c := newTestCameraFD(dev)
 	defer c.Release(context.Background())
 
@@ -345,7 +346,7 @@ func TestCameraReqBufsAndSFmtRejectedWhileStartingAndCPUBackingPinned(t *testing
 		Name:        "Race Camera",
 		Sizes:       []CameraSize{{Width: 640, Height: 480, MaxFPS: 30}},
 	}
-	dev := NewCameraDevice("", 0, info, nil, nil)
+	dev := NewCameraDevice("", 0, info, nil, nil, nil)
 	c := newTestCameraFD(dev)
 	ctx := context.Background()
 
@@ -397,4 +398,84 @@ func TestCameraReqBufsAndSFmtRejectedWhileStartingAndCPUBackingPinned(t *testing
 		t.Fatalf("pinned memfd became invalid after bindMode replacement: %v", err)
 	}
 	rel()
+}
+
+type fakeMonoClock struct {
+	ktime.SampledClock
+	nowNs int64
+}
+
+func (f *fakeMonoClock) Now() ktime.Time { return ktime.FromNanoseconds(f.nowNs) }
+
+func TestCameraInputCropSelectionAndMonotonicTimestampAnchor(t *testing.T) {
+	clk := &fakeMonoClock{nowNs: 5_000_000_000} // guest boot +5s
+	info := CameraInfo{
+		CameraIndex: 0,
+		Name:        "ASL Back Camera",
+		Sizes:       []CameraSize{{Width: 1280, Height: 720, MaxFPS: 30}},
+	}
+	dev := NewCameraDevice("", 0, info, nil, nil, clk)
+	c := newTestCameraFD(dev)
+	ctx := context.Background()
+	buf := make([]byte, 256)
+	mem := &usermem.BytesIO{Bytes: buf}
+
+	// ENUMINPUT / G_INPUT / S_INPUT
+	hostdev.Put32(buf, 0, 0)
+	if err := c.ioctlEnumInput(ctx, mem, 0); err != nil {
+		t.Fatalf("ENUMINPUT(0): %v", err)
+	}
+	if typ := hostdev.U32At(buf, 36); typ != v4l2InputTypeCamera {
+		t.Fatalf("ENUMINPUT type = %d, want %d", typ, v4l2InputTypeCamera)
+	}
+	hostdev.Put32(buf, 0, 1)
+	if err := c.ioctlEnumInput(ctx, mem, 0); !linuxerr.Equals(linuxerr.EINVAL, err) {
+		t.Fatalf("ENUMINPUT(1) err = %v, want EINVAL", err)
+	}
+	hostdev.Put32(buf, 0, 99)
+	if err := c.ioctlGInput(ctx, mem, 0); err != nil || hostdev.U32At(buf, 0) != 0 {
+		t.Fatalf("G_INPUT = (%d, %v), want (0, nil)", hostdev.U32At(buf, 0), err)
+	}
+	if err := c.ioctlSInput(ctx, mem, 0); err != nil {
+		t.Fatalf("S_INPUT(0): %v", err)
+	}
+	hostdev.Put32(buf, 0, 1)
+	if err := c.ioctlSInput(ctx, mem, 0); !linuxerr.Equals(linuxerr.EINVAL, err) {
+		t.Fatalf("S_INPUT(1) err = %v, want EINVAL", err)
+	}
+
+	// CROPCAP + G_SELECTION
+	clear(buf)
+	hostdev.Put32(buf, 0, v4l2BufTypeVideoCapture)
+	if err := c.ioctlCropCap(ctx, mem, 0); err != nil {
+		t.Fatalf("CROPCAP: %v", err)
+	}
+	if w, h := hostdev.U32At(buf, 12), hostdev.U32At(buf, 16); w != 1280 || h != 720 {
+		t.Fatalf("CROPCAP bounds = %dx%d, want 1280x720", w, h)
+	}
+	if num, den := hostdev.U32At(buf, 36), hostdev.U32At(buf, 40); num != 1 || den != 1 {
+		t.Fatalf("CROPCAP pixelaspect = %d/%d, want 1/1", num, den)
+	}
+	clear(buf)
+	hostdev.Put32(buf, 0, v4l2BufTypeVideoCapture)
+	hostdev.Put32(buf, 4, v4l2SelTgtCropDefault)
+	if err := c.ioctlGSelection(ctx, mem, 0); err != nil {
+		t.Fatalf("G_SELECTION: %v", err)
+	}
+	if w, h := hostdev.U32At(buf, offSelectionRect+8), hostdev.U32At(buf, offSelectionRect+12); w != 1280 || h != 720 {
+		t.Fatalf("G_SELECTION = %dx%d, want 1280x720", w, h)
+	}
+
+	// Host CLOCK_BOOTTIME timestamps (+500_000s) anchor to guest CLOCK_MONOTONIC (+5s)
+	// while preserving exact inter-frame sensor deltas (33.333ms).
+	const hostBase = int64(500_000_000_000_000)
+	ts0 := c.resolveGuestTimestampLocked(hostBase)
+	clk.nowNs += 35_000_000
+	ts1 := c.resolveGuestTimestampLocked(hostBase + 33_333_000)
+	if ts0 != 5_000_000_000 {
+		t.Fatalf("ts0 = %d, want 5000000000", ts0)
+	}
+	if ts1 != 5_033_333_000 {
+		t.Fatalf("ts1 = %d, want 5033333000", ts1)
+	}
 }

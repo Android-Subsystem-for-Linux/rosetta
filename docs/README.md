@@ -137,14 +137,14 @@ flowchart LR
 | [文件操作成本](results/filesystem.md) | decorfs 宿主存储层与 Sentry VFS `Shared`/`Exclusive` 真机微基准 |
 | [GPU 渲染、Vulkan、Zink 与 Box64 3D 实测](results/gpu.md) | `graphics` 9 项回归、`vkmark`/GFXBench 4.0 & 5.0、Turnip + Zink GL 4.6 与 Box64 3D 对照 |
 | [原生 Linux 桌面与重负载应用长稳实测](results/desktop.md) | 三大桌面验收、2D `wl_shm`、独占 KMS 混合模式与 Firefox/Chromium/VS Code/LibreOffice 长稳 |
-| [硬件视频编解码与零拷贝录屏实测](results/codec.md) | `CodecService` 1080p60 硬解/硬编、VA-API 0 跳转码、Wayland 零拷贝录屏与缺包静默回退 |
+| [硬件视频编解码与摄像头零拷贝实测](results/codec.md) | `CodecService` 1080p60 硬解/硬编、VA-API 0 跳转码、Wayland 零拷贝录屏、缺包回退与 `CameraService` 真机闭环 |
 | [音频性能与开销](results/audio.md) | AAudio MMAP Exclusive 延迟、无锁 Rewind、`memfd + srbchannel` A/B 与空闲归零 |
 | [网络性能与开销](results/network.md) | `hostinet`、`sandbox`、`netring` 网桥与端口发布 7 路径吞吐/延迟与分进程 CPU 归因 |
 
 ### 附录与待办
 
 - [Rosetta 看板娘与视觉设定](assets/mascot.md)：对外旗舰 App 视觉形象、色板与构建/文档素材归属边界。
-- [剩余真机验证盲区（`docs/todo/`）](todo/media-and-platform-gaps.md)：尚待在对应真机上补测并回填到 `docs/results/` 的 5 项验证盲区（全部补齐后删除）。
+- [剩余真机验证盲区（`docs/todo/`）](todo/media-and-platform-gaps.md)：尚待在对应真机上补测并回填到 `docs/results/` 的 4 项验证盲区（全部补齐后删除）。
 - [潜在可封装 Android 子系统清单（`docs/todo/`）](todo/android-subsystems.md)：面向未 Root 普通 App UID 的 10 个专题独立实现 Unit、权限/风险与推荐落地优先级。
 
 > 仓库协作规约与提交标准见 [AGENTS.md](../AGENTS.md)。

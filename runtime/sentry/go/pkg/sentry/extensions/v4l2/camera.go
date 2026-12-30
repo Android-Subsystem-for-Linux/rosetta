@@ -9,6 +9,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/internal/hostdev"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
+	"gvisor.dev/gvisor/pkg/sentry/ktime"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/waiter"
@@ -37,7 +38,8 @@ var camCaptureFormats = []camFmtDesc{
 // +stateify savable
 type CameraDevice struct {
 	deviceBase
-	info CameraInfo `state:"nosave"`
+	info  CameraInfo  `state:"nosave"`
+	clock ktime.Clock `state:"nosave"`
 }
 
 var _ vfs.Device = (*CameraDevice)(nil)
@@ -49,6 +51,7 @@ func NewCameraDevice(
 	info CameraInfo,
 	ensureHost EnsureHostFunc,
 	broker *hostdev.AhbBroker,
+	clock ktime.Clock,
 ) *CameraDevice {
 	if info.Name == "" {
 		info.Name = fmt.Sprintf("ASL Camera %d", info.CameraIndex)
@@ -60,7 +63,8 @@ func NewCameraDevice(
 			ensureHost: ensureHost,
 			broker:     broker,
 		},
-		info: info,
+		info:  info,
+		clock: clock,
 	}
 }
 
@@ -183,6 +187,11 @@ type cameraFD struct {
 
 	slots     []*cameraSlot `state:"nosave"`
 	doneSlots []uint32      `state:"nosave"`
+
+	hasBaseTS     bool  `state:"nosave"`
+	hostBaseNs    int64 `state:"nosave"`
+	guestBaseNs   int64 `state:"nosave"`
+	lastGuestTSNs int64 `state:"nosave"`
 }
 
 var _ vfs.FileDescriptionImpl = (*cameraFD)(nil)
@@ -207,6 +216,8 @@ func (c *cameraFD) Release(ctx context.Context) {
 	slots := c.slots
 	c.slots = nil
 	c.doneSlots = nil
+	c.hasBaseTS = false
+	c.lastGuestTSNs = 0
 	c.mu.Unlock()
 	for _, s := range slots {
 		s.closePendingFence()
@@ -237,6 +248,8 @@ func (c *cameraFD) stopStreamInternal(notify bool) *cameraClient {
 		}
 	}
 	c.doneSlots = nil
+	c.hasBaseTS = false
+	c.lastGuestTSNs = 0
 	c.mu.Unlock()
 	if notify {
 		c.wq.Notify(waiter.ReadableEvents)
@@ -281,7 +294,7 @@ func (c *cameraFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error
 				s.ref.bindMode(context.Background(), c.client, false, s.obj, c.width, c.height, c.fourcc, s.length)
 			}
 		}
-		if err := s.configureMMap(opts, 0); err != nil {
+		if err := s.configureMMap(opts); err != nil {
 			return err
 		}
 		c.hasCPUMmap = true
@@ -315,7 +328,7 @@ func (c *cameraFD) onFrameReady(ev camFrameReadyEvent) {
 	s.width = ev.width
 	s.height = ev.height
 	s.sequence = ev.sequence
-	s.timestampNs = ev.timestampNs
+	s.timestampNs = c.resolveGuestTimestampLocked(ev.timestampNs)
 	s.poolID = ev.poolID
 	s.bufID = ev.bufID
 	s.generation = ev.generation
@@ -325,6 +338,29 @@ func (c *cameraFD) onFrameReady(ev camFrameReadyEvent) {
 	c.doneSlots = append(c.doneSlots, ev.slotIndex)
 	c.mu.Unlock()
 	c.wq.Notify(waiter.ReadableEvents)
+}
+
+func (c *cameraFD) resolveGuestTimestampLocked(hostTSNs int64) int64 {
+	if c.dev.clock == nil {
+		return hostTSNs
+	}
+	nowNs := c.dev.clock.Now().Nanoseconds()
+	tsNs := nowNs
+	if hostTSNs > 0 {
+		if !c.hasBaseTS {
+			c.hasBaseTS = true
+			c.hostBaseNs = hostTSNs
+			c.guestBaseNs = nowNs
+		}
+		if delta := hostTSNs - c.hostBaseNs; delta >= 0 {
+			tsNs = c.guestBaseNs + delta
+		}
+	}
+	if tsNs <= c.lastGuestTSNs {
+		tsNs = c.lastGuestTSNs + 1_000
+	}
+	c.lastGuestTSNs = tsNs
+	return tsNs
 }
 
 func (c *cameraFD) onCameraError(err error) {

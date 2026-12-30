@@ -75,7 +75,7 @@ flowchart TB
 
 - **一次传句柄，逐帧传代次**：生产者通过 `AhbPoolSender` 与消费者 `AhbPoolReceiver`（如 `GraphicsService` 中的 `ImportedAhbStore`）建立持久缓冲池。物理 `AHardwareBuffer` 只在建池或扩容时通过侧通道传递一次；正常播放或录制时，每帧只需交换轻量的 `(pool_id, buf_id, generation)` 标识与 `acquire_fence`。
 - **多方释放围栏合并**：同一帧可能同时被多个消费者读取。各方返回的 `release_fence` 会通过内核 `SYNC_IOC_MERGE` 合并，等全部消费者都读完后，再交还给 `AImage_deleteAsync` 或帧池复用。
-- **同进程零跳转与宿主页对齐**：同进程内的 `/dev/video32 → /dev/video33` 转码直接命中 `LocalFrameStore`，跳过跨进程池传。V4L2 队列槽位、`NV12M` 平面偏移与 `mmap` 缓冲统一通过 `hostdev.HostPageRoundUp` 按宿主页大小（4 KiB / 16 KiB）对齐，详见[双宿主页与子页虚拟化](../execution/subpage-virtualization.md#layer-1-sentry-与-gvisor-双页兼容)。
+- **同进程零跳转与宿主页对齐**：同进程内的 `/dev/video32 → /dev/video33` 转码直接命中 `LocalFrameStore`，跳过跨进程池传。V4L2 队列槽位与 `mmap` 缓冲统一通过 `hostdev.HostPageRoundUp` 按宿主页大小（4 KiB / 16 KiB）对齐，详见[双宿主页与子页虚拟化](../execution/subpage-virtualization.md#layer-1-sentry-与-gvisor-双页兼容)。
 
 ### 硬件解码路径（`/dev/video32`）
 
@@ -107,7 +107,7 @@ flowchart TB
 | `LocalCodecFrameDmaBuf` | 同进程 `/dev/video32 → /dev/video33` 转码，直接读取 `LocalFrameStore`，零跨进程跳转 |
 | `PooledExternalDmaBuf` | `/dev/video0` 摄像头等外部硬件 AHB，通过 `AhbPoolReceiver` 直连 `EglBlitter` |
 | `GpuExportableDmaBuf` | Wayland 3D `ColorBuffer` 录屏：先快照 GPU 写围栏并通过 `KmsServer` 导出 AHB，在 `glDrawArrays` 之后、`eglSwapBuffers` 之前导出 `release_fence`，经 `ImportReadReleaseFenceFD` 回写给 `virtgpu` |
-| `CPUBackingDmaBuf` / `V4L2_MEMORY_MMAP` | 密封 `memfd` 的 `NV12`/`NV12M` 以及 6 种 32bpp 打包格式（`ABGR32`/`XBGR32`/`ARGB32`/`XRGB32`/`RGBA32`/`RGBX32`，对应 FourCC 为 `AR24`/`XR24`/`BA24`/`BX24`/`AB24`/`XB24`），经单 Pass GLES 上传（`GL_R8` + `GL_RG8` 或 RGBA swizzle） |
+| `CPUBackingDmaBuf` / `V4L2_MEMORY_MMAP` | 密封 `memfd` 的单平面 `NV12` 以及 6 种 32bpp 打包格式（`ABGR32`/`XBGR32`/`ARGB32`/`XRGB32`/`RGBA32`/`RGBX32`，对应 FourCC 为 `AR24`/`XR24`/`BA24`/`BX24`/`AB24`/`XB24`），经单 Pass GLES 上传（`GL_R8` + `GL_RG8` 或 RGBA swizzle） |
 
 - **队列、色彩、裁切与码流不变量**：
   - **并发调度与 Capture 槽位下限**：编码端同样采用非实时优先级（`priority = 1`）搭配 `operating-rate`，支持同机并发 1080p60 解编转码。`/dev/video33` 的 `V4L2_CID_MIN_BUFFERS_FOR_CAPTURE` 以及非零 `VIDIOC_REQBUFS(CAPTURE)` 强制不低于 16 槽（`encMinCaptureBufs = 16`），确保默认 FFmpeg `h264_v4l2m2m`/`hevc_v4l2m2m` 在收尾排空阶段零丢帧。

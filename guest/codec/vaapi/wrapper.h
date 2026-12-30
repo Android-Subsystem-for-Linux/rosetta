@@ -99,7 +99,6 @@ static const uint32_t ASL_V4L2_PIX_FMT_VP8 = V4L2_PIX_FMT_VP8;
 static const uint32_t ASL_V4L2_PIX_FMT_VP9 = V4L2_PIX_FMT_VP9;
 static const uint32_t ASL_V4L2_PIX_FMT_AV1 = V4L2_PIX_FMT_AV1;
 static const uint32_t ASL_V4L2_PIX_FMT_NV12 = V4L2_PIX_FMT_NV12;
-static const uint32_t ASL_V4L2_PIX_FMT_NV12M = V4L2_PIX_FMT_NV12M;
 static const uint32_t ASL_V4L2_PIX_FMT_P010 = V4L2_PIX_FMT_P010;
 static const uint32_t ASL_V4L2_PIX_FMT_ABGR32 = V4L2_PIX_FMT_ABGR32;
 static const uint32_t ASL_V4L2_PIX_FMT_XBGR32 = V4L2_PIX_FMT_XBGR32;

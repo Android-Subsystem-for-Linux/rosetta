@@ -52,11 +52,11 @@ class CameraDiscoveryTest {
         )
 
         val ordered = CameraDeviceDiscovery.orderCameras(raw)
-        assertEquals(listOf("0", "2", "1", "3", "10"), ordered.map { it.cameraId })
+        assertEquals(listOf("0", "1", "2", "3", "10"), ordered.map { it.cameraId })
         assertEquals(listOf(0u, 1u, 2u, 3u, 4u), ordered.map { it.info.cameraIndex })
         assertEquals("ASL Back Camera 1", ordered[0].info.name)
-        assertEquals("ASL Back Camera 2", ordered[1].info.name)
-        assertEquals("ASL Front Camera", ordered[2].info.name)
+        assertEquals("ASL Front Camera", ordered[1].info.name)
+        assertEquals("ASL Back Camera 2", ordered[2].info.name)
         assertEquals("ASL External Camera 1", ordered[3].info.name)
         assertEquals("ASL External Camera 2", ordered[4].info.name)
 
@@ -79,7 +79,11 @@ class CameraDiscoveryTest {
                 height = (step * 90).toUInt(),
                 maxFps = 30u,
             )
-        } + listOf(NativeCameraSize(1280u, 720u, 60u))
+        } + listOf(
+            NativeCameraSize(1280u, 720u, 60u),
+            NativeCameraSize(640u, 480u, 30u),
+            NativeCameraSize(1920u, 1080u, 30u),
+        )
 
         val ordered = CameraDeviceDiscovery.orderCameras(
             listOf(
@@ -98,6 +102,8 @@ class CameraDiscoveryTest {
         assertEquals(1280u, ordered[0].info.sizes[0].width)
         assertEquals(720u, ordered[0].info.sizes[0].height)
         assertEquals(60u, ordered[0].info.sizes[0].maxFps)
+        assertTrue(ordered[0].info.sizes.any { it.width == 1920u && it.height == 1080u })
+        assertTrue(ordered[0].info.sizes.any { it.width == 640u && it.height == 480u })
     }
 
     @Test

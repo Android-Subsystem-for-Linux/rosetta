@@ -143,7 +143,7 @@ func installDevices(k *kernel.Kernel, opts kernelOptions, runtimeOpts RuntimeOpt
 		}
 	}
 
-	v4l2Nodes, codecActive, err := registerV4L2Devices(vfsObj, opts.codecSocket, opts.cameraSocket, ensureCodec, ensureCamera, out.ahbBroker)
+	v4l2Nodes, codecActive, err := registerV4L2Devices(k, vfsObj, opts.codecSocket, opts.cameraSocket, ensureCodec, ensureCamera, out.ahbBroker)
 	if err != nil {
 		return kernelDeviceSet{}, err
 	}
@@ -166,6 +166,7 @@ func installDevices(k *kernel.Kernel, opts kernelOptions, runtimeOpts RuntimeOpt
 }
 
 func registerV4L2Devices(
+	k *kernel.Kernel,
 	vfsObj *vfs.VirtualFilesystem,
 	codecSocket, cameraSocket string,
 	ensureCodec, ensureCamera v4l2.EnsureHostFunc,
@@ -206,7 +207,7 @@ func registerV4L2Devices(
 				if minor >= v4l2.DecoderMinor {
 					break
 				}
-				cam := v4l2.NewCameraDevice(cameraSocket, minor, info, ensureCamera, ahbBroker)
+				cam := v4l2.NewCameraDevice(cameraSocket, minor, info, ensureCamera, ahbBroker, k.MonotonicClock())
 				if err := cam.Register(vfsObj); err != nil {
 					return nil, false, fmt.Errorf("boot: 注册虚拟 V4L2 摄像头节点 video%d: %w", minor, err)
 				}

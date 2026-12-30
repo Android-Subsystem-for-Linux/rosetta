@@ -21,13 +21,12 @@ const (
 	codecAV1  = 5
 
 	pixfmtNV12   = 1
-	pixfmtNV12M  = 3
-	pixfmtABGR32 = 4
-	pixfmtXBGR32 = 5
-	pixfmtARGB32 = 6
-	pixfmtXRGB32 = 7
-	pixfmtRGBA32 = 8
-	pixfmtRGBX32 = 9
+	pixfmtABGR32 = 3
+	pixfmtXBGR32 = 4
+	pixfmtARGB32 = 5
+	pixfmtXRGB32 = 6
+	pixfmtRGBA32 = 7
+	pixfmtRGBX32 = 8
 
 	codecFlag10BitP010 = 1 << 0
 

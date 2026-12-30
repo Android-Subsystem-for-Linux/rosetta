@@ -30,6 +30,12 @@ internal object CameraDeviceDiscovery {
     private const val FALLBACK_W = 640u
     private const val FALLBACK_H = 480u
     private const val NANOS_PER_SECOND = 1_000_000_000L
+    private val STANDARD_SIZES: List<Pair<UInt, UInt>> = listOf(
+        PREFERRED_W to PREFERRED_H,
+        1920u to 1080u,
+        FALLBACK_W to FALLBACK_H,
+        320u to 240u,
+    )
 
     data class RawCameraEntry(
         val cameraId: String,
@@ -70,17 +76,31 @@ internal object CameraDeviceDiscovery {
     }
 
     /**
-     * Sorts discovered cameras strictly: rear (`BACK`) first, front (`FRONT`) second, then
-     * external / additional cameras, assigning sequential V4L2 `cameraIndex` values (`0, 1, ...`).
+     * Sorts discovered cameras deterministically: primary rear (`BACK`) at index 0, primary front
+     * (`FRONT`) at index 1, followed by additional rear/front lenses and external cameras so
+     * `/dev/video0` and `/dev/video1` stay stable on multi-lens phones.
      */
     fun orderCameras(entries: List<RawCameraEntry>): List<DiscoveredCamera> {
-        val sorted = entries.sortedWith(
-            compareBy(
-                { facingRank(it.facing) },
-                { it.cameraId.toIntOrNull() ?: Int.MAX_VALUE },
-                { it.cameraId },
-            ),
+        val byNumericId = compareBy<RawCameraEntry>(
+            { it.cameraId.toIntOrNull() ?: Int.MAX_VALUE },
+            { it.cameraId },
         )
+        val backs =
+            entries.filter { it.facing == CameraRotation.FACING_BACK }.sortedWith(byNumericId)
+        val fronts =
+            entries.filter { it.facing == CameraRotation.FACING_FRONT }.sortedWith(byNumericId)
+        val externals = entries
+            .filter {
+                it.facing != CameraRotation.FACING_BACK && it.facing != CameraRotation.FACING_FRONT
+            }
+            .sortedWith(byNumericId)
+
+        val sorted = ArrayList<RawCameraEntry>(entries.size)
+        backs.firstOrNull()?.let(sorted::add)
+        fronts.firstOrNull()?.let(sorted::add)
+        sorted.addAll(backs.drop(1))
+        sorted.addAll(fronts.drop(1))
+        sorted.addAll(externals)
         val facingTotals = sorted.groupingBy { it.facing }.eachCount()
         val facingSeen = HashMap<UInt, Int>()
 
@@ -218,20 +238,25 @@ internal object CameraDeviceDiscovery {
                 NativeCameraSize(FALLBACK_W, FALLBACK_H, DEFAULT_FPS),
             )
         }
-        val sorted = unique.values.sortedWith(
-            compareByDescending<NativeCameraSize> {
-                it.width == PREFERRED_W && it.height == PREFERRED_H
-            }.thenByDescending {
-                it.width.toLong() * it.height.toLong()
-            }.thenByDescending { it.width },
-        )
-        return sorted.take(MAX_WIRE_SIZES)
-    }
-
-    private fun facingRank(facing: UInt): Int = when (facing) {
-        CameraRotation.FACING_BACK -> 0
-        CameraRotation.FACING_FRONT -> 1
-        else -> 2
+        val preferred = ArrayList<NativeCameraSize>(MAX_WIRE_SIZES)
+        val pickedKeys = HashSet<Pair<UInt, UInt>>(STANDARD_SIZES.size)
+        for (std in STANDARD_SIZES) {
+            val match = unique[std]
+            if (match != null) {
+                preferred.add(match)
+                pickedKeys.add(std)
+            }
+        }
+        val remaining = unique.entries
+            .filter { it.key !in pickedKeys }
+            .map { it.value }
+            .sortedWith(
+                compareByDescending<NativeCameraSize> {
+                    it.width.toLong() * it.height.toLong()
+                }.thenByDescending { it.width },
+            )
+        preferred.addAll(remaining.take((MAX_WIRE_SIZES - preferred.size).coerceAtLeast(0)))
+        return preferred
     }
 
     private fun formatCameraName(facing: UInt, ordinal: Int, totalOfFacing: Int): String {

@@ -390,8 +390,8 @@ type queueSlot struct {
 	sequence   uint32
 }
 
-func (s *queueSlot) configureMMap(opts *memmap.MMapOpts, relOffset uint64) error {
-	if err := configureSlotMMap(opts, s.obj, relOffset); err != nil {
+func (s *queueSlot) configureMMap(opts *memmap.MMapOpts) error {
+	if err := configureSlotMMap(opts, s.obj, 0); err != nil {
 		return err
 	}
 	s.mapped = true

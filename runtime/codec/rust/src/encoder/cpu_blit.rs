@@ -10,7 +10,7 @@ use log::warn;
 use rustix::mm::ProtFlags;
 
 use crate::encoder::format::map_cpu_rgba_format;
-use crate::protocol::{PIXFMT_NV12, PIXFMT_NV12M};
+use crate::protocol::PIXFMT_NV12;
 
 /// Pre-registered read-only `V4L2_MEMORY_MMAP` encoder input slot.
 pub struct RegisteredOutputSlot {
@@ -67,7 +67,7 @@ pub fn blit_cpu_bytes(
     layout: CpuFrameLayout,
     pts_ns: i64,
 ) -> i32 {
-    let res = if layout.pixfmt == PIXFMT_NV12 || layout.pixfmt == PIXFMT_NV12M {
+    let res = if layout.pixfmt == PIXFMT_NV12 {
         blit_nv12_bytes(target, bytes, layout, pts_ns)
     } else if let Some(rgba_fmt) = map_cpu_rgba_format(layout.pixfmt) {
         blit_rgba_bytes(target, bytes, layout.stride_y, rgba_fmt, pts_ns)

@@ -235,9 +235,7 @@ fn probe_encoder_caps() -> EncCaps {
             break;
         }
         match fm.pixelformat {
-            f if f == sys::ASL_V4L2_PIX_FMT_NV12 || f == sys::ASL_V4L2_PIX_FMT_NV12M => {
-                out.inputs.nv12 = true;
-            }
+            f if f == sys::ASL_V4L2_PIX_FMT_NV12 => out.inputs.nv12 = true,
             f if f == sys::ASL_V4L2_PIX_FMT_ABGR32 => out.inputs.abgr32 = true,
             f if f == sys::ASL_V4L2_PIX_FMT_XBGR32 => out.inputs.xbgr32 = true,
             f if f == sys::ASL_V4L2_PIX_FMT_ARGB32 => out.inputs.argb32 = true,

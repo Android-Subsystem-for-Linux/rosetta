@@ -92,18 +92,11 @@ func (e *encoderFD) ioctlEnumFmt(ctx context.Context, io usermem.IO, addr hostar
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if isOutputType(bufType) {
-		mplane := isMplaneType(bufType)
-		var matched uint32
-		for _, f := range encInputFormats {
-			if f.mplane && !mplane {
-				continue
-			}
-			if matched == idx {
-				return writeFmtDesc(ctx, io, addr, buf[:], 0, f.fourcc, f.desc)
-			}
-			matched++
+		if int(idx) >= len(encInputFormats) {
+			return linuxerr.EINVAL
 		}
-		return linuxerr.EINVAL
+		f := encInputFormats[idx]
+		return writeFmtDesc(ctx, io, addr, buf[:], 0, f.fourcc, f.desc)
 	}
 	if isCaptureType(bufType) {
 		if int(idx) >= len(e.caps) {
@@ -180,11 +173,7 @@ func (e *encoderFD) ioctlGFmt(ctx context.Context, io usermem.IO, addr hostarch.
 	defer e.mu.Unlock()
 	switch {
 	case isOutputType(bufType):
-		fourcc := e.outFourCC
-		if !isMplaneType(bufType) && fourcc == pixFmtNV12M {
-			fourcc = pixFmtNV12
-		}
-		encodePixFmt(buf[:], bufType, e.outWidth, e.outHeight, fourcc, e.outStrideY, e.outSizeImage, e.color)
+		encodePixFmt(buf[:], bufType, e.outWidth, e.outHeight, e.outFourCC, e.outStrideY, e.outSizeImage, e.color)
 	case isCaptureType(bufType):
 		encodePixFmt(buf[:], bufType, e.capWidth, e.capHeight, e.capFourCC, 0, e.capSizeImage, e.color)
 	default:
@@ -221,9 +210,6 @@ func (e *encoderFD) setOrTryOutputFmtLocked(
 	}
 	fourcc := reqFourCC
 	if _, ok := encPixFmtToWire(fourcc); !ok {
-		fourcc = pixFmtNV12
-	}
-	if !isMplaneType(bufType) && fourcc == pixFmtNV12M {
 		fourcc = pixFmtNV12
 	}
 	c := e.activeCapLocked()
