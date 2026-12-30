@@ -467,23 +467,34 @@ pub const fn linux_fpe_to_ntstatus(si_code: u64) -> i32 {
     }
 }
 
-/// 与 `runtime/executor/rust/src/helpers/cpuid.rs` 一致的真实特性回报。
+/// 与 `runtime/executor/rust/src/helpers/cpuid.rs` 及 Wine 11.16 `include/winnt.h` `PF_*`
+/// 精确位号一致的真实特性回报（`PF_XSAVE_ENABLED=17`/`PF_AVX=39`/`PF_AVX2=40` 受 `disable_avx` 门控）。
 #[inline]
-pub const fn is_processor_feature_present(feature: u32, is_64bit: bool) -> u8 {
+pub const fn is_processor_feature_present(feature: u32, is_64bit: bool, disable_avx: bool) -> u8 {
     match feature {
-        2 | 3 | 6 | 8 | 10 | 12 | 13 | 23 | 36 | 37 | 38 => 1,
+        // CX8(2), MMX(3), SSE(6), RDTSC(8), SSE2(10), NX(12), SSE3(13), FASTFAIL(23),
+        // RDTSCP(32), SSSE3(36), SSE4.1(37), SSE4.2(38), BMI2(60)
+        2 | 3 | 6 | 8 | 10 | 12 | 13 | 23 | 32 | 36 | 37 | 38 | 60 => 1,
+        // CMPXCHG16B(14) 仅 64 位
         14 => is_64bit as u8,
+        // XSAVE(17), AVX(39), AVX2(40) 受 ASL_XTA64_DISABLE_AVX 门控
+        17 | 39 | 40 => (!disable_avx) as u8,
         _ => 0,
     }
 }
 
-/// 按 Wine `include/winternl.h` `CPU_FEATURE_*` 与 `shim` CPUID 模型填充 `SYSTEM_CPU_INFORMATION`
-/// （保留 Wine 预填的 `maximum_processors`；绝不虚报未实现的 `XSAVE`/`AVX`）。
-pub fn update_processor_information(info: &mut SystemCpuInformation, is_64bit: bool) {
+/// 按 Wine 11.16 `dlls/ntdll/unix/system.c` 与 `shim` CPUID 模型填充 `SYSTEM_CPU_INFORMATION`
+/// （保留 Wine 预填的 `maximum_processors`；32 位 `ProcessorFeatureBits` 中仅 `CPU_FEATURE_XSAVE`
+/// `0x0080_0000` / `KF_XSTATE` 受 `disable_avx` 门控，AVX/AVX2 由 `PF_AVX`/`PF_AVX2` 与 `CPUID` 广告）。
+pub fn update_processor_information(
+    info: &mut SystemCpuInformation,
+    is_64bit: bool,
+    disable_avx: bool,
+) {
     info.processor_architecture = if is_64bit { 9 } else { 0 };
     info.processor_level = 6;
     info.processor_revision = 0x4501;
-    // Wine include/winternl.h `CPU_FEATURE_*` 精确位定义：
+    // Wine / Windows `SYSTEM_CPU_INFORMATION.ProcessorFeatureBits`（`CPU_FEATURE_*`）精确位定义：
     const CPU_FEATURE_VME: u32 = 0x0000_0005;
     const CPU_FEATURE_TSC: u32 = 0x0000_0002;
     const CPU_FEATURE_CMOV: u32 = 0x0000_0008;
@@ -502,6 +513,7 @@ pub fn update_processor_information(info: &mut SystemCpuInformation, is_64bit: b
     const CPU_FEATURE_SSE3: u32 = 0x0008_0000;
     const CPU_FEATURE_CX128: u32 = 0x0010_0000;
     const CPU_FEATURE_PAE: u32 = 0x0020_0000;
+    const CPU_FEATURE_XSAVE: u32 = 0x0080_0000;
     const CPU_FEATURE_SSE41: u32 = 0x0100_0000;
     const CPU_FEATURE_SSE42: u32 = 0x0200_0000;
     const CPU_FEATURE_NX: u32 = 0x2000_0000;
@@ -525,9 +537,13 @@ pub fn update_processor_information(info: &mut SystemCpuInformation, is_64bit: b
         | CPU_FEATURE_SSE41
         | CPU_FEATURE_SSE42
         | CPU_FEATURE_NX;
-    info.processor_feature_bits = if is_64bit {
+    let mut bits = if is_64bit {
         COMMON_BITS | CPU_FEATURE_SEP | CPU_FEATURE_CX128
     } else {
         COMMON_BITS
     };
+    if !disable_avx {
+        bits |= CPU_FEATURE_XSAVE;
+    }
+    info.processor_feature_bits = bits;
 }

@@ -25,6 +25,7 @@ pub const STATUS_FLOAT_STACK_CHECK: i32 = 0xC000_0092u32 as i32;
 pub const STATUS_FLOAT_UNDERFLOW: i32 = 0xC000_0093u32 as i32;
 pub const STATUS_INTEGER_DIVIDE_BY_ZERO: i32 = 0xC000_0094u32 as i32;
 pub const STATUS_NO_MEMORY: i32 = 0xC000_0017u32 as i32;
+pub const STATUS_INVALID_PARAMETER: i32 = 0xC000_000Du32 as i32;
 pub const STATUS_ACCESS_DENIED: i32 = 0xC000_0022u32 as i32;
 pub const STATUS_UNSUCCESSFUL: i32 = 0xC000_0001u32 as i32;
 pub const STATUS_STACK_BUFFER_OVERRUN: i32 = 0xC000_0409u32 as i32;
@@ -48,12 +49,18 @@ pub const THREAD_BASIC_INFORMATION_CLASS: u32 = 0;
 pub const THREAD_WOW64_CONTEXT: u32 = 29;
 pub const SYSTEM_BASIC_INFORMATION_CLASS: u32 = 0;
 
-// TEB / PEB 偏移（64 位 Windows / Wine 稳定 ABI）
+// TEB / PEB / ProcessParameters / KUSER_SHARED_DATA 偏移（64 位 Windows / Wine 11.16 稳定 ABI）
 pub const TEB_PEB_OFFSET: usize = 0x060;
 pub const TEB_TLS_SLOTS_OFFSET: usize = 0x1480;
 pub const TEB_CHPE_V2_OFFSET: usize = 0x1788;
 pub const TEB_WOW_TEB_OFFSET: usize = 0x180c;
+pub const PEB_PROCESS_PARAMETERS_OFFSET: usize = 0x020;
 pub const PEB_EC_CODE_BITMAP_OFFSET: usize = 0x368;
+pub const PROCESS_PARAMETERS_ENVIRONMENT_OFFSET: usize = 0x080;
+pub const PROCESS_PARAMETERS_ENVIRONMENT_SIZE_OFFSET: usize = 0x3f0;
+pub const KUSER_SHARED_DATA_ADDR: usize = 0x7ffe_0000;
+pub const KUSER_SHARED_DATA_PROCESSOR_FEATURES_OFFSET: usize = 0x274;
+pub const PF_ARM_V83_LRCPC_INSTRUCTIONS_AVAILABLE: usize = 45;
 
 // WoW64 TLS 槽位（对齐 Wine winternl.h 与 wowbox64.c）
 pub const WOW64_TLS_CPURESERVED: usize = 1;
@@ -387,6 +394,7 @@ pub struct Wow64CpuReserved {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct SystemCpuInformation {
     pub processor_architecture: u16,
     pub processor_level: u16,

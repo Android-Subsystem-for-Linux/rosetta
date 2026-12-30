@@ -10,8 +10,8 @@
 use asl_abi_shim::{
     EXECUTION_ENTER, EXECUTION_ENTER_PACKED, EXECUTION_ISA_X64, EXECUTION_ISA_X86,
     EXECUTION_SEG_FS, EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL, EXECUTION_VIEW_MODE_X86,
-    EXECUTION_VIEW_VOLATILE_YMM, ExecutionEvent, ExecutionExit, ExecutionStateView,
-    decode_segment_load,
+    EXECUTION_VIEW_VOLATILE_YMM, ExecutionConfig, ExecutionEvent, ExecutionExit,
+    ExecutionStateView, decode_segment_load,
 };
 use core::{
     ptr,
@@ -186,12 +186,14 @@ fn main() {
 
         // 2. 通过 xta64_wine::xta64 原始 svc #0 挂载 /dev/xta64 执行映像。
         let va_limit = (bitmap_size as u64) << 15;
-        let image = xta64::open_prepare_map(
-            EXECUTION_ISA_X64 | EXECUTION_ISA_X86,
-            bitmap as u64,
-            va_limit,
-        )
-        .expect("open_prepare_map(/dev/xta64) failed");
+        let exec_cfg = ExecutionConfig {
+            isa: EXECUTION_ISA_X64 | EXECUTION_ISA_X86,
+            native_code_bitmap: bitmap as u64,
+            native_code_va_limit: va_limit,
+            ..ExecutionConfig::default()
+        };
+        let image =
+            xta64::open_prepare_map(&exec_cfg).expect("open_prepare_map(/dev/xta64) failed");
         let enter_packed = image + EXECUTION_ENTER_PACKED;
         let enter_std: EnterFn = core::mem::transmute(image + EXECUTION_ENTER);
 

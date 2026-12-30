@@ -1,23 +1,23 @@
 #![no_std]
 
 use asl_abi_shim::{
-    EXECUTION_ENTER_PACKED, EXECUTION_ISA_X64, EXECUTION_VIEW_VOLATILE_YMM, ExecutionExit,
-    ExecutionStateView,
+    EXECUTION_ENTER_PACKED, EXECUTION_ISA_X64, EXECUTION_VIEW_VOLATILE_YMM, ExecutionConfig,
+    ExecutionExit, ExecutionStateView,
 };
 use core::{
     ffi::c_void,
     mem::{offset_of, size_of},
     ptr,
-    sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 use xta64_wine::{
     abi::{
         Arm64EcThreadState, Arm64NtContext, ChpeV2CpuAreaInfo, ContextAmd64, ExceptionRecord,
         KiExceptionFrame, MEM_COMMIT, PEB_EC_CODE_BITMAP_OFFSET, STATUS_ACCESS_VIOLATION,
         STATUS_BREAKPOINT, STATUS_EMULATION_SYSCALL, STATUS_ILLEGAL_INSTRUCTION,
-        STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_SUCCESS, STATUS_UNSUCCESSFUL,
-        SYSTEM_BASIC_INFORMATION_CLASS, SystemBasicInformation, SystemCpuInformation,
-        TEB_CHPE_V2_OFFSET, TEB_PEB_OFFSET,
+        STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_INVALID_PARAMETER, STATUS_SUCCESS,
+        STATUS_UNSUCCESSFUL, SYSTEM_BASIC_INFORMATION_CLASS, SystemBasicInformation,
+        SystemCpuInformation, TEB_CHPE_V2_OFFSET, TEB_PEB_OFFSET,
     },
     convert::{
         arm64_exit_fault_to_state, export_amd64_xstate, import_amd64_xstate,
@@ -25,13 +25,14 @@ use xta64_wine::{
         load_arm64ec_entry_context, state_to_arm64_context, state_to_context_amd64,
         update_processor_information,
     },
-    ffi, pe, xta64,
+    env, ffi, pe, xta64,
 };
 
 const MAX_USER_VA_CAP: u64 = 1u64 << 47;
 
 static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
 static KI_USER_EXCEPTION_DISPATCHER: AtomicU64 = AtomicU64::new(0);
+static DISABLE_AVX: AtomicBool = AtomicBool::new(false);
 #[unsafe(no_mangle)]
 static ARM64EC_ENTER_PACKED: AtomicU64 = AtomicU64::new(0);
 #[unsafe(no_mangle)]
@@ -273,13 +274,26 @@ pub extern "system" fn ProcessInit() -> i32 {
         });
         KI_USER_EXCEPTION_DISPATCHER.store(resolved.unwrap_or(aux), Ordering::Release);
 
+        let Ok(runtime_cfg) = env::read_process_config() else {
+            return STATUS_INVALID_PARAMETER;
+        };
+        DISABLE_AVX.store(runtime_cfg.disable_avx, Ordering::Release);
+
         let va_limit = query_user_va_limit();
         ARM64EC_VA_LIMIT.store(va_limit, Ordering::Release);
         let bitmap = current_ec_bitmap();
         if bitmap == 0 {
             return STATUS_UNSUCCESSFUL;
         }
-        let Ok(base) = xta64::open_prepare_map(EXECUTION_ISA_X64, bitmap, va_limit) else {
+        let exec_cfg = ExecutionConfig {
+            isa: EXECUTION_ISA_X64,
+            tso_mode: runtime_cfg.tso_mode as u8,
+            cpu_features: runtime_cfg.cpu_features(),
+            native_code_bitmap: bitmap,
+            native_code_va_limit: va_limit,
+            ..ExecutionConfig::default()
+        };
+        let Ok(base) = xta64::open_prepare_map(&exec_cfg) else {
             return STATUS_UNSUCCESSFUL;
         };
         let stub = match xta64::alloc_rx_stub_page(0, &[(0, &[0xC3])]) {
@@ -428,14 +442,21 @@ pub extern "system" fn ResetToConsistentState(
 #[unsafe(no_mangle)]
 pub extern "system" fn UpdateProcessorInformation(info: *mut c_void) {
     if !info.is_null() {
+        let disable_avx = DISABLE_AVX.load(Ordering::Acquire);
         // SAFETY: Wine 按 `SYSTEM_CPU_INFORMATION` 布局传入非空指针。
-        unsafe { update_processor_information(&mut *info.cast::<SystemCpuInformation>(), true) };
+        unsafe {
+            update_processor_information(
+                &mut *info.cast::<SystemCpuInformation>(),
+                true,
+                disable_avx,
+            )
+        };
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn BTCpu64IsProcessorFeaturePresent(feature: u32) -> u8 {
-    is_processor_feature_present(feature, true)
+    is_processor_feature_present(feature, true, DISABLE_AVX.load(Ordering::Acquire))
 }
 
 #[unsafe(no_mangle)]

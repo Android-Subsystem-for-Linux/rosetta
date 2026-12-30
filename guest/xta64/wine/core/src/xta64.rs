@@ -63,17 +63,7 @@ unsafe fn syscall6(
 ///
 /// 成功返回映射基址（非零）；失败返回负的 Linux errno。
 #[cfg(any(target_arch = "aarch64", target_arch = "arm64ec"))]
-pub fn open_prepare_map(
-    isa: u32,
-    native_code_bitmap: u64,
-    native_code_va_limit: u64,
-) -> Result<usize, isize> {
-    let config = ExecutionConfig {
-        isa,
-        native_code_bitmap,
-        native_code_va_limit,
-        ..ExecutionConfig::default()
-    };
+pub fn open_prepare_map(config: &ExecutionConfig) -> Result<usize, isize> {
     // SAFETY: 参数均符合 Linux AArch64 openat/ioctl/mmap/close ABI，FD 在返回前全部关闭。
     unsafe {
         let dev = syscall6(
@@ -92,7 +82,7 @@ pub fn open_prepare_map(
             SYS_IOCTL,
             dev as usize,
             SHIM_PREPARE_EXECUTION as usize,
-            core::ptr::addr_of!(config) as usize,
+            core::ptr::from_ref(config) as usize,
             0,
             0,
             0,

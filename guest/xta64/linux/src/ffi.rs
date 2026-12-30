@@ -165,6 +165,26 @@ pub unsafe fn env_fast_round() -> libc::c_int {
     unsafe { (*core::ptr::addr_of!(box64::box64env)).dynarec_fastround }
 }
 
+/// `box64env.avx`（默认由 `interop/core.h` 设为 2；显式 `BOX64_AVX=0` 时为 0）。
+///
+/// # Safety
+///
+/// 同 [`env_log`]。
+pub unsafe fn env_avx() -> libc::c_int {
+    // SAFETY: 同 `env_log`。
+    unsafe { (*core::ptr::addr_of!(box64::box64env)).avx }
+}
+
+/// `box64env.dynarec_strongmem`（上游范围 `0..=4`，调用方钳位至 ABI `0..=3`）。
+///
+/// # Safety
+///
+/// 同 [`env_log`]。
+pub unsafe fn env_dynarec_strongmem() -> libc::c_int {
+    // SAFETY: 同 `env_log`。
+    unsafe { (*core::ptr::addr_of!(box64::box64env)).dynarec_strongmem }
+}
+
 /// `box64_wine`。
 ///
 /// # Safety

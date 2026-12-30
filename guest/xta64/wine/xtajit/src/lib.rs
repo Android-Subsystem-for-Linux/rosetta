@@ -2,37 +2,38 @@
 
 use asl_abi_shim::{
     EXECUTION_ENTER, EXECUTION_ISA_X86, EXECUTION_SEG_FS, EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL,
-    EXECUTION_VIEW_MODE_X86, ExecutionEvent, ExecutionExit, ExecutionStateView,
+    EXECUTION_VIEW_MODE_X86, ExecutionConfig, ExecutionEvent, ExecutionExit, ExecutionStateView,
     decode_segment_load,
 };
 use core::{
     ffi::c_void,
     mem::size_of,
     ptr,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use xta64_wine::{
     abi::{
         Arm64NtContext, CONTEXT_I386_FULL_EXT, CURRENT_PROCESS, ExceptionPointers, ExceptionRecord,
-        MEM_COMMIT, STATUS_ACCESS_DENIED, STATUS_ACCESS_VIOLATION, STATUS_BREAKPOINT,
-        STATUS_ILLEGAL_INSTRUCTION, STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_NO_MEMORY,
-        STATUS_SUCCESS, STATUS_UNSUCCESSFUL, SystemCpuInformation, TEB_TLS_SLOTS_OFFSET,
-        TEB_WOW_TEB_OFFSET, THREAD_BASIC_INFORMATION_CLASS, THREAD_WOW64_CONTEXT,
-        ThreadBasicInformation, WOW64_CPURESERVED_FLAG_RESET_STATE, WOW64_TLS_CPURESERVED,
-        WOW64_TLS_EMU, WOW64_TLS_ENTRY_CONTEXT, Wow64Context, Wow64CpuReserved, Wow64ThreadState,
+        MEM_COMMIT, STATUS_ACCESS_VIOLATION, STATUS_BREAKPOINT, STATUS_ILLEGAL_INSTRUCTION,
+        STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_INVALID_PARAMETER, STATUS_NO_MEMORY, STATUS_SUCCESS,
+        STATUS_UNSUCCESSFUL, SystemCpuInformation, TEB_TLS_SLOTS_OFFSET, TEB_WOW_TEB_OFFSET,
+        THREAD_BASIC_INFORMATION_CLASS, THREAD_WOW64_CONTEXT, ThreadBasicInformation,
+        WOW64_CPURESERVED_FLAG_RESET_STATE, WOW64_TLS_CPURESERVED, WOW64_TLS_EMU,
+        WOW64_TLS_ENTRY_CONTEXT, Wow64Context, Wow64CpuReserved, Wow64ThreadState,
     },
     convert::{
         consume_wow64_reset_state, interrupt_vector_to_ntstatus, is_processor_feature_present,
         linux_fpe_to_ntstatus, state_to_wow64_context, update_processor_information,
         with_paired_suspend,
     },
-    ffi, xta64,
+    env, ffi, xta64,
 };
 
 type EnterFn = unsafe extern "C" fn(*const ExecutionStateView) -> ExecutionEvent;
 
 static IMAGE_BASE: AtomicUsize = AtomicUsize::new(0);
 static BOP_PAGE: AtomicUsize = AtomicUsize::new(0);
+static DISABLE_AVX: AtomicBool = AtomicBool::new(false);
 
 const BOP_OFFSET: usize = 0x00;
 const UNIX_OFFSET: usize = 0x10;
@@ -178,8 +179,12 @@ pub extern "system" fn BTCpuProcessInit() -> i32 {
         return STATUS_SUCCESS;
     }
     const INT2E_RET: [u8; 3] = [0xCD, 0x2E, 0xC3];
-    // SAFETY: 在 <4 GiB 分配 1 页写入 `bopcode`/`unxcode`（`CD 2E C3`），并映射 `/dev/xta64` x86 映像。
+    // SAFETY: 解析 PEB 环境变量、在 <4 GiB 分配 1 页写入 `bopcode`/`unxcode`（`CD 2E C3`），并映射 `/dev/xta64` x86 映像。
     unsafe {
+        let Ok(runtime_cfg) = env::read_process_config() else {
+            return STATUS_INVALID_PARAMETER;
+        };
+        DISABLE_AVX.store(runtime_cfg.disable_avx, Ordering::Release);
         let page = match xta64::alloc_rx_stub_page(
             0x7fff_ffff,
             &[(BOP_OFFSET, &INT2E_RET), (UNIX_OFFSET, &INT2E_RET)],
@@ -191,7 +196,13 @@ pub extern "system" fn BTCpuProcessInit() -> i32 {
             }
             Err(status) => return status,
         };
-        let Ok(base) = xta64::open_prepare_map(EXECUTION_ISA_X86, 0, 0) else {
+        let exec_cfg = ExecutionConfig {
+            isa: EXECUTION_ISA_X86,
+            tso_mode: runtime_cfg.tso_mode as u8,
+            cpu_features: runtime_cfg.cpu_features(),
+            ..ExecutionConfig::default()
+        };
+        let Ok(base) = xta64::open_prepare_map(&exec_cfg) else {
             xta64::free_page(page);
             return STATUS_UNSUCCESSFUL;
         };
@@ -571,14 +582,21 @@ pub extern "system" fn BTCpuResetToConsistentState(ptrs: *mut c_void) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn BTCpuIsProcessorFeaturePresent(feature: u32) -> u8 {
-    is_processor_feature_present(feature, false)
+    is_processor_feature_present(feature, false, DISABLE_AVX.load(Ordering::Acquire))
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn BTCpuUpdateProcessorInformation(info: *mut c_void) {
     if !info.is_null() {
+        let disable_avx = DISABLE_AVX.load(Ordering::Acquire);
         // SAFETY: Wine 按 `SYSTEM_CPU_INFORMATION` 布局传入非空指针。
-        unsafe { update_processor_information(&mut *info.cast::<SystemCpuInformation>(), false) };
+        unsafe {
+            update_processor_information(
+                &mut *info.cast::<SystemCpuInformation>(),
+                false,
+                disable_avx,
+            )
+        };
     }
 }
 

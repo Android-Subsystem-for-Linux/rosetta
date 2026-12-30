@@ -2,9 +2,9 @@
 //! 设置申请支持 x86/x64 的映像并映射。映射在地址空间存续期间有效，fork 的子进程继承。
 
 use asl_abi_shim::{
-    EXECUTION_CALL, EXECUTION_ENTER, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, EXECUTION_ISA_X86,
-    ExecutionConfig, ExecutionEvent, ExecutionNanMode, ExecutionRoundMode, ExecutionStateView,
-    SHIM_PREPARE_EXECUTION,
+    EXECUTION_CALL, EXECUTION_CPU_DEFAULT, EXECUTION_CPU_DISABLE_AVX, EXECUTION_ENTER,
+    EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, EXECUTION_ISA_X86, ExecutionConfig, ExecutionEvent,
+    ExecutionNanMode, ExecutionRoundMode, ExecutionStateView, SHIM_PREPARE_EXECUTION,
 };
 use std::sync::OnceLock;
 
@@ -53,10 +53,20 @@ unsafe fn prepare() -> Entries {
             2 => ExecutionRoundMode::IntegerToFloat as u8,
             _ => ExecutionRoundMode::Native as u8,
         };
+        // Linux 默认对齐 Box64：BOX64_DYNAREC_STRONGMEM 默认 0（Relaxed），上游 0..=4 钳位至 0..=3；
+        // interop/core.h 默认置 BOX64_AVX=2，仅用户/box64rc 显式设 BOX64_AVX=0 才关闭 AVX 广告。
+        let tso_mode = crate::ffi::env_dynarec_strongmem().clamp(0, 3) as u8;
+        let cpu_features = if crate::ffi::env_avx() == 0 {
+            EXECUTION_CPU_DISABLE_AVX
+        } else {
+            EXECUTION_CPU_DEFAULT
+        };
         let config = ExecutionConfig {
             isa: EXECUTION_ISA_X64 | EXECUTION_ISA_X86,
             nan_mode,
             round_mode,
+            tso_mode,
+            cpu_features,
             bridge_cache: crate::bridges::cache_address() as u64,
             syscall_map: crate::syscalls::direct_map(),
             ..ExecutionConfig::default()

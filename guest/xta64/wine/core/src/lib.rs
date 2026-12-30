@@ -2,6 +2,7 @@
 
 pub mod abi;
 pub mod convert;
+pub mod env;
 pub mod pe;
 pub mod xta64;
 
@@ -240,12 +241,21 @@ mod tests {
 
     #[test]
     fn processor_features_match_shim_cpuid_model() {
-        assert_eq!(is_processor_feature_present(10, true), 1); // SSE2
-        assert_eq!(is_processor_feature_present(14, true), 1); // CMPXCHG16B on x64
-        assert_eq!(is_processor_feature_present(14, false), 0); // no CMPXCHG16B on x86
-        assert_eq!(is_processor_feature_present(38, true), 1); // SSE4.2
-        assert_eq!(is_processor_feature_present(39, true), 0); // AVX not yet advertised
+        assert_eq!(is_processor_feature_present(10, true, false), 1); // SSE2
+        assert_eq!(is_processor_feature_present(14, true, false), 1); // CMPXCHG16B on x64
+        assert_eq!(is_processor_feature_present(14, false, false), 0); // no CMPXCHG16B on x86
+        assert_eq!(is_processor_feature_present(32, true, true), 1); // RDTSCP always on
+        assert_eq!(is_processor_feature_present(38, true, false), 1); // SSE4.2
+        assert_eq!(is_processor_feature_present(60, false, true), 1); // BMI2 always on
+        // XSAVE(17) / AVX(39) / AVX2(40) 受 disable_avx 门控
+        for feat in [17, 39, 40] {
+            assert_eq!(is_processor_feature_present(feat, true, false), 1);
+            assert_eq!(is_processor_feature_present(feat, false, false), 1);
+            assert_eq!(is_processor_feature_present(feat, true, true), 0);
+            assert_eq!(is_processor_feature_present(feat, false, true), 0);
+        }
 
+        const CPU_FEATURE_XSAVE: u32 = 0x0080_0000;
         let mut info = SystemCpuInformation {
             processor_architecture: 0,
             processor_level: 0,
@@ -253,24 +263,35 @@ mod tests {
             maximum_processors: 8,
             processor_feature_bits: 0,
         };
-        update_processor_information(&mut info, true);
+        update_processor_information(&mut info, true, false);
         assert_eq!(info.processor_architecture, 9);
         assert_eq!(info.maximum_processors, 8);
-        // 确认上报 SSE4.1/SSE4.2/NX/CX128/SEP，且绝不虚报未实现的 XSAVE(0x0080_0000)/AVX(0x4000_0000)。
         assert_ne!(info.processor_feature_bits & 0x0100_0000, 0); // SSE4.1
         assert_ne!(info.processor_feature_bits & 0x0200_0000, 0); // SSE4.2
         assert_ne!(info.processor_feature_bits & 0x2000_0000, 0); // NX
         assert_ne!(info.processor_feature_bits & 0x0010_0000, 0); // CX128
         assert_ne!(info.processor_feature_bits & 0x0000_1000, 0); // SEP
-        assert_eq!(info.processor_feature_bits & 0x0080_0000, 0); // no XSAVE
-        assert_eq!(info.processor_feature_bits & 0x4000_0000, 0); // no AVX
+        assert_eq!(
+            info.processor_feature_bits & CPU_FEATURE_XSAVE,
+            CPU_FEATURE_XSAVE
+        );
+        // bit 30/31 为 KF_GLOBAL_32BIT_{EXECUTE,NOEXECUTE}，不得误用于 AVX/AVX2。
+        assert_eq!(info.processor_feature_bits & 0xc000_0000, 0);
+
+        let mut info_no_avx = info;
+        update_processor_information(&mut info_no_avx, true, true);
+        assert_eq!(info_no_avx.processor_feature_bits & CPU_FEATURE_XSAVE, 0);
 
         let mut info32 = info;
-        update_processor_information(&mut info32, false);
+        update_processor_information(&mut info32, false, false);
         assert_eq!(info32.processor_architecture, 0);
         assert_eq!(info32.processor_feature_bits & 0x0000_1000, 0); // no SEP on x86
         assert_eq!(info32.processor_feature_bits & 0x0010_0000, 0); // no CX128 on x86
-        assert_eq!(info32.processor_feature_bits & 0x0080_0000, 0); // no XSAVE
+        assert_eq!(
+            info32.processor_feature_bits & CPU_FEATURE_XSAVE,
+            CPU_FEATURE_XSAVE
+        );
+        assert_eq!(info32.processor_feature_bits & 0xc000_0000, 0);
     }
 
     #[test]
