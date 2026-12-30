@@ -329,6 +329,32 @@ class UnusedSymbolsTest {
         }
     }
 
+    @Test
+    fun persistentWorkerPropagatesVirtualMachineError() {
+        val req = buildJsonObject {
+            put("requestId", 7)
+            putJsonArray("arguments") { add("--dummy") }
+        }
+        val ndjson = "$req\n"
+        val outBytes = ByteArrayOutputStream()
+        var caught: VirtualMachineError? = null
+        try {
+            SymbolIndexerMain.runWorkerLoop(
+                ByteArrayInputStream(ndjson.toByteArray(StandardCharsets.UTF_8)),
+                PrintStream(outBytes, true, StandardCharsets.UTF_8),
+            ) {
+                throw OutOfMemoryError("simulated OOM")
+            }
+        } catch (e: VirtualMachineError) {
+            caught = e
+        }
+        assertTrue(
+            "Expected VirtualMachineError to propagate, got $caught",
+            caught is OutOfMemoryError,
+        )
+        assertTrue("Worker must not emit a normal response on OOM", outBytes.size() == 0)
+    }
+
     private fun analyzeFiles(vararg files: Pair<String, String>): List<String> {
         val workDir = Files.createTempDirectory("unused-symbols-test-")
         try {

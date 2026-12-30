@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import pathlib
 import re
 
@@ -43,6 +44,8 @@ _QODANA_URL_RE = re.compile(
 _SQLITE_AMALGAMATION_URL_RE = re.compile(r"/sqlite-amalgamation-(\d+)\.zip$")
 _SQLITE_AMALGAMATION_PREFIX_RE = re.compile(r"^sqlite-amalgamation-(\d+)$")
 _SQLITE_SPEEDTEST1_URL_RE = re.compile(r"/sqlite/sqlite/version-([^/]+)/test/speedtest1\.c$")
+_DOCKER_ARG_RE = re.compile(r"^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)=(.+?)\s*$")
+_REMOTE_DEPS_FACTS_KEY = "//bazel/rules:remote_deps.bzl%remote_deps"
 
 
 def _sqlite_amalgamation_code(version: str) -> str | None:
@@ -254,11 +257,80 @@ def _check_maven_call(
                     )
 
 
+def check_qodana_dockerfile_sync(
+    dockerfile_path: pathlib.Path,
+    versions_path: pathlib.Path,
+    lock_path: pathlib.Path,
+    errors: list[str],
+    versions: dict[str, str] | None = None,
+) -> None:
+    """Verifies QODANA_URL and QODANA_SHA256 in the RBE Qodana Dockerfile stay synced."""
+    if versions is None:
+        versions_tree = ast.parse(
+            versions_path.read_text(encoding="utf-8"), filename=str(versions_path)
+        )
+        versions = _parse_bzl_string_constants(versions_tree)
+
+    docker_args: dict[str, str] = {}
+    for line in dockerfile_path.read_text(encoding="utf-8").splitlines():
+        if match := _DOCKER_ARG_RE.match(line):
+            docker_args[match.group(1)] = match.group(2).strip().strip('"').strip("'")
+
+    qodana_url = docker_args.get("QODANA_URL")
+    qodana_sha = docker_args.get("QODANA_SHA256")
+    if not qodana_url:
+        errors.append(f"{dockerfile_path}: missing ARG QODANA_URL")
+    else:
+        url_match = _QODANA_URL_RE.search(qodana_url)
+        if not url_match:
+            errors.append(f"{dockerfile_path}: QODANA_URL={qodana_url!r} does not match Qodana URL")
+        else:
+            dir_ver, file_ver = url_match.groups()
+            _require_eq(
+                versions,
+                versions_path,
+                dockerfile_path,
+                "ARG QODANA_URL dir",
+                dir_ver,
+                "QODANA_MAJOR_VERSION",
+                errors,
+            )
+            _require_eq(
+                versions,
+                versions_path,
+                dockerfile_path,
+                "ARG QODANA_URL artifact",
+                file_ver,
+                "QODANA_BUILD",
+                errors,
+            )
+
+    if not qodana_sha:
+        errors.append(f"{dockerfile_path}: missing ARG QODANA_SHA256")
+    elif qodana_url:
+        lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
+        remote_facts = lock_data.get("facts", {}).get(_REMOTE_DEPS_FACTS_KEY, {})
+        locked_sha = remote_facts.get(qodana_url) if isinstance(remote_facts, dict) else None
+        if not locked_sha:
+            errors.append(
+                f"{dockerfile_path}: QODANA_URL={qodana_url!r} not found in {lock_path} "
+                f"facts[{_REMOTE_DEPS_FACTS_KEY!r}]"
+            )
+        elif qodana_sha.lower() != str(locked_sha).lower():
+            errors.append(
+                f"{dockerfile_path}: ARG QODANA_SHA256={qodana_sha!r} drifts from "
+                f"{lock_path} locked SHA-256 {locked_sha!r} for {qodana_url}"
+            )
+
+
 def check_android_versions_sync(
     module_path: pathlib.Path,
     versions_path: pathlib.Path,
     errors: list[str],
     module_files: list[tuple[pathlib.Path, str, ast.Module]] | None = None,
+    *,
+    qodana_dockerfile: pathlib.Path | None = None,
+    lock_path: pathlib.Path | None = None,
 ) -> None:
     versions_tree = ast.parse(
         versions_path.read_text(encoding="utf-8"), filename=str(versions_path)
@@ -320,3 +392,11 @@ def check_android_versions_sync(
             f"QODANA_MAJOR_VERSION={versions.get('QODANA_MAJOR_VERSION')!r}, "
             f"QODANA_BUILD={versions.get('QODANA_BUILD')!r}"
         )
+
+    if qodana_dockerfile is not None:
+        if lock_path is None:
+            errors.append(f"{qodana_dockerfile}: lock_path is required to verify QODANA_SHA256")
+        else:
+            check_qodana_dockerfile_sync(
+                qodana_dockerfile, versions_path, lock_path, errors, versions=versions
+            )

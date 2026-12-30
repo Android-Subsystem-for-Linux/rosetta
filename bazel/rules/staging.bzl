@@ -51,3 +51,18 @@ def collect_staged_entries(files_dict, trees_dict, context = ""):
         inputs = inputs,
         validations = validations,
     )
+
+def _file_paths_manifest_impl(ctx):
+    out = ctx.actions.declare_file(ctx.attr.out if ctx.attr.out else ctx.label.name + ".json")
+    paths = sorted({f.short_path: True for f in ctx.files.srcs}.keys())
+    ctx.actions.write(out, json.encode_indent(paths, indent = "  ") + "\n")
+    return [DefaultInfo(files = depset([out]))]
+
+file_paths_manifest = rule(
+    implementation = _file_paths_manifest_impl,
+    doc = "Emits a sorted JSON list of short_paths for all files provided by `srcs`.",
+    attrs = {
+        "srcs": attr.label_list(allow_files = True, mandatory = True),
+        "out": attr.string(default = ""),
+    },
+)

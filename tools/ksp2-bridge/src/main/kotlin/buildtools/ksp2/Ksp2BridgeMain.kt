@@ -9,6 +9,7 @@ import com.google.devtools.ksp.processing.SymbolProcessorProvider
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.PrintStream
 import java.net.URLClassLoader
@@ -34,7 +35,16 @@ object Ksp2BridgeMain {
     @JvmStatic
     fun main(rawArgs: Array<String>) {
         if (rawArgs.size == 1 && rawArgs[0] == "--persistent_worker") {
-            runPersistentWorker()
+            try {
+                runWorkerLoop(System.`in`, System.out)
+            } catch (e: VirtualMachineError) {
+                try {
+                    e.printStackTrace(System.err)
+                } catch (_: Throwable) {
+                    // Best-effort diagnostics before terminating the unhealthy JVM.
+                }
+                exitProcess(1)
+            }
             exitProcess(0)
         }
         runOnce(BridgeSupport.expandArgs(rawArgs))
@@ -42,9 +52,12 @@ object Ksp2BridgeMain {
         exitProcess(0)
     }
 
-    private fun runPersistentWorker() {
-        val realOut = System.out
-        val reader = BufferedReader(InputStreamReader(System.`in`, StandardCharsets.UTF_8))
+    internal fun runWorkerLoop(
+        input: InputStream,
+        realOut: PrintStream,
+        handler: (List<String>) -> Unit = ::runOnce,
+    ) {
+        val reader = BufferedReader(InputStreamReader(input, StandardCharsets.UTF_8))
         while (true) {
             val line = reader.readLine()?.trim() ?: break
             if (line.isEmpty()) continue
@@ -54,17 +67,21 @@ object Ksp2BridgeMain {
             val captured = ByteArrayOutputStream()
             val captureStream = PrintStream(captured, true, StandardCharsets.UTF_8)
             var exitCode = 0
+            val prevOut = System.out
             val prevErr = System.err
             System.setOut(captureStream)
             System.setErr(captureStream)
             try {
-                runOnce(BridgeSupport.expandArgs(reqArgs))
+                handler(BridgeSupport.expandArgs(reqArgs))
+            } catch (e: VirtualMachineError) {
+                // Let OOM / JVM-level failures terminate the worker so Bazel restarts a clean JVM.
+                throw e
             } catch (t: Throwable) {
                 captureStream.print(t.stackTraceToString())
                 exitCode = 1
             } finally {
                 captureStream.flush()
-                System.setOut(realOut)
+                System.setOut(prevOut)
                 System.setErr(prevErr)
             }
             val output = captured.toString(StandardCharsets.UTF_8)

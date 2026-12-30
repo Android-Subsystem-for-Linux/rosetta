@@ -25,6 +25,15 @@ def main(argv: list[str] | None = None) -> None:
         default=[],
         help="Workspace dev dependency group whose transitive uv.lock closure must provide pure-Python wheels.",
     )
+    parser.add_argument(
+        "--qodana-dockerfile",
+        type=pathlib.Path,
+        default=None,
+        help=(
+            "Optional RBE Qodana Dockerfile whose QODANA_URL/QODANA_SHA256 must match "
+            "android_versions.bzl and MODULE.bazel.lock."
+        ),
+    )
     parser.add_argument("paths", nargs="+")
     args = parser.parse_args(argv)
     paths: list[str] = args.paths
@@ -58,7 +67,12 @@ def main(argv: list[str] | None = None) -> None:
 
     if len(paths) > 4:
         android_versions_sync.check_android_versions_sync(
-            module_path, pathlib.Path(paths[4]), errors, module_files
+            module_path,
+            pathlib.Path(paths[4]),
+            errors,
+            module_files,
+            qodana_dockerfile=args.qodana_dockerfile,
+            lock_path=pathlib.Path(paths[1]) if len(paths) > 1 else None,
         )
 
     if len(paths) > 6:

@@ -8,21 +8,21 @@ required `sqlite3_*` symbol in `_SQLITE_REQUIRED_EXPORTS` is declared in `sqlite
 
 from __future__ import annotations
 
-import os
 import pathlib
 import re
-import subprocess
 import sys
 
-_SECTION_RE = re.compile(
-    r"^\s*\[\s*(\d+)\]\s+\S+\s+\S+\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)"
-)
+from elftools.elf.elffile import ELFFile
+from elftools.elf.sections import SymbolTableSection
+from python.runfiles import runfiles
 
 
 def _resolve_runfile(raw: str) -> pathlib.Path:
-    runfiles_dir = os.environ.get("RUNFILES_DIR") or os.environ.get("TEST_SRCDIR")
-    if runfiles_dir:
-        return pathlib.Path(runfiles_dir) / raw
+    rf = runfiles.Create()
+    if rf is not None:
+        located = rf.Rlocation(raw)
+        if located:
+            return pathlib.Path(located)
     return pathlib.Path(raw)
 
 
@@ -34,53 +34,35 @@ def _expected_version_number(version: str) -> str:
     return str(major * 1_000_000 + minor * 1_000 + patch)
 
 
-def _read_so_sqlite_version(readelf_path: pathlib.Path, so_path: pathlib.Path) -> str:
-    dynsym_out = subprocess.check_output(
-        [str(readelf_path), "--dyn-syms", "-W", str(so_path)],
-        text=True,
-    )
-    sym_vaddr: int | None = None
-    sym_size: int | None = None
-    sym_shndx: int | None = None
-    for line in dynsym_out.splitlines():
-        parts = line.split()
-        if len(parts) < 8:
-            continue
-        sym_name = parts[7].split("@", 1)[0]
-        if sym_name == "sqlite3_version" and parts[6].isdigit():
-            sym_vaddr = int(parts[1], 16)
-            sym_size = int(parts[2], 0)
-            sym_shndx = int(parts[6])
-            break
-    if sym_vaddr is None or sym_size is None or sym_shndx is None:
-        raise ValueError(f"{so_path}: exported symbol 'sqlite3_version' not found")
-
-    sec_out = subprocess.check_output(
-        [str(readelf_path), "-S", "-W", str(so_path)],
-        text=True,
-    )
-    sec_addr: int | None = None
-    sec_off: int | None = None
-    sec_size: int | None = None
-    for line in sec_out.splitlines():
-        match = _SECTION_RE.match(line)
-        if match and int(match.group(1)) == sym_shndx:
-            sec_addr = int(match.group(2), 16)
-            sec_off = int(match.group(3), 16)
-            sec_size = int(match.group(4), 16)
-            break
-    if sec_addr is None or sec_off is None or sec_size is None:
-        raise ValueError(f"{so_path}: section [{sym_shndx}] for 'sqlite3_version' not found")
-
-    rel = sym_vaddr - sec_addr
-    if rel < 0 or sym_size <= 0 or rel + sym_size > sec_size:
-        raise ValueError(
-            f"{so_path}: sqlite3_version bounds (vaddr=0x{sym_vaddr:x}, size={sym_size}) "
-            f"outside section [{sym_shndx}] (addr=0x{sec_addr:x}, size=0x{sec_size:x})"
-        )
-    file_off = sec_off + rel
+def _read_so_sqlite_version(so_path: pathlib.Path) -> str:
     with so_path.open("rb") as fh:
-        fh.seek(file_off)
+        elf = ELFFile(fh)
+        dynsym = elf.get_section_by_name(".dynsym")
+        if not isinstance(dynsym, SymbolTableSection):
+            raise ValueError(f"{so_path}: missing .dynsym section")
+        sym_vaddr: int | None = None
+        sym_size: int | None = None
+        sym_shndx: int | None = None
+        for sym in dynsym.iter_symbols():
+            if sym.name == "sqlite3_version" and isinstance(sym["st_shndx"], int):
+                sym_vaddr = int(sym["st_value"])
+                sym_size = int(sym["st_size"])
+                sym_shndx = int(sym["st_shndx"])
+                break
+        if sym_vaddr is None or sym_size is None or sym_shndx is None:
+            raise ValueError(f"{so_path}: exported symbol 'sqlite3_version' not found")
+
+        sec = elf.get_section(sym_shndx)
+        sec_addr = int(sec["sh_addr"])
+        sec_off = int(sec["sh_offset"])
+        sec_size = int(sec["sh_size"])
+        rel = sym_vaddr - sec_addr
+        if rel < 0 or sym_size <= 0 or rel + sym_size > sec_size:
+            raise ValueError(
+                f"{so_path}: sqlite3_version bounds (vaddr=0x{sym_vaddr:x}, size={sym_size}) "
+                f"outside section [{sym_shndx}] (addr=0x{sec_addr:x}, size=0x{sec_size:x})"
+            )
+        fh.seek(sec_off + rel)
         raw = fh.read(sym_size)
     if len(raw) != sym_size or b"\x00" not in raw:
         raise ValueError(f"{so_path}: invalid sqlite3_version payload {raw!r}")
@@ -88,10 +70,10 @@ def _read_so_sqlite_version(readelf_path: pathlib.Path, so_path: pathlib.Path) -
 
 
 def main() -> int:
-    if len(sys.argv) < 5:
+    if len(sys.argv) < 4:
         print(
             "usage: sqlite_header_abi_test.py <expected_version> <sqlite3.h> "
-            "<libsqliteJni.so> <llvm-readelf> [required_exports...]",
+            "<libsqliteJni.so> [required_exports...]",
             file=sys.stderr,
         )
         return 2
@@ -100,8 +82,7 @@ def main() -> int:
     expected_version_number = _expected_version_number(expected_version)
     header_path = _resolve_runfile(sys.argv[2])
     so_path = _resolve_runfile(sys.argv[3])
-    readelf_path = _resolve_runfile(sys.argv[4])
-    required_symbols = [s for s in sys.argv[5:] if s.startswith("sqlite3_")]
+    required_symbols = [s for s in sys.argv[4:] if s.startswith("sqlite3_")]
 
     header = header_path.read_text(encoding="utf-8")
     ver_match = re.search(r'#define\s+SQLITE_VERSION\s+"([^"]+)"', header)
@@ -121,7 +102,7 @@ def main() -> int:
         )
         return 1
 
-    so_version = _read_so_sqlite_version(readelf_path, so_path)
+    so_version = _read_so_sqlite_version(so_path)
     if so_version != expected_version or so_version != header_version:
         print(
             "libsqliteJni.so version mismatch: "

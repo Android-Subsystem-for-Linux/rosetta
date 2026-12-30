@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from python.runfiles import runfiles
+
 from bazel.lint import (
     android_versions_sync,
     dep_policy,
@@ -830,6 +832,168 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
             any("missing :kt_srcs" in e and "//tools/missing" in e for e in errors),
             errors,
         )
+
+    def test_kotlin_analysis_sync_rejects_uncovered_kt_file_in_existing_kt_srcs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tool_ok.BUILD.bazel").write_text(
+                'filegroup(name = "kt_srcs", srcs = ["src/main/kotlin/Ok.kt"])\n',
+                encoding="utf-8",
+            )
+            manifest = root / "manifest.json"
+            manifest.write_text(
+                json.dumps({"tool_ok.BUILD.bazel": "tools/ok/BUILD.bazel"}),
+                encoding="utf-8",
+            )
+            layout = root / "layout_manifest.json"
+            layout.write_text(
+                json.dumps(
+                    {
+                        "files": [
+                            "tools/ok/src/main/kotlin/Ok.kt",
+                            "tools/ok/src/test/kotlin/MissedTest.kt",
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            kt_srcs_manifest = root / "kt_srcs_manifest.json"
+            kt_srcs_manifest.write_text(
+                json.dumps(["tools/ok/src/main/kotlin/Ok.kt"]),
+                encoding="utf-8",
+            )
+            targets_bzl = root / "kotlin_analysis_targets.bzl"
+            targets_bzl.write_text("KOTLIN_ANALYSIS_TARGETS = []\n", encoding="utf-8")
+            lint_build = root / "lint.BUILD.bazel"
+            lint_build.write_text(
+                '_SHARD = ["//tools/ok:kt_srcs"]\n'
+                'ktlint_test(name = "ktlint_tools_test", srcs = _SHARD)\n',
+                encoding="utf-8",
+            )
+            errors = kotlin_analysis_sync_test.check_sync(
+                manifest, targets_bzl, lint_build, layout, kt_srcs_manifest
+            )
+        self.assertTrue(
+            any("tools/ok/src/test/kotlin/MissedTest.kt" in e for e in errors),
+            errors,
+        )
+
+    def test_qodana_dockerfile_sync_detects_url_and_sha_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            versions = root / "android_versions.bzl"
+            versions.write_text(
+                'QODANA_MAJOR_VERSION = "2026.3"\nQODANA_BUILD = "263.8789.51"\n',
+                encoding="utf-8",
+            )
+            url = "https://download.jetbrains.com/qodana/2026.3/qodana-QDJVMC-263.8789.51.tar.gz"
+            lock = root / "MODULE.bazel.lock"
+            lock.write_text(
+                json.dumps(
+                    {
+                        "facts": {
+                            "//bazel/rules:remote_deps.bzl%remote_deps": {
+                                url: "aaa111",
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ok_df = root / "Dockerfile.ok"
+            ok_df.write_text(
+                f"FROM scratch\nARG QODANA_URL={url}\nARG QODANA_SHA256=aaa111\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            android_versions_sync.check_qodana_dockerfile_sync(ok_df, versions, lock, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            bad_sha_df = root / "Dockerfile.badsha"
+            bad_sha_df.write_text(
+                f"FROM scratch\nARG QODANA_URL={url}\nARG QODANA_SHA256=bbb222\n",
+                encoding="utf-8",
+            )
+            bad_sha_errors: list[str] = []
+            android_versions_sync.check_qodana_dockerfile_sync(
+                bad_sha_df, versions, lock, bad_sha_errors
+            )
+            self.assertTrue(
+                any("QODANA_SHA256" in e and "bbb222" in e for e in bad_sha_errors),
+                bad_sha_errors,
+            )
+
+            bad_ver_df = root / "Dockerfile.badver"
+            bad_ver_df.write_text(
+                "FROM scratch\n"
+                "ARG QODANA_URL=https://download.jetbrains.com/qodana/2026.2/qodana-QDJVMC-262.1.2.tar.gz\n"
+                "ARG QODANA_SHA256=aaa111\n",
+                encoding="utf-8",
+            )
+            bad_ver_errors: list[str] = []
+            android_versions_sync.check_qodana_dockerfile_sync(
+                bad_ver_df, versions, lock, bad_ver_errors
+            )
+            self.assertTrue(
+                any("QODANA_MAJOR_VERSION" in e for e in bad_ver_errors), bad_ver_errors
+            )
+            self.assertTrue(any("QODANA_BUILD" in e for e in bad_ver_errors), bad_ver_errors)
+
+    def test_go_lint_gotags_match_source_build(self) -> None:
+        rf = runfiles.Create()
+        self.assertIsNotNone(rf)
+        assert rf is not None
+        manifest_rloc = os.environ["STARLARK_MANIFEST"]
+        manifest_path_str = rf.Rlocation(manifest_rloc)
+        self.assertIsNotNone(manifest_path_str)
+        assert manifest_path_str is not None
+        manifest_path = Path(manifest_path_str)
+
+        manifest: dict[str, str] = json.loads(manifest_path.read_text(encoding="utf-8"))
+        rel_to_path = {rel: manifest_path.parent / staged for staged, rel in manifest.items()}
+        specs: list[dict[str, str]] = json.loads(os.environ["GOTAGS_SYNC_SPEC"])
+        self.assertTrue(specs, "GOTAGS_SYNC_SPEC must declare at least one gotags sync contract")
+
+        for spec in specs:
+            source_build = rel_to_path[spec["source_build"]]
+            source_var = spec["source_var"]
+            lint_build = rel_to_path[spec["lint_build"]]
+            lint_target = spec["lint_target"]
+
+            source_tree = ast.parse(
+                source_build.read_text(encoding="utf-8"), filename=str(source_build)
+            )
+            source_tags: list[str] | None = None
+            for stmt in source_tree.body:
+                if (
+                    isinstance(stmt, ast.Assign)
+                    and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Name)
+                    and stmt.targets[0].id == source_var
+                ):
+                    source_tags = ast.literal_eval(stmt.value)
+            self.assertIsNotNone(source_tags, f"Missing {source_var} in {spec['source_build']}")
+
+            lint_tree = ast.parse(lint_build.read_text(encoding="utf-8"), filename=str(lint_build))
+            lint_tags: list[str] | None = None
+            for stmt in lint_tree.body:
+                if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)):
+                    continue
+                call = stmt.value
+                if isinstance(call.func, ast.Name) and call.func.id == "golangci_lint_test":
+                    name_kw = next((kw.value for kw in call.keywords if kw.arg == "name"), None)
+                    if isinstance(name_kw, ast.Constant) and name_kw.value == lint_target:
+                        gotags_kw = next(
+                            (kw.value for kw in call.keywords if kw.arg == "gotags"), None
+                        )
+                        self.assertIsNotNone(gotags_kw)
+                        assert gotags_kw is not None
+                        lint_tags = ast.literal_eval(gotags_kw)
+            self.assertEqual(
+                lint_tags,
+                source_tags,
+                f"{lint_target}.gotags drifted from {spec['source_build']} {source_var}",
+            )
 
 
 if __name__ == "__main__":

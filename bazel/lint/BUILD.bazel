@@ -3,6 +3,7 @@ load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 load("//bazel/rules:kotlin_inspect.bzl", "kotlin_inspect_shards")
 load("//bazel/rules:kotlin_unused_symbols.bzl", "kotlin_unused_symbols_test")
+load("//bazel/rules:staging.bzl", "file_paths_manifest")
 load(":format.bzl", "buildifier_test", "clang_format_test", "ruff_check_test", "ruff_format_test", "workspace_formatter")
 load(":kotlin_analysis_targets.bzl", "KOTLIN_ANALYSIS_TARGETS")
 load(":mypy.bzl", "mypy_test")
@@ -68,6 +69,7 @@ py_test(
         "--pure-python-member=asl-devtools-common",
         "--pure-python-member=devtools-cli",
         "--pure-python-dev-group=test",
+        "--qodana-dockerfile=$(rootpath //bazel/platforms:rbe_qodana/Dockerfile)",
         "$(rootpath //:MODULE.bazel)",
         "$(rootpath //:MODULE.bazel.lock)",
         "$(rootpath //:uv.lock)",
@@ -87,6 +89,7 @@ py_test(
         "//:uv.lock",
         "//bazel/overlays:gfxstream.MODULE.bazel",
         "//bazel/overlays:remote_deps.MODULE.bazel",
+        "//bazel/platforms:rbe_qodana/Dockerfile",
         "//bazel/toolchains:android_maven.MODULE.bazel",
         "//bazel/toolchains:android_versions.bzl",
         "//bazel/toolchains:deb_packages.MODULE.bazel",
@@ -313,99 +316,118 @@ golangci_lint_test(
     }),
 )
 
+_KTLINT_FRAMEWORK_SRCS = [
+    "//contracts/parcel/graphics:kt_srcs",
+    "//contracts/parcel/hosted:kt_srcs",
+    "//contracts/parcel/process:kt_srcs",
+    "//framework/binder/annotations:kt_srcs",
+    "//framework/binder/discovery:kt_srcs",
+    "//framework/binder/ksp:kt_srcs",
+    "//framework/binder/runtime:kt_srcs",
+    "//framework/container/kotlin/control:kt_srcs",
+    "//framework/container/kotlin/driver:kt_srcs",
+    "//framework/foundation/kotlin/core:kt_srcs",
+    "//framework/foundation/kotlin/io:kt_srcs",
+    "//framework/foundation/kotlin/net:kt_srcs",
+    "//framework/foundation/kotlin/uds:kt_srcs",
+    "//framework/gobind/kotlin:kt_srcs",
+    "//framework/grpcjsb/kotlin:kt_srcs",
+    "//framework/hilt:kt_srcs",
+    "//framework/process/api:kt_srcs",
+    "//framework/process/runtime:kt_srcs",
+    "//framework/startup/annotations:kt_srcs",
+    "//framework/startup/core:kt_srcs",
+    "//framework/startup/hilt:kt_srcs",
+    "//framework/startup/ksp:kt_srcs",
+]
+
+_KTLINT_RUNTIME_SRCS = [
+    "//runtime/audio/kotlin:kt_srcs",
+    "//runtime/bluetooth/kotlin:kt_srcs",
+    "//runtime/camera/kotlin:kt_srcs",
+    "//runtime/codec/kotlin:kt_srcs",
+    "//runtime/engine/kotlin/api:kt_srcs",
+    "//runtime/engine/kotlin/core:kt_srcs",
+    "//runtime/executor/kotlin:kt_srcs",
+    "//runtime/graphics/kotlin/api:kt_srcs",
+    "//runtime/graphics/kotlin/client:kt_srcs",
+    "//runtime/graphics/kotlin/server:kt_srcs",
+    "//runtime/inference/kotlin/api:kt_srcs",
+    "//runtime/inference/kotlin/core:kt_srcs",
+    "//runtime/inference/kotlin/neuropilot:kt_srcs",
+    "//runtime/inference/kotlin/qnn:kt_srcs",
+    "//runtime/sentry/kotlin:kt_srcs",
+    "//runtime/tpm/kotlin:kt_srcs",
+]
+
+_KTLINT_APP_SRCS = [
+    "//app/base:kt_srcs",
+    "//app/benchmark:kt_srcs",
+    "//app/devtools:kt_srcs",
+    "//app/graphics:kt_srcs",
+    "//app/webui/kotlin:kt_srcs",
+]
+
+_KTLINT_DEVTOOLS_TESTS_SRCS = [
+    "//devtools/kotlin:kt_srcs",
+    "//tests/gobind/kotlin:kt_srcs",
+    "//tests/hilt:kt_srcs",
+    "//tests/hilt/base:kt_srcs",
+    "//tests/hilt/split:kt_srcs",
+    "//tests/split-smoke/base:kt_srcs",
+    "//tests/split-smoke/split:kt_srcs",
+]
+
+_KTLINT_TOOLS_SRCS = [
+    "//tools/apk-packer/aab:kt_srcs",
+    "//tools/apk-packer/apk:kt_srcs",
+    "//tools/apk-packer/feature-split:kt_srcs",
+    "//tools/apk-packer/zip-support:kt_srcs",
+    "//tools/bridge-common:kt_srcs",
+    "//tools/gobind/kotlin:kt_srcs",
+    "//tools/gradle-bridge:kt_srcs",
+    "//tools/hilt-bridge:kt_srcs",
+    "//tools/ksp2-bridge:kt_srcs",
+    "//tools/lint-bridge/android-lint:kt_srcs",
+    "//tools/lint-bridge/checks:kt_srcs",
+    "//tools/lint-bridge/mockable-jar:kt_srcs",
+    "//tools/lint-bridge/qodana:kt_srcs",
+    "//tools/lint-bridge/unused-symbols:kt_srcs",
+    "//tools/splash-portraits:kt_srcs",
+]
+
 ktlint_test(
     name = "ktlint_framework_test",
-    srcs = [
-        "//contracts/parcel/graphics:kt_srcs",
-        "//contracts/parcel/hosted:kt_srcs",
-        "//contracts/parcel/process:kt_srcs",
-        "//framework/binder/annotations:kt_srcs",
-        "//framework/binder/discovery:kt_srcs",
-        "//framework/binder/ksp:kt_srcs",
-        "//framework/binder/runtime:kt_srcs",
-        "//framework/container/kotlin/control:kt_srcs",
-        "//framework/container/kotlin/driver:kt_srcs",
-        "//framework/foundation/kotlin/core:kt_srcs",
-        "//framework/foundation/kotlin/io:kt_srcs",
-        "//framework/foundation/kotlin/net:kt_srcs",
-        "//framework/foundation/kotlin/uds:kt_srcs",
-        "//framework/gobind/kotlin:kt_srcs",
-        "//framework/grpcjsb/kotlin:kt_srcs",
-        "//framework/hilt:kt_srcs",
-        "//framework/process/api:kt_srcs",
-        "//framework/process/runtime:kt_srcs",
-        "//framework/startup/annotations:kt_srcs",
-        "//framework/startup/core:kt_srcs",
-        "//framework/startup/hilt:kt_srcs",
-        "//framework/startup/ksp:kt_srcs",
-    ],
+    srcs = _KTLINT_FRAMEWORK_SRCS,
 )
 
 ktlint_test(
     name = "ktlint_runtime_test",
-    srcs = [
-        "//runtime/audio/kotlin:kt_srcs",
-        "//runtime/bluetooth/kotlin:kt_srcs",
-        "//runtime/camera/kotlin:kt_srcs",
-        "//runtime/codec/kotlin:kt_srcs",
-        "//runtime/engine/kotlin/api:kt_srcs",
-        "//runtime/engine/kotlin/core:kt_srcs",
-        "//runtime/executor/kotlin:kt_srcs",
-        "//runtime/graphics/kotlin/api:kt_srcs",
-        "//runtime/graphics/kotlin/client:kt_srcs",
-        "//runtime/graphics/kotlin/server:kt_srcs",
-        "//runtime/inference/kotlin/api:kt_srcs",
-        "//runtime/inference/kotlin/core:kt_srcs",
-        "//runtime/inference/kotlin/neuropilot:kt_srcs",
-        "//runtime/inference/kotlin/qnn:kt_srcs",
-        "//runtime/sentry/kotlin:kt_srcs",
-        "//runtime/tpm/kotlin:kt_srcs",
-    ],
+    srcs = _KTLINT_RUNTIME_SRCS,
 )
 
 ktlint_test(
     name = "ktlint_app_test",
-    srcs = [
-        "//app/base:kt_srcs",
-        "//app/benchmark:kt_srcs",
-        "//app/devtools:kt_srcs",
-        "//app/graphics:kt_srcs",
-        "//app/webui/kotlin:kt_srcs",
-    ],
+    srcs = _KTLINT_APP_SRCS,
 )
 
 ktlint_test(
     name = "ktlint_devtools_tests_test",
-    srcs = [
-        "//devtools/kotlin:kt_srcs",
-        "//tests/gobind/kotlin:kt_srcs",
-        "//tests/hilt:kt_srcs",
-        "//tests/hilt/base:kt_srcs",
-        "//tests/hilt/split:kt_srcs",
-        "//tests/split-smoke/base:kt_srcs",
-        "//tests/split-smoke/split:kt_srcs",
-    ],
+    srcs = _KTLINT_DEVTOOLS_TESTS_SRCS,
 )
 
 ktlint_test(
     name = "ktlint_tools_test",
-    srcs = [
-        "//tools/apk-packer/aab:kt_srcs",
-        "//tools/apk-packer/apk:kt_srcs",
-        "//tools/apk-packer/feature-split:kt_srcs",
-        "//tools/apk-packer/zip-support:kt_srcs",
-        "//tools/bridge-common:kt_srcs",
-        "//tools/gobind/kotlin:kt_srcs",
-        "//tools/gradle-bridge:kt_srcs",
-        "//tools/hilt-bridge:kt_srcs",
-        "//tools/ksp2-bridge:kt_srcs",
-        "//tools/lint-bridge/android-lint:kt_srcs",
-        "//tools/lint-bridge/checks:kt_srcs",
-        "//tools/lint-bridge/mockable-jar:kt_srcs",
-        "//tools/lint-bridge/qodana:kt_srcs",
-        "//tools/lint-bridge/unused-symbols:kt_srcs",
-        "//tools/splash-portraits:kt_srcs",
-    ],
+    srcs = _KTLINT_TOOLS_SRCS,
+)
+
+file_paths_manifest(
+    name = "kt_srcs_manifest",
+    srcs = _KTLINT_FRAMEWORK_SRCS +
+           _KTLINT_RUNTIME_SRCS +
+           _KTLINT_APP_SRCS +
+           _KTLINT_DEVTOOLS_TESTS_SRCS +
+           _KTLINT_TOOLS_SRCS,
 )
 
 py_test(
@@ -416,7 +438,20 @@ py_test(
         ":format.py",
         "//:.golangci.yml",
         "//bazel/rules:golangci.bzl",
+        "@workspace_starlark//:manifest.json",
+        "@workspace_starlark//:srcs",
     ],
+    env = {
+        "GOTAGS_SYNC_SPEC": json.encode([
+            {
+                "source_build": "runtime/engine/go/BUILD.bazel",
+                "source_var": "_ENGINE_TAGS",
+                "lint_build": "bazel/lint/BUILD.bazel",
+                "lint_target": "go_android_engine_lint_test",
+            },
+        ]),
+        "STARLARK_MANIFEST": "$(rlocationpath @workspace_starlark//:manifest.json)",
+    },
     deps = [":lint_scripts_lib"],
 )
 
@@ -437,6 +472,7 @@ _PY_SCRIPT_TARGETS = [
     "//bazel/toolchains/qodana:py_srcs",
     "//bazel/toolchains/smoke:py_srcs",
     "//bindings/bluez:py_srcs",
+    "//bindings/sqlite:py_srcs",
     "//guest/graphics:py_srcs",
     "//guest/xta64/linux:py_srcs",
     "//tests/bench/gpu/gfxbench:py_srcs",
@@ -482,6 +518,8 @@ py_test(
         "$(rootpath @workspace_starlark//:manifest.json)",
         "--layout-manifest",
         "$(rootpath @workspace_starlark//:layout_manifest.json)",
+        "--kt-srcs-manifest",
+        "$(rootpath :kt_srcs_manifest)",
         "--targets-bzl",
         "$(rootpath :kotlin_analysis_targets.bzl)",
         "--lint-build",
@@ -490,6 +528,7 @@ py_test(
     data = [
         ":BUILD.bazel",
         ":kotlin_analysis_targets.bzl",
+        ":kt_srcs_manifest",
         "@workspace_starlark//:layout_manifest.json",
         "@workspace_starlark//:manifest.json",
         "@workspace_starlark//:srcs",

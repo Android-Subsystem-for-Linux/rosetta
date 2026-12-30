@@ -135,6 +135,11 @@ cc_import(
     target_compatible_with = _ANDROID_ARM64,
 )
 
+filegroup(
+    name = "py_srcs",
+    srcs = ["sqlite_header_abi_test.py"],
+)
+
 # Strict three-way ABI version lock: sqlite3.h (from @bench_sqlite) == SQLITE_VERSION
 # (android_versions.bzl) == sqlite3_version embedded in libsqliteJni.so (androidx.sqlite:sqlite-bundled).
 py_test(
@@ -145,15 +150,16 @@ py_test(
         SQLITE_VERSION,
         "$(rlocationpath @bench_sqlite//:sqlite3.h)",
         "$(rlocationpath :sqlite_bundled_so)",
-        "$(rlocationpath //bazel/toolchains/ndk:llvm_readelf)",
     ] + _SQLITE_REQUIRED_EXPORTS,
     data = [
         ":sqlite_bundled_so",
-        "//bazel/toolchains/ndk:llvm_readelf",
-        "//bazel/toolchains/ndk:llvm_runtime_libs",
         "@bench_sqlite//:sqlite3.h",
     ],
     main = "sqlite_header_abi_test.py",
+    deps = [
+        "@host_pypi//pyelftools",
+        "@rules_python//python/runfiles",
+    ],
 )
 
 cc_library(

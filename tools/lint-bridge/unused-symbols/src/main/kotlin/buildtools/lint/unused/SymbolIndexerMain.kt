@@ -44,7 +44,16 @@ object SymbolIndexerMain {
     @JvmStatic
     fun main(rawArgs: Array<String>) {
         if (rawArgs.size == 1 && rawArgs[0] == "--persistent_worker") {
-            runWorkerLoop(System.`in`, System.out)
+            try {
+                runWorkerLoop(System.`in`, System.out)
+            } catch (e: VirtualMachineError) {
+                try {
+                    e.printStackTrace(System.err)
+                } catch (_: Throwable) {
+                    // Best-effort diagnostics before terminating the unhealthy JVM.
+                }
+                exitProcess(1)
+            }
             // IntelliJ Analysis API spawns non-daemon pooled threads; exit explicitly after EOF.
             exitProcess(0)
         }
@@ -59,7 +68,11 @@ object SymbolIndexerMain {
         exitProcess(code)
     }
 
-    internal fun runWorkerLoop(input: InputStream, realOut: PrintStream) {
+    internal fun runWorkerLoop(
+        input: InputStream,
+        realOut: PrintStream,
+        handler: (List<String>) -> Unit = ::runOnce,
+    ) {
         val reader = BufferedReader(InputStreamReader(input, StandardCharsets.UTF_8))
         while (true) {
             val line = reader.readLine()?.trim() ?: break
@@ -75,7 +88,10 @@ object SymbolIndexerMain {
             System.setOut(captureStream)
             System.setErr(captureStream)
             try {
-                runOnce(BridgeSupport.expandArgs(reqArgs))
+                handler(BridgeSupport.expandArgs(reqArgs))
+            } catch (e: VirtualMachineError) {
+                // Let OOM / JVM-level failures terminate the worker so Bazel restarts a clean JVM.
+                throw e
             } catch (t: Throwable) {
                 captureStream.print(t.stackTraceToString())
                 exitCode = 1
