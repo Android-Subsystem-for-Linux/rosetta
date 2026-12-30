@@ -91,7 +91,7 @@ var (
 		settingsCategorySurface("systembackups", "/settings/backups", "Backups", AccessScopeModeGlobalOnly, []string{PermSystemBackupsList, PermSystemBackupsRead}),
 		settingsCategorySurface("diagnostics", "/settings/diagnostics", "Diagnostics", AccessScopeModeGlobalOnly, []string{PermDiagnosticsRead}),
 		settingsCategorySurface("storage", "/settings/storage", "Storage & Limits", AccessScopeModeEnvPlusGlobal, []string{PermEnvironmentSettingsRead}),
-		settingsCategorySurface("docker", "/settings/docker", "Docker", AccessScopeModeEnvPlusGlobal, []string{PermEnvironmentSettingsRead}),
+		settingsCategorySurface("docker", "/settings/docker", "Docker Engine", AccessScopeModeEnvPlusGlobal, []string{PermEnvironmentSettingsRead}),
 		settingsCategorySurface("security", "/settings/security", "Security", AccessScopeModeEnvPlusGlobal, []string{PermEnvironmentSettingsRead}),
 		settingsCategorySurface("timeouts", "/settings/timeouts", "Timeouts", AccessScopeModeEnvPlusGlobal, []string{PermEnvironmentSettingsRead}),
 		settingsCategorySurface("activity", "/settings/activity", "Activity", AccessScopeModeEnvPlusGlobal, []string{PermEnvironmentSettingsRead}),

@@ -1,30 +1,28 @@
 <script lang="ts">
-	import DockerTab from '#lib/components/settings/environment/docker-tab.svelte';
-	import EnvironmentSettingsPage from '#lib/components/settings/environment/environment-settings-page.svelte';
+	import DockerSettingsView from '#lib/components/settings/docker/docker-settings-view.svelte';
+	import { setSettingsReadOnly } from '#lib/hooks/settings-form-context.js';
+	import { useEnvironmentSettingsScope } from '#lib/hooks/use-environment-settings-scope.svelte.js';
+	import { SettingsPageLayout } from '#lib/layouts/index.js';
 	import { m } from '#lib/paraglide/messages.js';
+	import { isLocalRosettaEnvironment } from '#lib/rosetta/bridge.js';
+	import { hasPermission } from '#lib/utils/auth.js';
+
+	const scope = useEnvironmentSettingsScope(() => []);
+	const showLocalDaemon = $derived(!scope.selectedId || isLocalRosettaEnvironment(scope.primaryId));
+	const envReadOnly = $derived(
+		scope.entries.some(
+			({ environment, settings }) => settings.readOnly || !hasPermission('environment-settings:update', environment.id)
+		)
+	);
+	setSettingsReadOnly(() => envReadOnly);
 </script>
 
-<EnvironmentSettingsPage
+<SettingsPageLayout
 	title={m.docker_title()}
 	description={m.settings_category_docker_description()}
-	keys={[
-		'defaultShell',
-		'defaultDeployPullPolicy',
-		'toolsImageRegistry',
-		'autoInjectEnv',
-		'composeHistoryLimit',
-		'pruneContainerMode',
-		'pruneContainerUntil',
-		'pruneImageMode',
-		'pruneImageUntil',
-		'pruneVolumeMode',
-		'pruneNetworkMode',
-		'pruneNetworkUntil',
-		'pruneBuildCacheMode',
-		'pruneBuildCacheUntil'
-	]}
+	showReadOnlyTag={envReadOnly && !showLocalDaemon}
 >
-	{#snippet content({ formInputs })}
-		<DockerTab {formInputs} />
+	{#snippet mainContent()}
+		<DockerSettingsView {scope} {envReadOnly} {showLocalDaemon} />
 	{/snippet}
-</EnvironmentSettingsPage>
+</SettingsPageLayout>

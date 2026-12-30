@@ -11,6 +11,7 @@
 		content: Snippet;
 		available?: boolean;
 		summary?: string;
+		showSectionTitles?: boolean;
 	}
 	let { panels }: { panels: Panel[] } = $props();
 	let selected = $state(0);
@@ -63,7 +64,7 @@
 					id="{uid}-{i}"
 					class={active !== i
 						? 'hidden has-[[aria-invalid=true]]:block'
-						: showSidebar
+						: showSidebar && !panel.showSectionTitles
 							? '[&_[data-section-title]]:sr-only'
 							: undefined}
 				>

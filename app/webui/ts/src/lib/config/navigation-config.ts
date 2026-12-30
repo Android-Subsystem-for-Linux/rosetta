@@ -7,7 +7,6 @@ import {
 	ApiKeyIcon,
 	NotificationsIcon,
 	DashboardIcon,
-	EnvironmentsIcon,
 	ProjectsIcon,
 	RegistryIcon,
 	ContainersIcon,
@@ -202,20 +201,15 @@ export const navigationItems: NavigationSections = {
 					icon: PaletteIcon
 				},
 				{
-					title: m.rosetta_engine_title(),
-					url: resolve('/(app)/settings/engine'),
-					icon: EnvironmentsIcon
+					title: m.docker_title(),
+					url: resolve('/(app)/settings/docker'),
+					icon: DockerBrandIcon,
+					accessSurfaceId: 'settings.category.docker'
 				},
 				{
 					title: m.rosetta_graphics_title(),
 					url: resolve('/(app)/settings/graphics'),
 					icon: GpuIcon
-				},
-				{
-					title: m.docker_title(),
-					url: resolve('/(app)/settings/docker'),
-					icon: DockerBrandIcon,
-					accessSurfaceId: 'settings.category.docker'
 				},
 				{
 					title: m.storage_limits(),

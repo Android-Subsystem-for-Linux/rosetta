@@ -17,6 +17,6 @@
 
 ## 保留与裁剪边界
 
-- **保留**：本机单环境（`environmentId="0"`）容器/镜像/BuildKit/Compose/GitOps、Trivy（`docker.sock` 扫描）、Copacetic、Rustic/两阶段恢复、11 渠道出站通知、`metrics-sampler` 与 11 个 Francis 工作流；统一 `/settings` 5 分组设置（`toolsImageRegistry` 保留并在 `/settings/docker` 可见，`/agents/0` 保留本机环境详情与功能开关）；省电默认 `pollingEnabled=false`、`vulnerabilityThreatIntelEnabled=false`。
+- **保留**：本机单环境（`environmentId="0"`）容器/镜像/BuildKit/Compose/GitOps、Trivy（`docker.sock` 扫描）、Copacetic、Rustic/两阶段恢复、11 渠道出站通知、`metrics-sampler` 与 11 个 Francis 工作流；统一 `/settings` 5 分组设置（`/settings/docker` 整合本机内置 `dockerd` 状态/端口绑定/镜像加速与环境运行/拉取/定时清理，含 `toolsImageRegistry`，无独立 `/settings/engine`；`/agents/0` 保留本机环境详情与功能开关）；省电默认 `pollingEnabled=false`、`vulnerabilityThreatIntelEnabled=false`。
 - **已裁剪（勿恢复）**：`pkg/system/gpu.go`、远程多节点反向隧道（`pkg/agent`/`enrollment`/`tunnel.proto`）、入站 Webhooks、`environment-health`/`docker-client-refresh`、PostgreSQL、Podman/Swarm、SelfUpgrader、LDAP/OIDC/Passkey、OpenTelemetry、`internal/appimages`（白标/PWA/Favicon）、`internal/apikey`、`internal/group`、多用户/角色管理与认证设置路由、`/login` 与 `/logout`、`/system` 与 `/account` 顶层入口（已统一并入 `/settings` 5 分组）。
 - 保留上游 BSD-3-Clause [LICENSE.upstream](LICENSE.upstream)。

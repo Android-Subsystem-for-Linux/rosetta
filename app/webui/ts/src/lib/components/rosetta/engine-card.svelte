@@ -29,7 +29,7 @@
 {/snippet}
 
 <a
-	href={resolve('/(app)/settings/engine')}
+	href={resolve('/(app)/settings/docker')}
 	onclick={onNavigate}
 	data-testid="rosetta-engine-card"
 	class="block rounded-2xl border border-border/80 bg-card p-4 shadow-(--surface-highlight) transition-all duration-150 ease-out active:scale-[0.985] active:bg-muted/60"
@@ -39,7 +39,7 @@
 			class={['size-2.5 shrink-0 rounded-full ring-2 ring-background', engine.online ? 'bg-success' : 'bg-warning']}
 			aria-hidden="true"
 		></span>
-		<span class="text-sm font-semibold tracking-tight">{m.rosetta_engine_title()}</span>
+		<span class="text-sm font-semibold tracking-tight">{m.docker_title()}</span>
 		<span class="truncate text-xs text-muted-foreground">
 			{engine.online ? m.common_running() : m.rosetta_engine_connecting()}
 		</span>

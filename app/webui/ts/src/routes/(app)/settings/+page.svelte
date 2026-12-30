@@ -9,7 +9,7 @@
 	let { data }: PageProps = $props();
 
 	const appearanceUrl = resolve('/(app)/settings/appearance');
-	const engineUrl = resolve('/(app)/settings/engine');
+	const dockerUrl = resolve('/(app)/settings/docker');
 	const graphicsUrl = resolve('/(app)/settings/graphics');
 	const appUrl = resolve('/(app)/settings/app');
 	const diagnosticsUrl = resolve('/(app)/settings/diagnostics');
@@ -29,9 +29,8 @@
 			id: 'runtime',
 			title: m.settings_group_runtime(),
 			urls: [
-				engineUrl,
+				dockerUrl,
 				graphicsUrl,
-				resolve('/(app)/settings/docker'),
 				resolve('/(app)/settings/storage'),
 				resolve('/(app)/settings/builds')
 			]
@@ -64,14 +63,13 @@
 	]}
 	navOnlyDescriptions={{
 		[appearanceUrl]: m.settings_appearance_description,
-		[engineUrl]: m.rosetta_engine_description,
 		[graphicsUrl]: m.rosetta_graphics_description,
 		[appUrl]: m.rosetta_app_modules_description,
 		[diagnosticsUrl]: m.diagnostics_description
 	}}
 	localSearchKeywords={{
 		[appearanceUrl]: m.settings_search_keywords_appearance,
-		[engineUrl]: m.settings_search_keywords_engine,
+		[dockerUrl]: m.settings_search_keywords_docker,
 		[graphicsUrl]: m.settings_search_keywords_graphics,
 		[appUrl]: m.settings_search_keywords_app,
 		[diagnosticsUrl]: m.settings_search_keywords_diagnostics

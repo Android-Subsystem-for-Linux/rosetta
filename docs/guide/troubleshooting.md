@@ -29,7 +29,7 @@ flowchart TD
 | 安装 APK 后容器消失 | 包管理器覆盖安装会重启应用；部署前先停止容器 |
 | 命令中途断线 | 首次业务 `Start` 发出去后不会自动重试，避免重复启动容器；请先用 `list` 或 `state` 核对当前状态，见[DevTools 协议](../subsystems/devtools/protocol.md) |
 | 启动页超时（45 s）或弹错误卡 | 展开错误卡复制原始异常信息，重点排查 `engine`/`:webui` 启动、本地随机端口与 `rosetta_gate` 鉴权以及 `/data` 剩余空间 |
-| 镜像拉取失败或 `docker --context asl` 断连 | 点底部状态栏「引擎」进入「设置 → 容器引擎」查 `daemon.json` 镜像源与联网/VPN 规则；重启宿主机 `devtools docker` 重建转发 |
+| 镜像拉取失败或 `docker --context asl` 断连 | 点底部状态栏「引擎」进入「设置 → Docker 引擎」查 `daemon.json` 镜像源与联网/VPN 规则；重启宿主机 `devtools docker` 重建转发 |
 | 切回 App 后 WebView 短暂模糊或重载 | Android 在后台回收了渲染进程，App 会自动用模糊底图平滑重建；恢复失败时点重试即可，后台容器不受影响 |
 
 ---

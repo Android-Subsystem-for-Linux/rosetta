@@ -45,7 +45,7 @@
 		</span>
 
 		<a
-			href={resolve('/(app)/settings/engine')}
+			href={resolve('/(app)/settings/docker')}
 			class="rounded-full bg-primary/14 px-2.5 py-0.5 font-sans text-2xs font-semibold text-primary-text transition-colors hover:bg-primary/22 active:scale-96"
 		>
 			{m.rosetta_engine_shortcut()}
