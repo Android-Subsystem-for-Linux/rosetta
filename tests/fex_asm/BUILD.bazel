@@ -1,0 +1,133 @@
+load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test", "rust_test")
+load("//bazel/rules:qemu_test.bzl", "qemu_aarch64_test")
+load(":fex_corpus.bzl", "fex_asm_corpus")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "py_srcs",
+    srcs = ["assemble.py"],
+)
+
+filegroup(
+    name = "rust_srcs",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+py_binary(
+    name = "assemble",
+    srcs = ["assemble.py"],
+    main = "assemble.py",
+)
+
+fex_asm_corpus(
+    name = "fex_corpus",
+    asm_32_srcs = ["@fex_src//:asm_32_srcs"],
+    asm_64_srcs = ["@fex_src//:asm_64_srcs"],
+    disabled_lists = ["@fex_src//:disabled_lists"],
+    includes = [
+        "@fex_src//:asm_32_includes",
+        "@fex_src//:asm_64_includes",
+    ],
+    includes_dir_marker = "@fex_src//:unittests/ASM/Includes/checkprecision.mac",
+)
+
+filegroup(
+    name = "fex_corpus_bin",
+    srcs = [":fex_corpus"],
+    output_group = "bin",
+)
+
+filegroup(
+    name = "fex_corpus_manifest",
+    srcs = [":fex_corpus"],
+    output_group = "manifest",
+)
+
+# 纯静态宿主机 InstCount 回归守卫（无需 QEMU，验证热点 x64/x86 指令编译体积上限）。
+rust_test(
+    name = "inst_count_test",
+    size = "small",
+    srcs = ["src/inst_count.rs"],
+    crate_name = "fex_inst_count",
+    edition = "2024",
+    deps = [
+        "//runtime/executor/rust:shim",
+    ],
+)
+
+rust_binary(
+    name = "fex_asm_runner",
+    srcs = [
+        "src/corpus.rs",
+        "src/guest_mem.rs",
+        "src/main.rs",
+        "src/runner.rs",
+    ],
+    crate_name = "fex_asm_runner",
+    data = [
+        ":baseline_xfail.json",
+        ":fex_corpus_bin",
+        ":fex_corpus_manifest",
+    ],
+    edition = "2024",
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        "//bazel/platforms:gnu",
+    ],
+    deps = [
+        "//runtime/executor/rust:shim",
+        "@crates//:libc",
+        "@crates//:linux-raw-sys",
+        "@crates//:rustix",
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
+)
+
+qemu_aarch64_test(
+    name = "fex_asm_harness",
+    size = "medium",
+    src = ":fex_asm_runner",
+    compilation_mode = "opt",
+    shard_count = 8,
+    test_args = [
+        "--manifest",
+        "tests/fex_asm/fex_corpus.json",
+        "--bin",
+        "tests/fex_asm/fex_corpus.bin",
+        "--xfail",
+        "tests/fex_asm/baseline_xfail.json",
+    ],
+    use_gnu_sysroot = True,
+)
+
+# 诊断报告目标：单分片输出当前全部 x86-64-v3 缺失指令与不匹配统计清单（manual，不阻断 CI）。
+qemu_aarch64_test(
+    name = "fex_asm_report",
+    size = "large",
+    src = ":fex_asm_runner",
+    compilation_mode = "opt",
+    tags = ["manual"],
+    test_args = [
+        "--manifest",
+        "tests/fex_asm/fex_corpus.json",
+        "--bin",
+        "tests/fex_asm/fex_corpus.bin",
+        "--report",
+    ],
+    use_gnu_sysroot = True,
+)
+
+rust_clippy_test(
+    name = "fex_asm_clippy_host_test",
+    targets = [":inst_count_test"],
+)
+
+rust_clippy_test(
+    name = "fex_asm_clippy_arm64_test",
+    platform = "//bazel/platforms:linux_arm64_gnu",
+    targets = [":fex_asm_runner"],
+)

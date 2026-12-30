@@ -13,6 +13,7 @@ exports_files([
     "box64_tests_manifest.py",
     "box64_wrapped.bzl",
     "expat.BUILD.bazel",
+    "fex_src.BUILD.bazel",
     "gfxstream.MODULE.bazel",
     "glm.BUILD.bazel",
     "gvisor_upstream.bzl",

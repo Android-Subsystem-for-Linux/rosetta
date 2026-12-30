@@ -140,6 +140,7 @@ _RUST_2024_TARGETS = [
     "//runtime/graphics/rust/server:rust_srcs",
     "//runtime/inference/rust:rust_srcs",
     "//runtime/tpm/rust:rust_srcs",
+    "//tests/fex_asm:rust_srcs",
     "//tests/graphics:rust_srcs",
     "//tools/abi-codegen:rust_srcs",
     "//tools/ffi-lint:rust_srcs",
@@ -484,6 +485,7 @@ _PY_SCRIPT_TARGETS = [
     "//guest/graphics:py_srcs",
     "//guest/xta64/linux:py_srcs",
     "//tests/bench/gpu/gfxbench:py_srcs",
+    "//tests/fex_asm:py_srcs",
     "//tests/inference:py_script_srcs",
     "//tests/wine:py_srcs",
 ]

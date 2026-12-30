@@ -1,0 +1,37 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "LICENSE",
+    "unittests/ASM/Includes/checkprecision.mac",
+])
+
+filegroup(
+    name = "asm_64_srcs",
+    srcs = glob(["unittests/ASM/**/*.asm"]),
+)
+
+filegroup(
+    name = "asm_64_includes",
+    srcs = glob(["unittests/ASM/**/*.mac"]),
+)
+
+filegroup(
+    name = "asm_32_srcs",
+    srcs = glob(["unittests/32Bit_ASM/**/*.asm"]),
+)
+
+filegroup(
+    name = "asm_32_includes",
+    srcs = glob(
+        ["unittests/32Bit_ASM/**/*.mac"],
+        allow_empty = True,
+    ),
+)
+
+filegroup(
+    name = "disabled_lists",
+    srcs = [
+        "unittests/32Bit_ASM/Disabled_Tests",
+        "unittests/ASM/Disabled_Tests",
+    ],
+)
