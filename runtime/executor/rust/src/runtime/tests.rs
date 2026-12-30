@@ -272,6 +272,7 @@ pub(in crate::runtime) unsafe fn run(
             io::ErrorKind::Interrupted,
             "unexpected native control notice",
         )),
+        Stop::TsoUnaligned => Err(io::Error::other("unexpected TsoUnaligned stop")),
     }
 }
 

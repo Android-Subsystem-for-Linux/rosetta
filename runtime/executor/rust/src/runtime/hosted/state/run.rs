@@ -348,9 +348,9 @@ impl State {
                     match stop {
                         Stop::Fault(fault) => return self.complete_fault(context, fault),
                         Stop::Interrupted => {}
-                        Stop::Boundary(kind) => {
+                        other => {
                             return Err(io::Error::other(format!(
-                                "interrupt poll returned boundary: {kind:?}"
+                                "interrupt poll returned unexpected stop: {other:?}"
                             )));
                         }
                     }
@@ -376,6 +376,9 @@ impl State {
                 Err(error)
             }
             Stop::Boundary(_) => Ok(Some(context)),
+            Stop::TsoUnaligned => Err(io::Error::other(
+                "unexpected TsoUnaligned stop in hosted loop",
+            )),
         }
     }
 

@@ -39,15 +39,36 @@ pub struct Runner {
     memory: GuestMemory,
 }
 
+#[derive(Default)]
+struct RunSession {
+    cache: HashMap<u64, Arc<Executable>>,
+    smc_step: bool,
+    tso_unaligned_pcs: BTreeSet<u64>,
+}
+
 fn host_a64_features() -> A64Features {
-    // SAFETY: `getauxval(AT_HWCAP)` 仅读取当前进程只读辅助向量。
-    let hwcap = unsafe { libc::getauxval(libc::AT_HWCAP) };
+    // Linux arch/arm64/include/uapi/asm/hwcap.h：显式位掩码与 `shim` `runtime/arena.rs` 一致。
+    const HWCAP_LRCPC: u64 = 1 << 15;
+    const HWCAP_ILRCPC: u64 = 1 << 26;
+    const HWCAP2_LRCPC3: u64 = 1 << 46;
+    // SAFETY: `getauxval(AT_HWCAP/AT_HWCAP2)` 仅读取当前进程只读辅助向量。
+    let (hwcap, hwcap2) = unsafe {
+        (
+            libc::getauxval(libc::AT_HWCAP),
+            libc::getauxval(libc::AT_HWCAP2),
+        )
+    };
     A64Features::new(
         hwcap & libc::HWCAP_DIT != 0,
         hwcap & libc::HWCAP_ATOMICS != 0,
     )
     .with_crypto(hwcap & libc::HWCAP_AES != 0, hwcap & libc::HWCAP_PMULL != 0)
     .with_crc(hwcap & libc::HWCAP_CRC32 != 0)
+    .with_lrcpc(
+        hwcap & HWCAP_LRCPC != 0,
+        hwcap & HWCAP_ILRCPC != 0,
+        hwcap2 & HWCAP2_LRCPC3 != 0,
+    )
 }
 
 impl Runner {
@@ -103,16 +124,14 @@ impl Runner {
         } else {
             self.target
         };
-        let mut cache: HashMap<u64, Arc<Executable>> = HashMap::new();
-        let mut smc_step = false;
+        let mut session = RunSession::default();
 
         for _ in 0..MAX_STEPS {
             let pc = frame.pc;
-            let executable =
-                match self.resolve_executable(pc, isa, target, &mut cache, &mut smc_step) {
-                    Ok(exec) => exec,
-                    Err(fail) => return fail,
-                };
+            let executable = match self.resolve_executable(pc, isa, target, &mut session) {
+                Ok(exec) => exec,
+                Err(fail) => return fail,
+            };
             // SAFETY: `self.memory` 独占 32 GiB 窗口与保护带，`executable` 来自本线程存活 Arena。
             let stop = match unsafe { self.thread.run(&executable, &mut frame, self.memory.base()) }
             {
@@ -124,7 +143,7 @@ impl Runner {
                     };
                 }
             };
-            if let Some(outcome) = self.handle_stop(case, &frame, stop, &mut cache, &mut smc_step) {
+            if let Some(outcome) = self.handle_stop(case, &frame, stop, &mut session) {
                 return outcome;
             }
         }
@@ -139,18 +158,17 @@ impl Runner {
         pc: u64,
         isa: Isa,
         target: Target,
-        cache: &mut HashMap<u64, Arc<Executable>>,
-        smc_step: &mut bool,
+        session: &mut RunSession,
     ) -> Result<Arc<Executable>, CaseOutcome> {
-        if *smc_step {
-            *smc_step = false;
-            return self.compile_single_step(pc, isa, target);
+        if session.smc_step {
+            session.smc_step = false;
+            return self.compile_single_step(pc, isa, target, &session.tso_unaligned_pcs);
         }
-        if let Some(cached) = cache.get(&pc) {
+        if let Some(cached) = session.cache.get(&pc) {
             return Ok(Arc::clone(cached));
         }
-        let exec = self.compile_and_watch(pc, isa, target)?;
-        cache.insert(pc, Arc::clone(&exec));
+        let exec = self.compile_and_watch(pc, isa, target, &session.tso_unaligned_pcs)?;
+        session.cache.insert(pc, Arc::clone(&exec));
         Ok(exec)
     }
 
@@ -159,8 +177,7 @@ impl Runner {
         case: &TestCase,
         frame: &Frame,
         stop: Stop,
-        cache: &mut HashMap<u64, Arc<Executable>>,
-        smc_step: &mut bool,
+        session: &mut RunSession,
     ) -> Option<CaseOutcome> {
         match stop {
             Stop::Boundary(
@@ -170,6 +187,16 @@ impl Runner {
                 | ExitKind::Return
                 | ExitKind::X86SegmentLoad { .. },
             ) => None,
+            Stop::TsoUnaligned => {
+                if !session.tso_unaligned_pcs.insert(frame.pc) {
+                    return Some(CaseOutcome::Fail {
+                        category: "tso_unaligned_loop",
+                        detail: format!("repeated TsoUnaligned at pc={:#x}", frame.pc),
+                    });
+                }
+                session.cache.clear();
+                None
+            }
             Stop::Boundary(ExitKind::UnsupportedInstruction) => Some(CaseOutcome::Fail {
                 category: "runtime_unsupported",
                 detail: format!("unsupported instruction reached at pc={:#x}", frame.pc),
@@ -193,8 +220,8 @@ impl Runner {
                         detail: err.to_string(),
                     });
                 }
-                cache.clear();
-                *smc_step = true;
+                session.cache.clear();
+                session.smc_step = true;
                 None
             }
             other => Some(CaseOutcome::Fail {
@@ -209,14 +236,16 @@ impl Runner {
         pc: u64,
         isa: Isa,
         target: Target,
+        tso_unaligned_pcs: &BTreeSet<u64>,
     ) -> Result<Arc<Executable>, CaseOutcome> {
+        let tso = (!tso_unaligned_pcs.is_empty()).then_some(tso_unaligned_pcs);
         let block = self.scan_block(pc, isa)?;
-        let artifact = match Compiler::compile_block(block, target) {
+        let artifact = match Compiler::compile_block_tso(block, target, tso) {
             Ok(artifact) => artifact,
             Err(CompileError::Unsupported(reason)) => {
                 // 多指令块遇未实现后继时按 B.1 语义退化为入口单指令重试。
                 let single = self.decode_single_block(pc, isa)?;
-                Compiler::compile_block(single, target).map_err(|err| match err {
+                Compiler::compile_block_tso(single, target, tso).map_err(|err| match err {
                     CompileError::Unsupported(inner) => CaseOutcome::Fail {
                         category: "compile_unsupported",
                         detail: format!("pc={pc:#x}: {inner}"),
@@ -261,18 +290,21 @@ impl Runner {
         pc: u64,
         isa: Isa,
         target: Target,
+        tso_unaligned_pcs: &BTreeSet<u64>,
     ) -> Result<Arc<Executable>, CaseOutcome> {
+        let tso = (!tso_unaligned_pcs.is_empty()).then_some(tso_unaligned_pcs);
         let single = self.decode_single_block(pc, isa)?;
-        let artifact = Compiler::compile_block(single, target).map_err(|err| match err {
-            CompileError::Unsupported(reason) => CaseOutcome::Fail {
-                category: "compile_unsupported",
-                detail: format!("pc={pc:#x}: {reason}"),
-            },
-            other => CaseOutcome::Fail {
-                category: "compile_error",
-                detail: format!("pc={pc:#x}: {other}"),
-            },
-        })?;
+        let artifact =
+            Compiler::compile_block_tso(single, target, tso).map_err(|err| match err {
+                CompileError::Unsupported(reason) => CaseOutcome::Fail {
+                    category: "compile_unsupported",
+                    detail: format!("pc={pc:#x}: {reason}"),
+                },
+                other => CaseOutcome::Fail {
+                    category: "compile_error",
+                    detail: format!("pc={pc:#x}: {other}"),
+                },
+            })?;
         self.publish_artifact(&artifact)
     }
 

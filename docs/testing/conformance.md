@@ -99,7 +99,7 @@ UDS `connect` 由 Sentry 里的 decorfs 以普通 App 身份直连固定宿主 s
 | 目标 | 机制与判定契约 |
 |---|---|
 | `//tests/fex_asm:fex_asm_harness` | 8 分片 `qemu_aarch64_test`（`opt` 构建），对严格 `x86-64-v3` 能力分区内的全部有效用例执行位级 GPR / XMM·YMM / 内存 / 标志校验；以 `tests/fex_asm/baseline_xfail.json` 为双向棘轮——任何新增失败或已修复但未收敛的 `xfail` 均判红；按需全量诊断见 `manual` 目标 `//tests/fex_asm:fex_asm_report` |
-| `//tests/fex_asm:inst_count_test` | 纯静态宿主机单测（`#![forbid(unsafe_code)]`，零 QEMU 依赖），校验 24 条热点 x64/x86 指令序列的生成 A64 指令条数上限，拦截后端回归膨胀 |
+| `//tests/fex_asm:inst_count_test` | 纯静态宿主机单测（`#![forbid(unsafe_code)]`，零 QEMU 依赖），校验 32 条热点 x64/x86 指令序列（含 FMA3 / F16C / AVX2 Gather / BMI）的生成 A64 指令条数上限，拦截后端回归膨胀 |
 
 ```sh
 bazel test --build_tests_only //tests/fex_asm:inst_count_test //tests/fex_asm:fex_asm_harness

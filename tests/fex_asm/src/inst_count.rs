@@ -214,6 +214,63 @@ const HOT_CASES: &[BudgetCase] = &[
         native_max: 24,
         precise_max: 24,
     },
+    BudgetCase {
+        name: "bextr_r64",
+        isa: Isa::X64,
+        bytes: &[0xc4, 0xe2, 0xf0, 0xf7, 0xc3], // bextr rax, rbx, rcx (actual: 31/31)
+        native_max: 38,
+        precise_max: 38,
+    },
+    BudgetCase {
+        name: "bzhi_r64",
+        isa: Isa::X64,
+        bytes: &[0xc4, 0xe2, 0xf0, 0xf5, 0xc3], // bzhi rax, rbx, rcx (actual: 27/27)
+        native_max: 34,
+        precise_max: 34,
+    },
+    // FMA3 / F16C / AVX2 Gather (x86-64-v3)
+    BudgetCase {
+        name: "vfmadd213ps_xmm",
+        isa: Isa::X64,
+        bytes: &[0xc4, 0xe2, 0x71, 0xa8, 0xc2], // vfmadd213ps xmm0, xmm1, xmm2 (actual: 18/105)
+        native_max: 22,
+        precise_max: 128,
+    },
+    BudgetCase {
+        name: "vfmadd213pd_ymm",
+        isa: Isa::X64,
+        bytes: &[0xc4, 0xe2, 0xf5, 0xa8, 0xc2], // vfmadd213pd ymm0, ymm1, ymm2 (actual: 33/106)
+        native_max: 40,
+        precise_max: 128,
+    },
+    BudgetCase {
+        name: "vcvtph2ps_ymm",
+        isa: Isa::X64,
+        bytes: &[0xc4, 0xe2, 0x7d, 0x13, 0xc1], // vcvtph2ps ymm0, xmm1 (actual: 27/106)
+        native_max: 34,
+        precise_max: 128,
+    },
+    BudgetCase {
+        name: "vcvtps2ph_xmm",
+        isa: Isa::X64,
+        bytes: &[0xc4, 0xe3, 0x7d, 0x1d, 0xc8, 0x00], // vcvtps2ph xmm0, ymm1, 0 (actual: 26/108)
+        native_max: 32,
+        precise_max: 130,
+    },
+    BudgetCase {
+        name: "vpgatherdd_xmm",
+        isa: Isa::X64,
+        bytes: &[0xc4, 0xe2, 0x69, 0x90, 0x04, 0x8f], // vpgatherdd xmm0, [rdi + xmm1*4], xmm2 (actual: 55/55)
+        native_max: 68,
+        precise_max: 68,
+    },
+    BudgetCase {
+        name: "vgatherdps_ymm",
+        isa: Isa::X64,
+        bytes: &[0xc4, 0xe2, 0x6d, 0x92, 0x04, 0x8f], // vgatherdps ymm0, [rdi + ymm1*4], ymm2 (actual: 114/114)
+        native_max: 138,
+        precise_max: 138,
+    },
     // 32-bit x86 hot path
     BudgetCase {
         name: "x86_add_mem_ret",

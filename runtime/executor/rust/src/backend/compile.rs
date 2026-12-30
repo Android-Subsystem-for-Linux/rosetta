@@ -51,6 +51,15 @@ impl Compiler {
         Self::compile_block_with(block, target, SoftMmuMode::Direct)
     }
 
+    /// 按显式非对齐 TSO 降级集合直接发射区域（用于直接执行收到 `Stop::TsoUnaligned` 后重试）。
+    pub fn compile_block_tso(
+        block: frontend::Block,
+        target: Target,
+        tso_unaligned: Option<&BTreeSet<u64>>,
+    ) -> Result<Artifact, CompileError> {
+        Self::compile_block_with_tso(block, target, SoftMmuMode::Direct, tso_unaligned)
+    }
+
     /// 按显式 Soft-MMU 编译模式发射区域（4 KiB / Uniform 传入 `SoftMmuMode::Direct`）。
     pub fn compile_block_with(
         block: frontend::Block,

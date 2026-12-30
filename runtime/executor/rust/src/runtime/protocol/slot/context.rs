@@ -161,10 +161,10 @@ impl<'a, 'q> Context<'a, 'q> {
                     format!("invalid boundary completion: {kind:?}"),
                 ));
             }
-            Stop::Interrupted => {
+            Stop::Interrupted | Stop::TsoUnaligned => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "invalid interrupted completion",
+                    format!("invalid completion stop: {stop:?}"),
                 ));
             }
         };

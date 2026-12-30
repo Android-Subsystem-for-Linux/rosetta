@@ -213,7 +213,7 @@ fn main() -> ExitCode {
     println!(
         "fex_asm shard {shard_index}/{total_shards}: executed={executed} passed={} \
          xfail={} unexpected_fail={} unexpected_pass={} excluded={} \
-         (host_aes={} host_pmull={} host_crc={})",
+         (host_aes={} host_pmull={} host_crc={} host_lrcpc={}/{}/{})",
         summary.passed,
         summary.expected_fail,
         summary.unexpected_fail.len(),
@@ -222,6 +222,9 @@ fn main() -> ExitCode {
         native.aes(),
         native.pmull(),
         native.crc(),
+        native.lrcpc(),
+        native.lrcpc2(),
+        native.lrcpc3(),
     );
     for (reason, count) in &summary.excluded {
         println!("  excluded[{reason:?}]: {count}");

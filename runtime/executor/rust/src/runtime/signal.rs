@@ -87,10 +87,8 @@ impl NativeOutcome {
         match self {
             Self::Stop(stop) => Some(stop),
             Self::NativeFault { fault, .. } => Some(super::Stop::Fault(fault)),
-            Self::SoftMmuTrap { .. }
-            | Self::TsoUnaligned { .. }
-            | Self::AliasRetry
-            | Self::AliasBusRetry => None,
+            Self::TsoUnaligned { .. } => Some(super::Stop::TsoUnaligned),
+            Self::SoftMmuTrap { .. } | Self::AliasRetry | Self::AliasBusRetry => None,
         }
     }
 }

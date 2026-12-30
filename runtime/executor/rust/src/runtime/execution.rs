@@ -18,6 +18,9 @@ pub enum Stop {
     Fault(Fault),
     /// 原生控制通知；调用者确认当前共享 Interrupt/停止条件后决定动作。
     Interrupted,
+    /// x64/x86 强序访存（`LDAPR`/`LDAPUR`/`STLR`/`STLUR`/LRCPC3 SIMD）触发 `SIGBUS/BUS_ADRALN`：
+    /// 现场已精确恢复至故障 guest PC，调用方可将该 PC 加入 `tso_unaligned` 并重编为 Half-Barrier 重试。
+    TsoUnaligned,
 }
 
 pub(super) const X64_SOFTWARE_GP_ESR: u64 = (0x24 << 26) | (1 << 25) | 0xf;
