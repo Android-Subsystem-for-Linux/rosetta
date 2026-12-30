@@ -1,4 +1,4 @@
-"""Bzlmod extension exposing workspace Starlark files, layout inventory, and Kotlin analysis targets."""
+"""Bzlmod extension exposing workspace Starlark files and layout inventory."""
 
 def _is_starlark_file(name, exact_names, suffixes):
     if name in exact_names:
@@ -17,151 +17,6 @@ def _load_bazelignore(content, skip_rel_dirs):
         if not entry or entry.startswith("."):
             continue
         skip_rel_dirs[entry] = True
-
-def _is_ident_char(ch):
-    return ("a" <= ch and ch <= "z") or ("A" <= ch and ch <= "Z") or ("0" <= ch and ch <= "9") or ch == "_"
-
-def _extract_string_literal(text, pos):
-    quote = text[pos]
-    n = len(text)
-    if text[pos:pos + 3] == quote * 3:
-        delim = quote * 3
-        i = pos + 3
-        buf = []
-        for _ in range(n):
-            if i >= n:
-                return None, n
-            if text[i] == "\\" and i + 1 < n:
-                buf.append(text[i + 1])
-                i += 2
-                continue
-            if text[i:i + 3] == delim:
-                return "".join(buf), i + 3
-            buf.append(text[i])
-            i += 1
-        return None, n
-
-    i = pos + 1
-    buf = []
-    for _ in range(n):
-        if i >= n:
-            return None, n
-        ch = text[i]
-        if ch == "\\" and i + 1 < n:
-            buf.append(text[i + 1])
-            i += 2
-            continue
-        if ch == quote:
-            return "".join(buf), i + 1
-        buf.append(ch)
-        i += 1
-    return None, n
-
-def _find_call_name_kw(text, open_paren_idx):
-    """Returns the literal string value of top-level `name = "..."` inside a call, or None."""
-    depth = 1
-    i = open_paren_idx + 1
-    n = len(text)
-    for _ in range(n):
-        if i >= n or depth == 0:
-            break
-        ch = text[i]
-        if ch == "#":
-            nl = text.find("\n", i)
-            i = n if nl == -1 else nl + 1
-            continue
-        if ch in ('"', "'"):
-            _, i = _extract_string_literal(text, i)
-            continue
-        if ch in ("(", "[", "{"):
-            depth += 1
-            i += 1
-            continue
-        if ch in (")", "]", "}"):
-            depth -= 1
-            i += 1
-            continue
-        if depth == 1 and ch == "n" and text[i:i + 4] == "name":
-            prev_ok = i == 0 or not _is_ident_char(text[i - 1])
-            after = i + 4
-            next_ok = after >= n or not _is_ident_char(text[after])
-            if prev_ok and next_ok:
-                j = after
-                for _ in range(n):
-                    if j >= n or text[j] not in (" ", "\t", "\r", "\n"):
-                        break
-                    j += 1
-                if j < n and text[j] == "=" and (j + 1 >= n or text[j + 1] != "="):
-                    j += 1
-                    for _ in range(n):
-                        if j >= n or text[j] not in (" ", "\t", "\r", "\n"):
-                            break
-                        j += 1
-                    if j < n and text[j] in ('"', "'"):
-                        val, _ = _extract_string_literal(text, j)
-                        return val
-        i += 1
-    return None
-
-def _collect_kotlin_analysis_targets(pkg, text, out_targets):
-    """Discovers top-level `kotlin_analysis_target` and `kt_android_module` targets in a BUILD.bazel file."""
-    prefixes = (
-        ("kotlin_analysis_target", ""),
-        ("kt_android_module", "_kotlin_analysis"),
-    )
-    i = 0
-    n = len(text)
-    depth = 0
-    at_line_start = True
-    for _ in range(n):
-        if i >= n:
-            break
-        ch = text[i]
-        if ch == "#":
-            nl = text.find("\n", i)
-            i = n if nl == -1 else nl + 1
-            at_line_start = True
-            continue
-        if ch in ('"', "'"):
-            _, i = _extract_string_literal(text, i)
-            at_line_start = False
-            continue
-        if ch == "\n":
-            i += 1
-            at_line_start = True
-            continue
-        if ch in ("(", "[", "{"):
-            depth += 1
-            i += 1
-            at_line_start = False
-            continue
-        if ch in (")", "]", "}"):
-            depth = depth - 1 if depth > 0 else 0
-            i += 1
-            at_line_start = False
-            continue
-        if depth == 0 and at_line_start:
-            matched = False
-            for rule_name, suffix in prefixes:
-                if text[i:i + len(rule_name)] == rule_name:
-                    j = i + len(rule_name)
-                    for _ in range(n):
-                        if j >= n or text[j] not in (" ", "\t"):
-                            break
-                        j += 1
-                    if j < n and text[j] == "(":
-                        target_name = _find_call_name_kw(text, j)
-                        if target_name:
-                            out_targets.append("//{}:{}{}".format(pkg, target_name, suffix))
-                        i = j
-                        at_line_start = False
-                        matched = True
-                        break
-            if matched:
-                continue
-        if ch not in (" ", "\t"):
-            at_line_start = False
-        i += 1
 
 def _should_stage_extra(rel, name, exact_set, prefixes, suffixes):
     if rel in exact_set:
@@ -266,7 +121,6 @@ def _starlark_repo_impl(rctx):
     collected = sorted(collected, key = lambda item: item[0])
     manifest = {}
     staged_srcs = []
-    kotlin_analysis_targets = []
     for idx, (rel, src_path) in enumerate(collected):
         prefix = "srcs/f" + str(idx)
 
@@ -274,16 +128,12 @@ def _starlark_repo_impl(rctx):
         # staged inputs as subpackages.
         if src_path.basename in ("BUILD", "BUILD.bazel"):
             staged = prefix + ".BUILD.bazel"
-            if not rel.startswith("3rdparty/"):
-                pkg = rel.rsplit("/", 1)[0] if "/" in rel else ""
-                _collect_kotlin_analysis_targets(pkg, rctx.read(src_path), kotlin_analysis_targets)
         else:
             staged = prefix + "_" + src_path.basename
         rctx.symlink(src_path, staged)
         manifest[staged] = rel
         staged_srcs.append(staged)
 
-    kotlin_analysis_targets = sorted({t: True for t in kotlin_analysis_targets}.keys())
     extra_collected = sorted(extra_collected, key = lambda item: item[0])
     extra_manifest = {}
     staged_extra = []
@@ -315,17 +165,11 @@ def _starlark_repo_impl(rctx):
     rctx.file("extra_manifest.json", json.encode_indent(extra_manifest, indent = "  ") + "\n", executable = False)
     rctx.file("layout_manifest.json", json.encode_indent(layout_manifest, indent = "  ") + "\n", executable = False)
     rctx.file(
-        "kotlin_analysis_targets.bzl",
-        "KOTLIN_ANALYSIS_TARGETS = " + json.encode_indent(kotlin_analysis_targets, indent = "    ") + "\n",
-        executable = False,
-    )
-    rctx.file(
         "BUILD.bazel",
         content = """package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "extra_manifest.json",
-    "kotlin_analysis_targets.bzl",
     "layout_manifest.json",
     "manifest.json",
 ])

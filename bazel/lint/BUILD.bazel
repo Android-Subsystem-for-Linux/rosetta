@@ -1,10 +1,10 @@
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
-load("@workspace_starlark//:kotlin_analysis_targets.bzl", "KOTLIN_ANALYSIS_TARGETS")
 load("//bazel/rules:android_lint.bzl", "ktlint_test")
 load("//bazel/rules:golangci.bzl", "golangci_lint_test")
 load("//bazel/rules:kotlin_inspect.bzl", "kotlin_inspect_shards")
 load("//bazel/rules:kotlin_unused_symbols.bzl", "kotlin_unused_symbols_test")
 load(":format.bzl", "buildifier_test", "clang_format_test", "ruff_check_test", "ruff_format_test", "workspace_formatter")
+load(":kotlin_analysis_targets.bzl", "KOTLIN_ANALYSIS_TARGETS")
 load(":mypy.bzl", "mypy_test")
 load(":rust_ffi.bzl", "rust_ffi_lint_test")
 
@@ -422,6 +422,7 @@ _PY_SCRIPT_TARGETS = [
     ":android_versions_sync.py",
     ":dep_policy.py",
     ":format.py",
+    ":kotlin_analysis_sync_test.py",
     ":lint_scripts_test.py",
     ":no_duplicate_deps.py",
     ":repo_layout_test.py",
@@ -468,6 +469,27 @@ mypy_test(
         "@host_pypi//pyelftools",
         "@rules_python//python/runfiles",
     ],
+)
+
+py_test(
+    name = "kotlin_analysis_targets_sync_test",
+    size = "small",
+    srcs = ["kotlin_analysis_sync_test.py"],
+    args = [
+        "--starlark-manifest",
+        "$(rootpath @workspace_starlark//:manifest.json)",
+        "--targets-bzl",
+        "$(rootpath :kotlin_analysis_targets.bzl)",
+        "--lint-build",
+        "$(rootpath :BUILD.bazel)",
+    ],
+    data = [
+        ":BUILD.bazel",
+        ":kotlin_analysis_targets.bzl",
+        "@workspace_starlark//:manifest.json",
+        "@workspace_starlark//:srcs",
+    ],
+    main = "kotlin_analysis_sync_test.py",
 )
 
 kotlin_inspect_shards(

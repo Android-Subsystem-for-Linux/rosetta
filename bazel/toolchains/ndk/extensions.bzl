@@ -5,9 +5,9 @@ Resolves exact-version Android NDK (`ANDROID_NDK_VERSION`) pinned in
 - `@ndk_tools` (`local = True`): local host NDK for default `:local` builds on macOS, Linux,
   and Windows (zero extra download, zero standalone LLVM download).
 - `@ndk_tools_linux_x86_64` (lazy): Linux x86_64 NDK LLVM/sysroot used strictly when `:rbe`
-  execution is selected (`--config=rbe`). On Linux x86_64 hosts with matching local NDK it symlinks
-  locally with zero download; on macOS/Windows/Linux-arm64 hosts it downloads the official archive
-  resolved from Google's `repository2-3.xml`, verifies SHA-1, and extracts only the slim subset.
+  execution is selected (`--config=rbe`). Always downloads the pinned official archive resolved
+  from Google's `repository2-3.xml`, verifies SRI integrity and SHA-1, and extracts only the slim
+  subset with zero host environment variable dependencies (100% symmetric across macOS/Linux/CI).
 """
 
 load(
@@ -397,56 +397,42 @@ def _ndk_tools_repo_impl(rctx):
 
 def _ndk_linux_x86_64_repo_impl(rctx):
     ws_root = rctx.path(rctx.attr._root_marker).dirname
-    is_linux_x64 = ("linux" in rctx.os.name.lower()) and (rctx.os.arch.lower() in ("amd64", "x86_64"))
-    prebuilt = None
-
-    # Reuse locally installed Linux x86_64 NDK (e.g. Linux CI / workstation) with zero extra download.
-    if is_linux_x64:
-        sdk_dir = resolve_sdk_dir(rctx, ws_root)
-        local_ndk = try_resolve_ndk_dir(rctx, sdk_dir, rctx.attr.ndk_version)
-        if local_ndk:
-            cand = rctx.path(local_ndk).realpath.get_child("toolchains/llvm/prebuilt/linux-x86_64")
-            if cand.exists:
-                rctx.symlink(cand.realpath, "prebuilt")
-                prebuilt = rctx.path("prebuilt")
-
     slim_excludes = json.decode(rctx.read(rctx.attr._slim_excludes))
-    if not prebuilt:
-        rctx.report_progress("Downloading Linux x86_64 Android NDK {} for RBE".format(rctx.attr.ndk_version))
-        rctx.download(
-            url = rctx.attr.url,
-            output = "_ndk_linux.zip",
-            integrity = rctx.attr.integrity,
-        )
-        python = find_host_python_for_extract(
-            rctx,
-            ws_root,
-            rctx.attr.ndk_version,
-            "the Linux x86_64 Android NDK archive for RBE",
-        )
-        script = rctx.path(rctx.attr._extract_script)
-        excludes_file = rctx.path(rctx.attr._slim_excludes)
-        archive_extract = rctx.path(rctx.attr._archive_extract)
-        rctx.watch(script)
-        rctx.watch(archive_extract)
-        rctx.report_progress("Extracting slim Linux x86_64 NDK LLVM toolchain")
-        res = rctx.execute(
-            [
-                python,
-                str(script),
-                str(rctx.path("_ndk_linux.zip")),
-                rctx.attr.sha1,
-                str(rctx.path("prebuilt")),
-                str(excludes_file),
-                str(ANDROID_MIN_SDK),
-            ],
-            environment = {"PYTHONPATH": str(ws_root)},
-            timeout = 600,
-        )
-        if res.return_code != 0:
-            fail("Failed extracting Linux x86_64 NDK:\n{}\n{}".format(res.stdout, res.stderr))
-        rctx.delete("_ndk_linux.zip")
-        prebuilt = rctx.path("prebuilt")
+    rctx.report_progress("Downloading Linux x86_64 Android NDK {} for RBE".format(rctx.attr.ndk_version))
+    rctx.download(
+        url = rctx.attr.url,
+        output = "_ndk_linux.zip",
+        integrity = rctx.attr.integrity,
+    )
+    python = find_host_python_for_extract(
+        rctx,
+        ws_root,
+        rctx.attr.ndk_version,
+        "the Linux x86_64 Android NDK archive for RBE",
+    )
+    script = rctx.path(rctx.attr._extract_script)
+    excludes_file = rctx.path(rctx.attr._slim_excludes)
+    archive_extract = rctx.path(rctx.attr._archive_extract)
+    rctx.watch(script)
+    rctx.watch(archive_extract)
+    rctx.report_progress("Extracting slim Linux x86_64 NDK LLVM toolchain")
+    res = rctx.execute(
+        [
+            python,
+            str(script),
+            str(rctx.path("_ndk_linux.zip")),
+            rctx.attr.sha1,
+            str(rctx.path("prebuilt")),
+            str(excludes_file),
+            str(ANDROID_MIN_SDK),
+        ],
+        environment = {"PYTHONPATH": str(ws_root)},
+        timeout = 600,
+    )
+    if res.return_code != 0:
+        fail("Failed extracting Linux x86_64 NDK:\n{}\n{}".format(res.stdout, res.stderr))
+    rctx.delete("_ndk_linux.zip")
+    prebuilt = rctx.path("prebuilt")
 
     libclang_rel = _find_linux_libclang(prebuilt)
     rctx.file(
@@ -500,11 +486,6 @@ _ndk_linux_x86_64_repo = repository_rule(
         _extract_script = attr.label(default = Label("//bazel/toolchains/ndk:extract_linux_ndk.py")),
         _archive_extract = attr.label(default = Label("//bazel/toolchains:archive_extract.py")),
     ),
-    environ = [
-        "ANDROID_NDK_HOME",
-        "ANDROID_HOME",
-        "ANDROID_SDK_ROOT",
-    ],
 )
 
 def _resolve_linux_ndk_from_sdk_xml(mctx, ndk_version):
