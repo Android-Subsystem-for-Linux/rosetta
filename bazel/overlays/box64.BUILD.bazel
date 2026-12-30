@@ -10,6 +10,7 @@ exports_files([
     "LICENSE",
     "CMakeLists.txt",
     "system/box64.box64rc",
+    "src/core.c",
     "src/libtools/signals.c",
     "src/libtools/signal32.c",
     "src/tools/bridge.c",
@@ -120,11 +121,10 @@ _MAINOBJ_CORE_SRCS = [
     "src/os/perfmap.c",
     "src/os/random_linux.c",
     "src/os/symbolfuncs_linux.c",
-    # ELFLOADER_SRC (excluding src/libtools/signals.c, src/libtools/signal32.c, src/tools/bridge.c, src/dynarec/dynarec.c)
+    # ELFLOADER_SRC (excluding src/core.c, src/libtools/signals.c, src/libtools/signal32.c, src/tools/bridge.c, src/dynarec/dynarec.c)
     "src/box32.c",
     "src/box64context.c",
     "src/build_info.c",
-    "src/core.c",
     "src/custommem.c",
     "src/custommmap.c",
     "src/elfs/elfdwarf_private.c",
@@ -211,6 +211,27 @@ cc_library(
     features = ["-external_include_paths"],
     deps = [":box64_headers"],
     alwayslink = True,
+)
+
+# Upstream Box64 prebuilt x86_64/i386 fallback libraries (matches CMakeLists.txt install list).
+# Exclude the 3 relative symlinks so EROFS encodes real symlinks instead of duplicating ~685 KiB.
+_X64LIB_SYMLINKS = [
+    "x64lib/libmbedcrypto.so.3",
+    "x64lib/libmbedtls.so.12",
+    "x64lib/libmbedx509.so.0",
+]
+
+filegroup(
+    name = "x64lib",
+    srcs = glob(
+        ["x64lib/*"],
+        exclude = _X64LIB_SYMLINKS,
+    ),
+)
+
+filegroup(
+    name = "x86lib",
+    srcs = glob(["x86lib/*"]),
 )
 
 # ---------------------------------------------------------------------------

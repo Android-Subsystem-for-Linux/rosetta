@@ -119,6 +119,7 @@ def box64_native_targets(mainobj_core_srcs, wrapped_srcs, wrapped32_srcs, base_c
     cc_library(
         name = "box64_native_mainobj",
         srcs = mainobj_core_srcs + [
+            "src/core.c",
             "src/dynarec/dynarec.c",
             "src/libtools/signals.c",
             "src/libtools/signal32.c",

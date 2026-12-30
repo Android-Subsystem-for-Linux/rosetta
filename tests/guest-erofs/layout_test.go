@@ -74,6 +74,10 @@ func TestPackagedEROFSLayoutAndModes(t *testing.T) {
 		{path: "opt/glibc/lib/libc.so.6", mode: 0o555},
 		{path: "opt/glibc/lib/ld-linux-aarch64.so.1", mode: 0o555},
 		{path: "opt/xta64/boot", mode: 0o555},
+		{path: "opt/xta64/licenses/box64", mode: 0o444},
+		{path: "opt/xta64/licenses/x86-libs-NOTICE.txt", mode: 0o444},
+		{path: "opt/xta64/x64lib", mode: fs.ModeDir | 0o555},
+		{path: "opt/xta64/x86lib", mode: fs.ModeDir | 0o555},
 	} {
 		info, err := fs.Lstat(img, check.path)
 		if err != nil {
@@ -84,6 +88,8 @@ func TestPackagedEROFSLayoutAndModes(t *testing.T) {
 			t.Fatalf("%s mode=%v (%#o), want %v (%#o)", check.path, got, got, check.mode, check.mode)
 		}
 	}
+
+	verifyBox64FallbackLibs(t, img)
 
 	// core.erofs no longer bakes /mnt/asl/run/* or optional feature payloads.
 	for _, absent := range []string{
@@ -111,6 +117,96 @@ func TestPackagedEROFSLayoutAndModes(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("WalkDir: %v", err)
+	}
+}
+
+func verifyBox64FallbackLibs(t *testing.T, img fs.FS) {
+	t.Helper()
+	wantX64 := []string{
+		"libcrypto.so.1.0.0",
+		"libcrypto.so.1.1",
+		"libgcc_s.so.1",
+		"libmbedcrypto.so.7",
+		"libmbedtls.so.14",
+		"libmbedx509.so.1",
+		"libpng12.so.0",
+		"libssl.so.1.0.0",
+		"libssl.so.1.1",
+		"libstdc++.so.5",
+		"libstdc++.so.6",
+		"libunwind.so.8",
+	}
+	wantX64Links := map[string]string{
+		"libmbedcrypto.so.3": "libmbedcrypto.so.7",
+		"libmbedtls.so.12":   "libmbedtls.so.14",
+		"libmbedx509.so.0":   "libmbedx509.so.1",
+	}
+	wantX86 := []string{
+		"libcrypto.so.1.0.0",
+		"libgcc_s.so.1",
+		"libpng12.so.0",
+		"libssl.so.1.0.0",
+		"libstdc++.so.5",
+		"libstdc++.so.6",
+		"libunwind.so.8",
+		"libz.so.1",
+	}
+	verifyFallbackLibDir(t, img, "opt/xta64/x64lib", wantX64, wantX64Links, elf.EM_X86_64)
+	verifyFallbackLibDir(t, img, "opt/xta64/x86lib", wantX86, nil, elf.EM_386)
+}
+
+func verifyFallbackLibDir(
+	t *testing.T,
+	img fs.FS,
+	dir string,
+	wantFiles []string,
+	wantLinks map[string]string,
+	wantMachine elf.Machine,
+) {
+	t.Helper()
+	entries, err := fs.ReadDir(img, dir)
+	if err != nil {
+		t.Fatalf("ReadDir(%q): %v", dir, err)
+	}
+	if wantCount := len(wantFiles) + len(wantLinks); len(entries) != wantCount {
+		t.Fatalf("%s entry count=%d, want %d", dir, len(entries), wantCount)
+	}
+	for _, name := range wantFiles {
+		p := dir + "/" + name
+		info, err := fs.Lstat(img, p)
+		if err != nil {
+			t.Fatalf("Lstat(%q): %v", p, err)
+		}
+		if got := info.Mode().Type() | info.Mode().Perm(); got != 0o555 {
+			t.Fatalf("%s mode=%v (%#o), want 0555", p, got, got)
+		}
+		raw, err := fs.ReadFile(img, p)
+		if err != nil {
+			t.Fatalf("ReadFile(%q): %v", p, err)
+		}
+		ef, err := elf.NewFile(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("elf.NewFile(%q): %v", p, err)
+		}
+		machine := ef.Machine
+		_ = ef.Close()
+		if machine != wantMachine {
+			t.Fatalf("%s machine=%v, want %v", p, machine, wantMachine)
+		}
+	}
+	for name, wantTarget := range wantLinks {
+		p := dir + "/" + name
+		info, err := fs.Lstat(img, p)
+		if err != nil {
+			t.Fatalf("Lstat(%q): %v", p, err)
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			t.Fatalf("%s mode=%v, want symlink", p, info.Mode())
+		}
+		gotTarget, err := fs.ReadLink(img, p)
+		if err != nil || gotTarget != wantTarget {
+			t.Fatalf("ReadLink(%q)=%q err=%v, want %q", p, gotTarget, err, wantTarget)
+		}
 	}
 }
 

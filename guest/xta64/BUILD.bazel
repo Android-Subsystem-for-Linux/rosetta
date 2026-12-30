@@ -3,9 +3,12 @@ load("//bazel/rules:erofs_image.bzl", "erofs_layer")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["licenses/x86-libs-NOTICE.txt"])
+
 bundle_tree(
     name = "payload_files",
     files = {
+        ":licenses/x86-libs-NOTICE.txt": "licenses/x86-libs-NOTICE.txt",
         "//guest/xta64/linux:boot": "boot",
         "//guest/xta64/wine:asl.xtajit.dll": "wine/asl.xtajit.dll",
         "//guest/xta64/wine:asl.xtajit64.dll": "wine/asl.xtajit64.dll",
@@ -13,11 +16,24 @@ bundle_tree(
         "@box64_src//:system/box64.box64rc": "etc/box64rc",
     },
     sha256sums = True,
+    trees = {
+        "@box64_src//:x64lib": "",
+        "@box64_src//:x86lib": "",
+    },
 )
 
 erofs_layer(
     name = "payload",
+    executable_prefixes = [
+        "x64lib",
+        "x86lib",
+    ],
     executables = ["boot"],
+    symlinks = {
+        "x64lib/libmbedcrypto.so.3": "libmbedcrypto.so.7",
+        "x64lib/libmbedtls.so.12": "libmbedtls.so.14",
+        "x64lib/libmbedx509.so.0": "libmbedx509.so.1",
+    },
     trees = {
         ":payload_files": "",
     },

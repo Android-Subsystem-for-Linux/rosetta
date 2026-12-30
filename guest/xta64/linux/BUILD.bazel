@@ -63,6 +63,20 @@ genrule(
 
 # Step 3a: Box64 translation units compiled with Rosetta interop -include headers
 cc_library(
+    name = "box64_core",
+    srcs = ["@box64_src//:src/core.c"],
+    copts = _BOX64_COPTS + [
+        "-include",
+        "guest/xta64/linux/interop/core.h",
+    ],
+    features = ["-external_include_paths"],
+    tags = ["manual"],
+    textual_hdrs = ["interop/core.h"],
+    deps = ["@box64_src//:box64_headers"],
+    alwayslink = True,
+)
+
+cc_library(
     name = "box64_signals",
     srcs = [
         "@box64_src//:src/libtools/signal32.c",
@@ -229,6 +243,7 @@ cc_binary(
     tags = ["manual"],
     deps = [
         ":box64_bridge",
+        ":box64_core",
         ":box64_dynarec",
         ":box64_signals",
         ":box64_sysinfo",
