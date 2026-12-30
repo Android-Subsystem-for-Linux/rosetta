@@ -1,13 +1,27 @@
 package buildtools.lint.unused
 
 import buildtools.common.ArgParser
+import buildtools.common.BridgeSupport
 import com.intellij.core.CoreApplicationEnvironment
 import com.intellij.openapi.util.Disposer
 import com.intellij.psi.PackageDirectoryProvider
 import com.intellij.psi.impl.file.JavaPackageDirectoryProvider
+import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.PrintStream
+import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import kotlin.io.path.Path as toPath
 import kotlin.system.exitProcess
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.projectStructure.KaSourceModule
 import org.jetbrains.kotlin.analysis.api.standalone.buildStandaloneAnalysisAPISession
@@ -22,47 +36,20 @@ import org.jetbrains.kotlin.platform.jvm.JvmPlatforms
 import org.jetbrains.kotlin.psi.KtFile
 
 /**
- * Per-target Kotlin Analysis API + generated-bytecode symbol indexer. Runs independently per Bazel
- * Kotlin target (parallel and incrementally cached on RBE) and emits a [SymbolIndexFormat.Index].
+ * Per-target Kotlin Analysis API + generated-bytecode symbol indexer. Supports both single-shot
+ * invocations and Bazel JSON Persistent Worker mode (`--persistent_worker`) for local and RBE
+ * worker reuse, emitting a deterministic [SymbolIndexFormat.Index].
  */
 object SymbolIndexerMain {
     @JvmStatic
     fun main(rawArgs: Array<String>) {
+        if (rawArgs.size == 1 && rawArgs[0] == "--persistent_worker") {
+            runWorkerLoop(System.`in`, System.out)
+            // IntelliJ Analysis API spawns non-daemon pooled threads; exit explicitly after EOF.
+            exitProcess(0)
+        }
         val code = try {
-            val parser = ArgParser.parse(rawArgs)
-            val outPath = requireNotNull(parser.path("--out", absolute = true)) {
-                "--out is required"
-            }
-            val languageVersion = parser.string("--language-version", "2.5")
-            val apiVersion = parser.string("--api-version", "2.5")
-            val jvmTarget = parser.string("--jvm-target", "17")
-            val srcs = parser.paths("--src", absolute = true)
-            val logicalPaths = parser.strings("--logical-src")
-            val classpath = parser.paths("--cp", absolute = true)
-            val compiledJars = parser.paths("--compiled-jar", absolute = true)
-            val resourceJars = parser.paths("--resource-jar", absolute = true)
-            val friends = parser.paths("--friend", absolute = true)
-            val entryAnnotations = parser.strings("--entry-annotation").toSet()
-            parser.requireAllConsumed()
-
-            require(srcs.size == logicalPaths.size) {
-                "--src (${srcs.size}) and --logical-src (${logicalPaths.size}) count mismatch"
-            }
-            val pathMap = srcs.indices.associate { srcs[it].normalize() to logicalPaths[it] }
-
-            val index = indexTarget(
-                srcs = srcs,
-                pathMap = pathMap,
-                classpath = classpath,
-                compiledJars = compiledJars,
-                resourceJars = resourceJars,
-                languageVersion = languageVersion,
-                apiVersion = apiVersion,
-                jvmTarget = jvmTarget,
-                friends = friends,
-                extraEntryAnnotations = entryAnnotations,
-            )
-            SymbolIndexFormat.write(outPath, index)
+            runOnce(BridgeSupport.expandArgs(rawArgs))
             0
         } catch (t: Throwable) {
             System.err.println(t.stackTraceToString())
@@ -70,6 +57,78 @@ object SymbolIndexerMain {
         }
         // IntelliJ Analysis API spawns non-daemon pooled threads; exit explicitly on any outcome.
         exitProcess(code)
+    }
+
+    internal fun runWorkerLoop(input: InputStream, realOut: PrintStream) {
+        val reader = BufferedReader(InputStreamReader(input, StandardCharsets.UTF_8))
+        while (true) {
+            val line = reader.readLine()?.trim() ?: break
+            if (line.isEmpty()) continue
+            val req = Json.parseToJsonElement(line).jsonObject
+            val requestId = req["requestId"]?.jsonPrimitive?.intOrNull ?: 0
+            val reqArgs = req["arguments"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+            val captured = ByteArrayOutputStream()
+            val captureStream = PrintStream(captured, true, StandardCharsets.UTF_8)
+            var exitCode = 0
+            val prevOut = System.out
+            val prevErr = System.err
+            System.setOut(captureStream)
+            System.setErr(captureStream)
+            try {
+                runOnce(BridgeSupport.expandArgs(reqArgs))
+            } catch (t: Throwable) {
+                captureStream.print(t.stackTraceToString())
+                exitCode = 1
+            } finally {
+                captureStream.flush()
+                System.setOut(prevOut)
+                System.setErr(prevErr)
+            }
+            val resp = buildJsonObject {
+                put("exitCode", exitCode)
+                put("output", captured.toString(StandardCharsets.UTF_8))
+                if (requestId != 0) put("requestId", requestId)
+            }
+            realOut.println(resp.toString())
+            realOut.flush()
+        }
+    }
+
+    internal fun runOnce(args: List<String>) {
+        val parser = ArgParser.parse(args)
+        val outPath = requireNotNull(parser.path("--out", absolute = true)) {
+            "--out is required"
+        }
+        val languageVersion = parser.string("--language-version", "2.5")
+        val apiVersion = parser.string("--api-version", "2.5")
+        val jvmTarget = parser.string("--jvm-target", "17")
+        val srcs = parser.paths("--src", absolute = true)
+        val logicalPaths = parser.strings("--logical-src")
+        val classpath = parser.paths("--cp", absolute = true)
+        val compiledJars = parser.paths("--compiled-jar", absolute = true)
+        val resourceJars = parser.paths("--resource-jar", absolute = true)
+        val friends = parser.paths("--friend", absolute = true)
+        val entryAnnotations = parser.strings("--entry-annotation").toSet()
+        parser.requireAllConsumed()
+
+        require(srcs.size == logicalPaths.size) {
+            "--src (${srcs.size}) and --logical-src (${logicalPaths.size}) count mismatch"
+        }
+        val pathMap = srcs.indices.associate { srcs[it].normalize() to logicalPaths[it] }
+
+        val index = indexTarget(
+            srcs = srcs,
+            pathMap = pathMap,
+            classpath = classpath,
+            compiledJars = compiledJars,
+            resourceJars = resourceJars,
+            languageVersion = languageVersion,
+            apiVersion = apiVersion,
+            jvmTarget = jvmTarget,
+            friends = friends,
+            extraEntryAnnotations = entryAnnotations,
+        )
+        SymbolIndexFormat.write(outPath, index)
     }
 
     internal fun indexTarget(

@@ -1,8 +1,19 @@
 package buildtools.lint.unused
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -210,6 +221,111 @@ class UnusedSymbolsTest {
             assertTrue("com/example/MainActivity" in refs)
         } finally {
             Files.deleteIfExists(xml)
+        }
+    }
+
+    @Test
+    fun persistentWorkerHandlesMultipleIsolatedRequestsAndRecoversFromErrors() {
+        val workDir = Files.createTempDirectory("symbol-indexer-worker-test-")
+        try {
+            val srcA = workDir.resolve("Sample.kt")
+            val srcB = workDir.resolve("Other.kt")
+            val out1 = workDir.resolve("req1.kindex")
+            val out3 = workDir.resolve("req3.kindex")
+            val param1 = workDir.resolve("req1.params")
+            val param3 = workDir.resolve("req3.params")
+
+            Files.writeString(
+                srcA,
+                """
+                package sample
+
+                class FirstOnly
+                """.trimIndent(),
+                StandardCharsets.UTF_8,
+            )
+            Files.writeString(
+                srcB,
+                """
+                package sample
+
+                class SecondOnly
+                """.trimIndent(),
+                StandardCharsets.UTF_8,
+            )
+            Files.writeString(
+                param1,
+                buildString {
+                    appendLine("--out")
+                    appendLine(out1)
+                    appendLine("--src")
+                    appendLine(srcA)
+                    appendLine("--logical-src")
+                    appendLine("sample/Sample.kt")
+                    for (cp in STDLIB_CP) {
+                        appendLine("--cp")
+                        appendLine(cp)
+                    }
+                },
+                StandardCharsets.UTF_8,
+            )
+            Files.writeString(
+                param3,
+                buildString {
+                    appendLine("--out")
+                    appendLine(out3)
+                    appendLine("--src")
+                    appendLine(srcB)
+                    appendLine("--logical-src")
+                    appendLine("sample/Other.kt")
+                    for (cp in STDLIB_CP) {
+                        appendLine("--cp")
+                        appendLine(cp)
+                    }
+                },
+                StandardCharsets.UTF_8,
+            )
+
+            val req1 = buildJsonObject {
+                put("requestId", 1)
+                putJsonArray("arguments") { add("@$param1") }
+            }
+            val req2Bad = buildJsonObject {
+                put("requestId", 2)
+                putJsonArray("arguments") { add("--unknown-flag") }
+            }
+            val req3 = buildJsonObject {
+                put("requestId", 3)
+                putJsonArray("arguments") { add("@$param3") }
+            }
+
+            val ndjson = listOf(req1, req2Bad, req3).joinToString("\n", postfix = "\n")
+            val outBytes = ByteArrayOutputStream()
+            SymbolIndexerMain.runWorkerLoop(
+                ByteArrayInputStream(ndjson.toByteArray(StandardCharsets.UTF_8)),
+                PrintStream(outBytes, true, StandardCharsets.UTF_8),
+            )
+
+            val responses = outBytes.toString(StandardCharsets.UTF_8)
+                .lineSequence()
+                .filter { it.isNotBlank() }
+                .map { Json.parseToJsonElement(it).jsonObject }
+                .toList()
+            assertEquals(3, responses.size)
+            assertEquals(0, responses[0].getValue("exitCode").jsonPrimitive.int)
+            assertEquals(1, responses[0].getValue("requestId").jsonPrimitive.int)
+            assertEquals(1, responses[1].getValue("exitCode").jsonPrimitive.int)
+            assertEquals(2, responses[1].getValue("requestId").jsonPrimitive.int)
+            assertTrue(responses[1].getValue("output").jsonPrimitive.content.isNotBlank())
+            assertEquals(0, responses[2].getValue("exitCode").jsonPrimitive.int)
+            assertEquals(3, responses[2].getValue("requestId").jsonPrimitive.int)
+
+            val idx1 = SymbolIndexFormat.read(out1)
+            val idx3 = SymbolIndexFormat.read(out3)
+            assertEquals(listOf("FirstOnly"), idx1.decls.map { it.name })
+            assertEquals(listOf("SecondOnly"), idx3.decls.map { it.name })
+        } finally {
+            workDir.toFile().deleteRecursively()
         }
     }
 

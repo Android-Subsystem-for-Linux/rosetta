@@ -1,7 +1,7 @@
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("@workspace_starlark//:kotlin_analysis_targets.bzl", "KOTLIN_ANALYSIS_TARGETS")
 load("//bazel/rules:golangci.bzl", "golangci_lint_test")
-load("//bazel/rules:kotlin_inspect.bzl", "kotlin_inspect_test")
+load("//bazel/rules:kotlin_inspect.bzl", "kotlin_inspect_shards")
 load("//bazel/rules:kotlin_unused_symbols.bzl", "kotlin_unused_symbols_test")
 load(":format.bzl", "buildifier_test", "clang_format_test", "ruff_check_test", "ruff_format_test", "workspace_formatter")
 load(":mypy.bzl", "mypy_test")
@@ -296,9 +296,27 @@ mypy_test(
     ],
 )
 
-kotlin_inspect_test(
-    name = "kotlin_inspect_test",
+kotlin_inspect_shards(
     analysis_targets = KOTLIN_ANALYSIS_TARGETS,
+    prefix = "kotlin_inspect",
+    shards = [
+        (
+            "framework",
+            ("//contracts/", "//framework/"),
+        ),
+        (
+            "runtime",
+            ("//runtime/",),
+        ),
+        (
+            "app",
+            ("//app/",),
+        ),
+        (
+            "tools_tests",
+            ("//devtools/", "//tests/", "//tools/"),
+        ),
+    ],
 )
 
 kotlin_unused_symbols_test(

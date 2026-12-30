@@ -55,10 +55,11 @@ def _ksp2_generate_impl(ctx):
         mnemonic = "Ksp2Generate",
         progress_message = "Running KSP2 on %{label}",
         executable = ctx.executable._ksp2_bridge,
+        tools = proc_files,
         arguments = [args],
         inputs = depset(
             ctx.files.srcs + ctx.files.srcjars,
-            transitive = [cp_files, proc_files],
+            transitive = [cp_files],
         ),
         outputs = outputs,
         execution_requirements = exec_reqs,
@@ -75,7 +76,7 @@ def _ksp2_generate_impl(ctx):
         OutputGroupInfo(**output_groups),
     ]
 
-ksp2_generate = rule(
+_ksp2_generate = rule(
     implementation = _ksp2_generate_impl,
     attrs = {
         "srcs": attr.label_list(allow_files = [".kt", ".java"]),
@@ -100,6 +101,17 @@ ksp2_generate = rule(
     },
     toolchains = ["@rules_android//toolchains/android_sdk:toolchain_type"],
 )
+
+def ksp2_generate(name, exec_properties = None, **kwargs):
+    """Runs KSP2 with remote persistent worker JSON protocol forwarded to RBE executors."""
+    merged_exec_properties = {"persistentWorkerProtocol": "json"}
+    if exec_properties:
+        merged_exec_properties.update(exec_properties)
+    _ksp2_generate(
+        name = name,
+        exec_properties = merged_exec_properties,
+        **kwargs,
+    )
 
 def ksp2_kt_android_library(
         name,

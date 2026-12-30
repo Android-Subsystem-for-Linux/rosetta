@@ -7,7 +7,10 @@ load(":kotlin_analysis.bzl", "KotlinAnalysisInputsInfo")
 def _kotlin_inspect_manifest_impl(ctx):
     qodana_tc = ctx.toolchains["//bazel/toolchains/qodana:toolchain_type"].qodana
     modules = []
-    direct_files = [ctx.file.config, qodana_tc.home]
+    direct_files = [ctx.file.config]
+    if qodana_tc.home != None:
+        direct_files.append(qodana_tc.home)
+    qodana_home = qodana_tc.home.short_path if qodana_tc.home != None else qodana_tc.preinstalled_home
     transitive_sets = []
 
     for analysis_target in ctx.attr.analysis_targets:
@@ -41,7 +44,7 @@ def _kotlin_inspect_manifest_impl(ctx):
         manifest,
         json.encode_indent(
             {
-                "qodanaHome": qodana_tc.home.short_path,
+                "qodanaHome": qodana_home,
                 "qodanaYaml": ctx.file.config.short_path,
                 "languageVersion": KOTLIN_LANGUAGE_VERSION,
                 "jvmTarget": KOTLIN_JVM_TARGET,
@@ -94,3 +97,38 @@ def kotlin_inspect_test(name, analysis_targets, config = "//bazel/lint:qodana.ya
         runtime_deps = ["//tools/lint-bridge/qodana:qodana_bridge_lib"],
         **kwargs,
     )
+
+def kotlin_inspect_shards(prefix, shards, analysis_targets, config = "//bazel/lint:qodana.yaml", size = "large", **kwargs):
+    """Instantiates parallel domain-sharded Qodana tests and asserts 100% disjoint coverage."""
+    assigned = {}
+    for shard_name, label_prefixes in shards:
+        shard_targets = []
+        for target in analysis_targets:
+            matched = False
+            for p in label_prefixes:
+                if target.startswith(p):
+                    matched = True
+                    break
+            if matched:
+                if target in assigned:
+                    fail(
+                        "kotlin_inspect_shards: target %s matched both '%s' and '%s'" % (
+                            target,
+                            assigned[target],
+                            shard_name,
+                        ),
+                    )
+                assigned[target] = shard_name
+                shard_targets.append(target)
+        if not shard_targets:
+            fail("kotlin_inspect_shards: shard '%s' matched zero targets" % shard_name)
+        kotlin_inspect_test(
+            name = "%s_%s_test" % (prefix, shard_name),
+            analysis_targets = shard_targets,
+            config = config,
+            size = size,
+            **kwargs,
+        )
+    unassigned = [t for t in analysis_targets if t not in assigned]
+    if unassigned:
+        fail("kotlin_inspect_shards: unassigned targets: %s" % unassigned)

@@ -38,6 +38,7 @@ build --worker_max_instances=auto
 build --worker_max_instances=Desugar=2
 build --worker_max_instances=Ksp2Generate=2
 build --worker_max_instances=KotlinCompile=2
+build --worker_max_instances=KotlinSymbolIndex=2
 build --experimental_total_worker_memory_limit_mb=HOST_RAM*0.25
 build --experimental_shrink_worker_pool
 
@@ -75,6 +76,7 @@ build:rbe --host_platform=//bazel/platforms:rbe_linux_x86_64
 build:rbe --extra_execution_platforms=//bazel/platforms:rbe_linux_x86_64
 build:rbe --platforms=//bazel/platforms:rbe_linux_x86_64
 build:rbe --//bazel/platforms:bazel_config=rbe
+build:rbe --experimental_remote_mark_tool_inputs
 build:rbe --@rules_android//tools/jdk:core_for_system_modules_jar=@android_sdk_linux_x86_64//:core-for-system-modules-jar
 
 # Cross-build host-runnable tools (`//tests/device`, `//devtools/python/cli:devtools`)

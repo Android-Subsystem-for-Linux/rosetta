@@ -1,5 +1,6 @@
 package buildtools.lint
 
+import java.nio.file.Files
 import java.nio.file.Path
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -91,5 +92,27 @@ class QodanaBridgeTest {
             listOf("a/Foo.kt:10: [KotlinUnresolvedReference] Unresolved reference 'Bar'"),
             summary.sanityErrors,
         )
+    }
+
+    @Test
+    fun resolveIdeLayoutSupportsPreinstalledRootDirectory() {
+        val root = Files.createTempDirectory("qodana-preinstalled-")
+        try {
+            val kotlinLibDir = Files.createDirectories(root.resolve("plugins/Kotlin/kotlinc/lib"))
+            val binDir = Files.createDirectories(root.resolve("bin"))
+            val ideaBin = Files.writeString(binDir.resolve("idea"), "#!/bin/sh\n")
+            ideaBin.toFile().setExecutable(true)
+
+            val layout = QodanaBridgeMain.resolveIdeLayout(root)
+            assertEquals(kotlinLibDir, layout.kotlinLibDir)
+            val expectedLauncher = if (System.getProperty("os.name").lowercase().contains("win")) {
+                binDir.resolve("idea64.exe")
+            } else {
+                ideaBin
+            }
+            assertEquals(expectedLauncher, layout.launcher)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
     }
 }

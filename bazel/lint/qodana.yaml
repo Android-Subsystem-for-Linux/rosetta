@@ -1,7 +1,8 @@
 # High-signal Kotlin K2 semantic and DFA inspection profile for Qodana JVM Community.
-# Formatting belongs to ktlint; compiler diagnostics belong to strict_kotlinc_options;
-# whole-repo unused symbols belong to kotlin_unused_symbols_test; team policy bans belong
-# to Android Lint custom checks.
+# Formatting belongs to ktlint (including unused imports, redundant semicolons, empty class bodies);
+# compiler diagnostics belong to strict_kotlinc_options (including UNREACHABLE_CODE and
+# USELESS_CALL_ON_NOT_NULL); whole-repo unused symbols belong to kotlin_unused_symbols_test;
+# team policy bans belong to Android Lint custom checks.
 version: "1.0"
 profile:
   name: empty
@@ -9,7 +10,6 @@ include:
   # Data-flow analysis & probable bugs
   - name: KotlinConstantConditions
   - name: ConstantConditionIf
-  - name: KotlinUnreachableCode
   - name: EmptyRange
   - name: UnsatisfiedRange
   - name: ShiftOutOfRange
@@ -35,14 +35,12 @@ include:
   - name: SuppressedCancellationException
   # High-signal redundancy & standard library
   - name: HasPlatformType
-  - name: KotlinUnusedImport
   - name: MayBeConstant
   - name: ProtectedInFinal
   - name: PackageDirectoryMismatch
   - name: NestedLambdaShadowedImplicitParameter
   - name: RedundantConstructorKeyword
   - name: RedundantCompanionReference
-  - name: RedundantSemicolon
   - name: RedundantIf
   - name: RedundantElseInIf
   - name: RedundantElvisReturnNull
@@ -59,13 +57,11 @@ include:
   - name: UnnecessaryVariable
   - name: UselessCallOnCollection
   - name: UselessCallOnFlow
-  - name: UselessCallOnNotNull
   - name: SimplifiableCallChain
   - name: ReplaceCollectionCountWithSize
   - name: ReplaceSizeZeroCheckWithIsEmpty
   - name: ReplaceJavaStaticMethodWithKotlinAnalog
   - name: RemoveExplicitTypeArguments
-  - name: RemoveEmptyClassBody
   - name: RemoveEmptyPrimaryConstructor
   - name: RemoveEmptyParenthesesFromAnnotationEntry
   - name: RemoveEmptyParenthesesFromLambdaCall

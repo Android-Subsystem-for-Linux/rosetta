@@ -7,6 +7,14 @@ string_flag(
     build_setting_default = "",
 )
 
+# Optional prebuilt RBE container image containing Qodana JVM Community under /opt/qodana
+# (built from //bazel/platforms/rbe_qodana/Dockerfile). Empty by default so RBE uses the
+# cached ExtractQodana TreeArtifact out of the box.
+string_flag(
+    name = "rbe_qodana_image",
+    build_setting_default = "",
+)
+
 config_setting(
     name = "config_rbe",
     flag_values = {":bazel_config": "rbe"},

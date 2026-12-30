@@ -37,6 +37,11 @@ def _kotlin_unused_symbols_test_impl(ctx):
                 transitive = [info.classpath, info.compiled_jars, info.resource_jars, info.friends],
             ),
             outputs = [out],
+            execution_requirements = {
+                "supports-workers": "1",
+                "requires-worker-protocol": "json",
+                "worker-key-mnemonic": "KotlinSymbolIndex",
+            },
         )
         index_files.append(out)
 
@@ -67,7 +72,7 @@ def _kotlin_unused_symbols_test_impl(ctx):
     ).merge(ctx.attr._analyzer[DefaultInfo].default_runfiles)
     return [DefaultInfo(executable = runner, runfiles = runfiles)]
 
-kotlin_unused_symbols_test = rule(
+_kotlin_unused_symbols_test = rule(
     implementation = _kotlin_unused_symbols_test_impl,
     test = True,
     attrs = {
@@ -87,3 +92,14 @@ kotlin_unused_symbols_test = rule(
         ),
     },
 )
+
+def kotlin_unused_symbols_test(name, exec_properties = None, **kwargs):
+    """Whole-repo unused-symbol test with RBE persistent worker JSON protocol enabled."""
+    merged_exec_properties = {"persistentWorkerProtocol": "json"}
+    if exec_properties:
+        merged_exec_properties.update(exec_properties)
+    _kotlin_unused_symbols_test(
+        name = name,
+        exec_properties = merged_exec_properties,
+        **kwargs,
+    )
