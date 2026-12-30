@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [内核能力与虚拟设备](../kernel/capabilities.md) · [原生绑定与 gobind](../ipc/native-bindings.md) · [服务、进程树与管理链](../process/architecture.md) · [运行指南](../../guide/running.md)
 
-> 对应代码：`runtime/sentry/kotlin/src/main/kotlin/com/github/asl/sys/sentry/usb/` · `runtime/sentry/go/pkg/hosted/proxy/usb_host.go` · `runtime/sentry/go/pkg/roles/sentry/usb_android_arm64.go` · `runtime/sentry/go/pkg/sentry/extensions/usb/`
+> 对应代码：`runtime/sentry/kotlin/src/main/kotlin/com/github/asl/sys/sentry/usb/` · `runtime/sentry/go/pkg/hosted/proxy/usb_host.go` · `runtime/sentry/go/pkg/sentry/usb_android_arm64.go` · `runtime/sentry/go/pkg/sentry/extensions/usb/`
 
 **ASL 为开启 `dev.asl.usb=true` 的容器提供 USB 原始设备直通能力，直接内置于 `base.apk` 并与 `SentryService` 同进程运行。** 它基于公开的 Android `UsbManager` 与内核 `usbdevfs` FD 实现，无需 root、Shizuku 或 `@hide` 反射，也不需要额外的 Split APK 或独立进程。容器内会动态暴露 `/dev/bus/usb/{BBB}/{DDD}`（`189:*`）、完整 sysfs、`/run/udev` 与 `NETLINK_KOBJECT_UEVENT` 热插拔广播；未修改的 `libusb` 生态（`lsusb`、`adb`、`fastboot`、`OpenOCD`、`ST-Link`、`dfu-util`、`RTL-SDR`、`gphoto2`、`pcscd`/`ccid` 等）均可开箱使用，未开启该标签的容器则零监听、零节点开销。
 
@@ -85,7 +85,7 @@ flowchart LR
 | --- | --- |
 | `3rdparty/gvisor/pkg/sentry/fsimpl/sys/{custom,sys}.go` | 通用 `DynamicDirProvider` 与 `CustomSysfs.DevCharProvider`，支持按条目代际失效的实时 sysfs 与 `/sys/dev/char` 合并 |
 | `runtime/sentry/go/pkg/hosted/proxy/usb_host.go` | `gobind` 单源 USB 记录类型与 `USBHost` 回调接口 |
-| `runtime/sentry/go/pkg/roles/sentry/usb_android_arm64.go` | 启动期设备缓冲、确定性排序交接、热插拔推送与 `sentryUSBHost` 适配 |
+| `runtime/sentry/go/pkg/sentry/usb_android_arm64.go` | 启动期设备缓冲、确定性排序交接、热插拔推送与 `sentryUSBHost` 适配 |
 | `runtime/sentry/go/pkg/sentry/extensions/usb/` | `Hub` 唯一设备表、`descriptors.go`、动态 devtmpfs/sysfs/udev/uevent、`usbdevFD` 与 off-heap URB 缓冲池 |
 | `runtime/sentry/kotlin/src/main/kotlin/com/github/asl/sys/sentry/usb/` | `UsbHostSession`、`UsbDeviceMonitor`、`UsbPermissionCoordinator` 与 `UsbDeviceMapper` |
 

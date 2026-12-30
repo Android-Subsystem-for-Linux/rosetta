@@ -53,7 +53,7 @@ flowchart TB
   - **M2（容器目录与叶模块分离）**：同一目录不能既有 `src/main/kotlin/` 又有子包；父目录 `BUILD` 也不得越界直接引用独立子目录的源码。
   - **M3（Gradle 9 IDE Sync 扁平路径唯一性）**：`BazelIdeSync.toGradlePath` 只保留 `:app:base`，其余库模块统一映射为单层扁平路径并显式绑定 `projectDir`，保证全局无冲突。
   - **M4（Rust / Go / Python 单包与 Go cgo 约束）**：Rust 单包内 `crate_name` 唯一；Go 单包手写 `go_library` 最多 1 个、禁止越界引用子目录 `.go`，且除 `framework/foundation/go/`、`framework/gobind/go` 与 `runtime/sentry/go/pkg/hosted/host` 外禁止 Go 库/测试开启 `cgo = True`；Python 单包 `py_library` 最多 1 个。
-- **新增代码归属规则**：跨进程/跨语言契约 → `contracts/`；外部第三方 C/C++ 库 → `bindings/`；2 个及以上领域复用的自研通用机制 → `framework/`；宿主角色及同域客户端 → `runtime/<domain>/`；容器内组件 → `guest/<domain>/`；产品壳、UI 与品牌素材 → `app/`；构建或测试工具 → `tools/` 或 `tests/`。
+- **新增代码归属规则**：跨进程/跨语言契约 → `contracts/`；外部第三方 C/C++ 库 → `bindings/`；2 个及以上领域复用的自研通用机制 → `framework/`；宿主 Employee 服务及同域客户端 → `runtime/<domain>/`；容器内组件 → `guest/<domain>/`；产品壳、UI 与品牌素材 → `app/`；构建或测试工具 → `tools/` 或 `tests/`。
 
 ---
 
@@ -96,7 +96,7 @@ flowchart TB
 运行时加载与调度遵守三条约束：
 
 - **Go 单运行时约束**：受 Go `c-shared` 构建模式限制，同一个进程生命周期内只能承载一个 Go 运行时。因此 `libasl.engine.so`、`libasl.sentry.so` 和 `libasl.webui.so` 分别跑在独立进程中，共用唯一的 `//framework/gobind/kotlin`。
-- **原生库懒加载**：Go 和 Rust 原生库不在应用启动时一次性加载，而是在对应角色首次初始化时按需加载。
+- **原生库懒加载**：Go 和 Rust 原生库不在应用启动时一次性加载，而是在对应 Employee 首次初始化时按需加载。
 - **Kotlin 线程池约束**：生产代码的后台调度统一收口到 `QueuedWork` 和 `Dispatchers.IO`，并通过 Android Lint 的 `ForbiddenImport` 规则禁止私自新建 `HandlerThread` 或线程池。
 
 ---
@@ -109,7 +109,7 @@ flowchart TB
 |---|---|---|
 | **通用框架与契约** | `framework/{foundation,container,binder,hilt,process,startup}`、`contracts/parcel/*` | Android 基础原语、容器 SPI、协程 Binder、跨 Split Hilt 与 Supervisor/Employee 底座 |
 | **服务扩展点** | `EmployeeService` / `ManagedSessionService` / `EmployeeFactory` / `EmployeeLaunchPolicy` | 业务服务继承无参 `EmployeeService`，并用 `@AutoService(EmployeeFactory::class)` 注册，由 Hilt 自动注入启动上下文 |
-| **子系统服务** | `runtime/*/kotlin`（10 域）与 `runtime/graphics/kotlin/client` | 仅依赖 `framework/process/api` 与 `framework/container/kotlin`，承载角色实现 |
+| **子系统服务** | `runtime/*/kotlin`（10 域）与 `runtime/graphics/kotlin/client` | 仅依赖 `framework/process/api` 与 `framework/container/kotlin`，承载各 Employee 实现 |
 | **持久化记录** | `framework/process/runtime`（`EmployeeStore` / `SupervisorDatabase` / `EmployeeSlotHandoff`） | 只由 `:supervisor` 读写公共的启动（出生）快照与槽位交接状态，业务服务本身零 Room 依赖 |
 
 ### Go 单根 Monorepo（仓库根 `go.mod`）
@@ -121,7 +121,7 @@ flowchart TB
 | `contracts/proto` · `contracts/abi/go/{hosted,netring}` | 跨语言 Go Protobuf 生成包与共享内存/虚拟网卡 ABI 单源 |
 | `framework/{decorfs,netstack,gobind/go,container/go/mountspec,foundation/go}` | 中立宿主存储、网络栈、GoBind 运行时、挂载路径常量与 OS/NDK cgo 基础原语 |
 | `app/webui/go` · `runtime/engine/go` | 宿主原生 WebUI（`libasl.webui.so`）与容器引擎（`libasl.engine.so`） |
-| `runtime/sentry/go/pkg/{roles/sentry,sentry/boot,sentry/platform/asl,sentry/extensions,sentry/fsimpl,hosted}` · `runtime/sentry/go/assets` | Sentry 引导、树外 `platform/asl`、9 项虚拟设备扩展、薄 VFS 适配、NDK Binder 通道与多 EROFS 资源交付 |
+| `runtime/sentry/go/pkg/{sentry,sentry/boot,sentry/platform/asl,sentry/extensions,sentry/fsimpl,hosted}` · `runtime/sentry/go/assets` | Sentry 引导、树外 `platform/asl`、9 项虚拟设备扩展、薄 VFS 适配、NDK Binder 通道与多 EROFS 资源交付 |
 
 ---
 

@@ -68,7 +68,7 @@ Employee 的启动（出生）记录、父进程与名字在同一个挂起短�
 
 | 字段 | 契约 |
 |---|---|
-| `employee_id`、`employee_type` | 实例与角色标识；类型源自 `EmployeeFactory` SPI 注册 |
+| `employee_id`、`employee_type` | 实例与 `EmployeeType` 标识；类型源自 `EmployeeFactory` SPI 注册 |
 | `arguments_json` | 用 `KSerializer` 保存的不可变启动参数（Sentry 中包含 OCI 原文与 `bundlePath`，供 `state` 快照使用） |
 | `parent`、`name` | 创建者 ID（顶层服务为空）；全表唯一的 Employee 名字（顶层服务与具名子进程共用），见[进程树](../subsystems/process/architecture.md#进程树) |
 | `component` | 512 槽位唯一约束；必须等原实例 Binder 确认死亡后才释放 |

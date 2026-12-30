@@ -30,8 +30,8 @@ flowchart TB
 
 | 领域 | 必须覆盖 |
 |---|---|
-| Employee 与 512 槽位清单 | `process_manifest.bzl` 生成的 512 槽清单，以及 ID/Launch/Manager/Service 完整链路；所有角色都运行在普通应用 UID 下，merged manifest 中不能出现 `isolated` 字段；多角色并发抢槽必须原子互斥 |
-| 角色框架与生命周期 | 一个进程只绑一个固定角色，重复绑定返回原引用；Supervisor 不加载 Go 或 Rust 原生库；覆盖并发启动、初始化失败/取消/超时、等 Binder 确认死亡后才释放槽位、Supervisor 重启认养，以及父进程退出时级联停止并回收子进程 |
+| Employee 与 512 槽位清单 | `process_manifest.bzl` 生成的 512 槽清单，以及 ID/Launch/Manager/Service 完整链路；所有 Employee 都运行在普通应用 UID 下，merged manifest 中不能出现 `isolated` 字段；多 Employee 并发抢槽必须原子互斥 |
+| 进程框架与生命周期 | 一个进程只绑一个固定 `EmployeeType`，重复绑定返回原引用；Supervisor 不加载 Go 或 Rust 原生库；覆盖并发启动、初始化失败/取消/超时、等 Binder 确认死亡后才释放槽位、Supervisor 重启认养，以及父进程退出时级联停止并回收子进程 |
 | 空闲 stub 复用池 | 只在本 Sentry 内部复用，按 `ceil(peak / 2)`（1–8，45 s / 90 s 回收）保留原 Employee ID 与 Binder；超出上限归还时直接退役；借出和归还过程零 Room / Binder 写操作 |
 | 协程与 Room | 以 `lifecycleScope` 为协程根，持锁期间不做 Binder 调用、I/O 或等待；阻塞 RPC 统一走 `@BinderService` `suspend fun`，不阻塞 Binder 线程 |
 | 宿主 DevTools / Provider | API 29 与 API 36 下的 shell 冷启动（`StartSupervisor`）、共享绑定与断连重绑、业务 `Start` 前后断线、token 与 reverse 端口回收、并发 CLI、二进制 stdio，以及断连自动取消 |

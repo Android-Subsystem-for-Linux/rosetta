@@ -4,7 +4,7 @@
 
 > 对应代码：`framework/process/` · `framework/foundation/kotlin/` · `framework/container/kotlin/` · `contracts/parcel/process/` · `runtime/sentry/kotlin/` · `runtime/executor/kotlin/`
 
-Android 不允许普通应用直接靠 `fork` 派生独立受管服务进程，后台进程又随时可能被系统冻结或回收。为此，**ASL 采用两层通用进程架构：`:supervisor` 进程里的 `SupervisorService` 是全应用唯一的前台服务（FGS，Foreground Service），只负责管理通用的 Employee 进程树和动态 FGS 租约，完全不感知容器、Docker 或 `runsc`。** 真正运行各类业务的每个 Employee 进程，都只承载一个继承自 `EmployeeService` 的业务 `Service` 子类，通过 `SplitComponentFactory` 从 512 个虚拟槽位中分配进程槽，再配合 Hilt 注入完成一次性出生绑定。10 类角色的具体业务分工与分包归属见[总体架构](../../architecture/overview.md)。
+Android 不允许普通应用直接靠 `fork` 派生独立受管服务进程，后台进程又随时可能被系统冻结或回收。为此，**ASL 采用两层通用进程架构：`:supervisor` 进程里的 `SupervisorService` 是全应用唯一的前台服务（FGS，Foreground Service），只负责管理通用的 Employee 进程树和动态 FGS 租约，完全不感知容器、Docker 或 `runsc`。** 真正运行各类业务的每个 Employee 进程，都只承载一个继承自 `EmployeeService` 的业务 `Service` 子类，通过 `SplitComponentFactory` 从 512 个虚拟槽位中分配进程槽，再配合 Hilt 注入完成一次性出生绑定。10 类 `EmployeeType` 的具体业务分工与分包归属见[总体架构](../../architecture/overview.md)。
 
 ```mermaid
 flowchart TB
@@ -15,7 +15,7 @@ flowchart TB
     EM -->|"原子写入出生信息"| Handoff["no_backup/employee-slots/{slot}"]
     EM -->|"BIND_INCLUDE_CAPABILITIES"| SCF["SplitComponentFactory · EmployeeServiceOverride"]
     Handoff -.->|"instantiateService 读取"| SCF
-    SCF -->|"零参构造 + EmployeeBirthStore"| ES["具体 EmployeeService 子类（10 类角色）"]
+    SCF -->|"零参构造 + EmployeeBirthStore"| ES["具体 EmployeeService 子类（10 类 EmployeeType）"]
     ES -->|"EmployeeHost（独立身份 + FGS 租约）"| Tree
 ```
 
@@ -28,7 +28,7 @@ flowchart TB
 | 组件 | 模块与职责 |
 |---|---|
 | `SupervisorService` | 位于 `framework/process/runtime`；全应用唯一 FGS，对外暴露 `Supervisor` 接口与启动恢复就绪门，注入 `StartupEngine`、`EmployeeFactoryRegistry` 与 `EmployeeSlotHandoff`；`:supervisor` 进程自身不加载 Go 内核或 Rust 执行端的原生库 |
-| `EmployeeTree` | 维护进程树语义（`spawn`/`find`/`listEmployees`/`stopEmployee`），负责父死级联回收、命名死亡记录、常驻角色退避重启与槽位压力回收，并为每个 Employee 签发专属 `EmployeeHost` |
+| `EmployeeTree` | 维护进程树语义（`spawn`/`find`/`listEmployees`/`stopEmployee`），负责父死级联回收、命名死亡记录、常驻 Employee 退避重启与槽位压力回收，并为每个 Employee 签发专属 `EmployeeHost` |
 | `EmployeeManager` | 维护通用生命周期与 512 个虚拟槽位池；在调用 `bindService` 之前通过 `EmployeeSlotHandoff` 原子写入出生交接文件，确认进程死亡后先删除交接文件再释放槽位 |
 | `SupervisorDatabase` / `EmployeeStore` | 位于 `framework/process/runtime`；用 Room 持久化出生记录、父子关系、全局唯一名、退出码与槽位游标（Room / SQLite 引擎、事务边界与 `BOOT_COUNT` 契约见[存储布局](../../architecture/storage-layout.md)） |
 | `EmployeeServiceOverride` | 标注 `@AutoService(ServiceOverride::class)`；在 `SplitComponentFactory.instantiateService` 中拦截 `EmployeeSlot0..511`，一次性认领 `EmployeeBirthStore` 并调用零参 `EmployeeFactory.createService()`；若遇缺包、交接文件损坏或重复出生，则返回 `RejectedEmployeeService` 自行终止，避免异常进程占坑 |
@@ -50,7 +50,7 @@ CLI 启动与系统重建共用同一份通知配置。点击通知会以 `NEW_T
 
 ## 服务注册（`EmployeeFactory` 与 `EmployeeService`）
 
-新增一类 Employee 角色时，不需要维护中央类型枚举、写反射分发，也不用复制粘贴 512 个空壳 `Service` 子类：每个业务服务只需继承零参构造的 `EmployeeService<Arguments>` 或 `ManagedSessionService`，并在同类内部提供一个标注 `@AutoService(EmployeeFactory::class)` 的无参 `Factory` 即可；如果业务服务还需要自己的 Hilt 依赖，再单独加上 `@AndroidEntryPoint`。
+新增一类 `EmployeeType` 时，不需要维护中央类型枚举、写反射分发，也不用复制粘贴 512 个空壳 `Service` 子类：每个业务服务只需继承零参构造的 `EmployeeService<Arguments>` 或 `ManagedSessionService`，并在同类内部提供一个标注 `@AutoService(EmployeeFactory::class)` 的无参 `Factory` 即可；如果业务服务还需要自己的 Hilt 依赖，再单独加上 `@AndroidEntryPoint`。
 
 ```kotlin
 sealed interface EmployeeLaunchPolicy<out Arguments : Parcelable> {
@@ -78,7 +78,7 @@ sealed interface EmployeeLaunchPolicy<out Arguments : Parcelable> {
 
 ### 服务清单与参数边界
 
-下表列出全部 10 类已注册角色在框架层的启动契约（完整业务职责与动态分包映射见[总体架构](../../architecture/overview.md)）：
+下表列出全部 10 类已注册 `EmployeeType` 在框架层的启动契约（完整业务职责与动态分包映射见[总体架构](../../architecture/overview.md)）：
 
 | `EmployeeType` | 启动策略与父进程 | `retainSelf` | 不可变出生参数（`Parcelable`） | Endpoint Binder |
 |---|---|---|---|---|
@@ -118,7 +118,7 @@ sealed interface EmployeeLaunchPolicy<out Arguments : Parcelable> {
 | 级联回收 | 停止任意 Employee 之前，先递归停止它的全部后代；父进程意外死亡时，Supervisor 自动停止其所有后代（因此 `executor`/`graphics`/`tpm` 的存活期不会超过所属 `sentry`，引擎拉起的 `sentry` 也不会超过 `engine`） |
 | 全局唯一名 | 顶层进程与具名子 Employee（如 `graphics:{containerId}`）共用同一个全局唯一名字空间；已有同名记录时 `spawn` 直接报错 |
 | 死亡记录 | 命名的非常驻顶层 Employee 意外死亡后，记录会保留为 `DEAD` 并记录退出码（未主动上报 `exited` 时记 `137`），直到调用 `stopEmployee` 才删除；主动停止或未命名实例死亡后直接删记录 |
-| 常驻与共享单例 | `Persistent` 角色（`engine`）意外死亡后会按退避策略自动重启：间隔从 `1 s` 翻倍至 `60 s`，连续存活满 `60 s` 后重置退避；`SharedSingleton` 通过 `ensureSingleton` 按需拉起或自愈，支持 `trim()` 回收与 `idleTimeout` 自动退出 |
+| 常驻与共享单例 | `Persistent` Employee（`engine`）意外死亡后会按退避策略自动重启：间隔从 `1 s` 翻倍至 `60 s`，连续存活满 `60 s` 后重置退避；`SharedSingleton` 通过 `ensureSingleton` 按需拉起或自愈，支持 `trim()` 回收与 `idleTimeout` 自动退出 |
 | 512 槽位压力 | 槽位耗尽时，并发调用所有 `READY` 状态 Employee 的 `EmployeeControl.trim()`，最多等待 `20 s` 让出槽位后重试一次，绝不强行终止活跃 guest |
 
 控制面三个核心接口的分工如下（完整协议与协程实现见 [Binder 协议](../ipc/binder.md)）：
@@ -143,7 +143,7 @@ Android 会按进程状态把进程放进不同的 `/proc/{pid}/cpuset` 和 cpu 
 
 为了防止 Binder 线程池被耗尽或数据库锁与内存锁互相死锁，进程管理层遵循三条并发纪律：
 
-- **短锁与事务分离**：管理器的协程 `Mutex` 只保护短时间的内存状态与进行中的任务表，绝不把 Binder 调用、I/O、死亡等待或角色初始化包进锁里。Room 挂起事务采用「先预留槽位 → 事务外向 AMS 发起绑定并调用 `attachHost` → 再条件提交 `READY` 或确认死亡后释放」三步模式（流程见[存储布局](../../architecture/storage-layout.md)），事务内绝不反向获取管理器锁。
+- **短锁与事务分离**：管理器的协程 `Mutex` 只保护短时间的内存状态与进行中的任务表，绝不把 Binder 调用、I/O、死亡等待或 Employee 初始化包进锁里。Room 挂起事务采用「先预留槽位 → 事务外向 AMS 发起绑定并调用 `attachHost` → 再条件提交 `READY` 或确认死亡后释放」三步模式（流程见[存储布局](../../architecture/storage-layout.md)），事务内绝不反向获取管理器锁。
 - **结构化协程树**：`SupervisorService` 与 `EmployeeService` 都继承 `LifecycleService`，以 `lifecycleScope` 为根并将后台工作切到 `Dispatchers.IO`（业务子类本身就是 `LifecycleOwner`，可直接传给 CameraX 等框架）。在 `ON_DESTROY` 取消 `lifecycleScope` 之前，Service 会以 `CoroutineStart.UNDISPATCHED` 在 `withContext(NonCancellable + Dispatchers.IO)` 中完成有界解绑、`onClose()` 与终结清理，不阻塞主线程。
 - **异步分流**：所有会阻塞、做 I/O、持锁或触发级联动作的接口，都通过 [`framework/binder`](../ipc/binder.md#协程异步-binder-rpcframeworkbinder) 声明为 `suspend fun`，微秒级释放 Binder 线程。`IExecutor` 控制面则由 Sentry 的 Go 层与 Executor 的 Rust 层通过 NDK Binder 直连，不经过 Kotlin 层。
 
@@ -166,7 +166,7 @@ flowchart LR
 
 | 维度 | 权威来源与边界 |
 |---|---|
-| 角色、父进程、名字、出生配置 | 由 Supervisor 事务唯一确定；进程存活期间不可重设 |
+| `EmployeeType`、父进程、名字、出生配置 | 由 Supervisor 事务唯一确定；进程存活期间不可重设 |
 | 组件槽位与 endpoint | 以 `EmployeeManager` 发起的实际绑定为准，不接受进程自报注册 |
 | `instanceToken` / PID / TID | 仅用于区分重建、内部协商与诊断日志，绝不作为授权、认养或跨进程查杀的凭证 |
 | 组件释放 | 必须等到对应的 `EmployeeControl` Binder 确认死亡或创建进入终态，不靠超时猜测 |

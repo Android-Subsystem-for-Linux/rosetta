@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="960" viewBox="0 0 1120 960" role="img" aria-labelledby="title desc">
   <title id="title">Rosetta (ASL) 系统架构</title>
-  <desc id="desc">Android App（:main 与独立非 Employee 的 :webui 服务 libasl.webui.so）与宿主机 CLI 经 SupervisorService 编排普通应用 UID 下的三大核心角色：常驻 engine（dockerd 与 containerd）、每容器 sentry（gVisor 用户态内核与 decorfs v2）以及池化的 Rust shim DBT 执行端（ARM64、x86/x64 与 Wine）。按需加载的动态分包扩展提供虚拟图形、vTPM 2.0、音频、硬件编解码、摄像头、虚拟蓝牙、零中转 USB 直通与 KServe v2 NPU 推理。</desc>
+  <desc id="desc">Android App（:main 与独立非 Employee 的 :webui 服务 libasl.webui.so）与宿主机 CLI 经 SupervisorService 编排普通应用 UID 下的三大核心 Employee：常驻 engine（dockerd 与 containerd）、每容器 sentry（gVisor 用户态内核与 decorfs）以及池化的动态二进制翻译执行端（shim，用 Rust 编写，支持 ARM64、x86/x64 与 Wine）。按需加载的动态分包扩展提供虚拟图形、vTPM 2.0、音频、硬件编解码、摄像头、虚拟蓝牙、零中转 USB 直通与 KServe v2 NPU 推理。</desc>
   <defs>
     <linearGradient id="canvas" x1="0" y1="0" x2=".95" y2="1">
       <stop offset="0%" stop-color="#fdf5fa"/>
@@ -105,7 +105,7 @@
     <path d="M20 14v17M20 22H6v9M20 22h14v9"/>
   </g>
   <text x="850" y="75" class="label-sm white">SupervisorService</text>
-  <text x="850" y="102" style="font-size:14.2px;fill:#ffe1ef;">:supervisor · 10 类角色 · FGS</text>
+  <text x="850" y="102" style="font-size:13px;fill:#ffe1ef;">:supervisor · 10 类 Employee · FGS</text>
 
   <!-- Connectors Row 1 -> Row 2 -->
   <path class="wire" d="M193 130v48m-8-8 8 8 8-8"/>
@@ -149,7 +149,7 @@
     <text x="221" y="462" class="inside">BuildKit · 扁平 L2 虚拟网桥</text>
 
     <text x="560" y="398" class="label white">sentry（按容器）</text>
-    <text x="560" y="434" class="inside">gVisor 内核 · decorfs v2</text>
+    <text x="560" y="434" class="inside">gVisor 内核 · decorfs</text>
     <text x="560" y="462" class="inside">EROFS · 进程内 USB 直通</text>
 
     <text x="899" y="398" class="label white">executor（shim DBT）</text>

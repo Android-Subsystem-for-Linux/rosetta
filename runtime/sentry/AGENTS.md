@@ -8,7 +8,7 @@
 - 共享协议布局单源定义在 `contracts/abi/go/hosted/wire.go`（`//tools/hosted-abi` 生成 Rust 侧）；控制面走 `contracts/aidl/executor/aidl/com/github/asl/abi/executor/IExecutor.aidl` NDK Binder（薄 cgo 调 `BpExecutor`），中断与强杀走绑定线程/进程身份的信号 pipe。
 - DBT 代码缓存一致性与整窗 `munmap` 清理归执行端，不新增内核通知或专用重置 RPC。
 
-## 角色边界、复用池与 Go/Kotlin 协作
+## Employee 边界、复用池与 Go/Kotlin 协作
 
 - `runtime/sentry/kotlin`（`SentryService`，`retainSelf = true`，覆写 `enableDumpable = true` 允许 Release 读 `/proc/self/auxv`）内置 `usb/` 控制面与 `AndroidCaCertStore` 监听，**零 `runtime/*` 兄弟模块依赖**（经 `EmployeeFactory`/`ContainerDriverRegistry`/`HostFontImageRegistry` 编排）。
 - `libasl.sentry.so` 严禁引入 Moby/BuildKit/Containerd 或外设实现依赖；组件槽位选择只在 Kotlin 做，Go/Rust 不理解槽位。

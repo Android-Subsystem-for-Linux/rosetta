@@ -1,10 +1,10 @@
 # Employee 生命周期与空闲 executor 复用
 
-[文档目录](../../README.md) · [进程树与角色架构](architecture.md) · [asl 执行平台](../kernel/asl-platform.md) · [Executor 通道](../ipc/executor-channel.md) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [进程树与服务架构](architecture.md) · [asl 执行平台](../kernel/asl-platform.md) · [Executor 通道](../ipc/executor-channel.md) · [术语表](../../guide/glossary.md)
 
 > 对应代码：`framework/process/` · `framework/container/kotlin/` · `runtime/sentry/kotlin/` · `runtime/executor/kotlin/` · `runtime/sentry/go/pkg/sentry/platform/asl/`
 
-这套生命周期机制要同时守住三条底线：不让 Android 系统在后台悄悄冻结或杀掉活跃容器；即使 `:supervisor` 进程自己崩溃重启，正在运行的容器也能无缝接管而不中断；绝不提前回收还在清理中的进程槽位。**因此，Supervisor 始终以 `BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定每个 Employee 并持久化出生记录；除 `executor` 外，其余 9 类角色都声明 `retainSelf = true` 以熬过 Supervisor 重启。** 任何一个 Employee 只有在对应的 `EmployeeControl` Binder 确认死亡后，框架才会释放它占用的 512 虚拟槽位；Supervisor 重启时会沿进程树认养存活实例并自动重放活跃的前台服务（FGS）租约，绝不另建替代进程。
+这套生命周期机制要同时守住三条底线：不让 Android 系统在后台悄悄冻结或杀掉活跃容器；即使 `:supervisor` 进程自己崩溃重启，正在运行的容器也能无缝接管而不中断；绝不提前回收还在清理中的进程槽位。**因此，Supervisor 始终以 `BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 绑定每个 Employee 并持久化出生记录；除 `executor` 外，其余 9 类 Employee 都声明 `retainSelf = true` 以熬过 Supervisor 重启。** 任何一个 Employee 只有在对应的 `EmployeeControl` Binder 确认死亡后，框架才会释放它占用的 512 虚拟槽位；Supervisor 重启时会沿进程树认养存活实例并自动重放活跃的前台服务（FGS）租约，绝不另建替代进程。
 
 ```mermaid
 flowchart TB
@@ -16,7 +16,7 @@ flowchart TB
     S -.-> Sub["可选具名子进程：graphics · tpm"]
     Pool --> E["executor"]
     RS --> E2["executor"]
-    E --> Stop["关闭角色或实例自终止"]
+    E --> Stop["停止 Employee 或实例自终止"]
     Stop --> Keep["清理期间保持重要绑定"]
     Keep --> Death["对应 EmployeeControl Binder 死亡"]
     Death --> Unbind["立即解绑并删槽位交接"]
@@ -34,7 +34,7 @@ flowchart TB
 | 前台服务保活 | `SupervisorService` 每次进入 `onStartCommand` 都会先同步调用 `SupervisorFgsController.ensureForeground()`，再返回 `START_STICKY`，防止新的前台启动请求把已经生效的动态 FGS 类型（`microphone`/`camera`/`connectedDevice`）覆盖回纯 `specialUse`；初始化工作由就绪门统一协调 |
 | 可转储状态（`PR_SET_DUMPABLE`） | `EmployeeService` 默认将 `enableDumpable` 设为 `false`，因此 8 类不加载 Go 的 Employee 保持不可转储；唯独加载 Go 原生库的 `SentryService` 与 `EngineService` 覆写为 `enableDumpable = true`，在 `onCreate` 中设为可转储。原因在于 zygote 对非 debuggable/profileable 进程默认关闭 dumpable，会让 `/proc/self/auxv` 不可读，导致 Go 和 gVisor 拿不到 vDSO 与 `AT_HWCAP`（缺少它们会让 glibc/V8 退化为慢速独占循环，并丢掉 AES/CRC 硬件指令）；相关安全影响见[安全模型](../../architecture/security.md) |
 | 重要绑定与 `attachHost` | Supervisor 以 `BIND_AUTO_CREATE | BIND_IMPORTANT | BIND_INCLUDE_CAPABILITIES` 发起绑定（API 29+ 通过后台 `Executor` 接收回调，避免阻塞主线程）。连上后先调 `EmployeeControl.attachHost` 交付专属 `EmployeeHost`（重启认养时会自动重放活跃的 `ForegroundLease`），再把状态提交为 `READY` 并返回 endpoint。首次业务初始化（`SentryControl.initialize`、`engine.Start`）都在拿到 host 之后才执行 |
-| 自身保活（`retainSelf`） | 除 `executor` 外，其余 9 类角色都会在 `onStartEmployee()` 之前建立自身保活绑定。关停时先完成 `onClose()` 并释放所有残留的 `ForegroundLease`，最后才解除自身保活，防止没有外部客户端时 AMS 提前销毁 Service。Sentry 对自己的子进程同样持有 `BIND_IMPORTANT` 连接，确保资源回收前能收到真实的死亡确认 |
+| 自身保活（`retainSelf`） | 除 `executor` 外，其余 9 类 Employee 都会在 `onStartEmployee()` 之前建立自身保活绑定。关停时先完成 `onClose()` 并释放所有残留的 `ForegroundLease`，最后才解除自身保活，防止没有外部客户端时 AMS 提前销毁 Service。Sentry 对自己的子进程同样持有 `BIND_IMPORTANT` 连接，确保资源回收前能收到真实的死亡确认 |
 
 ---
 
@@ -53,7 +53,7 @@ sequenceDiagram
     P-->>T: EmployeeRef[]
     T->>C: 逐个 connect + attachHost，再递归 children()
     T->>T: 退役未认养记录，保留命名 DEAD 记录
-    T->>T: 启动未认养的常驻角色，打开就绪门
+    T->>T: 启动未认养的常驻 Employee，打开就绪门
 ```
 
 | 规则 | 契约 |
@@ -81,7 +81,7 @@ flowchart TB
     Retire --> Record{"是否主动请求停止？"}
     Record -->|"是"| Delete["删除记录"]
     Record -->|"否：命名非常驻顶层"| Dead["保留 DEAD 记录与退出码"]
-    Record -->|"否：常驻角色"| Restart["按退避策略重启"]
+    Record -->|"否：常驻 Employee"| Restart["按退避策略重启"]
 ```
 
 1. **先停后代、保活至死亡**：`EmployeeControl.stop(expectedId)` 只是异步通知对方自终止。在对应的 Binder 确认死亡之前，绝不能提前放开重要绑定，否则 Android 可能把正在做收尾清理的 Employee 冻结掉。
@@ -93,14 +93,14 @@ flowchart TB
 
 - **错误边界**：普通业务错误通过 Binder 原样返回给调用方，不会终止 Employee（`GoException` 通过 `BinderRpc` 映射为 `IllegalStateException`）；只有调用超时或被取消时才会请求停止进程。出生参数不匹配的重复绑定只返回空绑定，不会把现存实例搞崩。
 - **engine 重启**：`engine` 意外死亡时，它名下的全部 Sentry 会级联停止。随后 Supervisor 按退避策略重启 `engine`，`dockerd` 按无 live-restore 语义把之前运行中的容器标记为已退出并按重启策略处理，宿主文件与数据目录不受影响。
-- **设备重启**：Supervisor 通过公开 SDK 的 `Settings.Global.BOOT_COUNT` 来区分“设备重启了”还是“同一次开机内的进程重连”。一旦发现值变了，就在同一个 Room 事务里清空 `employees` 表、清理 `no_backup/employee-slots/` 交接目录、写下新的 `BOOT_COUNT` 并拉起常驻角色；如果读取失败就直接报错。
+- **设备重启**：Supervisor 通过公开 SDK 的 `Settings.Global.BOOT_COUNT` 来区分“设备重启了”还是“同一次开机内的进程重连”。一旦发现值变了，就在同一个 Room 事务里清空 `employees` 表、清理 `no_backup/employee-slots/` 交接目录、写下新的 `BOOT_COUNT` 并拉起常驻 Employee；如果读取失败就直接报错。
 - **停止后的 runsc 容器**：容器 init 进程退出时，Sentry 通过 `EmployeeHost.exited` 上报退出码并通知 `SentryListener`，等名下所有 `executor` 都停掉后再自终止。runsc 容器会保留命名的 `DEAD` 记录供 `state`/`list`/`wait` 查询（没来得及上报就死了的记为 `137`）；`runsc delete` 会删除这条记录，但不会清除共享宿主文件的元数据属性。
 
 ---
 
 ## 空闲 executor 复用池
 
-容器里跑 shell 脚本或编译程序时，会非常频繁地执行 `fork + exec` 创建和销毁进程。如果每次都找 Android 重新拉起一个新的 `executor` 进程，延迟会很高。**在 Android 上，每个 guest `AddressSpace` 都由一个 `executor` Employee 承载（它不是新的角色类型）。** 当某个 `AddressSpace` 执行 `Release` 时，系统会通过整窗 `munmap` 把 guest 内存映射清干净；等最后一个 `ContextSlot` 引用也释放后，这个干干净净的 `executor` 不会被马上杀掉，而是放回同一个 Sentry 的 `available` 空闲池里留作下次直接借用。复用池按自适应容量目标和两级超时淘汰自动伸缩，不会预先冷启动空闲实例。
+容器里跑 shell 脚本或编译程序时，会非常频繁地执行 `fork + exec` 创建和销毁进程。如果每次都找 Android 重新拉起一个新的 `executor` 进程，延迟会很高。**在 Android 上，每个 guest `AddressSpace` 都由一个 `executor` Employee 承载（它不是新的 `EmployeeType`）。** 当某个 `AddressSpace` 执行 `Release` 时，系统会通过整窗 `munmap` 把 guest 内存映射清干净；等最后一个 `ContextSlot` 引用也释放后，这个干干净净的 `executor` 不会被马上杀掉，而是放回同一个 Sentry 的 `available` 空闲池里留作下次直接借用。复用池按自适应容量目标和两级超时淘汰自动伸缩，不会预先冷启动空闲实例。
 
 ```mermaid
 stateDiagram-v2
@@ -119,7 +119,7 @@ stateDiagram-v2
 
 | 维度 | 契约与参数（`runtime/sentry/go/pkg/sentry/platform/asl/pool.go`） |
 |---|---|
-| 所有权 | 每个 Sentry 维护自己独立的池子；空闲 `executor` 依然占着 512 槽位之一和重要绑定，不会跨容器复用，也不会改作其他角色 |
+| 所有权 | 每个 Sentry 维护自己独立的池子；空闲 `executor` 依然占着 512 槽位之一和重要绑定，不会跨容器复用，也不会改作其他 `EmployeeType` |
 | 自适应目标 | 池子保留目标为 `clamp(ceil(peak / 2), 1, 8)`（例如单父进程串行 `fork+exec` 时 `peak=3`，池子会保留 2 个）；归还时如果空闲数已经达到目标，就转入异步退役队列（深度 64，串行退役） |
 | 两级超时淘汰 | 只要池子非空，就会挂一个 `45 s` 单次定时器：到期时退役空闲满 `45 s` 的实例，但最热的实例会多保留到 `90 s`。当 `active > 0` 时按 `max(active, peak / 2)` 衰减 `peak` 并裁掉多出来的实例；池子变空时把 `peak` 重置为 `active` |
 | 保留与清理 | 放回池子时保留 `EmployeeId`、地址窗口、执行线程与 seccomp、共享协议区、NDK Binder 与[闲置映射文件引用](../ipc/executor-channel.md#映射文件协议与闲置缓存)；彻底清理 guest 映射、翻译入口、寄存器、TLS 与信号状态。整窗 `munmap` 还会同步释放 L1 Arena、跳转表叶与 16 KiB 子页状态（详见[缓存与代码一致性](../execution/cache-and-coherence.md)与[子页虚拟化](../execution/subpage-virtualization.md#layer-2-executor-子页内存与别名池)） |

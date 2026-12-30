@@ -9,9 +9,9 @@
 
 ---
 
-## 进程与角色分层
+## 进程与 EmployeeType 分层
 
-位于 `:supervisor` 进程中的 `SupervisorService` 负责编排整棵进程树。每个 Employee 都是运行在普通应用 UID 下的独立 Android Service 进程，专门承载以下 **10 类**通过 SPI 注册的角色之一：
+位于 `:supervisor` 进程中的 `SupervisorService` 负责编排整棵进程树。每个 Employee 都是运行在普通应用 UID 下的独立 Android Service 进程，专门承载以下 **10 类**通过 SPI 注册的 `EmployeeType` 之一：
 
 ```mermaid
 flowchart TB
@@ -28,9 +28,9 @@ flowchart TB
     UI -.->|"GraphicsControl"| Child
 ```
 
-### 控制面与 10 类角色分工
+### 控制面与 10 类 Employee 分工
 
-| 分类 | 角色 / 组件 | 分包归属 | 启动策略与父子关系 | 核心职责 |
+| 分类 | `EmployeeType` / 组件 | 分包归属 | 启动策略与父子关系 | 核心职责 |
 |---|---|---|---|---|
 | **控制面** | `SupervisorService` | `base` | 唯一 FGS（`:supervisor`） | Employee 进程树、父死子停级联回收与动态 FGS 租约；不感知容器业务 |
 | **调试入口** | `DevToolsProvider` | `split_devtools` | 驻留 `:supervisor` | 宿主 Fat APE 下载、`/help` 与 `/attach` 认证 gRPC 入口 |

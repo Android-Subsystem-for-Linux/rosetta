@@ -22,7 +22,7 @@ flowchart TB
 |---|---|
 | 执行线程（`a64-exec-*`） | 安装轻量拒绝表；guest SVC 由 DBT 交 Sentry 处理 |
 | ART / Binder / 辅助线程 | 不安装新增过滤 |
-| 进程属性与持久缓存 | 只有基于 Go 运行时的宿主角色（`SentryService`、`EngineService`）以及 `:webui`（`WebUiService`）会设置 `PR_SET_DUMPABLE = 1` 以便读取 `/proc/self/auxv`，其余 8 类非 Go 的 Employee 默认保持不可转储（[原因](../subsystems/process/lifecycle.md#启动)）；`code_cache/shim/` 在同 UID 下共享，不能当作跨容器安全凭证 |
+| 进程属性与持久缓存 | 只有基于 Go 运行时的宿主 Employee（`SentryService`、`EngineService`）以及 `:webui`（`WebUiService`）会设置 `PR_SET_DUMPABLE = 1` 以便读取 `/proc/self/auxv`，其余 8 类非 Go 的 Employee 默认保持不可转储（[原因](../subsystems/process/lifecycle.md#启动)）；`code_cache/shim/` 在同 UID 下共享，不能当作跨容器安全凭证 |
 | guest 访存 | 不对每次访存做指针合法性校验，也不引入代理线程或 `SECCOMP_RET_USER_NOTIF` |
 
 ---

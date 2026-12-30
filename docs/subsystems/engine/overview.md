@@ -4,7 +4,7 @@
 
 > 对应代码：`runtime/engine/` · `framework/netstack/` · `framework/decorfs/` · `framework/container/go/mountspec/`
 
-**`engine` 是常驻顶层 Employee 角色，在独立进程里运行移植后的 `dockerd`（Docker 29.10）和内置（embedded）`containerd`（含 BuildKit）。** 对宿主机 Docker CLI 与 Compose 来说，它提供标准的 Docker API；在手机内部，每个 containerd task 都对应 `engine` 派生出来的一个 `sentry` 子进程。因为 Android 禁止普通 App 调用宿主 `mount` / `chown` 或派生独立 shim 进程，快照清理、镜像解层、task 运行时与二层网桥都由 `engine` 内置插件配合 [moby 补丁](../../development/forks.md)承接。
+**`engine` 是常驻顶层 Employee，在独立进程里运行移植后的 `dockerd`（Docker 29.10）和内置（embedded）`containerd`（含 BuildKit）。** 对宿主机 Docker CLI 与 Compose 来说，它提供标准的 Docker API；在手机内部，每个 containerd task 都对应 `engine` 派生出来的一个 `sentry` 子进程。因为 Android 禁止普通 App 调用宿主 `mount` / `chown` 或派生独立 shim 进程，快照清理、镜像解层、task 运行时与二层网桥都由 `engine` 内置插件配合 [moby 补丁](../../development/forks.md)承接。
 
 ```mermaid
 flowchart TB
@@ -14,10 +14,10 @@ flowchart TB
         T["API 隧道（@*.docker）"] -->|"docker.sock"| D["dockerd 29.10 + embedded containerd"]
         D --> Net["bridge 驱动（virtualBridge + 单一 gateway 栈）"]
         D --> Plug["overlay snapshotter · differ asl · task 运行时"]
-        Plug <-->|"engine.Host（gobind）"| Role["EngineService（Kotlin）"]
+        Plug <-->|"engine.Host（gobind）"| Engine["EngineService（Kotlin）"]
     end
     Plug -->|"decorfs Host API"| FS["镜像层目录与 decorfs/"]
-    Role -->|"EmployeeHost.spawn · SentryControl"| S["Sentry Employee（容器子进程）"]
+    Engine -->|"EmployeeHost.spawn · SentryControl"| S["Sentry Employee（容器子进程）"]
     S -->|"分层 rootfs"| FS
     Net <-->|"eth0 · netring（2 MiB memfd）"| S
 ```
@@ -28,7 +28,7 @@ flowchart TB
 
 | 维度 | 契约 |
 |---|---|
-| 进程与模块隔离 | `runtime/engine/go` 构建 `libasl.engine.so`（不引入 gVisor、`libbinder_ndk` 与 `libc++_shared.so`）。`EngineService` 为常驻（`Persistent`）角色，首次 `onHostAttached` 调 [`engine.Start`](../ipc/native-bindings.md#enginestart) 启动，Supervisor 重启认养时只替换 host。因 dockerd 与 containerd 含进程级全局状态，同一进程不能二次启动；进程显示名设为 `dockerd`，日志直写 logcat |
+| 进程与模块隔离 | `runtime/engine/go` 构建 `libasl.engine.so`（不引入 gVisor、`libbinder_ndk` 与 `libc++_shared.so`）。`EngineService` 为常驻（`Persistent`）Employee，首次 `onHostAttached` 调 [`engine.Start`](../ipc/native-bindings.md#enginestart) 启动，Supervisor 重启认养时只替换 host。因 dockerd 与 containerd 含进程级全局状态，同一进程不能二次启动；进程显示名设为 `dockerd`，日志直写 logcat |
 | 平台与目录边界 | containerd 报告支持 `linux/arm64`、`linux/amd64` 与 `linux/386`（x86/x64 镜像经 [xta64](../execution/x64-compat.md) 运行）。状态位于 `<dataDir>/engine/`（`daemon.json`、`containerd.d/00-asl.toml`、`docker/` 与 `run/`，完整目录归属见[存储布局](../../architecture/storage-layout.md)）。启动前先解析真实路径（`/data/user/0 -> /data/data`）并按需触发 `decorfs.NeedsScrub(24h)` 全量 [`Host.Scrub`](../decorfs/internals.md#最终一致性与-scrub-修复)；删除 local 卷走 `decorfs.RemoveAll` |
 | 固定参数与热重载 | 固定启用 `--feature embedded-containerd=true`、`--experimental`、`--userland-proxy=false` 与 `--init-path <dataDir>/assets/opt/init/tini`，排除所有依赖宿主 `mount(2)` 的 graphdriver。`EngineControl` 提供 `socketPath`、`readConfig`、`updateConfig`（先校验、再原子落盘并 `SIGHUP` 热重载 `daemon.json`）与 `probeRegistry` |
 | 引擎 CA 信任快照 | 首次启动从 `AndroidCaCertStore` 导出系统与用户根证书，原子写入 `run/ca-certificates.crt`（`0600`），同时设置 `SSL_CERT_FILE` 和一个不存在的 `SSL_CERT_DIR`，阻止 Go `crypto/x509` 回扫已停用的系统 CA，保证 `docker pull`、BuildKit 与 `probeRegistry` 和宿主信任库一致。运行期间变更手机 CA 需重启引擎才生效；BuildKit `RUN` 容器不自动注入 `dev.asl.ca-certs=true` |

@@ -67,7 +67,7 @@ bazel run --config=local //tests/device -- runsc --serial "$DEVICE_SERIAL" --roo
 
 - [ExecutorPressureTest](../../app/base/src/androidTest/kotlin/com/github/asl/rosetta/ExecutorPressureTest.kt) 覆盖高并发 `exec` 下复用原 Employee ID 和 Binder、槽位紧张时触发 `EmployeeControl.trim` 退役空闲 executor，以及容器删除后 Binder 确认死亡。断言基数对齐自适应空闲池上限 `ceil(peak / 2)`（范围 1–8，见[空闲 executor 复用池](../subsystems/process/lifecycle.md#空闲-executor-复用池)）。
 - 只要改动空闲复用逻辑，就必须分别测量首次冷启动、命中复用池、unmap 与失效、回收四个阶段的耗时；同时确认同一 PC 写新代码后行为正确、旧映射和旧 FD 已不可访问、停止后无进程残留，并复测 `wait` 和 `sigstop`。
-- 角色框架单测覆盖无 DB 的 Role/Factory 自动发现、重复 ID 报错、参数错配、并发初始化、枚举角色时不提前加载 native 库，以及 release SPI 打包。
+- 进程框架单测覆盖无 DB 的 `EmployeeType`/`EmployeeFactory` 自动发现、重复 ID 报错、参数错配、并发初始化、枚举 `EmployeeType` 时不提前加载 native 库，以及 release SPI 打包。
 
 ### DBT 缓存
 

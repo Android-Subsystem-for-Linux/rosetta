@@ -14,8 +14,8 @@ flowchart TB
     Sup --> Tree["EmployeeTree"]
     Tree -.->|"每实例独立身份"| H["EmployeeHost：子进程 · 单例 · FGS 租约"]
     Tree --> E["EmployeeControl：connect · attachHost · trim · stop"]
-    E --> C["EmployeeConnection（出生描述 + 角色 Endpoint）"]
-    subgraph Endpoints["角色专属 Endpoint（纯 Unix 套接字服务继承空令牌 Binder）"]
+    E --> C["EmployeeConnection（出生描述 + Employee Endpoint）"]
+    subgraph Endpoints["各 Employee 专属 Endpoint（纯 Unix 套接字服务继承空令牌 Binder）"]
         CoreEP["核心控制面：SentryControl · IExecutor(NDK) · EngineControl"]
         ExtEP["扩展控制面：GraphicsControl · BluetoothControl · InferenceControl"]
     end
@@ -33,7 +33,7 @@ flowchart TB
 | `Supervisor` | App / Provider / 测试 -> Supervisor | 全 `suspend` 异步：`spawn`、`find`、`listEmployees`、`stopEmployee` |
 | `EmployeeHost` | Employee -> Supervisor | 全 `suspend` 异步：`spawn`、`ensureSingleton`、`peekSingleton`、`stop`、`exited`、`acquireForegroundService`、`releaseForegroundService` |
 | `EmployeeControl` | Supervisor -> `EmployeeService` | `suspend`：`connect`、`attachHost`、`children`、`trim`；`@Oneway` 单向异步：`stop(expectedId)` |
-| `SentryControl` | Engine / DevTools / App -> `SentryService` | `suspend`：容器与子容器生命周期、cgroup、网络、文件归档与 `exec`；同步调用：状态/能力查询、发信号、trace 与非阻塞建立 `SharedReadableChannel`（详见[原生绑定](native-bindings.md#入口与角色方法契约)） |
+| `SentryControl` | Engine / DevTools / App -> `SentryService` | `suspend`：容器与子容器生命周期、cgroup、网络、文件归档与 `exec`；同步调用：状态/能力查询、发信号、trace 与非阻塞建立 `SharedReadableChannel`（详见[原生绑定](native-bindings.md#入口与-employee-方法契约)） |
 | `SentryListener` / `ExecSessionControl` / `ExecSessionListener` | `SentryService` <-> 调用方 | 同步发信号或注册监听，通过 `@Oneway onExit(code)` 异步回调退出码 |
 | `EngineControl` | App / 测试 -> `EngineService` | 全 `suspend` 异步：`socketPath`、`readConfig`、`updateConfig`、`probeRegistry`（见[容器引擎](../engine/overview.md)） |
 | `IExecutor`（NDK Binder） | Sentry（Go）-> Executor（Rust） | 由单源 `.aidl` 生成 C++ 绑定：承载 `attach`、`createThread`、`filesUpdated` 以及 `oneway` 名称与优先级同步（详见 [Executor 通道](executor-channel.md#引导消息与就绪握手)） |
@@ -107,7 +107,7 @@ sequenceDiagram
 
 | 设计属性 | 契约 |
 |---|---|
-| 角色分离懒注册 | 首次 `publish` 才注册 `QUERY` 接收器，首次 `await` / `invoke` 才注册 `PUBLISHED` / `UNPUBLISHED` 接收器，均使用 `RECEIVER_NOT_EXPORTED` 和 `QueuedWork.handler`；未参与发现的 `:employee*` 进程零注册、零唤醒 |
+| 发布/订阅端分离懒注册 | 首次 `publish` 才注册 `QUERY` 接收器，首次 `await` / `invoke` 才注册 `PUBLISHED` / `UNPUBLISHED` 接收器，均使用 `RECEIVER_NOT_EXPORTED` 和 `QueuedWork.handler`；未参与发现的 `:employee*` 进程零注册、零唤醒 |
 | 负载隔离 | 广播携带显式 `package`、`FLAG_RECEIVER_FOREGROUND` 和嵌套 `Bundle`（纯原语 + `Bundle.putBinder`），不传自定义 `Parcelable`，彻底避开 Split `ClassLoader` 冲突风险 |
 | 无阻塞因果栅栏 | 发布端拍完快照后经 `goAsync()` 切到 `Dispatchers.IO` 回送，不阻塞 `QueuedWork.handler`。当 `timeout > 0` 时，消费端非阻塞触发并合并并发查询，等待 `revision` 唤醒，并配 2 s 安全定时器兜底，防止冻结的进程拖死整个查询 |
 | 一致性与防复活 | 发布端串行更新本地表与发广播以保证 FIFO；消费端按 `(pid, epoch)` 和单调序号维护升序桶，并用“在途墓碑（tombstone）”防止旧消息乱序导致已下线端点复活。发起调用前校验 `binder.interfaceDescriptor`，远端条目挂载 `DeathHandle` 在进程死亡时自动剔除 |

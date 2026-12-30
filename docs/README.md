@@ -42,7 +42,7 @@ flowchart LR
 
 | 文档 | 一句话职责 |
 |---|---|
-| [总体架构](architecture/overview.md) | **权威 10 类角色与 14 模块（`base` + 13 Split）**、指令执行链路、跨语言边界、ASL/Rosetta 命名边界与已知限制 |
+| [总体架构](architecture/overview.md) | **权威 10 类 EmployeeType 与 14 模块（`base` + 13 Split）**、指令执行链路、跨语言边界、ASL/Rosetta 命名边界与已知限制 |
 | [模块职责](architecture/modules.md) | **权威 12 顶层目录与依赖 DAG**、语言目录规范、单目录单模块 AST 门禁与 512 槽清单 |
 | [应用界面与启动](architecture/app-ui.md) | `SplitComponentFactory`、三层视图栈、`:webui`、外接屏 OLED 伴侣界面与并发冷启动 DAG |
 | [存储布局](architecture/storage-layout.md) | **权威 `<dataDir>` 唯一所有权**、`run/` 端点、`supervisor.db` 事务与崩溃清理行为 |

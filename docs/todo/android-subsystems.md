@@ -1,10 +1,10 @@
 # 潜在可封装 Android 子系统清单（按实现 Unit 分类）
 
-本文基于仓库当前锁定的构建基线（`minSdk 29` / `compileSdk 37.2` / `NDK 30`，见 [`android_versions.bzl`](../../bazel/toolchains/android_versions.bzl)）以及已落地的核心与扩展角色（见 [`overview.md`](../architecture/overview.md)），梳理后续值得向 Linux Guest 封装的 Android 能力。所有条目均面向未 Root 的普通 App UID，按**主题分类**与**独立实现 Unit**列出。
+本文基于仓库当前锁定的构建基线（`minSdk 29` / `compileSdk 37.2` / `NDK 30`，见 [`android_versions.bzl`](../../bazel/toolchains/android_versions.bzl)）以及已落地的核心与扩展 Employee（见 [`overview.md`](../architecture/overview.md)），梳理后续值得向 Linux Guest 封装的 Android 能力。所有条目均面向未 Root 的普通 App UID，按**主题分类**与**独立实现 Unit**列出。
 
 > **优先级说明**：**P0** = 补齐现有桌面/游戏/开发短板或解锁完整 Linux 生态；**P1** = 强增强/专业场景刚需；**P2** = 垂直、锦上添花或前沿能力。
 >
-> **Role 与 Split 边界原则**：是否拆成独立 Role（独立 Employee 进程）与是否拆成独立 Split APK（分发边界）相互独立。只有满足以下任一硬条件时才拆独立 Role：① 存在进程级硬冲突（例如 Go 单运行时、`libtpms`/`pa_core` 的进程全局 C 状态，或需要独立地址空间/seccomp）；② 多个容器争用同一排他硬件、需要强仲裁（例如音频焦点与混音、相机排他扇出、BLE 扫描限流、NPU 与权重共享）；③ 闭源驱动易崩溃或易泄漏，需要独立故障域隔离（例如 GPU/Vulkan、MediaCodec/CameraX/NPU HAL）；④ 包含重型第三方 `.so`/资产，或有特殊许可证隔离要求。**如果是纯 Android SDK / 系统 NDK、没有全局排他冲突、也不带重型第三方库的基础能力，一律放进 `base` 直接跑在 `sentry` 中（或由 `asl-guest-agent` 配合 `sentry`/前台 Activity 协作），不再新拆 Role；能挂进现有 Role 的直接扩展现有 Role。**
+> **EmployeeType 与 Split 边界原则**：是否拆成独立 `EmployeeType`（独立 Employee 进程）与是否拆成独立 Split APK（分发边界）相互独立。只有满足以下任一硬条件时才拆独立 `EmployeeType`：① 存在进程级硬冲突（例如 Go 单运行时、`libtpms`/`pa_core` 的进程全局 C 状态，或需要独立地址空间/seccomp）；② 多个容器争用同一排他硬件、需要强仲裁（例如音频焦点与混音、相机排他扇出、BLE 扫描限流、NPU 与权重共享）；③ 闭源驱动易崩溃或易泄漏，需要独立故障域隔离（例如 GPU/Vulkan、MediaCodec/CameraX/NPU HAL）；④ 包含重型第三方 `.so`/资产，或有特殊许可证隔离要求。**如果是纯 Android SDK / 系统 NDK、没有全局排他冲突、也不带重型第三方库的基础能力，一律放进 `base` 直接跑在 `sentry` 中（或由 `asl-guest-agent` 配合 `sentry`/前台 Activity 协作），不再新拆 `EmployeeType`；能挂进现有 `EmployeeType` 的直接扩展现有实现。**
 
 ---
 
@@ -32,9 +32,9 @@
 
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **P1** | **机身传感器总线（IMU / 光感 / 距离 / 气压 / 铰链角）** | `base` + `sentry`（无新 Role，原生多进程共享） | NDK `<android/sensor.h>`（`ASensorManager`、`ASENSOR_TYPE_HINGE_ANGLE` 30+、`HEAD_TRACKER` 33+）；SDK `SensorDirectChannel`（26+，基于 AHB/SHM 零拷贝高频环） | Linux IIO（`/sys/bus/iio/devices/iio:device*` + `/dev/iio:device*`）及/或 `net.hadess.SensorProxy`（`iio-sensor-proxy` D-Bus） | 让 Phosh / Plasma / GNOME 原生支持自动旋屏、自动亮度和折叠屏展开角感知；也可用于 ROS/SLAM 高频 IMU 采集与机身游戏体感 | 高于 200 Hz 需 `HIGH_SAMPLING_RATE_SENSORS`（31+ 普通权限）；心率等体征需 `BODY_SENSORS` |
+| **P1** | **机身传感器总线（IMU / 光感 / 距离 / 气压 / 铰链角）** | `base` + `sentry`（无新 `EmployeeType`，原生多进程共享） | NDK `<android/sensor.h>`（`ASensorManager`、`ASENSOR_TYPE_HINGE_ANGLE` 30+、`HEAD_TRACKER` 33+）；SDK `SensorDirectChannel`（26+，基于 AHB/SHM 零拷贝高频环） | Linux IIO（`/sys/bus/iio/devices/iio:device*` + `/dev/iio:device*`）及/或 `net.hadess.SensorProxy`（`iio-sensor-proxy` D-Bus） | 让 Phosh / Plasma / GNOME 原生支持自动旋屏、自动亮度和折叠屏展开角感知；也可用于 ROS/SLAM 高频 IMU 采集与机身游戏体感 | 高于 200 Hz 需 `HIGH_SAMPLING_RATE_SENSORS`（31+ 普通权限）；心率等体征需 `BODY_SENSORS` |
 | **P1** | **外设内置传感器（手柄陀螺仪 / 加速度计）** | 既有 `graphics`（`vinput`） | SDK `InputDevice.getSensorManager()`（31+，读取 DualSense / Switch Pro 等外设 IMU） | 随对应手柄动态暴露关联 `evdev` Motion Sensor 节点（`INPUT_PROP_ACCELEROMETER`，对齐 Linux `hid-playstation`/`hid-nintendo` 惯例） | 让 Steam Input / SDL3 / Wine 原生识别手柄陀螺仪瞄准与体感输入 | 依赖 API 31+ 且外设驱动向 Android 暴露传感器；生命周期随对应外设热插拔联动 |
-| **P1** | **GNSS 定位与原始卫星观测** | `base` + `sentry`（无新 Role，`SentryService` 按需申请 `location` FGS 租约） | SDK `LocationManager`（位置、`addNmeaListener` NMEA-0183、`registerGnssMeasurementsCallback` 原始伪距/多普勒/载波、`GnssStatus`） | 虚拟串口 `/dev/ttyGPS0`（NMEA 流）+ `gpsd` socket + `org.freedesktop.GeoClue2` D-Bus | 地图/导航（GNOME Maps / OpenCPN / QGIS）、浏览器定位、ROS NavSat 以及 RTKLIB 专业原始伪距解算 | `ACCESS_FINE_LOCATION` + `FOREGROUND_SERVICE_LOCATION` |
+| **P1** | **GNSS 定位与原始卫星观测** | `base` + `sentry`（无新 `EmployeeType`，`SentryService` 按需申请 `location` FGS 租约） | SDK `LocationManager`（位置、`addNmeaListener` NMEA-0183、`registerGnssMeasurementsCallback` 原始伪距/多普勒/载波、`GnssStatus`） | 虚拟串口 `/dev/ttyGPS0`（NMEA 流）+ `gpsd` socket + `org.freedesktop.GeoClue2` D-Bus | 地图/导航（GNOME Maps / OpenCPN / QGIS）、浏览器定位、ROS NavSat 以及 RTKLIB 专业原始伪距解算 | `ACCESS_FINE_LOCATION` + `FOREGROUND_SERVICE_LOCATION` |
 
 ---
 
@@ -52,14 +52,14 @@
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **P2** | **外设灯光（手柄 RGB / 玩家指示灯）** | 既有 `graphics`（外设控制桥）+ `sentry`（`/sys/class/leds`） | SDK `InputDevice.getLightsManager()`（31+，`Light` / `LightsRequest`，单色、玩家编号灯与 RGB） | `/sys/class/leds/<device>:{rgb,player-*}/*`（Linux LED / multicolor ABI） | 让 Steam / SDL3 / 游戏控制手柄灯条颜色与玩家序号灯 | 依赖 API 31+ 及外设支持；节点生命周期随手柄热插拔创建与销毁 |
-| **P2** | **机身闪光灯 LED（手电筒）** | `base` + `sentry`（`/sys/class/leds`，无新 Role） | SDK `CameraManager.setTorchMode`（33+ 多级亮度 `turnOnTorchWithStrengthLevel`） | `/sys/class/leds/flashlight/{brightness,max_brightness}` | Phosh 顶栏手电筒开关与亮度调节 | 零额外权限；无需开启相机预览，但占用相机时可能受系统互斥约束 |
-| **P2** | **红外发射（IR Blaster）** | `base` + `sentry`（无新 Role） | SDK `ConsumerIrManager`（`transmit`、`getCarrierFrequencies`） | `/dev/lirc0`（Linux LIRC 发射接口） | 容器内万能遥控器与红外调试工具 | `TRANSMIT_IR`；仅限带红外发射器的设备 |
+| **P2** | **机身闪光灯 LED（手电筒）** | `base` + `sentry`（`/sys/class/leds`，无新 `EmployeeType`） | SDK `CameraManager.setTorchMode`（33+ 多级亮度 `turnOnTorchWithStrengthLevel`） | `/sys/class/leds/flashlight/{brightness,max_brightness}` | Phosh 顶栏手电筒开关与亮度调节 | 零额外权限；无需开启相机预览，但占用相机时可能受系统互斥约束 |
+| **P2** | **红外发射（IR Blaster）** | `base` + `sentry`（无新 `EmployeeType`） | SDK `ConsumerIrManager`（`transmit`、`getCarrierFrequencies`） | `/dev/lirc0`（Linux LIRC 发射接口） | 容器内万能遥控器与红外调试工具 | `TRANSMIT_IR`；仅限带红外发射器的设备 |
 
 ---
 
 ## 六、桌面门户与会话集成
 
-> 本节全部属于纯 Android SDK 交互，统一由 `asl-guest-agent` ↔ `sentry`（`base`）配合前台 Activity 协作，**不拆独立 Role**。
+> 本节全部属于纯 Android SDK 交互，统一由 `asl-guest-agent` ↔ `sentry`（`base`）配合前台 Activity 协作，**不拆独立 `EmployeeType`**。
 
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -75,7 +75,7 @@
 
 ## 七、安全、认证与智能卡
 
-> 本节全部基于纯 Android SDK，且强依赖前台 Activity 弹窗或前台读卡调度，**统一归入 `base`（`sentry` / `asl-guest-agent` + 前台 Activity），不拆独立 Role**。
+> 本节全部基于纯 Android SDK，且强依赖前台 Activity 弹窗或前台读卡调度，**统一归入 `base`（`sentry` / `asl-guest-agent` + 前台 Activity），不拆独立 `EmployeeType`**。
 
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -90,7 +90,7 @@
 
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **P1** | **mDNS / DNS-SD 局域网发现桥** | `base`（`engine` / `sentry` 网络网关 + 宿主 `NsdManager`，无新 Role） | SDK `android.net.nsd.NsdManager`（API 34+ 完整 DNS-SD 与 TXT/子类型）+ `WifiManager.MulticastLock` | `org.freedesktop.Avahi` D-Bus 代理或网关侧 mDNS 反射器 | 弥补 `sandbox` NAT 模式无法跨网段收发 `224.0.0.251:5353` 组播的短板：支持 `ssh host.local`、发现局域网 NAS/打印机，以及向外暴露容器服务 | `CHANGE_WIFI_MULTICAST_STATE`（普通权限）；API 37 新增 `ACCESS_LOCAL_NETWORK` 需适配 |
+| **P1** | **mDNS / DNS-SD 局域网发现桥** | `base`（`engine` / `sentry` 网络网关 + 宿主 `NsdManager`，无新 `EmployeeType`） | SDK `android.net.nsd.NsdManager`（API 34+ 完整 DNS-SD 与 TXT/子类型）+ `WifiManager.MulticastLock` | `org.freedesktop.Avahi` D-Bus 代理或网关侧 mDNS 反射器 | 弥补 `sandbox` NAT 模式无法跨网段收发 `224.0.0.251:5353` 组播的短板：支持 `ssh host.local`、发现局域网 NAS/打印机，以及向外暴露容器服务 | `CHANGE_WIFI_MULTICAST_STATE`（普通权限）；API 37 新增 `ACCESS_LOCAL_NETWORK` 需适配 |
 | **P2** | **主机级 VPN / L3 TUN 桥** | `base`（`:supervisor` 进程，**未来 `VpnService` 实现在 `:supervisor`**）+ `engine` / `sentry` | SDK `android.net.VpnService`（创建系统级 TUN FD） | 可选虚拟 `/dev/net/tun` 透传，或将容器网段路由接入宿主 | 容器内跑 Tailscale / WireGuard / OpenVPN 或代理即可接管整机流量，或者让 Android 全机无需 `-p` 端口映射就能直接访问容器 IP | 需用户授予 VPN 权限，且 Android 同时只能激活一个 `VpnService` |
 
 ---
@@ -102,7 +102,7 @@
 | **P1** | **NPU 缓冲与抢占管理** | 既有 `inference`（扩展 `InferenceService` 内部权重/缓存分配层） | **API 37 新 NDK**：`<android/npumanager/buffer.h>` & `buffer_fd.h`（`ANpuManager_allocAsync`、`ANpuBuffer_getFd`、`ANpuBuffer_setPriority`、抢占回调） | 无新增 Guest 接口（集成进现有 KServe v2 + `dev.asl.Shm1` 内部） | 为端侧 LLM / 大模型提供常驻 NPU 权重的统一分配、异步加载能力，并在系统内存吃紧时支持优雅抢占与恢复 | 仅 API 37+ 且依赖设备 NPU HAL 支持 |
 | **P2** | **宿主录屏采集（视频）** | 既有 `camera` 或共享 `MediaProjection` 轻会话（复用 `framework/media` `AhbPoolSender`） | SDK `MediaProjectionManager` + `ImageReader` | 虚拟 V4L2 Capture（如 `/dev/video16`） | 容器内的桌面版 OBS、FFmpeg 或 WebRTC 可零拷贝直连 `CodecService`，录播或推流 Android 画面 | 需用户每次确认系统投屏弹窗 + `FOREGROUND_SERVICE_MEDIA_PROJECTION`；受保护内容（DRM / `FLAG_SECURE`）黑屏 |
 | **P2** | **系统音频内录（音频）** | 共享上述 `MediaProjection` 令牌 + 既有 `audio` | SDK `AudioPlaybackCaptureConfiguration`（29+，依赖 `MediaProjection`） | PulseAudio source（`asl_host_audio`） | 与宿主录屏配合采集 Android 游戏与应用音轨 | 共享 `MediaProjection` 投屏弹窗与 FGS；应用声明 `ALLOW_CAPTURE_BY_NONE` 时静音 |
-| **P2** | **硬件 DRM（`MediaDrm`）** | 独立自研播放器 CDM 桥（暂不建 Role） | NDK `<media/NdkMediaDrm.h>` | 自定义播放器 CDM 桥 | 自研播放器硬件解密受保护媒体流 | Widevine L1 受限于 Linux 浏览器闭源 CDM 的签名校验，只有自研播放器可用，性价比偏低 |
+| **P2** | **硬件 DRM（`MediaDrm`）** | 独立自研播放器 CDM 桥（暂不建 `EmployeeType`） | NDK `<media/NdkMediaDrm.h>` | 自定义播放器 CDM 桥 | 自研播放器硬件解密受保护媒体流 | Widevine L1 受限于 Linux 浏览器闭源 CDM 的签名校验，只有自研播放器可用，性价比偏低 |
 
 ---
 
@@ -110,7 +110,7 @@
 
 | 优先级 | 实现 Unit | 落地归属 | Android 入口（非 SDK 事实稳定） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **P2** | **宿客联合 Perfetto 追踪** | `base` + `sentry`（套接字映射 / `ATrace` 转发，无新 Role） | `/dev/socket/traced_producer`（AOSP `untrusted_app_all.te` 显式允许 `untrusted_app` 连接 Perfetto 生产者共享内存通道）+ NDK `<android/trace.h>` | 映射至 `/run/perfetto/traced_producer`（或将 Guest `trace_marker` 转发至 `ATrace`） | 把容器内合成器、图形与应用事件，和宿主 Sentry、Kumquat、SurfaceFlinger、GPU、CPU 调度拼进同一条 Perfetto 纳秒级时间轴，方便定位宿客联合掉帧与延迟 | 低风险（属于 AOSP 标准架构，零售未 Root 的 Android 10–17 真机均可稳定使用） |
+| **P2** | **宿客联合 Perfetto 追踪** | `base` + `sentry`（套接字映射 / `ATrace` 转发，无新 `EmployeeType`） | `/dev/socket/traced_producer`（AOSP `untrusted_app_all.te` 显式允许 `untrusted_app` 连接 Perfetto 生产者共享内存通道）+ NDK `<android/trace.h>` | 映射至 `/run/perfetto/traced_producer`（或将 Guest `trace_marker` 转发至 `ATrace`） | 把容器内合成器、图形与应用事件，和宿主 Sentry、Kumquat、SurfaceFlinger、GPU、CPU 调度拼进同一条 Perfetto 纳秒级时间轴，方便定位宿客联合掉帧与延迟 | 低风险（属于 AOSP 标准架构，零售未 Root 的 Android 10–17 真机均可稳定使用） |
 
 ---
 

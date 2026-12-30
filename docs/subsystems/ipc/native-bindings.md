@@ -19,7 +19,7 @@ flowchart TB
 
 共同的边界原则：基础标量和 `//gobind:record` 纯值结构直接传强类型；跨语言复合消息统一走 `contracts/proto/`，不手写镜像 DTO；凡是会阻塞、涉及 I/O 或需要取消的等待操作，一律映射成 Kotlin `suspend` 协程和 Go `context.Context`；OCI `config.json`、`daemon.json` 与 Room 参数快照继续保留 JSON 文本。
 
-| 边界方案 | 适用角色 / 场景 | 异步与取消模型 | FD 与载荷策略 |
+| 边界方案 | 适用 Employee / 场景 | 异步与取消模型 | FD 与载荷策略 |
 |---|---|---|---|
 | `gobind`（JNA + KotlinPoet） | `EngineService`（`libasl.engine.so`）、`SentryService`（`libasl.sentry.so`）、`WebUiService`（`libasl.webui.so`） | 共享 `//framework/gobind/{go,kotlin}`；Go `context.Context` 与 Kotlin `suspend` 双向映射 | 标量走寄存器，`record` 经 4 KiB 池化帧原地编解码，`//gobind:direct` 支持零拷贝 `DirectByteBuffer`；FD 经 `int64` 显式移交 |
 | `UniFFI 0.33`（10 个 Rust 库） | 5 个同步导出（3 个无 Tokio + 2 个内置 Tokio）与 5 个异步 Tokio 导出 | 同步直调，或通过 `async_runtime = "tokio"` 暴露 `suspend` 与事件流 | 强类型 record/enum 与 `&[u8]` / `&mut [u8]` 零拷贝；`ExecutorService` 经 `LibBinderNdk` 将 `AIBinder*` 转为 `IBinder` |
@@ -55,7 +55,7 @@ flowchart LR
 
 只要不改动导出签名、只修改 Go 函数体，`ir.pb` 就不会变，下游 Action 2 和 Kotlin 编译都能全量命中缓存。
 
-### 显式导出指令与独立角色库
+### 显式导出指令与独立原生库
 
 | 导出指令 | 作用对象与约束 | 生成的 Kotlin 表面 |
 |---|---|---|
@@ -64,7 +64,7 @@ flowchart LR
 | `//gobind:record` | 纯值 `struct`（须按值 `T` 传入/返回；支持嵌套 `record` 与切片） | 纯 Kotlin `data class`（含 `encodedSize()`），通过原生字节序 `GoCallFrame` 一次值传递 |
 | `//gobind:direct {param}` | 仅限同步顶层函数或 `object` 方法的 `[]byte` 入参 | 映射为可写 `DirectByteBuffer`，传裸 `Long` 地址给 Go `unsafe.Slice` 零拷贝访问，空缓冲传 `0L` |
 
-由于 Go `c-shared` 限制单个进程只能运行一份 Go 运行时，且 Employee 架构本身也是“单进程单角色”，全 APK 共享唯一一份 `//framework/gobind/{go,kotlin}` 运行时。初始化时由 `GoRuntime.load(libName, dispatcher)` 做“单进程单库”守卫：加载同一个库是幂等的，在同一进程加载第二个库会直接抛出 `IllegalStateException`：
+由于 Go `c-shared` 限制单个进程只能运行一份 Go 运行时，且 Employee 架构本身也是“单进程单 `EmployeeType`”，全 APK 共享唯一一份 `//framework/gobind/{go,kotlin}` 运行时。初始化时由 `GoRuntime.load(libName, dispatcher)` 做“单进程单库”守卫：加载同一个库是幂等的，在同一进程加载第二个库会直接抛出 `IllegalStateException`：
 
 - `//runtime/engine/go` -> `libasl.engine.so`（`:engine_gobind`，包 `com.github.asl.sys.engine.gobind`），不引入 gVisor、`libbinder_ndk` 与 `libc++_shared.so`。
 - `//runtime/sentry/go` -> `libasl.sentry.so`（`:sentry_gobind`，包 `com.github.asl.sys.sentry.gobind`），不引入 Moby、BuildKit 与 Containerd。
@@ -84,11 +84,11 @@ flowchart LR
 
 Android 侧业务的 Go 日志通过 `framework/foundation/go/logcat`（`Sentry`、`dockerd`、`GoLog`）直接写进 logcat，不绕道 Kotlin 回调。
 
-### 入口与角色方法契约
+### 入口与 Employee 方法契约
 
 #### `sentry.Boot` 与 `Sentry`
 
-`sentry.Boot`（`runtime/sentry/go/pkg/roles/sentry`）一次性传入启动所需的全部参数：`ctx`、`containerID`、`dataDir`、OCI `specJSON`、编码后的 `Rootfs` bytes、`hostFontImagesJSON`、可选 `caCertsPEM` 以及 `SentryHostProxy`（封装了 `EmployeeHost` 与进程内 `USBHost`；Supervisor 重启认养后经 `SwapHost` 替换）。
+`sentry.Boot`（`runtime/sentry/go/pkg/sentry`）一次性传入启动所需的全部参数：`ctx`、`containerID`、`dataDir`、OCI `specJSON`、编码后的 `Rootfs` bytes、`hostFontImagesJSON`、可选 `caCertsPEM` 以及 `SentryHostProxy`（封装了 `EmployeeHost` 与进程内 `USBHost`；Supervisor 重启认养后经 `SwapHost` 替换）。
 
 | 方法分组 | 调用模式与代表方法 | 载荷与语义契约 |
 |---|---|---|
@@ -139,7 +139,7 @@ Android 侧业务的 Go 日志通过 `framework/foundation/go/logcat`（`Sentry`
 | `dev.asl.Camera1`（`/dev/asl/Camera`） | Sentry `v4l2` <-> `CameraService` | 虚拟摄像头列表、流启停、帧就绪通知与 AHB 池注册 |
 | `dev.asl.Codec1`（`/dev/asl/Codec`） | Sentry `v4l2` <-> `CodecService` | `/dev/video32` 解码与 `/dev/video33` 编码控制及 AHB 池化交付 |
 | `dev.asl.Inference1`（`/dev/asl/Inference`） | Sentry `boot/inference` <-> `InferenceService` | 容器启动握手（`Attach()`），登记每个容器的 D-Bus 桥 |
-| `dev.asl.Shm1` / `dev.asl.ShmSink1`（`/dev/asl/Shm{,Sink}`） | 宿主角色（`InferenceService`）<-> Sentry `ShmExporter` | 通用 `/dev/shm/{key}` 查表请求与宿主 `memfd` 同步回送（详见[加速推理](../inference/overview.md)） |
+| `dev.asl.Shm1` / `dev.asl.ShmSink1`（`/dev/asl/Shm{,Sink}`） | 宿主 Employee（`InferenceService`）<-> Sentry `ShmExporter` | 通用 `/dev/shm/{key}` 查表请求与宿主 `memfd` 同步回送（详见[加速推理](../inference/overview.md)） |
 
 60/120 Hz 的实时显示和渲染数据面（`KmsServer`、`InputHub`、`Kumquat` 3D 环、`AhbPool` 侧通道）为了满足逐帧延迟要求，改用二进制 `SOCK_SEQPACKET`（`contracts/abi/rust/{kms,input}`）。
 

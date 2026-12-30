@@ -76,7 +76,7 @@ devtools runsc statefile --list ./checkpoint.img
 | 模块 | 职责 |
 |---|---|
 | `runtime/sentry/go/pkg/sentry/boot/checkpoint.go` | 负责暂停任务、抓取 vTPM 快照、读写 statefile 与恢复重接 |
-| `runtime/sentry/go/pkg/roles/sentry` | 负责镜像目录原子落盘、容量承诺记录与 init 进程跟踪 |
+| `runtime/sentry/go/pkg/sentry` | 负责镜像目录原子落盘、容量承诺记录与 init 进程跟踪 |
 | `runtime/sentry/go/pkg/sentry/fsimpl/decorfs/{save_restore,restore_deleted}.go` | 负责经 `decorfs` 宿主后端重开文件与重建已删仍打开文件 |
 | `tools/stateify` | 构建期按固定基线自动生成树外包 `*_state_autogen.go`（零源码落盘） |
 | `framework/container/kotlin` · `runtime/sentry/kotlin` | 提供 `SentryControl.checkpoint` / `restore` 跨进程入口 |

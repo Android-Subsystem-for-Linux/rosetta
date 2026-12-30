@@ -18,7 +18,7 @@
 
 ## 进程、Binder、`gobind` 与存储网络
 
-- `framework/process/` 拆 `api/` 与 `runtime/`；512 槽位由 `process_manifest.bzl` 生成。`EmployeeService` 默认 `enableDumpable = false`（仅 Go 角色覆写 `true`）；`terminate()` 直调 `killProcess` 不走 `onDestroy()`，资源必在 `onClose()` 释放。**`EmployeeTree.recover()` 解码出生参数前必先调 `EmployeeStore.purgeUnknownTypes()` 清已卸载 Split 残留的未知 `EmployeeType` 并 `pruneSlotHandoffs()` 清孤儿槽位文件防启动崩环**。
+- `framework/process/` 拆 `api/` 与 `runtime/`；512 槽位由 `process_manifest.bzl` 生成。`EmployeeService` 默认 `enableDumpable = false`（仅 Go Employee 覆写 `true`）；`terminate()` 直调 `killProcess` 不走 `onDestroy()`，资源必在 `onClose()` 释放。**`EmployeeTree.recover()` 解码出生参数前必先调 `EmployeeStore.purgeUnknownTypes()` 清已卸载 Split 残留的未知 `EmployeeType` 并 `pruneSlotHandoffs()` 清孤儿槽位文件防启动崩环**。
 - **Binder 与 `BinderDiscovery`**：生产 `@BinderService` 禁 `runBlocking`；`Parcelable` 不落盘。`BinderDiscovery` 的 `QUERY` 经 `goAsync()` 切 `Dispatchers.IO` 回调（**绝不阻塞共享 `QueuedWork.handler`**），`DiscoveryStore` **入桶严禁用户态远端 RPC**（仅调内核 Binder `isBinderAlive`/`linkToDeath`/`unlinkToDeath` ioctl，权威 `interfaceDescriptor` 校验在调用协程执行）。
 - **`gobind` 取消与异常契约**：单进程只载一个 Go `.so`（`GoRuntime.load`）；空切片严格映射为非空 `ByteArray(0)`；`awaitGoCall` 与 Go→Kotlin `suspend` 回调不在入场前因预取消短路，Kotlin 用 `CoroutineStart.ATOMIC` 派至 `Dispatchers.IO` 保 `adoptFd` 与 `finally`；**无 `error` 返回值的同步 Kotlin 回调抛异常时在 Go 侧显式 `panic` 传播**；取消竞态 Go 优先保成功值防 FD 泄漏。
 - **`decorfs`**（零 gVisor 依赖）：256 桶 `AFM2` v3（64/128 B 双副本槽，`Gen u32` + 32-bit CRC32C、`int32(g1-g0)>0` 防回绕）；l2s 首转写双 `fsync` `decorfs/l2s.intent` 由 Scrub 恢复；属性绑 `(dev, ino)` 不含 `container_id`。

@@ -34,8 +34,8 @@ flowchart TB
 
 | 术语 | 含义 | 权威文档 |
 |---|---|---|
-| **Supervisor / Employee** | 唯一前台服务 `SupervisorService` 与按角色实例化的独立 Android Service 进程池（`:employee0..511`） | [服务与进程树](../subsystems/process/architecture.md) |
-| **`EmployeeLaunchPolicy` / `ForegroundLease`** | 角色的启动策略（`OnDemand` 按需 / `Persistent` 常驻 / `SharedSingleton` 共享单例），以及向 Supervisor 动态申请（租借）的前台服务（FGS）类型掩码 | [服务与进程树](../subsystems/process/architecture.md) |
+| **Supervisor / Employee** | 唯一前台服务 `SupervisorService` 与按 `EmployeeType` 实例化的独立 Android Service 进程池（`:employee0..511`） | [服务与进程树](../subsystems/process/architecture.md) |
+| **`EmployeeLaunchPolicy` / `ForegroundLease`** | Employee 的启动策略（`OnDemand` 按需 / `Persistent` 常驻 / `SharedSingleton` 共享单例），以及向 Supervisor 动态申请（租借）的前台服务（FGS）类型掩码 | [服务与进程树](../subsystems/process/architecture.md) |
 | **`EmployeeHost` / 认养** | Supervisor 交给 Employee 的回调句柄；“认养”指 Supervisor 重启后核验并重新接管仍在运行的旧 Employee，不必销毁重建 | [生命周期与复用](../subsystems/process/lifecycle.md) |
 | **`ContainerDriver` / `StartupEngine`** | 解耦内核与可选扩展的装配 SPI / 按进程路由的声明式并发冷启动 DAG 框架 | [模块职责](../architecture/modules.md) · [App 与启动架构](../architecture/app-ui.md) |
 | **`ProcessContext`** | 进程级宿主 `Application` 与 Split 资产热刷新访问入口，避免静态缓存 `Context` | [运行期资产](../subsystems/kernel/assets-and-rootfs.md) |

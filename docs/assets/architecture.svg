@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="960" viewBox="0 0 1120 960" role="img" aria-labelledby="title desc">
   <title id="title">Rosetta (ASL) Architecture</title>
-  <desc id="desc">Android App (:main with standalone non-Employee :webui service running libasl.webui.so) and Host CLI connect to SupervisorService and three core processes running under one unprivileged Android app UID: persistent engine (dockerd and containerd), per-container sentry (gVisor user-space kernel and decorfs v2), and pooled Rust shim DBT executor (ARM64, x86/x64, Wine). On-demand dynamic feature splits provide graphics, vTPM 2.0, audio, hardware video codec, camera, Bluetooth, zero-relay USB passthrough, and KServe v2 NPU inference.</desc>
+  <desc id="desc">Android App (:main with standalone non-Employee :webui service running libasl.webui.so) and Host CLI connect to SupervisorService and three core processes running under one unprivileged Android app UID: persistent engine (dockerd and containerd), per-container sentry (gVisor user-space kernel and decorfs), and pooled dynamic binary translator (shim, written in Rust) for ARM64, x86/x64, and Wine. On-demand dynamic feature splits provide graphics, vTPM 2.0, audio, hardware video codec, camera, Bluetooth, zero-relay USB passthrough, and KServe v2 NPU inference.</desc>
   <defs>
     <linearGradient id="canvas" x1="0" y1="0" x2=".95" y2="1">
       <stop offset="0%" stop-color="#fdf5fa"/>
@@ -106,7 +106,7 @@
     <path d="M20 14v17M20 22H6v9M20 22h14v9"/>
   </g>
   <text x="850" y="75" class="label-sm white">SupervisorService</text>
-  <text x="850" y="102" style="font-size:14.5px;fill:#ffe1ef;">:supervisor · 10 Roles · FGS</text>
+  <text x="850" y="102" style="font-size:12px;fill:#ffe1ef;">:supervisor · 10 EmployeeTypes · FGS</text>
 
   <!-- Connectors Row 1 -> Row 2 -->
   <path class="wire" d="M193 130v48m-8-8 8 8 8-8"/>
@@ -153,7 +153,7 @@
     <text x="221" y="462" class="inside">BuildKit · Flat L2 Bridge</text>
 
     <text x="560" y="398" class="label white">sentry (Per-Container)</text>
-    <text x="560" y="434" class="inside">gVisor kernel · decorfs v2</text>
+    <text x="560" y="434" class="inside">gVisor kernel · decorfs</text>
     <text x="560" y="462" class="inside">EROFS · in-process USB FD</text>
 
     <text x="899" y="398" class="label white">executor (shim DBT)</text>
