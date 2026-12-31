@@ -99,6 +99,72 @@ pub const fn wow64_exception_plan(exit: ExecutionExit, detail: u64, pc: u32) -> 
     }
 }
 
+/// 判定 32 位 WoW64 下向 `SS` 加载的选择子是否非法（空选择子 `0..=3` 或与当前 `CS` 相同）。
+#[inline]
+pub const fn is_invalid_wow64_ss_selector(selector: u16, current_cs: u16) -> bool {
+    (selector & !3) == 0 || (selector | 3) == (current_cs | 3)
+}
+
+/// 拒绝非法 `SS` 加载后的寄存器回退结果（供 `Wow64RaiseException(-1, rec)` 抛 `STATUS_ACCESS_VIOLATION`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wow64SegmentFaultRollback {
+    pub fault_eip: u32,
+    pub rollback_esp: u32,
+}
+
+/// 根据 `X86SegmentLoad` 退出时 `next_pc` 紧前字节（最多 3 字节）区分 `POP SS` 与 `MOV SS`，
+/// 精确回退故障指令起始 `EIP` 与栈指针 `ESP`（对齐 `backend/control/x64/x86.rs:455-486`）。
+#[inline]
+pub const fn wow64_ss_fault_rollback(
+    next_pc: u32,
+    esp: u32,
+    prev_bytes: &[u8],
+) -> Wow64SegmentFaultRollback {
+    let n = prev_bytes.len();
+    // 2 字节 `MOV SS, r/m16`（`8e /2` 且 mod=00 无 SIB/disp32 或 mod=11），避免将 `8e 17`（`mov ss, [edi]`）误判为 `POP SS`。
+    if n >= 2 && prev_bytes[n - 2] == 0x8e {
+        let m = prev_bytes[n - 1];
+        let is_ss = ((m >> 3) & 7) == 2;
+        let mod_bits = m & 0xc0;
+        let rm = m & 7;
+        if is_ss && (mod_bits == 0xc0 || (mod_bits == 0x00 && rm != 4 && rm != 5)) {
+            return Wow64SegmentFaultRollback {
+                fault_eip: next_pc.wrapping_sub(2),
+                rollback_esp: esp,
+            };
+        }
+    }
+    // 3 字节 `MOV SS, [reg + disp8]`（`8e /2 disp8`，mod=01 且无 SIB），避免将 `disp8 == 0x17` 误判为 `POP SS`。
+    if n >= 3 && prev_bytes[n - 3] == 0x8e {
+        let m = prev_bytes[n - 2];
+        if ((m >> 3) & 7) == 2 && (m & 0xc0) == 0x40 && (m & 7) != 4 {
+            return Wow64SegmentFaultRollback {
+                fault_eip: next_pc.wrapping_sub(3),
+                rollback_esp: esp,
+            };
+        }
+    }
+    // 16 位前缀 `66 17`（`data16 pop ss`）：指令长 2 字节、弹栈 2 字节。
+    if n >= 2 && prev_bytes[n - 2] == 0x66 && prev_bytes[n - 1] == 0x17 {
+        return Wow64SegmentFaultRollback {
+            fault_eip: next_pc.wrapping_sub(2),
+            rollback_esp: esp.wrapping_sub(2),
+        };
+    }
+    // 32 位默认 `17`（`pop ss`）：指令长 1 字节、弹栈 4 字节。
+    if n >= 1 && prev_bytes[n - 1] == 0x17 {
+        return Wow64SegmentFaultRollback {
+            fault_eip: next_pc.wrapping_sub(1),
+            rollback_esp: esp.wrapping_sub(4),
+        };
+    }
+    // 其余多字节 `MOV SS`（SIB/disp32）：绝不误回退 `ESP`。
+    Wow64SegmentFaultRollback {
+        fault_eip: next_pc,
+        rollback_esp: esp,
+    }
+}
+
 /// `asl.xtajit64.dll` 投递给 `NtRaiseException` 的异常记录描述。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Arm64EcExceptionDesc {
@@ -298,49 +364,37 @@ mod tests {
     use super::*;
     use crate::abi::STATUS_FLOAT_DIVIDE_BY_ZERO;
 
+    const fn plan(code: i32, eip: u32, ntstatus: i32) -> Wow64ExceptionPlan {
+        Wow64ExceptionPlan {
+            code,
+            eip,
+            ntstatus,
+        }
+    }
+
     #[test]
     fn wow64_exception_plan_core_faults_and_breakpoints() {
         assert_eq!(
             wow64_exception_plan(ExecutionExit::DivideError, 0, 0x0040_1000),
-            Wow64ExceptionPlan {
-                code: 0x00,
-                eip: 0x0040_1000,
-                ntstatus: 0,
-            }
+            plan(0x00, 0x0040_1000, 0)
         );
         // `0xCC` 断点：保持 `pc = int3_pc + 1` 交由 Wine `case 0x03:` + `WOW64_CPUFLAGS_SOFTWARE` 减 1。
         assert_eq!(
             wow64_exception_plan(ExecutionExit::Breakpoint, 0, 0x0038_0001),
-            Wow64ExceptionPlan {
-                code: 0x03,
-                eip: 0x0038_0001,
-                ntstatus: 0,
-            }
+            plan(0x03, 0x0038_0001, 0)
         );
         // 2 字节 `CD 03`：`eip` 推进至 `pc + 2`，经 Wine `-1` 对齐到 `pc + 1`。
         assert_eq!(
             wow64_exception_plan(ExecutionExit::Interrupt, 0x03 | (2 << 8), 0x0038_0000),
-            Wow64ExceptionPlan {
-                code: 0x03,
-                eip: 0x0038_0002,
-                ntstatus: 0,
-            }
+            plan(0x03, 0x0038_0002, 0)
         );
         assert_eq!(
             wow64_exception_plan(ExecutionExit::GeneralProtection, 0, 0x0038_0060),
-            Wow64ExceptionPlan {
-                code: 0x0d,
-                eip: 0x0038_0060,
-                ntstatus: 0,
-            }
+            plan(0x0d, 0x0038_0060, 0)
         );
         assert_eq!(
             wow64_exception_plan(ExecutionExit::Unsupported, 0, 0x0038_0070),
-            Wow64ExceptionPlan {
-                code: 0x06,
-                eip: 0x0038_0070,
-                ntstatus: 0,
-            }
+            plan(0x06, 0x0038_0070, 0)
         );
     }
 
@@ -349,44 +403,32 @@ mod tests {
         // `INT 0x2d` / `INT 0x29` / 非法 `INT 0xff` 直接传向量号。
         assert_eq!(
             wow64_exception_plan(ExecutionExit::Interrupt, 0x2d | (2 << 8), 0x0038_001a),
-            Wow64ExceptionPlan {
-                code: 0x2d,
-                eip: 0x0038_001a,
-                ntstatus: 0,
-            }
+            plan(0x2d, 0x0038_001a, 0)
         );
         assert_eq!(
             wow64_exception_plan(ExecutionExit::Interrupt, 0x29 | (2 << 8), 0x0038_0020),
-            Wow64ExceptionPlan {
-                code: 0x29,
-                eip: 0x0038_0020,
-                ntstatus: 0,
-            }
+            plan(0x29, 0x0038_0020, 0)
         );
         assert_eq!(
             wow64_exception_plan(ExecutionExit::Interrupt, 0xff | (2 << 8), 0x0038_0030),
-            Wow64ExceptionPlan {
-                code: 0xff,
-                eip: 0x0038_0030,
-                ntstatus: 0,
-            }
+            plan(0xff, 0x0038_0030, 0)
         );
         // `INT 0x2c` 与浮点异常传 `-1` 走自定义 `EXCEPTION_RECORD`。
         assert_eq!(
             wow64_exception_plan(ExecutionExit::Interrupt, 0x2c | (2 << 8), 0x0038_0040),
-            Wow64ExceptionPlan {
-                code: WOW64_RAISE_USE_RECORD,
-                eip: 0x0038_0040,
-                ntstatus: STATUS_ASSERTION_FAILURE,
-            }
+            plan(
+                WOW64_RAISE_USE_RECORD,
+                0x0038_0040,
+                STATUS_ASSERTION_FAILURE
+            )
         );
         assert_eq!(
             wow64_exception_plan(ExecutionExit::FloatingPoint, 3, 0x0038_0050),
-            Wow64ExceptionPlan {
-                code: WOW64_RAISE_USE_RECORD,
-                eip: 0x0038_0050,
-                ntstatus: STATUS_FLOAT_DIVIDE_BY_ZERO,
-            }
+            plan(
+                WOW64_RAISE_USE_RECORD,
+                0x0038_0050,
+                STATUS_FLOAT_DIVIDE_BY_ZERO
+            )
         );
     }
 
@@ -505,6 +547,54 @@ mod tests {
                     first_chance: true,
                 },
             )
+        );
+    }
+
+    #[test]
+    fn wow64_ss_fault_rollback_distinguishes_pop_ss_and_mov_ss() {
+        assert!(is_invalid_wow64_ss_selector(0x00, 0x23));
+        assert!(is_invalid_wow64_ss_selector(0x03, 0x23));
+        assert!(is_invalid_wow64_ss_selector(0x23, 0x23));
+        assert!(is_invalid_wow64_ss_selector(0x20, 0x23));
+        assert!(!is_invalid_wow64_ss_selector(0x2b, 0x23));
+
+        // `exceptions[19]`：`push %cs (0x0e); pop %ss (0x17)` -> 回退 1 B EIP 与 4 B ESP。
+        assert_eq!(
+            wow64_ss_fault_rollback(0x0038_0002, 0x0019_ff00, &[0x0e, 0x17]),
+            Wow64SegmentFaultRollback {
+                fault_eip: 0x0038_0001,
+                rollback_esp: 0x0019_fefc,
+            }
+        );
+        // `data16 pop %ss (66 17)` -> 回退 2 B EIP 与 2 B ESP。
+        assert_eq!(
+            wow64_ss_fault_rollback(0x0038_0004, 0x0019_ff00, &[0x90, 0x66, 0x17]),
+            Wow64SegmentFaultRollback {
+                fault_eip: 0x0038_0002,
+                rollback_esp: 0x0019_fefe,
+            }
+        );
+        // `mov ss, [edi] (8e 17)` 与 `mov ss, [eax + 0x17] (8e 50 17)`：绝不误回退 ESP。
+        assert_eq!(
+            wow64_ss_fault_rollback(0x0038_0012, 0x0019_ff00, &[0x90, 0x8e, 0x17]),
+            Wow64SegmentFaultRollback {
+                fault_eip: 0x0038_0010,
+                rollback_esp: 0x0019_ff00,
+            }
+        );
+        assert_eq!(
+            wow64_ss_fault_rollback(0x0038_0013, 0x0019_ff00, &[0x8e, 0x50, 0x17]),
+            Wow64SegmentFaultRollback {
+                fault_eip: 0x0038_0010,
+                rollback_esp: 0x0019_ff00,
+            }
+        );
+        assert_eq!(
+            wow64_ss_fault_rollback(0x0038_0012, 0x0019_ff00, &[0x8e, 0xd0]),
+            Wow64SegmentFaultRollback {
+                fault_eip: 0x0038_0010,
+                rollback_esp: 0x0019_ff00,
+            }
         );
     }
 }

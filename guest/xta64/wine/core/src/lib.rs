@@ -181,6 +181,48 @@ mod tests {
     }
 
     #[test]
+    fn xstate_helpers_ignore_contexts_without_xstate_bit() {
+        // 复现 KiUserExceptionDispatcher 中紧邻 ContextAmd64 后方为 ARM64_NT_CONTEXT
+        //（偏移 +0x10 落入 X[1]=RDX=0x2222_2222_2222_2222）的场景：未置 0x40 时绝不得解引用。
+        #[repr(C, align(16))]
+        struct PoisonTailCtx {
+            ctx: ContextAmd64,
+            tail: [u64; 8],
+        }
+        let mut buf = PoisonTailCtx {
+            ctx: ContextAmd64 {
+                context_flags: CONTEXT_AMD64_FULL | CONTEXT_AMD64_SEGMENTS,
+                ..Default::default()
+            },
+            tail: [0x2222_2222_2222_2222; 8],
+        };
+        let mut state = Arm64EcThreadState::default();
+        state.init(0x7ffe_0000, 0);
+        state.registers.vectors[16] = [0xab; 16];
+
+        // SAFETY: `ctx.context_flags` 未置 `CONTEXT_AMD64_XSTATE` 完整位，`locate_avx_xstate` 须直接返回 `None`。
+        unsafe {
+            export_amd64_xstate(&state, &mut buf.ctx);
+            import_amd64_xstate(&buf.ctx, &mut state);
+        }
+        assert_eq!(buf.tail, [0x2222_2222_2222_2222; 8]);
+        assert_eq!(state.registers.vectors[16], [0xab; 16]);
+
+        // 跨架构基位隔离：传入 `CONTEXT_ARM64_FULL` 不得误命中 `CONTEXT_AMD64_*` 子段。
+        let mut wrong_arch = ContextAmd64 {
+            context_flags: CONTEXT_ARM64_FULL,
+            rip: 0xdead_beef,
+            ..Default::default()
+        };
+        wrong_arch.gpr[0] = 0x1234;
+        state.registers.gpr[0] = 0x9999;
+        state.registers.pc = 0x1400_0000;
+        context_amd64_to_state(&wrong_arch, &mut state);
+        assert_eq!(state.registers.gpr[0], 0x9999);
+        assert_eq!(state.registers.pc, 0x1400_0000);
+    }
+
+    #[test]
     fn wow64_context_round_trip() {
         let mut state = Wow64ThreadState::default();
         state.init(0);

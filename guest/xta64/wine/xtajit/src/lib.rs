@@ -1,9 +1,9 @@
 #![no_std]
 
 use asl_abi_shim::{
-    EXECUTION_ENTER, EXECUTION_ISA_X86, EXECUTION_SEG_FS, EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL,
-    EXECUTION_VIEW_MODE_X86, ExecutionConfig, ExecutionEvent, ExecutionExit, ExecutionStateView,
-    decode_segment_load,
+    EXECUTION_ENTER, EXECUTION_ISA_X86, EXECUTION_SEG_CS, EXECUTION_SEG_FS, EXECUTION_SEG_SS,
+    EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL, EXECUTION_VIEW_MODE_X86, ExecutionConfig,
+    ExecutionEvent, ExecutionExit, ExecutionStateView, decode_segment_load,
 };
 use core::{
     ffi::c_void,
@@ -26,7 +26,10 @@ use xta64_wine::{
         update_processor_information, with_paired_suspend,
     },
     env,
-    exception::{WOW64_RAISE_USE_RECORD, Wow64ExceptionPlan, wow64_exception_plan},
+    exception::{
+        WOW64_RAISE_USE_RECORD, Wow64ExceptionPlan, is_invalid_wow64_ss_selector,
+        wow64_exception_plan, wow64_ss_fault_rollback,
+    },
     ffi, xta64,
 };
 
@@ -146,28 +149,93 @@ unsafe fn handle_bop_or_unix_call(
     }
 }
 
+unsafe fn raise_wow64_record(
+    state: &mut Wow64ThreadState,
+    cpu: *mut Wow64CpuReserved,
+    entry_ctx_ptr: *mut c_void,
+    code: i32,
+    eip: u32,
+    mut rec: ExceptionRecord,
+) {
+    // SAFETY: 同步寄存器至 `WOW64_CONTEXT` 后按 Wine 11.16 `Wow64RaiseException(code, rec)` 协议
+    // 传递 x86 中断向量号（或 `-1` 搭配预填 `*rec`），恢复本帧 TLS 并重载修改后的 `WOW64_CONTEXT`。
+    unsafe {
+        let ctx = cpu_context(cpu);
+        state.registers.pc = u64::from(eip);
+        state_to_wow64_context(state, &mut *ctx);
+        (*cpu).flags = 0;
+        let _ = ffi::Wow64RaiseException(code, ptr::addr_of_mut!(rec).cast());
+        tls_slot_ptr(WOW64_TLS_ENTRY_CONTEXT).write(entry_ctx_ptr);
+        consume_wow64_reset_state(&mut *cpu, &*ctx, state);
+        sync_fs_base(state, (*ctx).seg_fs);
+    }
+}
+
 unsafe fn raise_wow64_exception(
     state: &mut Wow64ThreadState,
     cpu: *mut Wow64CpuReserved,
     entry_ctx_ptr: *mut c_void,
     plan: Wow64ExceptionPlan,
 ) {
-    // SAFETY: 同步寄存器至 `WOW64_CONTEXT` 后按 Wine 11.16 `Wow64RaiseException(code, rec)` 协议
-    // 传递 x86 中断向量号（或 `-1` 搭配预填 `*rec`），恢复本帧 TLS 并重载修改后的 `WOW64_CONTEXT`。
-    unsafe {
-        let ctx = cpu_context(cpu);
-        state.registers.pc = u64::from(plan.eip);
-        state_to_wow64_context(state, &mut *ctx);
-        (*cpu).flags = 0;
-        let mut rec = ExceptionRecord::default();
-        if plan.code == WOW64_RAISE_USE_RECORD {
-            rec.exception_code = plan.ntstatus;
-            rec.exception_address = plan.eip as usize as *mut c_void;
+    let mut rec = ExceptionRecord::default();
+    if plan.code == WOW64_RAISE_USE_RECORD {
+        rec.exception_code = plan.ntstatus;
+        rec.exception_address = plan.eip as usize as *mut c_void;
+    }
+    // SAFETY: 透传给 `raise_wow64_record` 投递异常并恢复本帧上下文。
+    unsafe { raise_wow64_record(state, cpu, entry_ctx_ptr, plan.code, plan.eip, rec) };
+}
+
+unsafe fn handle_segment_load(
+    state: &mut Wow64ThreadState,
+    cpu: *mut Wow64CpuReserved,
+    entry_ctx_ptr: *mut c_void,
+    detail: u64,
+) {
+    let (seg, sel) = decode_segment_load(detail);
+    if seg == EXECUTION_SEG_SS
+        && is_invalid_wow64_ss_selector(sel, state.segments.selectors[EXECUTION_SEG_CS as usize])
+    {
+        let next_pc = state.registers.pc as u32;
+        let mut prev = [0u8; 3];
+        let mut count = 0usize;
+        for offset in (1u32..=3).rev() {
+            if let Some(addr) = next_pc.checked_sub(offset) {
+                let mut byte = 0u8;
+                // SAFETY: `read_current_mem` 经 `NtReadVirtualMemory` 读取当前进程指令字节，绝不裸解引用。
+                if unsafe { read_current_mem(u64::from(addr), &mut byte) } {
+                    prev[count] = byte;
+                    count += 1;
+                } else {
+                    count = 0;
+                }
+            }
         }
-        let _ = ffi::Wow64RaiseException(plan.code, ptr::addr_of_mut!(rec).cast());
-        tls_slot_ptr(WOW64_TLS_ENTRY_CONTEXT).write(entry_ctx_ptr);
-        consume_wow64_reset_state(&mut *cpu, &*ctx, state);
-        sync_fs_base(state, (*ctx).seg_fs);
+        let rollback =
+            wow64_ss_fault_rollback(next_pc, state.registers.gpr[4] as u32, &prev[..count]);
+        state.registers.gpr[4] = u64::from(rollback.rollback_esp);
+        let mut rec = ExceptionRecord::default();
+        rec.exception_code = STATUS_ACCESS_VIOLATION;
+        rec.exception_address = rollback.fault_eip as usize as *mut c_void;
+        rec.number_parameters = 2;
+        rec.exception_information[1] = 0xffff_ffff;
+        // SAFETY: 对齐 Windows x86 / Wine `exception.c:568`，非法 `SS` 经 `-1` 抛 `STATUS_ACCESS_VIOLATION` (`[0, 0xffffffff]`)。
+        unsafe {
+            raise_wow64_record(
+                state,
+                cpu,
+                entry_ctx_ptr,
+                WOW64_RAISE_USE_RECORD,
+                rollback.fault_eip,
+                rec,
+            );
+        }
+        return;
+    }
+    state.segments.selectors[seg as usize] = sel;
+    if seg == EXECUTION_SEG_FS {
+        // SAFETY: 当前线程 TEB 与 `Wow64ThreadState` 有效。
+        unsafe { sync_fs_base(state, u32::from(sel)) };
     }
 }
 
@@ -310,11 +378,7 @@ pub extern "system" fn BTCpuSimulate() {
                     }
                 }
                 ExecutionExit::SegmentLoad => {
-                    let (seg, sel) = decode_segment_load(event.detail);
-                    state.segments.selectors[seg as usize] = sel;
-                    if seg == EXECUTION_SEG_FS {
-                        sync_fs_base(state, u32::from(sel));
-                    }
+                    handle_segment_load(state, cpu, entry_ctx_ptr, event.detail);
                 }
                 ExecutionExit::Interrupt => {
                     let vector = (event.detail & 0xff) as u8;

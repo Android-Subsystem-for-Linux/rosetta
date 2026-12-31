@@ -1,15 +1,15 @@
 //! 标志位、x87/SSE 浮点、ARM64EC/WoW64 上下文与 CPU 特性换算。
 
 use crate::abi::{
-    Arm64EcThreadState, Arm64NtContext, CONTEXT_AMD64, CONTEXT_AMD64_CONTROL,
-    CONTEXT_AMD64_FLOATING_POINT, CONTEXT_AMD64_FULL, CONTEXT_AMD64_INTEGER,
-    CONTEXT_AMD64_SEGMENTS, CONTEXT_AMD64_XSTATE, CONTEXT_ARM64_FULL, CONTEXT_I386,
-    CONTEXT_I386_EXTENDED_REGISTERS, CONTEXT_I386_FLOATING_POINT, CONTEXT_I386_FULL_EXT,
-    ContextAmd64, ContextEx, STATUS_FLOAT_DENORMAL_OPERAND, STATUS_FLOAT_DIVIDE_BY_ZERO,
-    STATUS_FLOAT_INEXACT_RESULT, STATUS_FLOAT_INVALID_OPERATION, STATUS_FLOAT_OVERFLOW,
-    STATUS_FLOAT_STACK_CHECK, STATUS_FLOAT_UNDERFLOW, STATUS_INTEGER_DIVIDE_BY_ZERO,
-    STATUS_SUCCESS, SystemCpuInformation, WOW64_CPURESERVED_FLAG_RESET_STATE, Wow64Context,
-    Wow64CpuReserved, Wow64ThreadState, XSTATE_MASK_AVX, XStateArea, XmmSaveArea32,
+    Arm64EcThreadState, Arm64NtContext, CONTEXT_AMD64_CONTROL, CONTEXT_AMD64_FLOATING_POINT,
+    CONTEXT_AMD64_FULL, CONTEXT_AMD64_INTEGER, CONTEXT_AMD64_SEGMENTS, CONTEXT_AMD64_XSTATE,
+    CONTEXT_ARM64_FULL, CONTEXT_I386_EXTENDED_REGISTERS, CONTEXT_I386_FLOATING_POINT,
+    CONTEXT_I386_FULL_EXT, ContextAmd64, ContextEx, STATUS_FLOAT_DENORMAL_OPERAND,
+    STATUS_FLOAT_DIVIDE_BY_ZERO, STATUS_FLOAT_INEXACT_RESULT, STATUS_FLOAT_INVALID_OPERATION,
+    STATUS_FLOAT_OVERFLOW, STATUS_FLOAT_STACK_CHECK, STATUS_FLOAT_UNDERFLOW,
+    STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_SUCCESS, SystemCpuInformation,
+    WOW64_CPURESERVED_FLAG_RESET_STATE, Wow64Context, Wow64CpuReserved, Wow64ThreadState,
+    XSTATE_MASK_AVX, XStateArea, XmmSaveArea32,
 };
 use asl_abi_shim::{
     EXECUTION_SEG_CS, EXECUTION_SEG_DS, EXECUTION_SEG_ES, EXECUTION_SEG_FS, EXECUTION_SEG_GS,
@@ -142,26 +142,32 @@ pub fn state_to_context_amd64(state: &Arm64EcThreadState, ctx: &mut ContextAmd64
     );
 }
 
+/// 校验 Windows `ContextFlags` 是否同时含架构基位与目标子段位（严禁仅判 `& MASK != 0`）。
+#[inline]
+const fn has_context_flag(flags: u32, mask: u32) -> bool {
+    (flags & mask) == mask
+}
+
 pub fn context_amd64_to_state(ctx: &ContextAmd64, state: &mut Arm64EcThreadState) {
     let flags = ctx.context_flags;
     let load_all = flags == 0;
-    if load_all || (flags & CONTEXT_AMD64_INTEGER & !CONTEXT_AMD64) != 0 {
+    if load_all || has_context_flag(flags, CONTEXT_AMD64_INTEGER) {
         state.registers.gpr = ctx.gpr;
     }
-    if load_all || (flags & CONTEXT_AMD64_CONTROL & !CONTEXT_AMD64) != 0 {
+    if load_all || has_context_flag(flags, CONTEXT_AMD64_CONTROL) {
         state.registers.gpr[4] = ctx.gpr[4];
         state.registers.pc = ctx.rip;
         state.registers.flags = u64::from(ctx.eflags | 2);
         state.segments.selectors[EXECUTION_SEG_CS as usize] = ctx.seg_cs;
         state.segments.selectors[EXECUTION_SEG_SS as usize] = ctx.seg_ss;
     }
-    if load_all || (flags & CONTEXT_AMD64_SEGMENTS & !CONTEXT_AMD64) != 0 {
+    if load_all || has_context_flag(flags, CONTEXT_AMD64_SEGMENTS) {
         state.segments.selectors[EXECUTION_SEG_ES as usize] = ctx.seg_es;
         state.segments.selectors[EXECUTION_SEG_DS as usize] = ctx.seg_ds;
         state.segments.selectors[EXECUTION_SEG_FS as usize] = ctx.seg_fs;
         state.segments.selectors[EXECUTION_SEG_GS as usize] = ctx.seg_gs;
     }
-    if load_all || (flags & CONTEXT_AMD64_FLOATING_POINT & !CONTEXT_AMD64) != 0 {
+    if load_all || has_context_flag(flags, CONTEXT_AMD64_FLOATING_POINT) {
         xmm_save_to_fp(
             &ctx.flt_save,
             16,
@@ -178,7 +184,7 @@ pub fn context_amd64_to_state(ctx: &ContextAmd64, state: &mut Arm64EcThreadState
 /// 同时仍导入 `ctx.mx_csr` 与 `xmm0..15`。
 pub fn load_arm64ec_entry_context(ctx: &ContextAmd64, state: &mut Arm64EcThreadState) {
     let flags = ctx.context_flags;
-    let loads_fp = flags == 0 || (flags & CONTEXT_AMD64_FLOATING_POINT & !CONTEXT_AMD64) != 0;
+    let loads_fp = flags == 0 || has_context_flag(flags, CONTEXT_AMD64_FLOATING_POINT);
     let preserve_x87 = loads_fp && ctx.flt_save.control_word == 0;
     let prev_fp = preserve_x87.then(|| state.floating_point.clone());
     context_amd64_to_state(ctx, state);
@@ -215,11 +221,13 @@ pub fn with_paired_suspend(
 ///
 /// # Safety
 ///
-/// 调用方须保证 `ctx` 非空，且当 `CONTEXT_AMD64_XSTATE` 置位时其后存在合法 `CONTEXT_EX`。
+/// 调用方须保证 `ctx` 非空，且当 `(ctx.context_flags & CONTEXT_AMD64_XSTATE) == CONTEXT_AMD64_XSTATE`
+/// 时其后存在合法 `CONTEXT_EX`。
 unsafe fn locate_avx_xstate(ctx: *const ContextAmd64) -> Option<*mut XStateArea> {
-    // SAFETY: 见函数前提；仅在正偏移、长度达标且非压缩或含 AVX 位时返回指针。
+    // SAFETY: 见函数前提；同时校验架构基位与 XSTATE 子位（避免仅命中 `CONTEXT_AMD64` 越界），
+    // 并校验正偏移、容量与 compaction 掩码。
     unsafe {
-        if ((*ctx).context_flags & CONTEXT_AMD64_XSTATE) == 0 {
+        if !has_context_flag((*ctx).context_flags, CONTEXT_AMD64_XSTATE) {
             return None;
         }
         let ex = ctx.add(1).cast::<ContextEx>();
@@ -242,7 +250,7 @@ unsafe fn locate_avx_xstate(ctx: *const ContextAmd64) -> Option<*mut XStateArea>
 ///
 /// # Safety
 ///
-/// 调用方须保证当 `ctx.context_flags & CONTEXT_AMD64_XSTATE != 0` 时，`ctx` 之后存在
+/// 调用方须保证当 `(ctx.context_flags & CONTEXT_AMD64_XSTATE) == CONTEXT_AMD64_XSTATE` 时，`ctx` 之后存在
 /// Wine/Windows 分配的合法 `CONTEXT_EX` 与其指向的 `XStateArea`。
 pub unsafe fn export_amd64_xstate(state: &Arm64EcThreadState, ctx: *mut ContextAmd64) {
     // SAFETY: `locate_avx_xstate` 已校验正偏移、容量与 compaction 掩码。
@@ -406,7 +414,7 @@ pub fn wow64_context_to_state(ctx: &Wow64Context, state: &mut Wow64ThreadState) 
 
 pub fn wow64_fpu_to_state(ctx: &Wow64Context, state: &mut Wow64ThreadState) {
     let flags = ctx.context_flags;
-    let load_ext = flags == 0 || (flags & CONTEXT_I386_EXTENDED_REGISTERS & !CONTEXT_I386) != 0;
+    let load_ext = flags == 0 || has_context_flag(flags, CONTEXT_I386_EXTENDED_REGISTERS);
     let mut fop = (state.floating_point.status >> 48) as u16;
     if load_ext {
         let mut fx = XmmSaveArea32::default();
@@ -421,7 +429,7 @@ pub fn wow64_fpu_to_state(ctx: &Wow64Context, state: &mut Wow64ThreadState) {
         xmm_save_to_fp(&fx, 8, &mut state.registers, &mut state.floating_point);
         fop = fx.error_opcode;
     }
-    if flags == 0 || (flags & CONTEXT_I386_FLOATING_POINT & !CONTEXT_I386) != 0 {
+    if flags == 0 || has_context_flag(flags, CONTEXT_I386_FLOATING_POINT) {
         let fsw = ctx.float_save.status_word as u16;
         let top = ((fsw >> 11) & 7) as usize;
         state.floating_point.status = u64::from(ctx.float_save.control_word as u16)

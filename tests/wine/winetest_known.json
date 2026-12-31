@@ -99,9 +99,14 @@
           "reason": "Wine 11.16 wow64.c check_module() hardcodes xtajit.dll while ASL loads HODLL=asl.xtajit.dll"
         },
         {
-          "pattern": "^wow64\\.c:2468: Test failed: xtajit\\.dll not found$",
+          "pattern": "^wow64\\.c:2469: Test failed: xtajit\\.dll not found$",
           "max_count": 1,
           "reason": "Wine 11.16 wow64.c test_modules() asserts modules.xtajit != 0 while ASL loads HODLL=asl.xtajit.dll"
+        },
+        {
+          "pattern": "^wow64\\.c:2561: Test failed: NtWow64AllocateVirtualMemory64 failed c0000018$",
+          "max_count": 1,
+          "reason": "Wine 11.16 wow64.c:2558 hardcodes 0x9876543210 (~610 GiB), exceeding 39-bit VA ARM64 kernels (512 GiB) and returning STATUS_CONFLICTING_ADDRESSES"
         }
       ]
     }
