@@ -10,11 +10,10 @@
   "known_blocked_upstream": {
     "exception": {
       "arches": [
-        "x64",
-        "x86"
+        "x64"
       ],
       "expected_rc": 5,
-      "reason": "Wine 11.16 dlls/ntdll/unix/signal_arm64.c:797 (call_user_apc_dispatcher) leaves QUEUE_USER_APC_CALLBACK_DATA_CONTEXT unimplemented (FIXME), crashing test_KiUserApcDispatcher (exception.c:13148,5468) with STATUS_ACCESS_VIOLATION (rc=5) on both x64 and x86; x86 also hits Wine 11.16 signal_arm64.c:553,1372-1418 missing WOW64_CPURESERVED_FLAG_RESET_STATE on remote usr1_handler in test_set_live_context (exception.c:12402, rc=5)"
+      "reason": "Wine 11.16 dlls/ntdll/unix/signal_arm64.c:797 (call_user_apc_dispatcher) leaves QUEUE_USER_APC_CALLBACK_DATA_CONTEXT unimplemented (FIXME), crashing x64 test_KiUserApcDispatcher (exception.c:13148,5468) with STATUS_ACCESS_VIOLATION (rc=5)"
     },
     "virtual": {
       "arches": [
@@ -81,6 +80,71 @@
     "x86": {
       "exception": [
         {
+          "pattern": "^exception\\.c:326: Test failed: expected trap\\.$",
+          "max_count": 1,
+          "reason": "hardware breakpoint DR0/DR7 in syscall is not virtualized under DBT / non-root ARM64"
+        },
+        {
+          "pattern": "^exception\\.c:350: Test failed: got 0xc0000005, address [0-9A-Fa-f]+\\.$",
+          "max_count": 4,
+          "reason": "EFLAGS.TF hardware single-step trap is not emulated by shim DBT; code_mem runs past nops and traps with ACCESS_VIOLATION"
+        },
+        {
+          "pattern": "^exception\\.c:455: Test failed: got [0-9A-Fa-f]+, expected [0-9A-Fa-f]+\\.$",
+          "max_count": 1,
+          "reason": "EFLAGS.TF hardware single-step trap is not emulated by shim DBT (test_single_step_address case 0)"
+        },
+        {
+          "pattern": "^exception\\.c:462: Test failed: got [0-9A-Fa-f]+, expected [0-9A-Fa-f]+\\.$",
+          "max_count": 1,
+          "reason": "EFLAGS.TF hardware single-step trap is not emulated by shim DBT (test_single_step_address case 1)"
+        },
+        {
+          "pattern": "^exception\\.c:467: Test failed: got [0-9A-Fa-f]+, expected [0-9A-Fa-f]+\\.$",
+          "max_count": 1,
+          "reason": "EFLAGS.TF hardware single-step trap is not emulated by shim DBT (test_single_step_address case 2)"
+        },
+        {
+          "pattern": "^exception\\.c:473: Test failed: got [0-9A-Fa-f]+, expected [0-9A-Fa-f]+\\.$",
+          "max_count": 1,
+          "reason": "EFLAGS.TF hardware single-step trap is not emulated by shim DBT (test_single_step_address case 3)"
+        },
+        {
+          "pattern": "^exception\\.c:910: Test failed: (0|1|2|3|4|7|8|10|11|13|21|23|24|25|26|27|28|29|30|31|32|41): Wrong exception code c000001d/c0000096$",
+          "max_count": 22,
+          "reason": "shim DBT maps privileged/unsupported ring-0 opcodes to Unsupported (#UD -> STATUS_ILLEGAL_INSTRUCTION) instead of #GP (STATUS_PRIVILEGED_INSTRUCTION)"
+        },
+        {
+          "pattern": "^exception\\.c:910: Test failed: (14|15): Wrong exception code c000001d/c0000005$",
+          "max_count": 2,
+          "reason": "shim DBT maps ring-0/far-call test opcodes 14/15 to Unsupported (#UD -> STATUS_ILLEGAL_INSTRUCTION) instead of #GP (STATUS_ACCESS_VIOLATION)"
+        },
+        {
+          "pattern": "^exception\\.c:913: Test failed: 42: Unexpected eip 0x[0-9a-f]+/0x[0-9a-f]+$",
+          "max_count": 1,
+          "reason": "shim DBT reports ICEBP (0xf1) at instruction start rather than Eip + 1"
+        },
+        {
+          "pattern": "^exception\\.c:928: Test failed: (14|15): Unexpected parameter count 0/2$",
+          "max_count": 2,
+          "reason": "consequence of opcodes 14/15 raising STATUS_ILLEGAL_INSTRUCTION (0 params) instead of STATUS_ACCESS_VIOLATION (2 params)"
+        },
+        {
+          "pattern": "^exception\\.c:950: Test failed: 17: Wrong parameter 1: 0/ffffffff$",
+          "max_count": 1,
+          "reason": "Wine ARM64 exception.c/signal_arm64.c reports fault address 0 instead of 0xffffffff for opcode 17"
+        },
+        {
+          "pattern": "^exception\\.c:950: Test failed: (37|38|39): Wrong parameter 0: 0/1$",
+          "max_count": 3,
+          "reason": "readonly 3rdparty/gvisor pkg/sentry/arch/signal_arm64.go omits ARM64 ESR_MAGIC, so write/exec faults report param[0]=0 (read) instead of 1"
+        },
+        {
+          "pattern": "^exception\\.c:986: Test failed: (16|18): bad exception count 0$",
+          "max_count": 2,
+          "reason": "flat 32-bit DBT does not trap segment-limit/alignment-check test cases 16 and 18"
+        },
+        {
           "pattern": "^exception\\.c:1183: Test failed: expected 4 exceptions, got 0$",
           "max_count": 1,
           "reason": "hardware breakpoint DR0/DR7 and EFLAGS.TF single-step are not emulated by shim DBT"
@@ -94,6 +158,76 @@
           "pattern": "^exception\\.c:1242: Test failed: expected 4 exceptions, got 0$",
           "max_count": 1,
           "reason": "hardware breakpoint DR0/DR7 and EFLAGS.TF single-step are not emulated by shim DBT"
+        },
+        {
+          "pattern": "^exception\\.c:1348: Test failed: got 0x40010027\\.$",
+          "max_count": 164,
+          "reason": "Wine 11.16 ARM64 WoW64 NtGetContextThread does not populate CONTEXT_EXCEPTION_REPORTING (0x80000000)"
+        },
+        {
+          "pattern": "^exception\\.c:1684: Test failed: got exception: 0, should be 1$",
+          "max_count": 1,
+          "reason": "shim DBT does not raise unmasked MXCSR SIMD floating-point traps on ARM64 NEON"
+        },
+        {
+          "pattern": "^exception\\.c:1691: Test failed: got exception: 0, should be 1$",
+          "max_count": 1,
+          "reason": "shim DBT does not raise unmasked MXCSR SIMD floating-point traps on ARM64 NEON"
+        },
+        {
+          "pattern": "^exception\\.c:1698: Test failed: got exception: 0, should be 1$",
+          "max_count": 1,
+          "reason": "shim DBT does not raise unmasked MXCSR SIMD floating-point traps on ARM64 NEON"
+        },
+        {
+          "pattern": "^exception\\.c:1871: Test failed: Execution trapped without hardware support$",
+          "max_count": 1,
+          "reason": "readonly 3rdparty/gvisor omits ARM64 ESR_MAGIC so PAGE_NOACCESS reports READ_FAULT instead of EXECUTE_FAULT (has_hw_support=FALSE) while NX still traps PAGE_READWRITE execution"
+        },
+        {
+          "pattern": "^exception\\.c:12477: Test failed: got 0 entries$",
+          "max_count": 1,
+          "reason": "Clang i686 -O2 omits EBP frame pointers on ntdll_test_x86 so RtlCaptureStackBackTrace returns 0 frames"
+        },
+        {
+          "pattern": "^exception\\.c:12487: Test failed: wrong module [0-9A-Fa-f]+ L\"[^\"]*\" / [0-9A-Fa-f]+ for [0-9A-Fa-f]+$",
+          "max_count": 1,
+          "reason": "consequence of RtlCaptureStackBackTrace returning 0 frames (buffer[0] uninitialized stack slot)"
+        },
+        {
+          "pattern": "^exception\\.c:12696: Test failed: got 0x40010001\\.$",
+          "max_count": 1,
+          "reason": "Wine 11.16 ARM64 WoW64 GetThreadContext does not populate CONTEXT_EXCEPTION_REPORTING / CONTEXT_SERVICE_ACTIVE"
+        },
+        {
+          "pattern": "^exception\\.c:12721: Test failed: got 0x40010001\\.$",
+          "max_count": 1,
+          "reason": "Wine 11.16 ARM64 WoW64 GetThreadContext does not populate CONTEXT_EXCEPTION_REPORTING / CONTEXT_SERVICE_ACTIVE"
+        },
+        {
+          "pattern": "^exception\\.c:12727: Test failed: got 0xd8010001\\.$",
+          "max_count": 1,
+          "reason": "Wine 11.16 ARM64 WoW64 GetThreadContext does not clear CONTEXT_SERVICE_ACTIVE / CONTEXT_EXCEPTION_ACTIVE"
+        },
+        {
+          "pattern": "^exception\\.c:12739: Test failed: got 0x40010001\\.$",
+          "max_count": 1,
+          "reason": "Wine 11.16 ARM64 WoW64 GetThreadContext does not populate CONTEXT_EXCEPTION_REPORTING / CONTEXT_SERVICE_ACTIVE"
+        },
+        {
+          "pattern": "^exception\\.c:12749: Test failed: got 0xd8010001\\.$",
+          "max_count": 1,
+          "reason": "Wine 11.16 ARM64 WoW64 GetThreadContext does not clear CONTEXT_SERVICE_ACTIVE / CONTEXT_EXCEPTION_ACTIVE"
+        },
+        {
+          "pattern": "^exception\\.c:12777: Test failed: got 0x40010001\\.$",
+          "max_count": 1,
+          "reason": "Wine 11.16 ARM64 WoW64 GetThreadContext does not populate CONTEXT_EXCEPTION_REPORTING"
+        },
+        {
+          "pattern": "^exception\\.c:12783: Test failed: got 0xd8010001\\.$",
+          "max_count": 1,
+          "reason": "Wine 11.16 ARM64 WoW64 GetThreadContext does not clear CONTEXT_SERVICE_ACTIVE / CONTEXT_EXCEPTION_ACTIVE"
         }
       ],
       "wow64": [
