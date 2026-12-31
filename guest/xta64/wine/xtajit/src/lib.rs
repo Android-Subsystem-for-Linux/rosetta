@@ -28,7 +28,7 @@ use xta64_wine::{
     env,
     exception::{
         WOW64_RAISE_USE_RECORD, Wow64ExceptionPlan, is_invalid_wow64_ss_selector,
-        reconcile_wow64_retry_context, wow64_exception_plan, wow64_ss_fault_rollback,
+        reconcile_wow64_retry_context, wow64_exception_plan,
     },
     ffi, xta64,
 };
@@ -216,40 +216,22 @@ unsafe fn handle_segment_load(
     entry_ctx_ptr: *mut c_void,
     detail: u64,
 ) {
-    let (seg, sel) = decode_segment_load(detail);
-    if seg == EXECUTION_SEG_SS
-        && is_invalid_wow64_ss_selector(sel, state.segments.selectors[EXECUTION_SEG_CS as usize])
+    let load = decode_segment_load(detail);
+    if load.segment == EXECUTION_SEG_SS
+        && is_invalid_wow64_ss_selector(
+            load.selector,
+            state.segments.selectors[EXECUTION_SEG_CS as usize],
+        )
     {
-        let next_pc = state.registers.pc as u32;
-        let mut prev = [0u8; 3];
-        let mut count = 0usize;
-        for offset in (1u32..=3).rev() {
-            if let Some(addr) = next_pc.checked_sub(offset) {
-                let mut byte = 0u8;
-                // SAFETY: `read_current_mem` 经 `NtReadVirtualMemory` 读取当前进程指令字节，绝不裸解引用。
-                if unsafe { read_current_mem(u64::from(addr), &mut byte) } {
-                    prev[count] = byte;
-                    count += 1;
-                } else {
-                    count = 0;
-                }
-            }
-        }
-        let rollback =
-            wow64_ss_fault_rollback(next_pc, state.registers.gpr[4] as u32, &prev[..count]);
-        state.registers.gpr[4] = u64::from(rollback.rollback_esp);
-        // `shim`（`runtime/execution.rs:357`）退出前已把 `selectors[SS]` 覆写为非法选择子，
-        // 须恢复故障前 `*ctx` 中的合法 `seg_ss`（如 `0x2b`），避免 Wine `dlls/wow64/syscall.c:242`
-        // 误判 16 位栈而访问 `SystemReserved1[0] == 0` 引发无限嵌套 `SIGSEGV`。
-        // SAFETY: `cpu` 指向当前线程有效的 `WOW64_CPURESERVED`，其后紧邻合法 `WOW64_CONTEXT`。
-        state.segments.selectors[EXECUTION_SEG_SS as usize] =
-            unsafe { (*cpu_context(cpu)).seg_ss as u16 };
+        let fault_eip = state.registers.pc as u32;
         let mut rec = ExceptionRecord::default();
         rec.exception_code = STATUS_ACCESS_VIOLATION;
-        rec.exception_address = rollback.fault_eip as usize as *mut c_void;
+        rec.exception_address = fault_eip as usize as *mut c_void;
         rec.number_parameters = 2;
         rec.exception_information[1] = 0xffff_ffff;
-        // SAFETY: 对齐 Windows x86 / Wine `exception.c:568`，非法 `SS` 经 `-1` 抛 `STATUS_ACCESS_VIOLATION` (`[0, 0xffffffff]`)。
+        // `SegmentLoad` 为预提交出口，`pc`/`ESP`/`selectors[SS]` 均保持故障指令执行前原值，
+        // 无需读回字节或回退寄存器；直接经 `-1` 对齐 Windows x86 / Wine `exception.c:568` 抛 AV。
+        // SAFETY: `cpu`/`entry_ctx_ptr` 指向当前线程有效的 WoW64 上下文与入口帧。
         unsafe {
             raise_wow64_record(
                 state,
@@ -257,21 +239,22 @@ unsafe fn handle_segment_load(
                 expected_ctx,
                 entry_ctx_ptr,
                 WOW64_RAISE_USE_RECORD,
-                rollback.fault_eip,
+                fault_eip,
                 rec,
             );
         }
         return;
     }
-    state.segments.selectors[seg as usize] = sel;
-    if seg == EXECUTION_SEG_SS {
-        // SAFETY: 同步最新合法 `SS` 选择子至 `WOW64_CONTEXT`，确保后续拒绝非法 `SS` 时回退值准确。
-        unsafe { (*cpu_context(cpu)).seg_ss = u32::from(sel) };
-        expected_ctx.seg_ss = u32::from(sel);
+    state.segments.selectors[load.segment as usize] = load.selector;
+    state.registers.pc =
+        u64::from((state.registers.pc as u32).wrapping_add(u32::from(load.length)));
+    if load.pop_bytes != 0 {
+        state.registers.gpr[4] =
+            u64::from((state.registers.gpr[4] as u32).wrapping_add(u32::from(load.pop_bytes)));
     }
-    if seg == EXECUTION_SEG_FS {
+    if load.segment == EXECUTION_SEG_FS {
         // SAFETY: 当前线程 TEB 与 `Wow64ThreadState` 有效。
-        unsafe { sync_fs_base(state, u32::from(sel)) };
+        unsafe { sync_fs_base(state, u32::from(load.selector)) };
     }
 }
 

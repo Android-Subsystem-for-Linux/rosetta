@@ -310,8 +310,8 @@ pub(super) fn vector_destination(operation: VectorOp) -> Option<u8> {
 
 fn wide_supported(operation: VectorOp) -> bool {
     match operation {
-        VectorOp::MaskMemory { .. }
-        | VectorOp::Shift { .. }
+        VectorOp::MaskMemory { width, .. } => width != Width::Byte,
+        VectorOp::Shift { .. }
         | VectorOp::PackedConvert { .. }
         | VectorOp::Duplicate { .. }
         | VectorOp::Move { .. }

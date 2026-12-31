@@ -53,6 +53,7 @@ fn main() {
 #include "emit_signals.h"
 #include "os.h"
 #include "regs.h"
+#include "sysinfo.h"
 #include "x64_signals.h"
 #include "x64emu.h"
 #include "x64run_private.h"
@@ -64,6 +65,7 @@ fn main() {
         .allowlist_type("x64emu_t")
         .allowlist_type("box64env_t")
         .allowlist_type("onebridge_t")
+        .allowlist_type("sysinfo_t")
         .allowlist_type("wrapper_t")
         .allowlist_function("CheckExec")
         .allowlist_function("EmuX64Syscall")
@@ -79,6 +81,8 @@ fn main() {
         .allowlist_function("GetSegmentBaseEmu")
         .allowlist_function("PrintfFtrace")
         .allowlist_function("getAlternate")
+        .allowlist_var("box64_is32bits")
+        .allowlist_var("box64_sysinfo")
         .allowlist_var("box64_wine")
         .allowlist_var("_ES")
         .allowlist_var("_CS")

@@ -266,3 +266,64 @@ fn fma3_precise_preserves_qnan_sign_and_delivers_unmasked_xm() {
     assert_eq!(xm_actual.q[0], xm_before.q[0]);
     assert_eq!(xm_actual.mxcsr, xm_before.mxcsr);
 }
+
+/// 精确模式：舍入后下溢边界（FTZ 不误冲刷）与同 lane `0*Inf`/`Inf-Inf` 压制未屏蔽 `DE`（跨 lane 保留）。
+#[test]
+fn fma3_precise_ftz_after_rounding_and_ie_suppresses_de() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let precise = target().with_x64_fast_nan(false);
+
+    // 1. VFMADD231SS, MXCSR=0x9f80 (FTZ=1): 2^-126 - 2^-153 非舍入后下溢 -> 0x00800000, PE only.
+    let fma231 = vex_fma(false, false, 1, 0xb9, 0, 2, false);
+    let code = fixture.publish(Fixture::artifact(PC, &fma231, precise));
+    let mut s = state(&fixture);
+    s.mxcsr = 0x9f80;
+    s.fpcr = Fixture::mxcsr_fpcr(0, 0x9f80);
+    s.q[0] = pack_f32([f32::from_bits(0x0080_0000), 1.0, 2.0, 3.0]);
+    s.q[1] = pack_f32([f32::from_bits(0x8080_0000), 0.0, 0.0, 0.0]);
+    s.q[2] = pack_f32([f32::from_bits(0x3200_0000), 0.0, 0.0, 0.0]);
+    assert_eq!(
+        fixture.execute(&code, &mut s),
+        Stop::Boundary(ExitKind::Fallthrough)
+    );
+    assert_eq!(unpack_f32(s.q[0])[0].to_bits(), 0x0080_0000);
+    assert_eq!(s.mxcsr & 0x3f, 0x20);
+
+    // 2. VFNMSUB213SS (0, +Inf, denormal) & VFMADD213SS (denormal, +Inf, -Inf) with unmasked DE (0x1e80):
+    // IE suppresses same-lane DE -> no SIGFPE, result 0xffc00000, flags=0x01.
+    for (opcode, a, b, c) in [
+        (0xaf_u8, 0u32, 0x7f80_0000_u32, 0x0000_0001_u32),
+        (0xa9, 0x0000_0001, 0x7f80_0000, 0xff80_0000),
+    ] {
+        let bytes = vex_fma(false, false, 1, opcode, 0, 2, false);
+        let code = fixture.publish(Fixture::artifact(PC, &bytes, precise));
+        let mut s = state(&fixture);
+        s.mxcsr = 0x1e80;
+        s.fpcr = Fixture::mxcsr_fpcr(0, 0x1e80);
+        s.q[0] = pack_f32([f32::from_bits(a), 0.0, 0.0, 0.0]);
+        s.q[1] = pack_f32([f32::from_bits(b), 0.0, 0.0, 0.0]);
+        s.q[2] = pack_f32([f32::from_bits(c), 0.0, 0.0, 0.0]);
+        assert_eq!(
+            fixture.execute(&code, &mut s),
+            Stop::Boundary(ExitKind::Fallthrough)
+        );
+        assert_eq!(unpack_f32(s.q[0])[0].to_bits(), 0xffc0_0000);
+        assert_eq!(s.mxcsr & 0x3f, 0x01);
+    }
+
+    // 3. Packed VFNMSUB213PS: lane 0 = 0*Inf+denormal (IE only), lane 1 = 1*1+denormal (DE) -> SIGFPE under 0x1e80.
+    let packed = vex_fma(false, false, 1, 0xae, 0, 2, false);
+    let code = fixture.publish(Fixture::artifact(PC, &packed, precise));
+    let mut before = state(&fixture);
+    before.mxcsr = 0x1e80;
+    before.fpcr = Fixture::mxcsr_fpcr(0, 0x1e80);
+    before.q[0] = pack_f32([0.0, 1.0, 0.0, 0.0]);
+    before.q[1] = pack_f32([f32::INFINITY, 1.0, 0.0, 0.0]);
+    before.q[2] = pack_f32([f32::from_bits(1), f32::from_bits(1), 0.0, 0.0]);
+    let mut actual = before.clone();
+    let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
+        panic!("packed lane-1 unmasked DE did not fault")
+    };
+    assert_eq!(fault.signal(), libc::SIGFPE);
+    assert_eq!(actual.mxcsr, before.mxcsr);
+}

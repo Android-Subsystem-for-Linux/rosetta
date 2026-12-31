@@ -165,7 +165,7 @@ pub unsafe fn env_fast_round() -> libc::c_int {
     unsafe { (*core::ptr::addr_of!(box64::box64env)).dynarec_fastround }
 }
 
-/// `box64env.avx`（默认由 `interop/core.h` 设为 2；显式 `BOX64_AVX=0` 时为 0）。
+/// `box64env.avx`（默认由 `interop/core.h` 设为 2；`BOX64_AVX=0|1|2` 分别对应禁用 AVX、仅 AVX1、全量 AVX2）。
 ///
 /// # Safety
 ///
@@ -193,6 +193,25 @@ pub unsafe fn env_dynarec_strongmem() -> libc::c_int {
 pub unsafe fn wine() -> libc::c_int {
     // SAFETY: 全局 int，只在 Box64 初始化时写入。
     unsafe { *core::ptr::addr_of!(box64::box64_wine) }
+}
+
+/// `box64_is32bits`。
+///
+/// # Safety
+///
+/// Box64 已完成初始化；只按值读取全局模式标志。
+pub unsafe fn is_32bits_mode() -> bool {
+    // SAFETY: 全局 int，只在 Box64 初始化时写入。
+    unsafe { *core::ptr::addr_of!(box64::box64_is32bits) != 0 }
+}
+
+/// `box64_sysinfo` 原始只读指针。
+///
+/// # Safety
+///
+/// Box64 已完成系统信息初始化；调用方仅读取其中的标量与只读 C 字符串字段。
+pub unsafe fn sysinfo_ptr() -> *const box64::sysinfo_t {
+    core::ptr::addr_of!(box64::box64_sysinfo)
 }
 
 /// 当前指令流是否处于 32 位 x86 模式（与 Box64 `dynarec.c` 一致：`CS == 0x23`）。

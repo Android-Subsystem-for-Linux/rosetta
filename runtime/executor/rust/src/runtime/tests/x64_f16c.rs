@@ -183,6 +183,46 @@ fn vcvtps2ph_precise_store_fault_and_unmasked_xm() {
 }
 
 #[test]
+fn vcvtps2ph_precise_tininess_after_rounding_and_unmasked_um() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let precise_target = target()
+        .with_x64_fast_nan(false)
+        .with_x64_fast_round(X64FastRound::Precise);
+    // VCVTPS2PH xmm2, xmm1, 0 (RN)
+    let bytes = [0xc4, 0xe3, 0x79, 0x1d, 0xca, 0x00];
+    let code = fixture.publish(Fixture::artifact(PC, &bytes, precise_target));
+
+    for (input, mxcsr, want_flags) in [
+        (0x387f_ffff_u32, 0x1f80_u64, 0x20_u64),
+        (0x387f_f000, 0x1780, 0x20),
+        (0x387f_e000, 0x1f80, 0x30),
+    ] {
+        let mut s = state(&fixture);
+        s.q[1] = pack_u32([input, 0, 0, 0]);
+        s.mxcsr = mxcsr;
+        s.fpcr = Fixture::mxcsr_fpcr(0, mxcsr);
+        assert_eq!(
+            fixture.execute(&code, &mut s),
+            Stop::Boundary(ExitKind::Fallthrough)
+        );
+        assert_eq!(u16::from_le_bytes([s.q[2][0], s.q[2][1]]), 0x0400);
+        assert_eq!(s.mxcsr & 0x3f, want_flags);
+    }
+
+    // 0x387fe000 IS tiny after rounding -> unmasked UM (0x1780) delivers SIGFPE without dirtying MXCSR.
+    let mut before = state(&fixture);
+    before.q[1] = pack_u32([0x387f_e000, 0, 0, 0]);
+    before.mxcsr = 0x1780;
+    before.fpcr = Fixture::mxcsr_fpcr(0, 0x1780);
+    let mut actual = before.clone();
+    let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
+        panic!("unmasked VCVTPS2PH UE on 0x387fe000 did not fault")
+    };
+    assert_eq!(fault.signal(), libc::SIGFPE);
+    assert_eq!(actual.mxcsr, before.mxcsr);
+}
+
+#[test]
 fn vcvtps2ph_fast_same_register_every_word_resumes_cleanly() {
     // VCVTPS2PH xmm0, ymm0, 0 (dst == source == 0，覆盖写低 128 位后清高半部窗口的异步信号恢复)。
     let bytes = [0xc4, 0xe3, 0x7d, 0x1d, 0xc0, 0x00];

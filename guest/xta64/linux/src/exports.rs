@@ -5,7 +5,7 @@
 // 类型名必须与 Box64 的 C 标签一致，cbindgen 生成的头才能与它的声明对接。
 #![allow(non_camel_case_types)]
 
-use crate::{bridges, callback, run};
+use crate::{bridges, callback, cpuinfo, run};
 
 /// Box64 的 `x64emu_t`（C 标签 `x64emu_s`）。布局由 bindgen 生成，这里只作为
 /// C 侧的公开句柄；字段访问一律经 [`crate::ffi`] 的绑定类型。
@@ -53,4 +53,11 @@ pub static mut running32bits: i32 = 0;
 pub unsafe extern "C" fn FreeBridge(bridge: *mut *mut bridge_s) {
     // SAFETY: Box64 用有效 bridge 句柄调用；缓存清空与本模块的静态存储一致。
     unsafe { bridges::free_bridge(bridge.cast()) }
+}
+
+/// 经 `-Wl,--wrap=CreateCPUInfoFile` 接管 Box64 `wrappedlibc.c` 的 `/proc/cpuinfo` 合成，
+/// 保证报告的 CPU 标志与 `shim` `CPUID` 严格 1:1 一致。
+#[unsafe(no_mangle)]
+pub extern "C" fn __wrap_CreateCPUInfoFile(fd: i32) {
+    cpuinfo::write_to_fd(fd);
 }

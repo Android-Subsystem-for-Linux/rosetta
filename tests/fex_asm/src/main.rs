@@ -3,16 +3,17 @@
 mod corpus;
 mod guest_mem;
 mod runner;
+mod xfail;
 
 use corpus::{Corpus, ExclusionReason};
 use runner::{CaseOutcome, Runner};
-use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
     process::ExitCode,
 };
+use xfail::{FailureCategory, XfailMatch, match_failure, parse_xfail_manifest};
 
 struct Cli {
     manifest: PathBuf,
@@ -20,12 +21,6 @@ struct Cli {
     xfail: Option<PathBuf>,
     filter: Option<String>,
     report: bool,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct XfailFile {
-    #[serde(default)]
-    xfail: BTreeMap<String, String>,
 }
 
 fn parse_args() -> Result<Cli, String> {
@@ -93,15 +88,17 @@ fn init_bazel_sharding() -> (usize, usize) {
     (index, total)
 }
 
-fn load_xfail(path: Option<&Path>) -> BTreeMap<String, String> {
+fn load_xfail(path: Option<&Path>) -> Result<BTreeMap<String, FailureCategory>, Vec<String>> {
     let Some(path) = path else {
-        return BTreeMap::new();
+        return Ok(BTreeMap::new());
     };
-    let text = fs::read_to_string(path)
-        .unwrap_or_else(|err| panic!("failed to read xfail manifest {}: {err}", path.display()));
-    let parsed: XfailFile = serde_json::from_str(&text)
-        .unwrap_or_else(|err| panic!("failed to parse xfail manifest {}: {err}", path.display()));
-    parsed.xfail
+    let text = fs::read_to_string(path).map_err(|err| {
+        vec![format!(
+            "failed to read xfail manifest {}: {err}",
+            path.display()
+        )]
+    })?;
+    parse_xfail_manifest(&text)
 }
 
 #[derive(Default)]
@@ -109,12 +106,12 @@ struct ShardSummary {
     excluded: BTreeMap<ExclusionReason, usize>,
     passed: usize,
     expected_fail: usize,
-    unexpected_fail: Vec<(String, &'static str, String)>,
+    unexpected_fail: Vec<(String, FailureCategory, String)>,
     unexpected_pass: Vec<String>,
-    report_failures: BTreeMap<String, (&'static str, String)>,
+    report_failures: BTreeMap<String, (FailureCategory, String)>,
 }
 
-fn validate_xfail_keys(corpus: &Corpus, xfail_map: &BTreeMap<String, String>) -> bool {
+fn validate_xfail_keys(corpus: &Corpus, xfail_map: &BTreeMap<String, FailureCategory>) -> bool {
     let known: std::collections::HashSet<&str> =
         corpus.cases.iter().map(|c| c.name.as_str()).collect();
     let unknown: Vec<&String> = xfail_map
@@ -136,7 +133,7 @@ fn execute_shard(
     corpus: &Corpus,
     runner: &mut Runner,
     cli: &Cli,
-    xfail_map: &BTreeMap<String, String>,
+    xfail_map: &BTreeMap<String, FailureCategory>,
     shard_index: usize,
     total_shards: usize,
 ) -> ShardSummary {
@@ -168,12 +165,20 @@ fn execute_shard(
                     summary
                         .report_failures
                         .insert(case.name.clone(), (category, detail));
-                } else if xfail_map.contains_key(&case.name) {
-                    summary.expected_fail += 1;
                 } else {
-                    summary
-                        .unexpected_fail
-                        .push((case.name.clone(), category, detail));
+                    match match_failure(xfail_map, &case.name, category) {
+                        XfailMatch::Expected => summary.expected_fail += 1,
+                        XfailMatch::CategoryDrift { expected } => summary.unexpected_fail.push((
+                            case.name.clone(),
+                            category,
+                            format!(
+                                "xfail category drift (expected '{expected}', got '{category}'): {detail}"
+                            ),
+                        )),
+                        XfailMatch::Unexpected => {
+                            summary.unexpected_fail.push((case.name.clone(), category, detail));
+                        }
+                    }
                 }
             }
         }
@@ -191,7 +196,19 @@ fn main() -> ExitCode {
     };
     let (shard_index, total_shards) = init_bazel_sharding();
     let corpus = Corpus::load(&cli.manifest, &cli.bin).expect("load fex corpus");
-    let xfail_map = load_xfail(cli.xfail.as_deref());
+    let xfail_map = match load_xfail(cli.xfail.as_deref()) {
+        Ok(map) => map,
+        Err(errors) => {
+            eprintln!(
+                "ERROR: invalid baseline_xfail.json ({} issue(s)):",
+                errors.len()
+            );
+            for err in errors.iter().take(20) {
+                eprintln!("  {err}");
+            }
+            return ExitCode::FAILURE;
+        }
+    };
     if !validate_xfail_keys(&corpus, &xfail_map) {
         return ExitCode::FAILURE;
     }
@@ -205,7 +222,16 @@ fn main() -> ExitCode {
         shard_index,
         total_shards,
     );
+    report_summary(&summary, shard_index, total_shards, native, cli.report)
+}
 
+fn report_summary(
+    summary: &ShardSummary,
+    shard_index: usize,
+    total_shards: usize,
+    native: shim::target::A64Features,
+    report: bool,
+) -> ExitCode {
     let executed = summary.passed
         + summary.expected_fail
         + summary.unexpected_fail.len()
@@ -230,7 +256,7 @@ fn main() -> ExitCode {
         println!("  excluded[{reason:?}]: {count}");
     }
 
-    if cli.report {
+    if report {
         print_report(&summary.report_failures);
         return ExitCode::SUCCESS;
     }
@@ -266,10 +292,10 @@ fn summarize_detail(detail: &str) -> String {
     detail.chars().take(120).collect()
 }
 
-fn print_report(failures: &BTreeMap<String, (&'static str, String)>) {
+fn print_report(failures: &BTreeMap<String, (FailureCategory, String)>) {
     let mut by_cat: BTreeMap<&str, usize> = BTreeMap::new();
     for (cat, _) in failures.values() {
-        *by_cat.entry(*cat).or_default() += 1;
+        *by_cat.entry(cat.as_str()).or_default() += 1;
     }
     println!("REPORT_FAILURE_COUNTS: {by_cat:?}");
     println!("REPORT_XFAIL_JSON_BEGIN");

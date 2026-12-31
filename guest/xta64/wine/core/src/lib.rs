@@ -224,18 +224,30 @@ mod tests {
     }
 
     #[test]
-    fn arm64ec_segment_load_updates_selector_and_preserves_teb_gs() {
+    fn arm64ec_segment_load_commits_selector_pc_rsp_and_preserves_teb_gs() {
         let mut state = Arm64EcThreadState::default();
         let teb = 0x0000_7ffe_1000u64;
         state.init(teb, 0);
+        state.registers.pc = 0x1400_1000;
+        state.registers.gpr[4] = 0x0000_0020_0000;
         state.segments.selectors[EXECUTION_SEG_ES as usize] = 0x2b;
         state.segments.selectors[EXECUTION_SEG_GS as usize] = 0x2b;
 
-        apply_arm64ec_segment_load(&mut state, encode_segment_load(EXECUTION_SEG_ES, 0), teb);
-        apply_arm64ec_segment_load(&mut state, encode_segment_load(EXECUTION_SEG_GS, 0), teb);
-        apply_arm64ec_segment_load(&mut state, encode_segment_load(7, 0x1234), teb);
+        apply_arm64ec_segment_load(
+            &mut state,
+            encode_segment_load(EXECUTION_SEG_ES, 0, 2, 0),
+            teb,
+        );
+        apply_arm64ec_segment_load(
+            &mut state,
+            encode_segment_load(EXECUTION_SEG_GS, 0, 2, 8),
+            teb,
+        );
+        apply_arm64ec_segment_load(&mut state, encode_segment_load(7, 0x1234, 3, 0), teb);
         assert_eq!(state.segments.selectors[EXECUTION_SEG_ES as usize], 0);
         assert_eq!(state.segments.selectors[EXECUTION_SEG_GS as usize], 0);
+        assert_eq!(state.registers.pc, 0x1400_1007);
+        assert_eq!(state.registers.gpr[4], 0x0000_0020_0008);
         assert_eq!(state.segments.gs, teb);
     }
 

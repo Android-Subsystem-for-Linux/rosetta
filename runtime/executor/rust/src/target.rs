@@ -285,6 +285,12 @@ impl Target {
         (self.x64_cpu_features & asl_abi_shim::EXECUTION_CPU_DISABLE_AVX) == 0
     }
 
+    pub const fn x64_avx2_enabled(self) -> bool {
+        (self.x64_cpu_features
+            & (asl_abi_shim::EXECUTION_CPU_DISABLE_AVX | asl_abi_shim::EXECUTION_CPU_DISABLE_AVX2))
+            == 0
+    }
+
     /// guest 线性地址模型，与宿主 VA 宽度和窗口容量无关。
     pub const fn with_x64_address_width(mut self, width: X64AddressWidth) -> Self {
         self.x64_address_width = Some(width);

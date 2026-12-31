@@ -6,10 +6,12 @@ use crate::{source::Isa, state::Frame};
 pub(crate) const CAPS_AVX: u32 = 1 << 0;
 pub(crate) const CAPS_AES: u32 = 1 << 1;
 pub(crate) const CAPS_PMULL: u32 = 1 << 2;
+pub(crate) const CAPS_AVX2: u32 = 1 << 3;
 
 const BASIC_ECX: u32 =
     (1 << 0) | (1 << 9) | (1 << 13) | (1 << 19) | (1 << 20) | (1 << 22) | (1 << 23);
-const AVX_ECX: u32 = (1 << 12) | (1 << 26) | (1 << 27) | (1 << 28) | (1 << 29);
+const AVX_ECX: u32 = (1 << 26) | (1 << 27) | (1 << 28) | (1 << 29);
+const AVX2_ECX: u32 = 1 << 12;
 const BASIC_EDX: u32 = (1 << 0)
     | (1 << 1)
     | (1 << 2)
@@ -47,6 +49,7 @@ const EXTENDED_EDX: u32 = (1 << 0)
 pub(crate) const fn query_for(isa: Isa, leaf: u32, subleaf: u32, caps: u32) -> [u32; 4] {
     let x86 = matches!(isa, Isa::X86);
     let avx = caps & CAPS_AVX != 0;
+    let avx2 = avx && (caps & CAPS_AVX2 != 0);
     let aes = caps & CAPS_AES != 0;
     let pmull = caps & CAPS_PMULL != 0;
     match leaf {
@@ -61,7 +64,8 @@ pub(crate) const fn query_for(isa: Isa, leaf: u32, subleaf: u32, caps: u32) -> [
             let ecx = BASIC_ECX
                 | if pmull { 1 << 1 } else { 0 }
                 | if aes { 1 << 25 } else { 0 }
-                | if avx { AVX_ECX } else { 0 };
+                | if avx { AVX_ECX } else { 0 }
+                | if avx2 { AVX2_ECX } else { 0 };
             let edx = if x86 {
                 BASIC_EDX & !(1 << 11)
             } else {
@@ -70,7 +74,7 @@ pub(crate) const fn query_for(isa: Isa, leaf: u32, subleaf: u32, caps: u32) -> [
             [0x0004_0651, 8 << 8, ecx, edx]
         }
         7 if subleaf == 0 => {
-            let ebx = LEAF7_BASE_EBX | if avx { 1 << 5 } else { 0 };
+            let ebx = LEAF7_BASE_EBX | if avx2 { 1 << 5 } else { 0 };
             [0, ebx, 0, 0]
         }
         0x0d if avx => match subleaf {

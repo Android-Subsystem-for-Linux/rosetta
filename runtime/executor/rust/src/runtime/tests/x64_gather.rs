@@ -248,7 +248,7 @@ fn gather_fault_commits_completed_lanes_and_restarts_cleanly() {
     fixture.write_bytes(fault_page, &0x5555_6666_u32.to_le_bytes());
     fixture.write_bytes(good_page + 8, &0x7777_8888_u32.to_le_bytes());
 
-    // 取消 fault_page 读权限以触发 lane 2 缺页。
+    // 取消 fault_page 读权限以触发 lane 2 缺页；lane 1 为非零低位屏蔽（0x0101_0101）且指向 fault_page。
     fixture
         .memory
         .protect(fault_page, page_size, libc::PROT_NONE)
@@ -258,11 +258,12 @@ fn gather_fault_commits_completed_lanes_and_restarts_cleanly() {
     let code = fixture.code(PC, &bytes);
     let mut actual = state(&fixture);
     actual.gpr[0] = 0;
-    actual.q[1] = pack_u32([0; 4]);
-    actual.q[2] = pack_u32([0x8000_0000; 4]);
+    actual.q[1] = pack_u32([0, 0xaaaa_1111, 0, 0]);
+    actual.q[2] = pack_u32([0x8000_0000, 0x0101_0101, 0x8000_0000, 0x8000_0000]);
+    actual.q[18] = [0xee; 16];
     actual.q[4] = pack_i32([
         good_page as i32,
-        (good_page + 4) as i32,
+        fault_page as i32,
         fault_page as i32,
         (good_page + 8) as i32,
     ]);
@@ -272,9 +273,11 @@ fn gather_fault_commits_completed_lanes_and_restarts_cleanly() {
     };
     assert_eq!(fault.signal(), libc::SIGSEGV);
     assert_eq!(actual.pc, PC, "fault must point to gather PC for restart");
-    // Lane 0 & 1 已提交且其 mask lane 已清零；Lane 2 & 3 mask 仍置位。
-    assert_eq!(actual.q[1], pack_u32([0x1111_2222, 0x3333_4444, 0, 0]));
+    // Lane 0 已提交、Lane 1 禁用保持原值，且两者 mask lane 与未用高半 mask（q[18]）均已清零；
+    // Lane 2 & 3 mask 仍置位。
+    assert_eq!(actual.q[1], pack_u32([0x1111_2222, 0xaaaa_1111, 0, 0]));
     assert_eq!(actual.q[2], pack_u32([0, 0, 0x8000_0000, 0x8000_0000]));
+    assert_eq!(actual.q[18], [0; 16]);
 
     // 恢复 fault_page 权限并篡改 lane 0 内存，验证续跑直接跳过已完成的 lane 0/1！
     fixture
@@ -289,7 +292,63 @@ fn gather_fault_commits_completed_lanes_and_restarts_cleanly() {
     assert_eq!(actual.pc, PC + bytes.len() as u64);
     assert_eq!(
         actual.q[1],
-        pack_u32([0x1111_2222, 0x3333_4444, 0x5555_6666, 0x7777_8888])
+        pack_u32([0x1111_2222, 0xaaaa_1111, 0x5555_6666, 0x7777_8888])
     );
+    assert_eq!((actual.q[2], actual.q[18]), ([0; 16], [0; 16]));
+}
+
+#[test]
+fn gather_wide_fault_clears_prior_disabled_mask_lanes() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let page_size = fixture.memory.page_size();
+    let good_page = page_size * 2;
+    let fault_page = page_size * 3;
+    fixture.write_bytes(good_page, &0x1010_2020_u32.to_le_bytes());
+    fixture.write_bytes(fault_page, &0x3030_4040_u32.to_le_bytes());
+    fixture.write_bytes(good_page + 4, &0x5050_6060_u32.to_le_bytes());
+    fixture
+        .memory
+        .protect(fault_page, page_size, libc::PROT_NONE)
+        .unwrap();
+
+    let bytes = encode_gather(true, false, 0x92, 1, 2, 4, 0, 0); // VGATHERDPS ymm1, [rax + ymm4*1], ymm2
+    let code = fixture.code(PC, &bytes);
+    let mut actual = state(&fixture);
+    actual.gpr[0] = 0;
+    actual.q[1] = pack_u32([0xaa00; 4]);
+    actual.q[17] = pack_u32([0xbb00; 4]);
+    actual.q[2] = pack_u32([0x8000_0000, 0x0101_0101, 0x0202_0202, 0x0303_0303]);
+    actual.q[18] = pack_u32([0x0404_0404, 0x8000_0000, 0x8000_0000, 0x0505_0505]);
+    actual.q[4] = pack_i32([good_page as i32, fault_page as i32, 0, 0]);
+    actual.q[20] = pack_i32([
+        fault_page as i32,
+        fault_page as i32,
+        (good_page + 4) as i32,
+        fault_page as i32,
+    ]);
+
+    let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
+        panic!("wide gather lane 5 did not fault")
+    };
+    assert_eq!(fault.signal(), libc::SIGSEGV);
+    assert_eq!(actual.q[1], pack_u32([0x1010_2020, 0xaa00, 0xaa00, 0xaa00]));
     assert_eq!(actual.q[2], [0; 16]);
+    assert_eq!(
+        actual.q[18],
+        pack_u32([0, 0x8000_0000, 0x8000_0000, 0x0505_0505])
+    );
+
+    fixture
+        .memory
+        .protect(fault_page, page_size, libc::PROT_READ | libc::PROT_WRITE)
+        .unwrap();
+    assert_eq!(
+        fixture.execute(&code, &mut actual),
+        Stop::Boundary(ExitKind::Fallthrough)
+    );
+    assert_eq!(
+        actual.q[17],
+        pack_u32([0xbb00, 0x3030_4040, 0x5050_6060, 0xbb00])
+    );
+    assert_eq!((actual.q[2], actual.q[18]), ([0; 16], [0; 16]));
 }

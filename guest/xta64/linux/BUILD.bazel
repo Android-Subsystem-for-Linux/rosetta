@@ -1,7 +1,7 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test", "rust_library", "rust_static_library")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_clippy_test", "rust_library", "rust_static_library", "rust_test")
 load("//bazel/rules:elf_audit.bzl", "guest_elf_audit")
 load("//bazel/rules:transitions.bzl", "linux_guest_opt_artifact")
 load(":rules.bzl", "xta64_simple_wrappers")
@@ -136,6 +136,22 @@ cc_library(
 )
 
 cc_library(
+    name = "box64_wrappedlibc",
+    srcs = ["@box64_src//:src/wrapped/wrappedlibc.c"],
+    copts = _BOX64_COPTS + [
+        "-D_GNU_SOURCE",
+        "-Wno-macro-redefined",
+        "-include",
+        "guest/xta64/linux/interop/wrappedlibc.h",
+    ],
+    features = ["-external_include_paths"],
+    tags = ["manual"],
+    textual_hdrs = ["interop/wrappedlibc.h"],
+    deps = ["@box64_src//:box64_headers"],
+    alwayslink = True,
+)
+
+cc_library(
     name = "xta64_abi_check",
     srcs = ["xta64_abi_check.c"],
     hdrs = [
@@ -224,6 +240,7 @@ cc_binary(
         "-no-pie",
         "-Wl,--export-dynamic",
         "-rdynamic",
+        "-Wl,--wrap=CreateCPUInfoFile",
         "-Wl,--image-base=0x34800000",
         "-Wl,--dynamic-linker=/mnt/asl/opt/glibc/lib/ld-linux-aarch64.so.1",
         "-Wl,--disable-new-dtags",
@@ -247,6 +264,7 @@ cc_binary(
         ":box64_dynarec",
         ":box64_signals",
         ":box64_sysinfo",
+        ":box64_wrappedlibc",
         ":xta64_abi_check",
         ":xta64_rust",
         "@box64_src//:box64_mainobj_core",
@@ -303,6 +321,22 @@ linux_guest_opt_artifact(
     name = "xta64_floating_test",
     src = ":xta64_floating_test_raw",
     out = "xta64_floating_test",
+)
+
+rust_test(
+    name = "cpuinfo_test",
+    size = "small",
+    srcs = ["src/cpuinfo.rs"],
+    crate_name = "xta64_cpuinfo",
+    edition = "2024",
+    deps = [
+        "//contracts/abi/rust/shim:asl_abi_shim",
+    ],
+)
+
+rust_clippy_test(
+    name = "xta64_clippy_host_test",
+    targets = [":cpuinfo_test"],
 )
 
 rust_clippy_test(

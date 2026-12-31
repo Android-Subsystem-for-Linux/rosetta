@@ -310,13 +310,25 @@ unsafe fn dispatch(emu: *mut x64emu_s, event: ExecutionEvent) {
             }
             ExecutionExit::Interrupt => interrupt(emu, event.detail, is_32bits),
             ExecutionExit::SegmentLoad => {
-                let (seg, selector) = asl_abi_shim::decode_segment_load(event.detail);
-                let idx = usize::from(seg);
-                (*emu).segs[idx] = selector;
-                if selector == 0 {
+                let load = asl_abi_shim::decode_segment_load(event.detail);
+                let idx = usize::from(load.segment);
+                (*emu).segs[idx] = load.selector;
+                if load.selector == 0 {
                     (*emu).segs_offs[idx] = 0;
                 } else if idx == ffi::box64::_FS as usize || idx == ffi::box64::_GS as usize {
-                    ffi::box64::GetSegmentBaseEmu(emu, c_int::from(seg));
+                    ffi::box64::GetSegmentBaseEmu(emu, c_int::from(load.segment));
+                }
+                let advance = |val: u64, delta: u8| {
+                    if is_32bits {
+                        u64::from((val as u32).wrapping_add(u32::from(delta)))
+                    } else {
+                        val.wrapping_add(u64::from(delta))
+                    }
+                };
+                ffi::set_rip(emu, advance(ffi::rip(emu), load.length));
+                if load.pop_bytes != 0 {
+                    let sp = &mut (*emu).regs[ffi::box64::_RSP as usize].q[0];
+                    *sp = advance(*sp, load.pop_bytes);
                 }
             }
             ExecutionExit::GeneralProtection => {

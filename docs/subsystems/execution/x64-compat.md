@@ -62,7 +62,7 @@ sequenceDiagram
 | `flags` | 保留为 `0`，非零未知位报 `EINVAL` |
 | `nan_mode` / `round_mode` | `nan_mode`：**`0` 原生（默认）** / `1` 精确；`round_mode`：**`0` 原生（默认）** / `1` 精确 / `2` 仅整数转浮点走原生 |
 | `tso_mode` | x64/x86 内存序档位：**`0` `Relaxed`（默认）** / `1` `StoreRelease` / `2` `ScalarTso` / `3` `Full`，对应[分级 TSO](codegen.md#x64-分级-tso-内存序) |
-| `cpu_features` | `0` 默认（`EXECUTION_CPU_DEFAULT`）；`1 << 0`（`EXECUTION_CPU_DISABLE_AVX`）禁用 AVX/XSAVE 特性门控（`shim` 的 `CPUID` 能力边界见[x86 / x64 前端](x64-frontend.md#系统与-x87fp-状态指令)）；未知位报 `EINVAL` |
+| `cpu_features` | `0` 默认（`EXECUTION_CPU_DEFAULT`，全量 AVX2/FMA）；`1 << 0`（`EXECUTION_CPU_DISABLE_AVX`）禁用全部 AVX/XSAVE 特性门控；`1 << 1`（`EXECUTION_CPU_DISABLE_AVX2`）保留 AVX1/F16C/XSAVE 且仅禁用 AVX2/FMA（`shim` 的 `CPUID` 能力边界见[x86 / x64 前端](x64-frontend.md#系统与-x87fp-状态指令)）；未知位报 `EINVAL` |
 | `bridge_cache` | `0`，或按 `EXECUTION_BRIDGE_CACHE_ALIGN = 16 KiB` 对齐并独占所在页的 `ExecutionBridgeCache` 地址（与 `native_code_bitmap` 互斥） |
 | `native_code_bitmap` | `0`，或按 4 KiB 页对齐的原生 A64 代码位图地址（每 4 KiB 客体页占 1 bit，仅配合 `EXECUTION_ISA_X64` 使用） |
 | `native_code_va_limit` | 排他上界；`0` 表示跟随窗口容量，非零须 4 KiB 对齐且要求 `native_code_bitmap != 0` |
@@ -93,7 +93,7 @@ sequenceDiagram
 | `FloatingPoint` | 6 | 未屏蔽的 x87/SSE 浮点异常，`detail` 为 Linux `FPE_*` `si_code` |
 | `Unsupported` | 7 | 尚未实现的合法 x86/x64 指令，无解释器回退 |
 | `Returned` | 8 | `EXECUTION_CALL` 发起的 x64 回调命中 `EXECUTION_CALLBACK_RETURN`，`detail` 为返回值 `RAX` |
-| `SegmentLoad` | 9 | x86 执行 `MOV sreg, r/m16` 或 `POP sreg` 写回新选择子后请求刷新段基址；`detail` 低 8 位为段号，位 16..31 为新选择子 |
+| `SegmentLoad` | 9 | x86/x64 执行 `MOV sreg, r/m16` 或 `POP sreg` 的预提交出口（`pc`/`RSP`/`selectors` 保持指令前现场）；`detail` 编码段号（位 0..7）、指令长度（位 8..15）、新 16 位选择子（位 16..31）与弹栈字节数（位 32..39），调用方校验通过后再提交并刷新段基址 |
 | `NativeTarget` | 10 | x64 控制流跳转到了 `native_code_bitmap` 中置位的页，`detail` 为目标 A64 PC |
 
 ### 直接调用缓存（`ExecutionBridgeCache`）
@@ -157,9 +157,9 @@ flowchart TB
     I --> C
 ```
 
-- **首次初始化、环境开关与状态映射**：启动时以 `EXECUTION_ISA_X64 | EXECUTION_ISA_X86` 提交 `ExecutionConfig`——将 Box64 浮点选项（`BOX64_DYNAREC_FASTNAN`/`FASTROUND`）、`BOX64_DYNAREC_STRONGMEM`（默认 `0 = Relaxed`，上游 `0..4` 钳位至 `0..3` → `tso_mode`）、`BOX64_AVX=0`（→ `EXECUTION_CPU_DISABLE_AVX`）、`bridge_cache` 与 77 项 64 位直通系统调用表（定义在 `guest/xta64/linux/src/syscalls.rs`，在日志或 Wine 模式下置空）交由 `/dev/xta64` 固定到地址空间。寄存器视图直接指向 `x64emu_t.regs`（编译期用 `offset_of!` 校验偏移），x87/MMX/MXCSR 按纯整数就近偶数舍入导入和导出。
+- **首次初始化、环境开关与状态映射**：启动时以 `EXECUTION_ISA_X64 | EXECUTION_ISA_X86` 提交 `ExecutionConfig`——将 Box64 浮点选项（`BOX64_DYNAREC_FASTNAN`/`FASTROUND`）、`BOX64_DYNAREC_STRONGMEM`（默认 `0 = Relaxed`，上游 `0..4` 钳位至 `0..3` → `tso_mode`）、`BOX64_AVX`（`0` → `EXECUTION_CPU_DISABLE_AVX`，`1` → `EXECUTION_CPU_DISABLE_AVX2`，`2` → `EXECUTION_CPU_DEFAULT`）、`bridge_cache` 与 77 项 64 位直通系统调用表（定义在 `guest/xta64/linux/src/syscalls.rs`，在日志或 Wine 模式下置空）交由 `/dev/xta64` 固定到地址空间。寄存器视图直接指向 `x64emu_t.regs`（编译期用 `offset_of!` 校验偏移），x87/MMX/MXCSR 按纯整数就近偶数舍入导入和导出。
 - **32/64 位按次切换与信号返回拦截**：每轮执行前根据 `CS == 0x23` 或 `box64_is32bits` 同步 `EXECUTION_VIEW_MODE_X86`、`running32bits`、段状态与 `emu->sud_enabled`。32 位模式下关闭 64 位直通 syscall，统一通过 `x86Int3` 与 `EmuX86Syscall` 走 `wrapper32`。当处于信号处理器回调上下文（`(*emu).flags.quitonlongjmp() == 2`，即 `RunFunctionHandler` / `RunFunctionHandler32`）且客体执行 `sa_restorer` 的 `SYS_rt_sigreturn`（x64 `RAX == 15`）或 `INT 0x80` `SYS_sigreturn`/`SYS_rt_sigreturn`（x86 `EAX == 119 | 173`）时，`run.rs` 直接置 `emu->quit = 1` 交还 Box64 恢复 `xmm`/`ymm` 后再由宿主内核完成信号返回。
-- **零侵入 interop 包装与运行库兜底**：通过 `guest/xta64/linux/interop/` 里的 5 个强制包含改名头（`core.h`、`signals.h`、`bridge.h`、`sysinfo.h`、`dynarec.h`）对接只读的 `@box64_src`（仅带最小上游 ABI/UAF 补丁，见 [`guest/xta64/AGENTS.md`](../../../guest/xta64/AGENTS.md)）。其中 `core.h` 在 `LoadEnvVariables` 后若 `!is_avx_overridden` 则默认置 `box64env.avx = 2`（仍允许 `box64rc` 按应用覆写），并在 `LoadLDPath` 之后、`LoadAndCheckElfHeader` / `LoadNeededLibs` 之前将 `/mnt/asl/opt/xta64/{x64lib,x86lib}` 追加到 `my_context->box64_ld_lib` 末尾，严格保持 **`LD_LIBRARY_PATH` > `BOX64_LD_LIBRARY_PATH` > 容器自有库目录 > `/mnt/asl/opt/xta64/{x64lib,x86lib}`** 兜底优先级（绝不经 binfmt `EnvAdd` 覆写）。`signals.h`（同时包装 `signals.c` 与 `signal32.c`）在导入到导出的窗口期内先幂等导出段与浮点状态；`FreeBridge` 卸载库前只清理对应地址区间的缓存槽；`DynaCall`（`guest/xta64/linux/src/callback.rs`）对 64 位常规回调直接走 `EXECUTION_CALL`，32 位与特殊情形委托给 `xta64_dyna_call`。
+- **零侵入 interop 包装与运行库兜底**：通过 `guest/xta64/linux/interop/` 里的 6 个强制包含改名头（`core.h`、`signals.h`、`bridge.h`、`sysinfo.h`、`dynarec.h`、`wrappedlibc.h`）对接只读的 `@box64_src`（仅带最小上游 ABI/UAF 补丁，见 [`guest/xta64/AGENTS.md`](../../../guest/xta64/AGENTS.md)）。其中 `core.h` 在 `LoadEnvVariables` 后若 `!is_avx_overridden` 则默认置 `box64env.avx = 2`（仍允许 `box64rc` 按应用覆写），并在 `LoadLDPath` 之后、`LoadAndCheckElfHeader` / `LoadNeededLibs` 之前将 `/mnt/asl/opt/xta64/{x64lib,x86lib}` 追加到 `my_context->box64_ld_lib` 末尾，严格保持 **`LD_LIBRARY_PATH` > `BOX64_LD_LIBRARY_PATH` > 容器自有库目录 > `/mnt/asl/opt/xta64/{x64lib,x86lib}`** 兜底优先级（绝不经 binfmt `EnvAdd` 覆写）；`wrappedlibc.h` 配合 `-Wl,--wrap=CreateCPUInfoFile` 由 `cpuinfo.rs` 接管 `/proc/cpuinfo` 合成，保证 `flags`/`cpuid level`/`address sizes` 与 `shim` `CPUID` 严格 1:1 一致（不再广告未实现的 `adx`/`vaes`/`randr`，并按宿主 `HWCAP` 与 `BOX64_AVX=0|1|2` 动态门控）。`signals.h`（同时包装 `signals.c` 与 `signal32.c`）在导入到导出的窗口期内先幂等导出段与浮点状态；`FreeBridge` 卸载库前只清理对应地址区间的缓存槽；`DynaCall`（`guest/xta64/linux/src/callback.rs`）对 64 位常规回调直接走 `EXECUTION_CALL`，32 位与特殊情形委托给 `xta64_dyna_call`。
 
 ### bridge 直接调用
 

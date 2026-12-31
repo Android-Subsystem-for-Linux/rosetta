@@ -115,6 +115,7 @@ pub struct Compiler {
     x64_fast_round: crate::target::X64FastRound,
     x64_tso: crate::target::X64TsoMode,
     x64_avx_enabled: bool,
+    x64_avx2_enabled: bool,
     native_lse: bool,
     native_aes: bool,
     native_pmull: bool,

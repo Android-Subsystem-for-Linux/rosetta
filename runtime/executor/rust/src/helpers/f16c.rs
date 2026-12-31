@@ -59,7 +59,7 @@ pub(crate) fn f16_to_f32(half: u16) -> (u32, u32) {
     }
 }
 
-/// `VCVTPS2PH` 单 lane 转换：遵守 `imm8[2]`/`MXCSR.RC` 与 `DAZ`，忽略 `FTZ`，采用 x86 舍入前下溢判定。
+/// `VCVTPS2PH` 单 lane 转换：遵守 `imm8[2]`/`MXCSR.RC` 与 `DAZ`，忽略 `FTZ`，采用 x86 舍入后下溢判定。
 pub(crate) fn f32_to_f16(bits: u32, mxcsr: u32, control: u8) -> (u16, u32) {
     let rc = if control & 4 != 0 {
         (mxcsr >> 13) & 3
@@ -90,14 +90,15 @@ pub(crate) fn f32_to_f16(bits: u32, mxcsr: u32, control: u8) -> (u16, u32) {
 
     let e = exp as i32 - 127;
     let sig = 0x0080_0000 | frac;
-    if e >= -14 {
-        f32_to_f16_normal(sign, neg, e, sig, rc)
-    } else {
-        f32_to_f16_subnormal(sign, neg, e, sig, frac, rc, um_unmasked)
+    if e >= -15
+        && let Some(res) = f32_to_f16_normal(sign, neg, e, sig, rc)
+    {
+        return res;
     }
+    f32_to_f16_subnormal(sign, neg, e, sig, frac, rc, um_unmasked)
 }
 
-fn f32_to_f16_normal(sign: u16, neg: bool, e: i32, sig: u32, rc: u32) -> (u16, u32) {
+fn f32_to_f16_normal(sign: u16, neg: bool, e: i32, sig: u32, rc: u32) -> Option<(u16, u32)> {
     let q = sig >> 13;
     let rem = sig & 0x1fff;
     let inexact = rem != 0;
@@ -113,6 +114,9 @@ fn f32_to_f16_normal(sign: u16, neg: bool, e: i32, sig: u32, rc: u32) -> (u16, u
         q_round = 0x400;
         biased += 1;
     }
+    if biased == 0 {
+        return None;
+    }
     if biased >= 31 {
         let overflow_inf = rc == 0 || (rc == 1 && neg) || (rc == 2 && !neg);
         let out = if overflow_inf {
@@ -120,13 +124,13 @@ fn f32_to_f16_normal(sign: u16, neg: bool, e: i32, sig: u32, rc: u32) -> (u16, u
         } else {
             sign | 0x7bff
         };
-        return (out, EXC_OE | EXC_PE);
+        return Some((out, EXC_OE | EXC_PE));
     }
     let flags = if inexact { EXC_PE } else { 0 };
-    (
+    Some((
         sign | ((biased as u16) << 10) | ((q_round & 0x3ff) as u16),
         flags,
-    )
+    ))
 }
 
 fn f32_to_f16_subnormal(

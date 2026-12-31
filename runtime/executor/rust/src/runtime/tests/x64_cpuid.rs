@@ -70,6 +70,19 @@ fn cpuid_advertises_x86_64_v3_and_respects_dynamic_crypto_and_avx_gating() {
         (1 << 1) | (1 << 25)
     );
 
+    // 仅禁用 AVX2（DISABLE_AVX2，对应 BOX64_AVX=1）：保留 AVX/XSAVE/OSXSAVE/F16C 与 Leaf 0xD，清除 FMA 与 AVX2。
+    let avx1_only = base.with_x64_cpu_features(asl_abi_shim::EXECUTION_CPU_DISABLE_AVX2);
+    let avx1_bits = (1 << 26) | (1 << 27) | (1 << 28) | (1 << 29);
+    assert_eq!(run_cpuid_with(avx1_only, 0, 0).0[0], 0x0d);
+    let avx1_leaf1 = run_cpuid_with(avx1_only, 1, 0).0;
+    assert_eq!(avx1_leaf1[2] & avx1_bits, avx1_bits);
+    assert_eq!(avx1_leaf1[2] & (1 << 12), 0, "FMA gated off in AVX1 mode");
+    assert_eq!(
+        run_cpuid_with(avx1_only, 7, 0).0[1],
+        (1 << 3) | (1 << 8) | (1 << 23) | (1 << 29)
+    );
+    assert_eq!(run_cpuid_with(avx1_only, 0x0d, 0).0, [7, 832, 832, 0]);
+
     // 关闭 AVX（DISABLE_AVX）：Leaf 0 max=7，清除 AVX/FMA/XSAVE/OSXSAVE/F16C/AVX2 与 Leaf 0xD。
     let no_avx = base.with_x64_cpu_features(asl_abi_shim::EXECUTION_CPU_DISABLE_AVX);
     assert_eq!(run_cpuid_with(no_avx, 0, 0).0[0], 7);

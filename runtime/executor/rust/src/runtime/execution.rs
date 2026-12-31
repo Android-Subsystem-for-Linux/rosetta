@@ -353,11 +353,10 @@ impl ExecutionThread {
 
     fn boundary(frame: &mut Frame, kind: ExitKind) -> io::Result<Stop> {
         frame.materialize_flags().map_err(io::Error::other)?;
-        if let ExitKind::X86SegmentLoad { segment, selector } = kind {
-            frame.seg_selectors[usize::from(segment)] = selector;
-            return Ok(Stop::Boundary(kind));
-        }
-        if matches!(kind, ExitKind::X64Interrupt { .. }) {
+        if matches!(
+            kind,
+            ExitKind::X86SegmentLoad { .. } | ExitKind::X64Interrupt { .. }
+        ) {
             return Ok(Stop::Boundary(kind));
         }
         if kind == ExitKind::X64Breakpoint {

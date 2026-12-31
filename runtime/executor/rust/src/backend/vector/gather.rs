@@ -97,13 +97,26 @@ impl Compiler {
         self.vector_index(shape.mask)?;
         self.vector_index(shape.index)?;
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+        if !shape.data_wide {
+            // Intel SDM：非宽目的（128 位或 VGATHERQPS/VPGATHERQD）的未用高半 mask 在访存前即清零。
+            self.vector_zero(16);
+            self.vector_frame_access(16, 16 + shape.mask, false);
+            if shape.index_width == Width::Double
+                && shape.element_width == Width::Word
+                && !shape.wide
+            {
+                self.vector_move(shape.mask, shape.mask, SimdWidth::Double)?;
+            }
+        }
         for lane in 0..shape.lanes {
             self.gather_emit_lane(instruction, shape, lane)?;
         }
         // 所有激活 lane 完成：清零整个 mask 及 destination 未使用的上部位。
         self.vector_zero(u32::from(shape.mask));
         self.vector_zero(16);
-        self.vector_frame_access(16, 16 + shape.mask, false);
+        if shape.data_wide {
+            self.vector_frame_access(16, 16 + shape.mask, false);
+        }
         if shape.index_width == Width::Double && shape.element_width == Width::Word && !shape.wide {
             // 128 位 VGATHERQPS/VPGATHERQD 仅 2 个 32 位元素，清零 [127:64] 与 [255:128]。
             self.vector_move(shape.destination, shape.destination, SimdWidth::Double)?;
@@ -158,19 +171,21 @@ impl Compiler {
         }
         self.vector_load(instruction, s.elem_simd, VectorAccess::MAPPED);
 
-        // 访存成功后立刻提交该 lane 并清零对应 mask lane，确保后续 lane 缺页时重启跳过本 lane。
+        // 访存成功后立刻提交该 lane，随后（无论本 lane 是否启用）按序清零对应 mask lane，
+        // 确保后续 lane 缺页时 ucontext 与重启现场均符合 Intel SDM 与原生 x86 行为。
         if data_high {
             self.vector_frame_access(17, 16 + s.destination, true);
             self.vector_insert(17, data_sub, 16, 0, s.elem_size);
             self.vector_frame_access(17, 16 + s.destination, false);
+            self.code.dynamic_label(skip);
             self.vector_frame_access(18, 16 + s.mask, true);
             self.vector_insert_general_lane(18, data_sub, s.element_width, 31);
             self.vector_frame_access(18, 16 + s.mask, false);
         } else {
             self.vector_insert(s.destination, data_sub, 16, 0, s.elem_size);
+            self.code.dynamic_label(skip);
             self.vector_insert_general_lane(s.mask, data_sub, s.element_width, 31);
         }
-        self.code.dynamic_label(skip);
         Ok(())
     }
 

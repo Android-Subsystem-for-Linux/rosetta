@@ -348,9 +348,14 @@ impl State {
                 ExecutionExit::Interrupt,
                 u64::from(vector) | (u64::from(length) << 8),
             ),
-            Stop::Boundary(ExitKind::X86SegmentLoad { segment, selector }) => (
+            Stop::Boundary(ExitKind::X86SegmentLoad {
+                segment,
+                selector,
+                length,
+                pop_bytes,
+            }) => (
                 ExecutionExit::SegmentLoad,
-                asl_abi_shim::encode_segment_load(segment, selector),
+                asl_abi_shim::encode_segment_load(segment, selector, length, pop_bytes),
             ),
             Stop::Boundary(ExitKind::UnsupportedInstruction) => (ExecutionExit::Unsupported, 0),
             _ => return None,

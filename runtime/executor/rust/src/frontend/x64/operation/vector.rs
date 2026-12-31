@@ -46,6 +46,7 @@ impl X64 {
             | Opcode::VINSERTI128
             | Opcode::VEXTRACTF128
             | Opcode::VEXTRACTI128 => self.vector_permutation(),
+            Opcode::MASKMOVDQU => self.vector_mask_byte_store(),
             Opcode::VMASKMOVPS | Opcode::VMASKMOVPD | Opcode::VPMASKMOVD | Opcode::VPMASKMOVQ => {
                 self.vector_mask_memory()
             }

@@ -248,51 +248,12 @@ fn arm64ec_cold_exit_handles_fastfail_invalid_int_and_faults() {
 }
 
 #[test]
-fn wow64_ss_fault_rollback_distinguishes_pop_ss_and_mov_ss() {
+fn wow64_ss_selector_validation_rejects_null_and_cs() {
     assert!(is_invalid_wow64_ss_selector(0x00, 0x23));
     assert!(is_invalid_wow64_ss_selector(0x03, 0x23));
     assert!(is_invalid_wow64_ss_selector(0x23, 0x23));
     assert!(is_invalid_wow64_ss_selector(0x20, 0x23));
     assert!(!is_invalid_wow64_ss_selector(0x2b, 0x23));
-
-    // `exceptions[19]`：`push %cs (0x0e); pop %ss (0x17)` -> 回退 1 B EIP 与 4 B ESP。
-    assert_eq!(
-        wow64_ss_fault_rollback(0x0038_0002, 0x0019_ff00, &[0x0e, 0x17]),
-        Wow64SegmentFaultRollback {
-            fault_eip: 0x0038_0001,
-            rollback_esp: 0x0019_fefc,
-        }
-    );
-    // `data16 pop %ss (66 17)` -> 回退 2 B EIP 与 2 B ESP。
-    assert_eq!(
-        wow64_ss_fault_rollback(0x0038_0004, 0x0019_ff00, &[0x90, 0x66, 0x17]),
-        Wow64SegmentFaultRollback {
-            fault_eip: 0x0038_0002,
-            rollback_esp: 0x0019_fefe,
-        }
-    );
-    // `mov ss, [edi] (8e 17)` 与 `mov ss, [eax + 0x17] (8e 50 17)`：绝不误回退 ESP。
-    assert_eq!(
-        wow64_ss_fault_rollback(0x0038_0012, 0x0019_ff00, &[0x90, 0x8e, 0x17]),
-        Wow64SegmentFaultRollback {
-            fault_eip: 0x0038_0010,
-            rollback_esp: 0x0019_ff00,
-        }
-    );
-    assert_eq!(
-        wow64_ss_fault_rollback(0x0038_0013, 0x0019_ff00, &[0x8e, 0x50, 0x17]),
-        Wow64SegmentFaultRollback {
-            fault_eip: 0x0038_0010,
-            rollback_esp: 0x0019_ff00,
-        }
-    );
-    assert_eq!(
-        wow64_ss_fault_rollback(0x0038_0012, 0x0019_ff00, &[0x8e, 0xd0]),
-        Wow64SegmentFaultRollback {
-            fault_eip: 0x0038_0010,
-            rollback_esp: 0x0019_ff00,
-        }
-    );
 }
 
 #[test]

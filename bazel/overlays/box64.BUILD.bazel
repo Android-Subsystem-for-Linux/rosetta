@@ -16,6 +16,7 @@ exports_files([
     "src/tools/bridge.c",
     "src/os/sysinfo.c",
     "src/dynarec/dynarec.c",
+    "src/wrapped/wrappedlibc.c",
 ])
 
 box64_codegen(
@@ -206,7 +207,7 @@ cc_library(
     srcs = _MAINOBJ_CORE_SRCS + [
         ":box64_wrapper32_c",
         ":box64_wrapper_c",
-    ] + WRAPPEDS + WRAPPEDS32,
+    ] + [w for w in WRAPPEDS if w != "src/wrapped/wrappedlibc.c"] + WRAPPEDS32,
     copts = BOX64_COPTS,
     features = ["-external_include_paths"],
     deps = [":box64_headers"],

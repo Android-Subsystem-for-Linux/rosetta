@@ -221,6 +221,59 @@ impl X64 {
         })
     }
 
+    pub(super) fn vector_mask_byte_store(&self) -> Result<Operation, DecodeError> {
+        let invalid = || DecodeError::Invalid {
+            isa: self.isa,
+            pc: self.pc,
+        };
+        if self.vector.vex {
+            // Intel SDM：VMASKMOVDQU 要求 VEX.vvvv == 1111b，否则触发 #UD。
+            let bytes = &self.raw_bytes[..usize::from(self.raw_len)];
+            let vex_pos = bytes
+                .iter()
+                .position(|&b| matches!(b, 0xc4 | 0xc5))
+                .ok_or_else(invalid)?;
+            let vvvv_byte = if bytes[vex_pos] == 0xc5 {
+                *bytes.get(vex_pos + 1).ok_or_else(invalid)?
+            } else {
+                *bytes.get(vex_pos + 2).ok_or_else(invalid)?
+            };
+            if vvvv_byte & 0x78 != 0x78 {
+                return Err(invalid());
+            }
+        }
+        let max_xmm = if self.isa == Isa::X86 { 8 } else { 16 };
+        let xmm_only = |index: u8| -> Result<u8, DecodeError> {
+            let op = self.instruction.operand(index);
+            if op.is_memory() {
+                return Err(invalid());
+            }
+            match op {
+                DecodedOperand::Register { reg }
+                    if reg.class() == RegClass::X && reg.num() < max_xmm =>
+                {
+                    Ok(reg.num())
+                }
+                _ => Err(self.unsupported()),
+            }
+        };
+        let register = xmm_only(0)?;
+        let mask = xmm_only(1)?;
+        Ok(Operation::Vector(VectorOp::MaskMemory {
+            direction: MemoryDirection::Store,
+            register,
+            mask,
+            address: Address {
+                base: Value::Register(Register::Gpr(7)),
+                index: None,
+                displacement: 0,
+                address_width: self.address_width(),
+                segment: self.segment(),
+            },
+            width: Width::Byte,
+        }))
+    }
+
     pub(super) fn vector_mask_memory(&self) -> Result<Operation, DecodeError> {
         let direction = if self.instruction.operand(0).is_memory() {
             MemoryDirection::Store

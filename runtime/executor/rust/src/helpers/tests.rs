@@ -3,7 +3,7 @@ mod v3;
 
 use super::{
     HelperContext,
-    cpuid::{self, CAPS_AES, CAPS_AVX, CAPS_PMULL},
+    cpuid::{self, CAPS_AES, CAPS_AVX, CAPS_AVX2, CAPS_PMULL},
     divide, hash, permute, string_compare,
     x87::{
         self, EXC_DE, EXC_IE, EXC_OE, EXC_PE, EXC_UE, EXC_ZE, Ext80, encode_binary, encode_compare,
@@ -38,7 +38,7 @@ fn read_slot(frame: &Frame, slot: usize) -> (u64, u16, u64) {
 fn cpuid_leaves_match_x64_feature_model() {
     let mut frame = Frame::new(Isa::X64);
     let mut ctx = HelperContext::default();
-    let full = u64::from(CAPS_AVX | CAPS_AES | CAPS_PMULL);
+    let full = u64::from(CAPS_AVX | CAPS_AVX2 | CAPS_AES | CAPS_PMULL);
 
     ctx.gpr[0] = 0;
     ctx.scratch[0] = full;

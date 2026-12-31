@@ -101,14 +101,20 @@ fn validate_checks_v2_header_fields() {
         })
     ));
 
+    let avx1_only = ExecutionConfig {
+        cpu_features: EXECUTION_CPU_DISABLE_AVX2,
+        ..config
+    };
+    assert_eq!(avx1_only.validate(), Ok(()));
+
     let bad_cpu = ExecutionConfig {
-        cpu_features: 1 << 1,
+        cpu_features: 1 << 2,
         ..config
     };
     assert!(matches!(
         bad_cpu.validate(),
         Err(ConfigError::InvalidHeader {
-            cpu_features: 2,
+            cpu_features: 4,
             ..
         })
     ));
@@ -193,4 +199,27 @@ fn validate_checks_native_code_bitmap_alignment_isa_and_overflow() {
         config.validate(),
         Err(ConfigError::InvalidHeader { isa, .. }) if isa == EXECUTION_ISA_X86
     ));
+}
+
+#[test]
+fn segment_load_detail_round_trips_all_fields() {
+    for (segment, selector, length, pop_bytes) in [
+        (EXECUTION_SEG_SS, 0x0000, 3, 0),
+        (EXECUTION_SEG_SS, 0x0023, 4, 0),
+        (EXECUTION_SEG_SS, 0x002b, 1, 4),
+        (EXECUTION_SEG_SS, 0x002b, 2, 2),
+        (EXECUTION_SEG_FS, 0x0053, 2, 8),
+        (EXECUTION_SEG_GS, 0xffff, 15, 0),
+    ] {
+        let encoded = encode_segment_load(segment, selector, length, pop_bytes);
+        assert_eq!(
+            decode_segment_load(encoded),
+            ExecutionSegmentLoad {
+                segment,
+                selector,
+                length,
+                pop_bytes,
+            }
+        );
+    }
 }

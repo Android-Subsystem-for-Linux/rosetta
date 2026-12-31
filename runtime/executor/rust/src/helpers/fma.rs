@@ -197,7 +197,7 @@ fn round_inc(rc: u32, sign: bool, q: u64, half_bit: bool, sticky: bool) -> bool 
 fn round_normalized(
     fmt: Format,
     sign: bool,
-    mut exp: i32,
+    exp: i32,
     mag: u128,
     tail: bool,
     mxcsr: u32,
@@ -205,40 +205,38 @@ fn round_normalized(
     let rc = (mxcsr >> 13) & 3;
     let ftz = mxcsr & (1 << 15) != 0;
     let um_unmasked = mxcsr & (1 << 11) == 0;
-    let mut flags = 0u32;
 
-    if exp >= fmt.min_exp {
+    if exp >= fmt.min_exp - 1 {
         let s = 117 - (fmt.prec - 1);
         let q = (mag >> s) as u64;
         let half_bit = ((mag >> (s - 1)) & 1) != 0;
         let sticky = tail || ((mag & ((1u128 << (s - 1)) - 1)) != 0);
         let inexact = half_bit || sticky;
         let mut q_round = q + u64::from(round_inc(rc, sign, q, half_bit, sticky));
+        let mut norm_exp = exp;
         if q_round == (1u64 << fmt.prec) {
             q_round >>= 1;
-            exp += 1;
+            norm_exp += 1;
         }
-        if exp > fmt.max_exp {
-            flags |= EXC_OE | EXC_PE;
-            let overflow_inf = rc == 0 || (rc == 1 && sign) || (rc == 2 && !sign);
-            let out = if overflow_inf {
-                fmt.pack_inf(sign)
-            } else {
-                fmt.pack_max_finite(sign)
-            };
-            return (out, flags);
+        if norm_exp >= fmt.min_exp {
+            if norm_exp > fmt.max_exp {
+                let overflow_inf = rc == 0 || (rc == 1 && sign) || (rc == 2 && !sign);
+                let out = if overflow_inf {
+                    fmt.pack_inf(sign)
+                } else {
+                    fmt.pack_max_finite(sign)
+                };
+                return (out, EXC_OE | EXC_PE);
+            }
+            let biased = (norm_exp + fmt.bias) as u64;
+            let bits = (u64::from(sign) << fmt.sign_shift())
+                | (biased << (fmt.prec - 1))
+                | (q_round & fmt.frac_mask);
+            return (bits, if inexact { EXC_PE } else { 0 });
         }
-        if inexact {
-            flags |= EXC_PE;
-        }
-        let biased = (exp + fmt.bias) as u64;
-        let bits = (u64::from(sign) << fmt.sign_shift())
-            | (biased << (fmt.prec - 1))
-            | (q_round & fmt.frac_mask);
-        return (bits, flags);
     }
 
-    // 舍入前下溢（x86 tininess before rounding）。
+    // 舍入后下溢（x86 tininess after rounding）：无界指数按目标精度舍入后仍严格小于 min_exp。
     if ftz && !um_unmasked {
         return (fmt.pack_zero(sign), EXC_UE | EXC_PE);
     }
@@ -256,11 +254,13 @@ fn round_normalized(
     };
     let inexact = half_bit || sticky;
     let q_round = q + u64::from(round_inc(rc, sign, q, half_bit, sticky));
-    if inexact {
-        flags |= EXC_UE | EXC_PE;
+    let flags = if inexact {
+        EXC_UE | EXC_PE
     } else if um_unmasked {
-        flags |= EXC_UE;
-    }
+        EXC_UE
+    } else {
+        0
+    };
     ((u64::from(sign) << fmt.sign_shift()) | q_round, flags)
 }
 
@@ -291,21 +291,21 @@ fn fma_lane(
     let a = fmt.unpack(raw_a, daz);
     let b = fmt.unpack(raw_b, daz);
     let c = fmt.unpack(raw_c, daz);
+    let sign_p = a.sign ^ b.sign ^ neg_prod;
+    let sign_c = c.sign ^ neg_c;
+
+    // 2. 0*Inf 与 Inf-Inf 属优先级 3 非法操作，压制同 lane 次正规操作数 DE（Intel SDM Vol.1 §4.9.2）。
+    if (a.zero && b.inf) || (a.inf && b.zero) {
+        return (fmt.indefinite, EXC_IE);
+    }
     let flags = if a.denormal || b.denormal || c.denormal {
         EXC_DE
     } else {
         0
     };
-    let sign_p = a.sign ^ b.sign ^ neg_prod;
-    let sign_c = c.sign ^ neg_c;
-
-    // 2. 0*Inf 与无穷大组合。
-    if (a.zero && b.inf) || (a.inf && b.zero) {
-        return (fmt.indefinite, flags | EXC_IE);
-    }
     if a.inf || b.inf {
         if c.inf && sign_p != sign_c {
-            return (fmt.indefinite, flags | EXC_IE);
+            return (fmt.indefinite, EXC_IE);
         }
         return (fmt.pack_inf(sign_p), flags);
     }

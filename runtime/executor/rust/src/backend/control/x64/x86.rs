@@ -458,34 +458,21 @@ impl Compiler {
 
     fn x86_emit_segment_exit(&mut self, instruction: &Instruction, segment: u8, pop_bytes: u8) {
         self.leave_aliases();
-        self.guest_constant(16, instruction.next_pc_for(self.isa));
+        self.guest_constant(16, instruction.pc);
         self.store64(16, Frame::PC);
         self.constant(
             17,
             ExitKind::X86SegmentLoad {
                 segment,
                 selector: 0,
+                length: instruction.length,
+                pop_bytes,
             }
             .encode(instruction.length),
         );
         dynasm!(self.code; .arch aarch64; orr x17, x17, x23, lsl 24);
         self.store64(17, Frame::EXIT);
-        if pop_bytes != 0 {
-            let layout = self.layout(Layout {
-                bindings: vec![Binding {
-                    register: Register::Gpr(4),
-                    location: Location::Displaced {
-                        hardware: 4,
-                        delta: -i64::from(pop_bytes),
-                    },
-                }],
-                ..Layout::default()
-            });
-            self.x64_add_sp(u32::from(pop_bytes));
-            self.checkpoint_raw(Pc::Guest(instruction.pc), layout, false);
-        } else {
-            self.checkpoint_exit(Pc::Guest(instruction.pc));
-        }
+        self.checkpoint_exit(Pc::Guest(instruction.pc));
         let stop = self.stop;
         dynasm!(self.code; .arch aarch64; b =>stop);
     }

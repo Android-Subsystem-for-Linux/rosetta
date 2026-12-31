@@ -256,10 +256,16 @@ static void check_x86(void* entry) {
   while (event.exit == ExecutionExit_Retry);
   require(event.exit == ExecutionExit_SegmentLoad, "x86 mov gs triggers SegmentLoad");
   require((event.detail & 0xff) == EXECUTION_SEG_GS &&
-              ((event.detail >> EXECUTION_SEG_LOAD_SELECTOR_SHIFT) & 0xffff) == 0x0063,
+              ((event.detail >> EXECUTION_SEG_LOAD_LENGTH_SHIFT) & 0xff) == 2 &&
+              ((event.detail >> EXECUTION_SEG_LOAD_SELECTOR_SHIFT) & 0xffff) == 0x0063 &&
+              ((event.detail >> EXECUTION_SEG_LOAD_POP_SHIFT) & 0xff) == 0,
           "x86 SegmentLoad detail");
-  require(registers.gpr[0] == 42 && segments.selectors[EXECUTION_SEG_GS] == 0x0063,
-          "x86 EAX increment and GS selector writeback");
+  require(registers.gpr[0] == 42 && registers.pc == (uintptr_t)page + 3 &&
+              segments.selectors[EXECUTION_SEG_GS] == 0,
+          "x86 EAX increment and pre-commit SegmentLoad state");
+  segments.selectors[EXECUTION_SEG_GS] =
+      (uint16_t)((event.detail >> EXECUTION_SEG_LOAD_SELECTOR_SHIFT) & 0xffff);
+  registers.pc += (event.detail >> EXECUTION_SEG_LOAD_LENGTH_SHIFT) & 0xff;
 
   do
     event = ((Entry)entry)(&view);

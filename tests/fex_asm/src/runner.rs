@@ -3,6 +3,7 @@
 use crate::{
     corpus::TestCase,
     guest_mem::{CODE_START, GuestMemory},
+    xfail::FailureCategory,
 };
 use shim::{
     backend::{Artifact, CompileError, Compiler},
@@ -26,7 +27,7 @@ const HLT_OPCODE: u8 = 0xf4;
 pub enum CaseOutcome {
     Pass,
     Fail {
-        category: &'static str,
+        category: FailureCategory,
         detail: String,
     },
 }
@@ -97,7 +98,7 @@ impl Runner {
         if let Err(err) = self.memory.setup_case(case, code) {
             let _ = self.memory.reset();
             return CaseOutcome::Fail {
-                category: "setup_error",
+                category: FailureCategory::SetupError,
                 detail: err.to_string(),
             };
         }
@@ -138,17 +139,17 @@ impl Runner {
                 Ok(stop) => stop,
                 Err(err) => {
                     return CaseOutcome::Fail {
-                        category: "runtime_error",
+                        category: FailureCategory::RuntimeError,
                         detail: format!("pc={pc:#x}: {err}"),
                     };
                 }
             };
-            if let Some(outcome) = self.handle_stop(case, &frame, stop, &mut session) {
+            if let Some(outcome) = self.handle_stop(case, &mut frame, stop, &mut session) {
                 return outcome;
             }
         }
         CaseOutcome::Fail {
-            category: "timeout",
+            category: FailureCategory::Timeout,
             detail: format!("exceeded {MAX_STEPS} steps at pc={:#x}", frame.pc),
         }
     }
@@ -175,22 +176,40 @@ impl Runner {
     fn handle_stop(
         &mut self,
         case: &TestCase,
-        frame: &Frame,
+        frame: &mut Frame,
         stop: Stop,
         session: &mut RunSession,
     ) -> Option<CaseOutcome> {
         match stop {
             Stop::Boundary(
-                ExitKind::Fallthrough
-                | ExitKind::Jump
-                | ExitKind::Call
-                | ExitKind::Return
-                | ExitKind::X86SegmentLoad { .. },
+                ExitKind::Fallthrough | ExitKind::Jump | ExitKind::Call | ExitKind::Return,
             ) => None,
+            Stop::Boundary(ExitKind::X86SegmentLoad {
+                segment,
+                selector,
+                length,
+                pop_bytes,
+            }) => {
+                frame.seg_selectors[usize::from(segment)] = selector;
+                let is_x86 = frame.isa() == Isa::X86;
+                frame.pc = if is_x86 {
+                    u64::from((frame.pc as u32).wrapping_add(u32::from(length)))
+                } else {
+                    frame.pc.wrapping_add(u64::from(length))
+                };
+                if pop_bytes != 0 {
+                    frame.gpr[4] = if is_x86 {
+                        u64::from((frame.gpr[4] as u32).wrapping_add(u32::from(pop_bytes)))
+                    } else {
+                        frame.gpr[4].wrapping_add(u64::from(pop_bytes))
+                    };
+                }
+                None
+            }
             Stop::TsoUnaligned => {
                 if !session.tso_unaligned_pcs.insert(frame.pc) {
                     return Some(CaseOutcome::Fail {
-                        category: "tso_unaligned_loop",
+                        category: FailureCategory::TsoUnalignedLoop,
                         detail: format!("repeated TsoUnaligned at pc={:#x}", frame.pc),
                     });
                 }
@@ -198,7 +217,7 @@ impl Runner {
                 None
             }
             Stop::Boundary(ExitKind::UnsupportedInstruction) => Some(CaseOutcome::Fail {
-                category: "runtime_unsupported",
+                category: FailureCategory::RuntimeUnsupported,
                 detail: format!("unsupported instruction reached at pc={:#x}", frame.pc),
             }),
             Stop::Fault(fault)
@@ -216,7 +235,7 @@ impl Runner {
                 let page = fault.address() & !(self.memory.page_size() - 1);
                 if let Err(err) = self.memory.unwatch_code_page(page) {
                     return Some(CaseOutcome::Fail {
-                        category: "smc_error",
+                        category: FailureCategory::SmcError,
                         detail: err.to_string(),
                     });
                 }
@@ -225,7 +244,7 @@ impl Runner {
                 None
             }
             other => Some(CaseOutcome::Fail {
-                category: "fault",
+                category: FailureCategory::Fault,
                 detail: format!("unexpected stop at pc={:#x}: {other:?}", frame.pc),
             }),
         }
@@ -247,18 +266,18 @@ impl Runner {
                 let single = self.decode_single_block(pc, isa)?;
                 Compiler::compile_block_tso(single, target, tso).map_err(|err| match err {
                     CompileError::Unsupported(inner) => CaseOutcome::Fail {
-                        category: "compile_unsupported",
+                        category: FailureCategory::CompileUnsupported,
                         detail: format!("pc={pc:#x}: {inner}"),
                     },
                     other => CaseOutcome::Fail {
-                        category: "compile_error",
+                        category: FailureCategory::CompileError,
                         detail: format!("pc={pc:#x}: {other} (after {reason})"),
                     },
                 })?
             }
             Err(other) => {
                 return Err(CaseOutcome::Fail {
-                    category: "compile_error",
+                    category: FailureCategory::CompileError,
                     detail: format!("pc={pc:#x}: {other}"),
                 });
             }
@@ -278,7 +297,7 @@ impl Runner {
             self.memory
                 .watch_code_page(page)
                 .map_err(|err| CaseOutcome::Fail {
-                    category: "smc_error",
+                    category: FailureCategory::SmcError,
                     detail: err.to_string(),
                 })?;
         }
@@ -297,11 +316,11 @@ impl Runner {
         let artifact =
             Compiler::compile_block_tso(single, target, tso).map_err(|err| match err {
                 CompileError::Unsupported(reason) => CaseOutcome::Fail {
-                    category: "compile_unsupported",
+                    category: FailureCategory::CompileUnsupported,
                     detail: format!("pc={pc:#x}: {reason}"),
                 },
                 other => CaseOutcome::Fail {
-                    category: "compile_error",
+                    category: FailureCategory::CompileError,
                     detail: format!("pc={pc:#x}: {other}"),
                 },
             })?;
@@ -312,12 +331,12 @@ impl Runner {
         let bytes = self.memory.read_mapped_prefix(pc, MAX_SOURCE_BYTES);
         if bytes.is_empty() {
             return Err(CaseOutcome::Fail {
-                category: "fetch_unmapped",
+                category: FailureCategory::FetchUnmapped,
                 detail: format!("unmapped code at pc={pc:#x}"),
             });
         }
         let source = Source::new(isa, pc, bytes).map_err(|err| CaseOutcome::Fail {
-            category: "source_error",
+            category: FailureCategory::SourceError,
             detail: format!("pc={pc:#x}: {err}"),
         })?;
         match Block::scan(pc, source.clone(), self.target.guest_a64()) {
@@ -332,7 +351,7 @@ impl Runner {
         let bytes = self.memory.read_mapped_prefix(pc, 15);
         if bytes.is_empty() {
             return Err(CaseOutcome::Fail {
-                category: "fetch_unmapped",
+                category: FailureCategory::FetchUnmapped,
                 detail: format!("unmapped code at pc={pc:#x}"),
             });
         }
@@ -340,7 +359,7 @@ impl Runner {
             .map_err(|err| decode_error_outcome(pc, err))?;
         let source = Source::new(isa, pc, &bytes[..usize::from(insn.length)]).map_err(|err| {
             CaseOutcome::Fail {
-                category: "source_error",
+                category: FailureCategory::SourceError,
                 detail: format!("pc={pc:#x}: {err}"),
             }
         })?;
@@ -350,14 +369,14 @@ impl Runner {
     fn publish_artifact(&mut self, artifact: &Artifact) -> Result<Arc<Executable>, CaseOutcome> {
         if self.arena.remaining() < artifact.code().len().next_multiple_of(64) + 256 {
             self.arena = Arena::new(ARENA_BYTES).map_err(|err| CaseOutcome::Fail {
-                category: "arena_error",
+                category: FailureCategory::ArenaError,
                 detail: err.to_string(),
             })?;
         }
         self.arena
             .publish(artifact)
             .map_err(|err| CaseOutcome::Fail {
-                category: "arena_error",
+                category: FailureCategory::ArenaError,
                 detail: err.to_string(),
             })
     }
@@ -366,11 +385,11 @@ impl Runner {
 fn decode_error_outcome(pc: u64, err: DecodeError) -> CaseOutcome {
     match err {
         DecodeError::Unsupported { detail, .. } => CaseOutcome::Fail {
-            category: "decode_unsupported",
+            category: FailureCategory::DecodeUnsupported,
             detail: format!("pc={pc:#x}: {detail}"),
         },
         other => CaseOutcome::Fail {
-            category: "decode_invalid",
+            category: FailureCategory::DecodeInvalid,
             detail: format!("pc={pc:#x}: {other}"),
         },
     }
@@ -390,7 +409,7 @@ fn verify_registers(case: &TestCase, frame: &Frame) -> CaseOutcome {
         CaseOutcome::Pass
     } else {
         CaseOutcome::Fail {
-            category: "mismatch",
+            category: FailureCategory::Mismatch,
             detail: diffs.join("; "),
         }
     }

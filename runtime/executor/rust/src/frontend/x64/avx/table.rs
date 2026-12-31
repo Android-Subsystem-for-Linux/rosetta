@@ -72,6 +72,7 @@ pub(super) const fn is_vex_128_only(opcode: Opcode) -> bool {
         opcode,
         Opcode::VLDMXCSR
             | Opcode::VSTMXCSR
+            | Opcode::VMASKMOVDQU
             | Opcode::VINSERTPS
             | Opcode::VEXTRACTPS
             | Opcode::VDPPD
@@ -405,6 +406,7 @@ pub(super) fn avx_legacy(opcode: Opcode) -> Option<Opcode> {
         Opcode::VPMOVSXWD => Opcode::PMOVSXWD,
         Opcode::VPMOVSXWQ => Opcode::PMOVSXWQ,
         Opcode::VPMOVSXDQ => Opcode::PMOVSXDQ,
+        Opcode::VMASKMOVDQU => Opcode::MASKMOVDQU,
         Opcode::VMASKMOVPS => Opcode::VMASKMOVPS,
         Opcode::VMASKMOVPD => Opcode::VMASKMOVPD,
         Opcode::VPMASKMOVD => Opcode::VPMASKMOVD,

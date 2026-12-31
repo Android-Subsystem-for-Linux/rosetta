@@ -307,12 +307,16 @@ pub fn state_to_arm64_context(state: &Arm64EcThreadState, teb: u64, out: &mut Ar
     out.v[..16].copy_from_slice(&state.registers.vectors[..16]);
 }
 
-/// 处理 64 位 ARM64EC 的 `ExecutionExit::SegmentLoad`（如 `mov %eax, %es/%ds/%gs`）：
-/// 记录新段选择子并始终保持 `segments.gs` 指向当前线程 TEB（绝不清零）。
+/// 处理 64 位 ARM64EC 的 `ExecutionExit::SegmentLoad`（如 `mov %eax, %es/%ds/%gs` 或 `pop %fs/%gs`）：
+/// 提交新段选择子、`RIP += length`、`RSP += pop_bytes`，并始终保持 `segments.gs` 指向当前线程 TEB（绝不清零）。
 pub fn apply_arm64ec_segment_load(state: &mut Arm64EcThreadState, detail: u64, teb: u64) {
-    let (seg, sel) = decode_segment_load(detail);
-    if let Some(slot) = state.segments.selectors.get_mut(usize::from(seg)) {
-        *slot = sel;
+    let load = decode_segment_load(detail);
+    if let Some(slot) = state.segments.selectors.get_mut(usize::from(load.segment)) {
+        *slot = load.selector;
+    }
+    state.registers.pc = state.registers.pc.wrapping_add(u64::from(load.length));
+    if load.pop_bytes != 0 {
+        state.registers.gpr[4] = state.registers.gpr[4].wrapping_add(u64::from(load.pop_bytes));
     }
     state.segments.gs = teb;
 }

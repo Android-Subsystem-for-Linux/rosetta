@@ -3,6 +3,8 @@
 use super::x64_fixture::Fixture;
 use super::*;
 
+mod segments;
+
 const PC: u64 = 0x2000;
 const STACK: u64 = 0x8000;
 const CAPACITY: usize = 65536;
@@ -303,76 +305,6 @@ fn x86_loop_jcxz_xlat_flags_bcd_and_arpl() {
     state.materialize_flags().unwrap();
     assert_eq!(fixture.read(0x4000) as u16, 0x0023);
     assert_eq!(state.flags & 0x41, 0x01);
-}
-
-#[test]
-fn x86_segments_and_cpuid_contract() {
-    let mut fixture = Fixture::new(CAPACITY);
-
-    // mov eax, gs; push fs; mov gs, bx
-    let code = x86_code(&mut fixture, PC, &[0x8c, 0xe8, 0x0f, 0xa0, 0x8e, 0xeb]);
-    let mut state = x86_state(&fixture, PC, STACK);
-    state.seg_selectors[asl_abi_shim::EXECUTION_SEG_FS as usize] = 0x0033;
-    state.seg_selectors[asl_abi_shim::EXECUTION_SEG_GS as usize] = 0x0063;
-    state.gpr[3] = 0x1234_0073;
-    let stop = fixture.execute(&code, &mut state);
-    assert_eq!(
-        stop,
-        Stop::Boundary(ExitKind::X86SegmentLoad {
-            segment: asl_abi_shim::EXECUTION_SEG_GS,
-            selector: 0x0073,
-        })
-    );
-    assert_eq!(state.gpr[0], 0x0063);
-    assert_eq!(state.gpr[4], STACK - 4);
-    assert_eq!(read_u32(&fixture, STACK - 4), 0x0033);
-    assert_eq!(
-        state.seg_selectors[asl_abi_shim::EXECUTION_SEG_GS as usize],
-        0x0073
-    );
-
-    // pop fs
-    write_u32(&mut fixture, STACK - 4, 0x005b);
-    let code = x86_code(&mut fixture, PC, &[0x0f, 0xa1]);
-    let mut state = x86_state(&fixture, PC, STACK - 4);
-    assert_eq!(
-        fixture.execute(&code, &mut state),
-        Stop::Boundary(ExitKind::X86SegmentLoad {
-            segment: asl_abi_shim::EXECUTION_SEG_FS,
-            selector: 0x005b,
-        })
-    );
-    assert_eq!(state.gpr[4], STACK);
-    assert_eq!(
-        state.seg_selectors[asl_abi_shim::EXECUTION_SEG_FS as usize],
-        0x005b
-    );
-
-    // CPUID leaf 1 (no SEP bit 11), 0x80000001 (no SYSCALL/LM), 0x80000008 (32/32)
-    let code = x86_code(&mut fixture, PC, &[0x0f, 0xa2]);
-    let mut state = x86_state(&fixture, PC, STACK);
-    state.gpr[0] = 1;
-    assert_eq!(
-        fixture.execute(&code, &mut state),
-        Stop::Boundary(ExitKind::Fallthrough)
-    );
-    assert_eq!(state.gpr[2] & (1 << 11), 0); // SEP cleared
-
-    let mut state = x86_state(&fixture, PC, STACK);
-    state.gpr[0] = 0x8000_0001;
-    assert_eq!(
-        fixture.execute(&code, &mut state),
-        Stop::Boundary(ExitKind::Fallthrough)
-    );
-    assert_eq!(state.gpr[2] & ((1 << 11) | (1 << 29)), 0);
-
-    let mut state = x86_state(&fixture, PC, STACK);
-    state.gpr[0] = 0x8000_0008;
-    assert_eq!(
-        fixture.execute(&code, &mut state),
-        Stop::Boundary(ExitKind::Fallthrough)
-    );
-    assert_eq!(state.gpr[0], 0x2020);
 }
 
 #[test]

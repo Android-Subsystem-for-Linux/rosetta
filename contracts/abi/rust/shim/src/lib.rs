@@ -54,21 +54,39 @@ pub const EXECUTION_SEG_DS: u8 = 3;
 pub const EXECUTION_SEG_FS: u8 = 4;
 pub const EXECUTION_SEG_GS: u8 = 5;
 pub const EXECUTION_SEG_COUNT: usize = 6;
+pub const EXECUTION_SEG_LOAD_LENGTH_SHIFT: u32 = 8;
 pub const EXECUTION_SEG_LOAD_SELECTOR_SHIFT: u32 = 16;
+pub const EXECUTION_SEG_LOAD_POP_SHIFT: u32 = 32;
 
-/// 编码 `ExecutionExit::SegmentLoad` 的 `detail` 字段（低 8 位段索引，bits `16..31` 选择子）。
+/// 解码后的 `ExecutionExit::SegmentLoad` 详情（预提交契约：`pc`、`RSP/ESP` 与
+/// `segments.selectors[segment]` 均保持指令执行前状态，调用方校验通过后再提交）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExecutionSegmentLoad {
+    pub segment: u8,
+    pub selector: u16,
+    pub length: u8,
+    pub pop_bytes: u8,
+}
+
+/// 编码 `ExecutionExit::SegmentLoad` 的 `detail` 字段：
+/// bits `0..7` 段索引、bits `8..15` 指令长度、bits `16..31` 新 16 位选择子、bits `32..39` 弹栈字节数。
 #[inline]
-pub const fn encode_segment_load(segment: u8, selector: u16) -> u64 {
-    (segment as u64) | ((selector as u64) << EXECUTION_SEG_LOAD_SELECTOR_SHIFT)
+pub const fn encode_segment_load(segment: u8, selector: u16, length: u8, pop_bytes: u8) -> u64 {
+    (segment as u64)
+        | ((length as u64) << EXECUTION_SEG_LOAD_LENGTH_SHIFT)
+        | ((selector as u64) << EXECUTION_SEG_LOAD_SELECTOR_SHIFT)
+        | ((pop_bytes as u64) << EXECUTION_SEG_LOAD_POP_SHIFT)
 }
 
 /// 解码 `ExecutionExit::SegmentLoad` 的 `detail` 字段。
 #[inline]
-pub const fn decode_segment_load(detail: u64) -> (u8, u16) {
-    (
-        (detail & 0xff) as u8,
-        ((detail >> EXECUTION_SEG_LOAD_SELECTOR_SHIFT) & 0xffff) as u16,
-    )
+pub const fn decode_segment_load(detail: u64) -> ExecutionSegmentLoad {
+    ExecutionSegmentLoad {
+        segment: (detail & 0xff) as u8,
+        selector: ((detail >> EXECUTION_SEG_LOAD_SELECTOR_SHIFT) & 0xffff) as u16,
+        length: ((detail >> EXECUTION_SEG_LOAD_LENGTH_SHIFT) & 0xff) as u8,
+        pop_bytes: ((detail >> EXECUTION_SEG_LOAD_POP_SHIFT) & 0xff) as u8,
+    }
 }
 
 /// x86/x64 的线程局部存储段基址与 6 个段选择子，不包含 A64 运行时的 TPIDR。
@@ -194,8 +212,11 @@ pub enum ExecutionExit {
     /// `EXECUTION_CALL` 发起的 x64 回调正常 `RET` 命中 `EXECUTION_CALLBACK_RETURN` 返回，
     /// `detail` 携带返回值 `RAX`。
     Returned = 8,
-    /// x86 写入段寄存器（`MOV Sreg, r/m16` 或 `POP Sreg`）：`detail` 低 8 位为段索引
-    /// （`EXECUTION_SEG_*`），bits `16..31` 为新 16 位选择子；`pc` 已指向下一条指令。
+    /// x86/x64 写入段寄存器（`MOV Sreg, r/m16` 或 `POP Sreg`）预提交出口：`pc` 指向本指令，
+    /// `RSP/ESP` 与 `segments.selectors` 均未修改；`detail` 由 `encode_segment_load` 编码段索引
+    /// （bits `0..7`）、指令长度（bits `8..15`）、新 16 位选择子（bits `16..31`）与弹栈字节数
+    /// （bits `32..39`，`MOV` 为 0、`POP` 为 2/4/8）。调用方拒绝时直接以当前现场交付 `#GP`，
+    /// 接受时提交选择子并按当前 ISA 位宽推进 `pc += length`、`sp += pop_bytes`。
     SegmentLoad = 9,
     /// x64 控制流转移至 `ExecutionConfig.native_code_bitmap` 置位页；`detail` 为目标 A64 PC。
     NativeTarget = 10,
@@ -378,7 +399,7 @@ pub const EXECUTION_SYSCALL_MAX: u16 = 1024;
 /// - `nan_mode`：0 原生、1 精确；
 /// - `round_mode`：0 原生、1 精确、2 仅整数转浮点用原生规则；
 /// - `tso_mode`：0 Relaxed、1 StoreRelease、2 ScalarTso、3 Full；
-/// - `cpu_features`：0 默认（完整 x86-64-v3，受宿主能力约束），bit 0 禁用 AVX/XSAVE 广告；
+/// - `cpu_features`：0 默认（完整 x86-64-v3，受宿主能力约束），bit 0 禁用 AVX/XSAVE 广告，bit 1 禁用 AVX2/FMA 广告；
 /// - `bridge_cache`：16 KiB 对齐，与 `native_code_bitmap` 互斥；
 /// - `native_code_bitmap`：4 KiB 对齐，仅含 `EXECUTION_ISA_X64` 时允许非零，每 4 KiB 客体页占 1 bit；
 /// - `native_code_va_limit`：排他上界；0 表示跟随窗口容量，非零须 4 KiB 对齐且要求 `native_code_bitmap != 0`；
@@ -529,7 +550,8 @@ pub const EXECUTION_ROUND_MODES: u8 = 3;
 pub const EXECUTION_TSO_MODES: u8 = 4;
 pub const EXECUTION_CPU_DEFAULT: u32 = 0;
 pub const EXECUTION_CPU_DISABLE_AVX: u32 = 1 << 0;
-pub const EXECUTION_CPU_FEATURES_MASK: u32 = EXECUTION_CPU_DISABLE_AVX;
+pub const EXECUTION_CPU_DISABLE_AVX2: u32 = 1 << 1;
+pub const EXECUTION_CPU_FEATURES_MASK: u32 = EXECUTION_CPU_DISABLE_AVX | EXECUTION_CPU_DISABLE_AVX2;
 
 /// 映像为 16 KiB 只读文件（兼容 4 KiB 与 16 KiB 宿主页直映）：
 /// 首页为固定偏移入口，偏移 `EXECUTION_CONFIG`（4096）处保存建立时的 `ExecutionConfig`。

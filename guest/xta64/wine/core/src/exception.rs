@@ -117,66 +117,6 @@ pub const fn is_invalid_wow64_ss_selector(selector: u16, current_cs: u16) -> boo
     (selector & !3) == 0 || (selector | 3) == (current_cs | 3)
 }
 
-/// 拒绝非法 `SS` 加载后的寄存器回退结果（供 `Wow64RaiseException(-1, rec)` 抛 `STATUS_ACCESS_VIOLATION`）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Wow64SegmentFaultRollback {
-    pub fault_eip: u32,
-    pub rollback_esp: u32,
-}
-
-/// 根据 `X86SegmentLoad` 退出时 `next_pc` 紧前字节（最多 3 字节）区分 `POP SS` 与 `MOV SS`，
-/// 精确回退故障指令起始 `EIP` 与栈指针 `ESP`（对齐 `backend/control/x64/x86.rs:455-486`）。
-#[inline]
-pub const fn wow64_ss_fault_rollback(
-    next_pc: u32,
-    esp: u32,
-    prev_bytes: &[u8],
-) -> Wow64SegmentFaultRollback {
-    let n = prev_bytes.len();
-    // 2 字节 `MOV SS, r/m16`（`8e /2` 且 mod=00 无 SIB/disp32 或 mod=11），避免将 `8e 17`（`mov ss, [edi]`）误判为 `POP SS`。
-    if n >= 2 && prev_bytes[n - 2] == 0x8e {
-        let m = prev_bytes[n - 1];
-        let is_ss = ((m >> 3) & 7) == 2;
-        let mod_bits = m & 0xc0;
-        let rm = m & 7;
-        if is_ss && (mod_bits == 0xc0 || (mod_bits == 0x00 && rm != 4 && rm != 5)) {
-            return Wow64SegmentFaultRollback {
-                fault_eip: next_pc.wrapping_sub(2),
-                rollback_esp: esp,
-            };
-        }
-    }
-    // 3 字节 `MOV SS, [reg + disp8]`（`8e /2 disp8`，mod=01 且无 SIB），避免将 `disp8 == 0x17` 误判为 `POP SS`。
-    if n >= 3 && prev_bytes[n - 3] == 0x8e {
-        let m = prev_bytes[n - 2];
-        if ((m >> 3) & 7) == 2 && (m & 0xc0) == 0x40 && (m & 7) != 4 {
-            return Wow64SegmentFaultRollback {
-                fault_eip: next_pc.wrapping_sub(3),
-                rollback_esp: esp,
-            };
-        }
-    }
-    // 16 位前缀 `66 17`（`data16 pop ss`）：指令长 2 字节、弹栈 2 字节。
-    if n >= 2 && prev_bytes[n - 2] == 0x66 && prev_bytes[n - 1] == 0x17 {
-        return Wow64SegmentFaultRollback {
-            fault_eip: next_pc.wrapping_sub(2),
-            rollback_esp: esp.wrapping_sub(2),
-        };
-    }
-    // 32 位默认 `17`（`pop ss`）：指令长 1 字节、弹栈 4 字节。
-    if n >= 1 && prev_bytes[n - 1] == 0x17 {
-        return Wow64SegmentFaultRollback {
-            fault_eip: next_pc.wrapping_sub(1),
-            rollback_esp: esp.wrapping_sub(4),
-        };
-    }
-    // 其余多字节 `MOV SS`（SIB/disp32）：绝不误回退 `ESP`。
-    Wow64SegmentFaultRollback {
-        fault_eip: next_pc,
-        rollback_esp: esp,
-    }
-}
-
 /// `asl.xtajit64.dll` 投递给 `NtRaiseException` 的异常记录描述。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Arm64EcExceptionDesc {

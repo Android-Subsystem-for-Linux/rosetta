@@ -329,3 +329,66 @@ fn every_masked_store_brk_preserves_only_committed_lanes() {
         }
     }
 }
+
+#[test]
+fn maskmovdqu_and_vmaskmovdqu_store_selected_bytes_suppress_faults_and_preserve_upper_ymm() {
+    let payload: [u8; 16] = core::array::from_fn(|i| 0x10 + i as u8);
+    let mask_bytes: [u8; 16] = [
+        0x80, 0x7f, 0xff, 0x00, 0x81, 0x01, 0x00, 0xfe, 0x7e, 0x80, 0x00, 0x90, 0x10, 0x20, 0x80,
+        0x7f,
+    ];
+    let mut expected_mem = [0xa5u8; 16];
+    for i in 0..16 {
+        if mask_bytes[i] & 0x80 != 0 {
+            expected_mem[i] = payload[i];
+        }
+    }
+
+    for bytes in [
+        &[0x66u8, 0x0f, 0xf7, 0xc1][..],
+        &[0xc5, 0xf9, 0xf7, 0xc1][..],
+    ] {
+        let mut fixture = Fixture::new(CAPACITY);
+        fixture.write_bytes(0x2000, &[0xa5; 16]);
+        let mut before = state(&fixture);
+        before.gpr[7] = 0x2000;
+        before.q[0] = payload;
+        before.q[1] = mask_bytes;
+        before.q[16] = [0xdd; 16];
+        before.q[17] = [0xee; 16];
+        let expected = finish(&before, bytes.len());
+        execute_mask(&mut fixture, &before, bytes, &expected);
+        assert_eq!(&fixture.bytes()[0x2000..0x2010], &expected_mem);
+
+        // 末页边界故障抑制：仅字节 0、2 置 MSB=1，字节 3..16 越过映射末页但 MSB=0 不得触发 SIGSEGV。
+        fixture.write_bytes(CAPACITY - 3, &[0xa5; 3]);
+        let mut boundary = before.clone();
+        boundary.gpr[7] = (CAPACITY - 3) as u64;
+        boundary.q[1] = [
+            0x80, 0x7f, 0xff, 0x7f, 0x00, 0x01, 0x7f, 0x00, 0x00, 0x7f, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x7f,
+        ];
+        execute_mask(
+            &mut fixture,
+            &boundary,
+            bytes,
+            &finish(&boundary, bytes.len()),
+        );
+        assert_eq!(
+            &fixture.bytes()[CAPACITY - 3..CAPACITY],
+            &[payload[0], 0xa5, payload[2]]
+        );
+    }
+
+    // 0x67 32 位 EDI 截断 + FS 段覆盖（67 64 c5 f9 f7 c1）。
+    let mut fixture = Fixture::new(CAPACITY);
+    fixture.write_bytes(0x2100, &[0xa5; 16]);
+    let mut before = state(&fixture);
+    before.gpr[7] = 0xdead_beef_0000_2000;
+    before.tls[2] = 0x100;
+    before.q[0] = payload;
+    before.q[1] = mask_bytes;
+    let bytes = [0x67, 0x64, 0xc5, 0xf9, 0xf7, 0xc1];
+    execute_mask(&mut fixture, &before, &bytes, &finish(&before, 6));
+    assert_eq!(&fixture.bytes()[0x2100..0x2110], &expected_mem);
+}

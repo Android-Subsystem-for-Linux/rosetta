@@ -57,6 +57,19 @@ rust_test(
     ],
 )
 
+rust_test(
+    name = "xfail_test",
+    size = "small",
+    srcs = ["src/xfail.rs"],
+    compile_data = [":baseline_xfail.json"],
+    crate_name = "fex_xfail",
+    edition = "2024",
+    deps = [
+        "@crates//:serde",
+        "@crates//:serde_json",
+    ],
+)
+
 rust_binary(
     name = "fex_asm_runner",
     srcs = [
@@ -64,6 +77,7 @@ rust_binary(
         "src/guest_mem.rs",
         "src/main.rs",
         "src/runner.rs",
+        "src/xfail.rs",
     ],
     crate_name = "fex_asm_runner",
     data = [
@@ -123,7 +137,10 @@ qemu_aarch64_test(
 
 rust_clippy_test(
     name = "fex_asm_clippy_host_test",
-    targets = [":inst_count_test"],
+    targets = [
+        ":inst_count_test",
+        ":xfail_test",
+    ],
 )
 
 rust_clippy_test(

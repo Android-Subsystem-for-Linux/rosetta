@@ -229,3 +229,70 @@ fn x64_features_marks_ymm_for_wide_gather_f16c_and_xsaveopt() {
     );
     assert_ne!(compile(&[0x0f, 0xae, 0x33]) & Frame::X64_FEATURE_YMM, 0);
 }
+
+#[test]
+fn maskmovdqu_and_vmaskmovdqu_decode_and_enforce_ud_constraints() {
+    let expected = |register, mask, address_width, segment| VectorOp::MaskMemory {
+        direction: MemoryDirection::Store,
+        register,
+        mask,
+        address: Address {
+            base: Value::Register(Register::Gpr(7)),
+            index: None,
+            displacement: 0,
+            address_width,
+            segment,
+        },
+        width: Width::Byte,
+    };
+
+    assert_eq!(
+        decode(&[0x66, 0x0f, 0xf7, 0xc1]).unwrap(),
+        Operation::Vector(expected(0, 1, AddressWidth::Bits64, None))
+    );
+    assert_eq!(
+        decode(&[0x67, 0x64, 0x66, 0x0f, 0xf7, 0xc1]).unwrap(),
+        Operation::Vector(expected(0, 1, AddressWidth::Bits32, Some(Tls::Fs)))
+    );
+    assert_eq!(
+        decode(&[0xc5, 0xf9, 0xf7, 0xc1]).unwrap(),
+        Operation::Vex {
+            operation: expected(0, 1, AddressWidth::Bits64, None),
+            wide: false,
+        }
+    );
+    // C4 41 79 F7 C1: VMASKMOVDQU xmm8, xmm9 (R=0, X=1, B=0, map=0F, vvvv=1111, L=0, pp=66)
+    assert_eq!(
+        decode(&[0xc4, 0x41, 0x79, 0xf7, 0xc1]).unwrap(),
+        Operation::Vex {
+            operation: expected(8, 9, AddressWidth::Bits64, None),
+            wide: false,
+        }
+    );
+    assert_eq!(
+        frontend::decode(
+            Isa::X86,
+            &[0x66, 0x0f, 0xf7, 0xc1],
+            0x8000,
+            A64Features::new(false, false)
+        )
+        .unwrap()
+        .operation,
+        Operation::Vector(expected(0, 1, AddressWidth::Bits32, None))
+    );
+
+    // #UD: VEX.L=1、VEX.vvvv != 1111b（2/3 字节 VEX）、内存 ModRM。
+    for bytes in [
+        &[0xc5, 0xfd, 0xf7, 0xc1][..],
+        &[0xc5, 0xf1, 0xf7, 0xc1][..],
+        &[0xc4, 0xe1, 0x71, 0xf7, 0xc1][..],
+        &[0x66, 0x0f, 0xf7, 0x00][..],
+        &[0xc5, 0xf9, 0xf7, 0x00][..],
+    ] {
+        assert!(
+            matches!(decode(bytes), Err(DecodeError::Invalid { .. })),
+            "expected Invalid for bytes={bytes:02x?}, got={:?}",
+            decode(bytes)
+        );
+    }
+}

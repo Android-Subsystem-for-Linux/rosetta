@@ -8,6 +8,7 @@
 pub mod bridges;
 #[cfg(feature = "loader")]
 pub mod callback;
+pub mod cpuinfo;
 #[cfg(feature = "loader")]
 pub mod execution;
 #[cfg(feature = "loader")]

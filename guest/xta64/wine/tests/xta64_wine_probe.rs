@@ -11,7 +11,7 @@ use asl_abi_shim::{
     EXECUTION_ENTER, EXECUTION_ENTER_PACKED, EXECUTION_ISA_X64, EXECUTION_ISA_X86,
     EXECUTION_SEG_FS, EXECUTION_VIEW_DISABLE_DIRECT_SYSCALL, EXECUTION_VIEW_MODE_X86,
     EXECUTION_VIEW_VOLATILE_YMM, ExecutionConfig, ExecutionEvent, ExecutionExit,
-    ExecutionStateView, decode_segment_load,
+    ExecutionSegmentLoad, ExecutionStateView, decode_segment_load,
 };
 use core::{
     ptr,
@@ -328,7 +328,17 @@ fn main() {
         w_state.registers.pc = x86_page as u64 + 8;
         let ev = enter_std(&w_state.view);
         assert_eq!(ev.exit, ExecutionExit::SegmentLoad);
-        assert_eq!(decode_segment_load(ev.detail), (EXECUTION_SEG_FS, 0x53));
+        assert_eq!(
+            decode_segment_load(ev.detail),
+            ExecutionSegmentLoad {
+                segment: EXECUTION_SEG_FS,
+                selector: 0x53,
+                length: 2,
+                pop_bytes: 0,
+            }
+        );
+        assert_eq!(w_state.registers.pc, x86_page as u64 + 12);
+        assert_eq!(w_state.segments.selectors[EXECUTION_SEG_FS as usize], 0);
 
         xta64::unmap_image(image);
         munmap_anon(teb32_page, 4096);

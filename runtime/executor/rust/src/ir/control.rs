@@ -69,11 +69,13 @@ pub enum ExitKind {
     ExecutionCall,
     /// x64 反向回调的哨兵返回点；x64 RET 命中后向 A64 调用方返回 `ExecutionExit::Returned`。
     ExecutionCallbackReturn,
-    /// x86/x64 段寄存器加载（`MOV Sreg, r/m16` / `POP Sreg`）：`EIP` 已推进至下一指令，
-    /// `segment` 为段编号（0..6），`selector` 为已写入的新 16 位选择子。
+    /// x86/x64 段寄存器加载预提交出口（`MOV Sreg, r/m16` / `POP Sreg`）：`Frame.pc` 保持本指令，
+    /// `RSP/ESP` 与 `seg_selectors` 未提交；携带段编号（0..6）、新选择子、指令长度与弹栈字节数。
     X86SegmentLoad {
         segment: u8,
         selector: u16,
+        length: u8,
+        pop_bytes: u8,
     },
     /// 寄存器直通 x64 入场（`EXECUTION_ENTER_PACKED`）。
     ExecutionEnterPacked,
@@ -119,9 +121,15 @@ impl ExitKind {
             Self::ExecutionSyscallResume => (26, 0),
             Self::ExecutionCall => (27, 0),
             Self::ExecutionCallbackReturn => (28, 0),
-            Self::X86SegmentLoad { segment, selector } => {
-                (29, (segment as u64) | ((selector as u64) << 8))
-            }
+            Self::X86SegmentLoad {
+                segment,
+                selector,
+                pop_bytes,
+                ..
+            } => (
+                29,
+                (segment as u64) | ((selector as u64) << 8) | ((pop_bytes as u64) << 24),
+            ),
             Self::ExecutionEnterPacked => (30, 0),
             Self::ExecutionNativeTarget => (31, 0),
             Self::ExecutionBridgeCall => (32, 0),
@@ -136,7 +144,7 @@ impl ExitKind {
         let code = value & 255;
         let extra_invalid = match code {
             24 => value >> 24 != 0,
-            29 => value >> 40 != 0,
+            29 => value >> 48 != 0,
             _ => value >> 16 != 0,
         };
         if extra_invalid {
@@ -175,12 +183,17 @@ impl ExitKind {
             28 => Self::ExecutionCallbackReturn,
             29 => {
                 let segment = ((value >> 16) & 0xff) as u8;
-                if usize::from(segment) >= asl_abi_shim::EXECUTION_SEG_COUNT {
+                let pop_bytes = ((value >> 40) & 0xff) as u8;
+                if usize::from(segment) >= asl_abi_shim::EXECUTION_SEG_COUNT
+                    || !matches!(pop_bytes, 0 | 2 | 4 | 8)
+                {
                     return Err(InvalidExit);
                 }
                 Self::X86SegmentLoad {
                     segment,
                     selector: ((value >> 24) & 0xffff) as u16,
+                    length: ((value >> 8) & 0xff) as u8,
+                    pop_bytes,
                 }
             }
             30 => Self::ExecutionEnterPacked,
