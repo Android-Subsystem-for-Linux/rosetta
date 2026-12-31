@@ -190,7 +190,11 @@ pe_mingw_exe(
     as_hdrs = ["@wine_src//:compiler_rt_headers"],
     as_include_anchors = ["@wine_src//:libs/compiler-rt/lib/builtins/assembly.h"],
     as_srcs = ["@wine_src//:chkstk_x86_srcs"],
-    copts = _WINE_TEST_COPTS,
+    # Wine 11.16 exception.c:12272 在无 AVX 下使用未对齐的 XState.Offset=25，
+    # Clang i686 -O2（默认含 SSE2）的 SLP 与 SelectionDAG MergeConsecutiveStores
+    # 都会把 src_xs/dst_xs 上连续标量 u64 写合并为 16B 对齐 movaps 触发 #GP；
+    # 仅禁用编译器自动 SSE 生成（测试内 SSE/AVX 均以原始机器码数组执行，不受影响）。
+    copts = _WINE_TEST_COPTS + ["-mno-sse"],
     crt_begin_objs = [
         "@mingw_w64_crt//:x86/crt2.o",
         "@mingw_w64_crt//:x86/crtbegin.o",
