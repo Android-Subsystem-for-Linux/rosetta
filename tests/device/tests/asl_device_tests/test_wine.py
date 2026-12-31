@@ -408,3 +408,30 @@ def test_parse_wine_selftest_json_validates_winetest_statuses() -> None:
     bad["winetest_x64"][0]["status"] = "bogus"
     with pytest.raises(ValueError, match="invalid status 'bogus'"):
         wine.parse_wine_selftest_json(json.dumps(bad))
+
+    blocked_with_summary = json.loads(_sample_summary().splitlines()[-1])
+    blocked_with_summary["winetest_x64"][1]["summary_found"] = True
+    with pytest.raises(ValueError, match="must not have summary_found=true"):
+        wine.parse_wine_selftest_json(json.dumps(blocked_with_summary))
+
+    blocked_timeout = json.loads(_sample_summary().splitlines()[-1])
+    blocked_timeout["winetest_x64"][1]["timed_out"] = True
+    with pytest.raises(ValueError, match="must not have timed_out=true"):
+        wine.parse_wine_selftest_json(json.dumps(blocked_timeout))
+
+    blocked_over_budget = json.loads(_sample_summary().splitlines()[-1])
+    blocked_over_budget["winetest_x64"][1]["over_budget_rules"] = [
+        {"pattern": "^virtual\\.c:1$", "count": 2, "max_count": 1}
+    ]
+    with pytest.raises(ValueError, match="must not have over_budget_rules"):
+        wine.parse_wine_selftest_json(json.dumps(blocked_over_budget))
+
+    pass_with_unknown = json.loads(_sample_summary().splitlines()[-1])
+    pass_with_unknown["winetest_x64"][0]["unknown_failures_count"] = 1
+    with pytest.raises(ValueError, match="unknown_failures_count=0"):
+        wine.parse_wine_selftest_json(json.dumps(pass_with_unknown))
+
+    pass_no_summary = json.loads(_sample_summary().splitlines()[-1])
+    pass_no_summary["winetest_x86"][0]["summary_found"] = False
+    with pytest.raises(ValueError, match="requires summary_found=true"):
+        wine.parse_wine_selftest_json(json.dumps(pass_no_summary))

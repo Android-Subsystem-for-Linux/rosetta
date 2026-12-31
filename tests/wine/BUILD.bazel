@@ -24,7 +24,10 @@ filegroup(
 
 filegroup(
     name = "py_srcs",
-    srcs = ["ntdll_test_pe_audit_test.py"],
+    srcs = [
+        "ntdll_test_pe_audit_test.py",
+        "winetest_selftest_parser_test.py",
+    ],
 )
 
 pe_import_lib(
@@ -241,5 +244,24 @@ py_test(
         ":winetest_known.json",
         "//bazel/toolchains/ndk:llvm_readobj",
         "//bazel/toolchains/ndk:llvm_runtime_libs",
+    ],
+)
+
+py_test(
+    name = "winetest_selftest_parser_test",
+    size = "small",
+    srcs = ["winetest_selftest_parser_test.py"],
+    args = [
+        "--selftest",
+        "$(rootpath //tests/images/compat/wine:asl-wine-selftest)",
+        "--known",
+        "$(rootpath :winetest_known.json)",
+        "--jq",
+        "$(rootpath @jq_toolchains//:resolved_toolchain)",
+    ],
+    data = [
+        ":winetest_known.json",
+        "//tests/images/compat/wine:asl-wine-selftest",
+        "@jq_toolchains//:resolved_toolchain",
     ],
 )

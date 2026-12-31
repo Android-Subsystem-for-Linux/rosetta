@@ -125,8 +125,9 @@ parse_winetest_module() {
         --slurpfile known "${WT_KNOWN}" \
         '
         (split("\n") | map(sub("\r$"; ""))) as $lines |
+        ([$lines[] | select(length > 0)] | if length > 0 then .[-1] else "" end) as $last_line |
         ("^[0-9a-fA-F]+:" + $mod + ":[^ ]* (?<executed>[0-9]+) tests executed \\((?<todo>[0-9]+) marked as todo, (?<flaky>[0-9]+) as flaky, (?<failures>[0-9]+) failures?\\), (?<skipped>[0-9]+) skipped\\.$") as $re |
-        ([$lines[] | capture($re)?] | if length > 0 then .[-1] else null end) as $sum |
+        ([$last_line | capture($re)?] | if length > 0 then .[0] else null end) as $sum |
         ($known[0].known_skip_patterns[$mod] // []) as $skip_pats |
         ($known[0].known_failures[$arch][$mod] // []) as $fail_rules |
         ($known[0].known_blocked_upstream[$mod] // null) as $blocked_entry |
@@ -166,7 +167,7 @@ parse_winetest_module() {
         (
             if $clean_pass then "pass"
             elif $known_only_pass then "pass_known_failures"
-            elif ($is_blocked and ($timed_out | not) and ($rc == $blocked_entry.expected_rc)) then "known_blocked_upstream"
+            elif ($is_blocked and ($timed_out | not) and ($sum_ok | not) and (($over_budget | length) == 0) and ($rc == $blocked_entry.expected_rc)) then "known_blocked_upstream"
             else "fail"
             end
         ) as $status |

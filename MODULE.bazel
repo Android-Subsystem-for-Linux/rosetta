@@ -34,6 +34,11 @@ bazel_dep(name = "aspect_rules_js", version = "3.6.1")
 bazel_dep(name = "aspect_rules_esbuild", version = "0.27.1")
 bazel_dep(name = "aspect_rules_ts", version = "3.10.1")
 bazel_dep(name = "bazel_lib", version = "3.7.0")
+bazel_dep(name = "jq.bzl", version = "0.4.0")
+
+jq = use_extension("@jq.bzl//jq:extensions.bzl", "toolchains")
+use_repo(jq, "jq_toolchains")
+
 bazel_dep(name = "rules_java", version = "10.0.0")
 bazel_dep(name = "rules_android", version = "0.8.3")
 single_version_override(

@@ -68,6 +68,42 @@ def _is_valid_vulkan_driver_spec(spec: str) -> bool:
     return bool(last) and last != "."
 
 
+def _validate_winetest_entry(key: str, item: dict[str, Any]) -> None:
+    module = item.get("module")
+    status = item.get("status")
+    if status not in _VALID_WINETEST_STATUSES:
+        raise ValueError(
+            f"wine selftest JSON {key} module {module!r} has invalid status {status!r}"
+        )
+    if status == "known_blocked_upstream":
+        if item.get("summary_found") is not False:
+            raise ValueError(
+                f"wine selftest JSON {key} module {module!r} marked known_blocked_upstream "
+                "must not have summary_found=true"
+            )
+        if item.get("timed_out") is not False:
+            raise ValueError(
+                f"wine selftest JSON {key} module {module!r} marked known_blocked_upstream "
+                "must not have timed_out=true"
+            )
+        if item.get("over_budget_rules"):
+            raise ValueError(
+                f"wine selftest JSON {key} module {module!r} marked known_blocked_upstream "
+                "must not have over_budget_rules"
+            )
+    elif status in {"pass", "pass_known_failures"}:
+        if item.get("summary_found") is not True or item.get("timed_out") is not False:
+            raise ValueError(
+                f"wine selftest JSON {key} module {module!r} status {status!r} "
+                "requires summary_found=true and timed_out=false"
+            )
+        if item.get("unknown_failures_count") != 0:
+            raise ValueError(
+                f"wine selftest JSON {key} module {module!r} status {status!r} "
+                f"must have unknown_failures_count=0, got {item.get('unknown_failures_count')!r}"
+            )
+
+
 def parse_wine_selftest_json(stdout: str) -> dict[str, Any]:
     """Extract and validate the final summary JSON line emitted by asl-wine-selftest."""
     for line in reversed(stdout.splitlines()):
@@ -88,11 +124,7 @@ def parse_wine_selftest_json(stdout: str) -> dict[str, Any]:
             for item in parsed[key]:
                 if not isinstance(item, dict):
                     raise ValueError(f"wine selftest JSON {key} entry must be an object")
-                status = item.get("status")
-                if status not in _VALID_WINETEST_STATUSES:
-                    raise ValueError(
-                        f"wine selftest JSON {key} module {item.get('module')!r} has invalid status {status!r}"
-                    )
+                _validate_winetest_entry(key, item)
         return parsed
     raise ValueError(f"wine selftest produced no summary JSON line; stdout=\n{stdout}")
 

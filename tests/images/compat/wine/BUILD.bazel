@@ -1,0 +1,4 @@
+exports_files(
+    ["asl-wine-selftest"],
+    visibility = ["//tests/wine:__pkg__"],
+)
