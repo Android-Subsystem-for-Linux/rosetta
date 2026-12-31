@@ -36,6 +36,7 @@ fn main() {
         .allowlist_function("NtResumeThread")
         .allowlist_function("NtSetInformationThread")
         .allowlist_function("NtSuspendThread")
+        .allowlist_function("NtWriteVirtualMemory")
         .allowlist_function("RtlCaptureContext")
         .allowlist_function("RtlRaiseException")
         .allowlist_function("Wow64SystemServiceEx")

@@ -308,7 +308,7 @@ pub struct KiExceptionFrame {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Wow64FloatingSaveArea {
     pub control_word: u32,
     pub status_word: u32,

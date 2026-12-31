@@ -12,6 +12,7 @@ NtReadVirtualMemory
 NtResumeThread
 NtSetInformationThread
 NtSuspendThread
+NtWriteVirtualMemory
 RtlCaptureContext
 RtlRaiseException
 __wine_unix_call_dispatcher DATA

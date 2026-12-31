@@ -294,3 +294,127 @@ fn wow64_ss_fault_rollback_distinguishes_pop_ss_and_mov_ss() {
         }
     );
 }
+
+#[test]
+fn reconcile_wow64_retry_applies_remote_control_change_without_reset_flag() {
+    let mut cpu = Wow64CpuReserved {
+        flags: 0,
+        machine: 0x014c,
+    };
+    let mut state = Wow64ThreadState::default();
+    let mut ctx = Wow64Context {
+        eip: 0x0042_1e50,
+        esp: 0x0019_ff00,
+        ebp: 0x0019_ff20,
+        eax: 0x1111,
+        ebx: 0x2222,
+        eflags: 0x0202,
+        ..Wow64Context::default()
+    };
+    wow64_context_to_state(&ctx, &mut state);
+    state_to_wow64_context(&state, &mut ctx);
+    let mut expected = ctx;
+
+    // 模拟 `enter()` 推进至自旋循环并更新实时 EAX，期间远端 `SuspendThread + SetThreadContext`
+    // 改写 `ctx.eip`/`ctx.eflags` 但 Wine ARM64 `usr1_handler` 未置位 `RESET_STATE`。
+    state.registers.pc = 0x0042_1e60;
+    state.registers.gpr[0] = 0x9999;
+    ctx.eip = 0x0038_0000;
+    ctx.eflags = 0x0302;
+
+    let refresh_fs =
+        reconcile_wow64_retry_context(&mut cpu, &mut ctx, &mut expected, &mut state, true);
+    assert!(!refresh_fs);
+    assert_eq!(state.registers.pc, 0x0038_0000);
+    assert_eq!(state.registers.flags, 0x0302);
+    // 未被远端改动的整数寄存器保留实时 `state`，且 `*ctx` 与 `*expected` 保持同步。
+    assert_eq!(state.registers.gpr[0], 0x9999);
+    assert_eq!(ctx.eip, 0x0038_0000);
+    assert_eq!(ctx.eax, 0x9999);
+    assert_eq!(expected.eip, 0x0038_0000);
+    assert_eq!(expected.eax, 0x9999);
+}
+
+#[test]
+fn reconcile_wow64_retry_flushes_live_state_when_unchanged_and_honors_reset_flag() {
+    let mut cpu = Wow64CpuReserved {
+        flags: 0,
+        machine: 0x014c,
+    };
+    let mut state = Wow64ThreadState::default();
+    let mut ctx = Wow64Context {
+        eip: 0x0040_1000,
+        eax: 1,
+        seg_fs: 0x53,
+        ..Wow64Context::default()
+    };
+    wow64_context_to_state(&ctx, &mut state);
+    state_to_wow64_context(&state, &mut ctx);
+    let mut expected = ctx;
+
+    // 无远端 `SetThreadContext` 时的 `Retry`（如仅 `SuspendThread + GetThreadContext + ResumeThread`）：
+    // 必须保留并刷回最新 `state`，不回滚至旧 `expected`。
+    state.registers.pc = 0x0040_2000;
+    state.registers.gpr[0] = 42;
+    assert!(!reconcile_wow64_retry_context(
+        &mut cpu,
+        &mut ctx,
+        &mut expected,
+        &mut state,
+        true
+    ));
+    assert_eq!(state.registers.pc, 0x0040_2000);
+    assert_eq!(ctx.eip, 0x0040_2000);
+    assert_eq!(ctx.eax, 42);
+
+    // 显式置位 `RESET_STATE`（如 `BTCpuSuspendLocalThread` 同步后回写或 `NtContinue`）：
+    // 即使新值巧合等于旧快照，也必须全量重载并清除标志、请求刷新 FS。
+    ctx.eip = 0x0040_1000;
+    ctx.eax = 7;
+    cpu.flags = WOW64_CPURESERVED_FLAG_RESET_STATE;
+    assert!(reconcile_wow64_retry_context(
+        &mut cpu,
+        &mut ctx,
+        &mut expected,
+        &mut state,
+        false
+    ));
+    assert_eq!(cpu.flags & WOW64_CPURESERVED_FLAG_RESET_STATE, 0);
+    assert_eq!(state.registers.pc, 0x0040_1000);
+    assert_eq!(state.registers.gpr[0], 7);
+    assert_eq!(expected.eip, 0x0040_1000);
+}
+
+#[test]
+fn reconcile_wow64_retry_merges_segments_and_fpu_groups_independently() {
+    let mut cpu = Wow64CpuReserved {
+        flags: 0,
+        machine: 0x014c,
+    };
+    let mut state = Wow64ThreadState::default();
+    let mut ctx = Wow64Context {
+        eip: 0x0040_5000,
+        seg_fs: 0x53,
+        ..Wow64Context::default()
+    };
+    wow64_context_to_state(&ctx, &mut state);
+    state_to_wow64_context(&state, &mut ctx);
+    let mut expected = ctx;
+
+    // 仅远端修改 `seg_fs` 与 `float_save.control_word` 时，不覆写实时 `EIP` 且返回需刷新 FS。
+    state.registers.pc = 0x0040_6000;
+    ctx.seg_fs = 0;
+    ctx.float_save.control_word = 0x027f;
+    assert!(reconcile_wow64_retry_context(
+        &mut cpu,
+        &mut ctx,
+        &mut expected,
+        &mut state,
+        true
+    ));
+    assert_eq!(state.registers.pc, 0x0040_6000);
+    assert_eq!(state.segments.selectors[EXECUTION_SEG_FS as usize], 0);
+    assert_eq!(state.floating_point.status as u16, 0x027f);
+    assert_eq!(ctx.eip, 0x0040_6000);
+    assert_eq!(ctx.float_save.control_word, 0x027f);
+}

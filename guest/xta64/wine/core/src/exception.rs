@@ -9,13 +9,20 @@
 
 use crate::{
     abi::{
-        EXCEPTION_NONCONTINUABLE, STATUS_ACCESS_VIOLATION, STATUS_ASSERTION_FAILURE,
-        STATUS_BREAKPOINT, STATUS_ILLEGAL_INSTRUCTION, STATUS_INTEGER_DIVIDE_BY_ZERO,
-        STATUS_STACK_BUFFER_OVERRUN,
+        CONTEXT_I386_EXTENDED_REGISTERS, CONTEXT_I386_FLOATING_POINT, EXCEPTION_NONCONTINUABLE,
+        STATUS_ACCESS_VIOLATION, STATUS_ASSERTION_FAILURE, STATUS_BREAKPOINT,
+        STATUS_ILLEGAL_INSTRUCTION, STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_STACK_BUFFER_OVERRUN,
+        WOW64_CPURESERVED_FLAG_RESET_STATE, Wow64Context, Wow64CpuReserved, Wow64ThreadState,
     },
-    convert::linux_fpe_to_ntstatus,
+    convert::{
+        linux_fpe_to_ntstatus, state_to_wow64_context, wow64_context_to_state, wow64_fpu_to_state,
+    },
 };
-use asl_abi_shim::ExecutionExit;
+use asl_abi_shim::{
+    EXECUTION_SEG_CS, EXECUTION_SEG_DS, EXECUTION_SEG_ES, EXECUTION_SEG_FS, EXECUTION_SEG_GS,
+    EXECUTION_SEG_SS, ExecutionExit,
+};
+use core::sync::atomic::{Ordering, compiler_fence};
 
 /// 传给 `Wow64RaiseException(code, rec)` 的哨兵值：告知 Wine 直接使用调用方填写的 `*rec`。
 pub const WOW64_RAISE_USE_RECORD: i32 = -1;
@@ -363,6 +370,109 @@ pub const fn arm64ec_cold_exit_action(
             first_chance: true,
         },
     )
+}
+
+/// 按 Wine 11.16 `context_from_server` 寄存器分组比对 `*live` 与 `*expected`，
+/// 仅将远端信号（`usr1_handler -> wait_suspend`）改写过的分组合入 `state`，避免未改组的旧值覆写实时状态。
+fn merge_external_wow64_changes(
+    live: &Wow64Context,
+    expected: &Wow64Context,
+    state: &mut Wow64ThreadState,
+) -> (bool, bool) {
+    let mut changed = false;
+    if live.ebp != expected.ebp
+        || live.esp != expected.esp
+        || live.eip != expected.eip
+        || live.seg_cs != expected.seg_cs
+        || live.seg_ss != expected.seg_ss
+        || live.eflags != expected.eflags
+    {
+        state.registers.gpr[4] = u64::from(live.esp);
+        state.registers.gpr[5] = u64::from(live.ebp);
+        state.registers.pc = u64::from(live.eip);
+        state.registers.flags = u64::from(live.eflags | 2);
+        state.segments.selectors[EXECUTION_SEG_CS as usize] = live.seg_cs as u16;
+        state.segments.selectors[EXECUTION_SEG_SS as usize] = live.seg_ss as u16;
+        changed = true;
+    }
+    if live.eax != expected.eax
+        || live.ebx != expected.ebx
+        || live.ecx != expected.ecx
+        || live.edx != expected.edx
+        || live.esi != expected.esi
+        || live.edi != expected.edi
+    {
+        state.registers.gpr[0] = u64::from(live.eax);
+        state.registers.gpr[1] = u64::from(live.ecx);
+        state.registers.gpr[2] = u64::from(live.edx);
+        state.registers.gpr[3] = u64::from(live.ebx);
+        state.registers.gpr[6] = u64::from(live.esi);
+        state.registers.gpr[7] = u64::from(live.edi);
+        changed = true;
+    }
+    let segments_changed = live.seg_ds != expected.seg_ds
+        || live.seg_es != expected.seg_es
+        || live.seg_fs != expected.seg_fs
+        || live.seg_gs != expected.seg_gs;
+    if segments_changed {
+        state.segments.selectors[EXECUTION_SEG_ES as usize] = live.seg_es as u16;
+        state.segments.selectors[EXECUTION_SEG_DS as usize] = live.seg_ds as u16;
+        state.segments.selectors[EXECUTION_SEG_FS as usize] = live.seg_fs as u16;
+        state.segments.selectors[EXECUTION_SEG_GS as usize] = live.seg_gs as u16;
+        changed = true;
+    }
+    let fp_changed = live.float_save != expected.float_save;
+    let ext_changed = live.extended_registers != expected.extended_registers;
+    if fp_changed || ext_changed {
+        let mut fpu_ctx = *live;
+        fpu_ctx.context_flags = (if fp_changed {
+            CONTEXT_I386_FLOATING_POINT
+        } else {
+            0
+        }) | (if ext_changed {
+            CONTEXT_I386_EXTENDED_REGISTERS
+        } else {
+            0
+        });
+        wow64_fpu_to_state(&fpu_ctx, state);
+        changed = true;
+    }
+    (changed, segments_changed)
+}
+
+/// 协调 `BTCpuSimulate` 入场前及 `ExecutionExit::Retry` 退场后的 `WOW64_CONTEXT` 与 `state` 同步。
+///
+/// Wine 11.16 ARM64 `usr1_handler -> wait_suspend -> contexts_from_server` 收到远端 `SetThreadContext`
+/// 后直接改写 `*ctx` 但不置位 `WOW64_CPURESERVED_FLAG_RESET_STATE`（`signal_arm64.c:553,1405`）。
+/// 本函数同时响应显式 `RESET_STATE` 与 `*ctx` 相对本线程上次提交快照 `*expected` 的分组差异，
+/// 既防止 `Retry` 路径把远端新 `Eip` 覆写回旧循环，又保证未改 `SetThreadContext` 时实时状态无损。
+/// 返回 `true` 时调用方须按 `(*ctx).seg_fs` 刷新 `state.segments.fs` 基址。
+pub fn reconcile_wow64_retry_context(
+    cpu: &mut Wow64CpuReserved,
+    ctx: &mut Wow64Context,
+    expected: &mut Wow64Context,
+    state: &mut Wow64ThreadState,
+    flush_if_unchanged: bool,
+) -> bool {
+    compiler_fence(Ordering::SeqCst);
+    if (cpu.flags & WOW64_CPURESERVED_FLAG_RESET_STATE) != 0 {
+        cpu.flags &= !WOW64_CPURESERVED_FLAG_RESET_STATE;
+        compiler_fence(Ordering::SeqCst);
+        let live = *ctx;
+        wow64_context_to_state(&live, state);
+        *expected = live;
+        return true;
+    }
+    let live = *ctx;
+    let (changed, segments_changed) = merge_external_wow64_changes(&live, expected, state);
+    if changed || flush_if_unchanged {
+        let mut next = live;
+        state_to_wow64_context(state, &mut next);
+        *ctx = next;
+        compiler_fence(Ordering::SeqCst);
+        *expected = next;
+    }
+    segments_changed
 }
 
 #[cfg(test)]
