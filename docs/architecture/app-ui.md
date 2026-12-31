@@ -137,6 +137,10 @@ flowchart TB
 
 ## 启动页素材管线
 
-看板娘的官方视觉设定，以及构建/非构建资产的分界规范，统一维护在[看板娘与视觉设定](../assets/mascot.md)。构建时 `//app/base:splash_portraits` 会把 `app/artwork/mascot-splash-still.png` 采样生成 API 29–30 的六档密度 PNG，API 31+ 则播放原生 `AnimatedVectorDrawable`（1000 ms）；[App Lint 配置](../../app/base/lint.xml)对动画矢量豁免 `VectorPath`/`VectorRaster`，并对 Split 的 `dist:title` 资源豁免 `UnusedResources`。
+看板娘的官方设定与构建素材归属见[看板娘与视觉设定](../assets/mascot.md)。API 31+ 由系统 SplashScreen 在 288 dp 的画布上播放 1000 ms 的原生 [AnimatedVectorDrawable](../../app/base/src/main/res/drawable-anydpi-v31/mascot_splash.xml)。[人物矢量](../../app/base/src/main/res/drawable-v31/mascot_splash_vector.xml)按部位分组，保留歪头、眨眼和抬手的运动轨迹。制作时在多个姿态下剔除被遮挡的细节、拟合可见轮廓和渐变，只合并同组内绘制顺序允许的近色路径。
+
+更新矢量或动作时，按 1000 ms 的末帧同步导出 2048 × 2048 的透明头像 `app/artwork/mascot-splash-still.png`，保持构图、圆形边缘和留白一致。`//app/base:splash_portraits` 生成六档密度 PNG，供 API 29–30 静态开屏、启动覆盖层和状态胶囊使用。API 31+ 由 `SystemSplashHandoff` 在动画结束后将系统图标原位淡出，100 ms 内交接给同一张头像。
+
+[App Lint 配置](../../app/base/lint.xml)对动画矢量豁免 `VectorPath` 和 `VectorRaster`，对 Split 的 `dist:title` 资源豁免 `UnusedResources`。
 
 官方参考：[AndroidX SplashScreen](https://developer.android.com/reference/kotlin/androidx/core/splashscreen/SplashScreen) · [启动主题迁移](https://developer.android.com/develop/ui/views/launch/splash-screen/migrate)。
