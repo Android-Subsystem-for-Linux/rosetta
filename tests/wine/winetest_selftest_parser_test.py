@@ -124,16 +124,19 @@ def _check_upstream_blocked_crashes_and_over_budget(
         )
         assert res["status"] == "known_blocked_upstream", res
         assert res["summary_found"] is False
+        assert res["blocked_max_unknown_failures"] == 0
         assert res["blocked_reason"]
 
-    x64_exc_crash = "\n".join(
-        [
-            "exception.c:6587: Tests skipped: XState legacy FP is not supported.",
-            "exception.c:3199: Test failed: debug registers broken",
-            "exception.c:3410: Test failed: expected 3 single step exceptions, got 0",
-            "exception.c:3057: Test failed: 0: c000001d: Wrong exception code c000001d/c0000096",
-        ]
-    )
+    # x64:exception deterministic pre-crash baseline (2 known + 86 unknown) stays within budget 86;
+    # 87 unknown failures immediately fails, and all 86 diagnostic lines are preserved (cap >= 200).
+    base_exc_lines = [
+        "exception.c:6587: Tests skipped: XState legacy FP is not supported.",
+        "exception.c:3199: Test failed: debug registers broken",
+        "exception.c:3410: Test failed: expected 3 single step exceptions, got 0",
+    ]
+    exc_86 = base_exc_lines + [
+        f"exception.c:{3000 + i}: Test failed: pre-crash diagnostic {i}" for i in range(86)
+    ]
     res = _run_parser(
         fn_body,
         known_path,
@@ -141,12 +144,28 @@ def _check_upstream_blocked_crashes_and_over_budget(
         arch="x64",
         module="exception",
         rc=5,
-        stdout_text=x64_exc_crash + "\n",
+        stdout_text="\n".join(exc_86) + "\n",
     )
     assert res["status"] == "known_blocked_upstream", res
     assert res["summary_found"] is False
     assert res["known_failures_count"] == 2
-    assert res["unknown_failures_count"] == 1
+    assert res["unknown_failures_count"] == 86
+    assert res["blocked_max_unknown_failures"] == 86
+    assert len(res["failure_lines"]) == 86
+
+    exc_87 = [*exc_86, "exception.c:9999: Test failed: new regression"]
+    res_over = _run_parser(
+        fn_body,
+        known_path,
+        jq_path,
+        arch="x64",
+        module="exception",
+        rc=5,
+        stdout_text="\n".join(exc_87) + "\n",
+    )
+    assert res_over["status"] == "fail", res_over
+    assert res_over["unknown_failures_count"] == 87
+    assert res_over["blocked_reason"] is None
 
     # Exceeding known-failure budget even before an upstream rc=5 crash must fail.
     over_budget_crash = "\n".join(
@@ -235,9 +254,84 @@ def _check_multiprocess_complete_summary(fn_body: str, known_path: Path, jq_path
     assert res_done["unknown_failures_count"] == 0
 
 
+def _check_blocked_rejects_unknown_and_trailing_summary(
+    fn_body: str,
+    known_path: Path,
+    jq_path: Path,
+) -> None:
+    # virtual has max_unknown_failures=0: even 1 or 5 unknown failures without a summary must fail.
+    for arch in ("x64", "x86"):
+        res_one = _run_parser(
+            fn_body,
+            known_path,
+            jq_path,
+            arch=arch,
+            module="virtual",
+            rc=5,
+            stdout_text="virtual.c:1234: Test failed: ordinary regression\n",
+        )
+        assert res_one["status"] == "fail", res_one
+        assert res_one["unknown_failures_count"] == 1
+
+        five_lines = [
+            f"virtual.c:{123 + i}: Test failed: unexpected result {i + 1}" for i in range(5)
+        ]
+        res_none = _run_parser(
+            fn_body,
+            known_path,
+            jq_path,
+            arch=arch,
+            module="virtual",
+            rc=5,
+            stdout_text="\n".join(five_lines) + "\n",
+        )
+        assert res_none["status"] == "fail", res_none
+        assert res_none["unknown_failures_count"] == 5
+
+        trailing = [
+            *five_lines,
+            "0008:virtual: 100 tests executed (0 marked as todo, 0 as flaky, 5 failures), 0 skipped.",
+            "log tail",
+        ]
+        res_trailing = _run_parser(
+            fn_body,
+            known_path,
+            jq_path,
+            arch=arch,
+            module="virtual",
+            rc=5,
+            stdout_text="\n".join(trailing) + "\n",
+        )
+        assert res_trailing["status"] == "fail", res_trailing
+        assert res_trailing["summary_found"] is False
+
+    # Trailing non-test log after a summary must never promote to known_blocked_upstream,
+    # even when unknown_failures_count == 0 (e.g., x64:exception with failing or clean summary + noise).
+    for summary_failures in (5, 0):
+        noisy = "\n".join(
+            [
+                f"0008:exception: 100 tests executed (0 marked as todo, 0 as flaky, "
+                f"{summary_failures} failures), 0 skipped.",
+                "log tail",
+            ]
+        )
+        res_exc_tail = _run_parser(
+            fn_body,
+            known_path,
+            jq_path,
+            arch="x64",
+            module="exception",
+            rc=5,
+            stdout_text=noisy + "\n",
+        )
+        assert res_exc_tail["status"] == "fail", res_exc_tail
+        assert res_exc_tail["summary_found"] is False
+
+
 def _run_all_cases(fn_body: str, known_path: Path, jq_path: Path) -> None:
     _check_completed_blocked_unknown_failures(fn_body, known_path, jq_path)
     _check_upstream_blocked_crashes_and_over_budget(fn_body, known_path, jq_path)
+    _check_blocked_rejects_unknown_and_trailing_summary(fn_body, known_path, jq_path)
     _check_child_summary_before_incomplete_main(fn_body, known_path, jq_path)
     _check_multiprocess_complete_summary(fn_body, known_path, jq_path)
 

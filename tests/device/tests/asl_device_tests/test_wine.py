@@ -26,6 +26,7 @@ def _winetest_entry(
     todo: int = 0,
     failures: int = 0,
     known_failures_count: int = 0,
+    blocked_max_unknown_failures: int | None = None,
     blocked_reason: str | None = None,
     skipped: int = 0,
     known_skips: list[str] | None = None,
@@ -43,6 +44,7 @@ def _winetest_entry(
         "known_failures_count": known_failures_count,
         "unknown_failures_count": 0,
         "over_budget_rules": [],
+        "blocked_max_unknown_failures": blocked_max_unknown_failures,
         "blocked_reason": blocked_reason,
         "skipped": skipped,
         "known_skips": [] if known_skips is None else known_skips,
@@ -84,6 +86,7 @@ def _sample_summary(*, dxvk_profile: str = "3", failed_checks: list[str] | None 
                 "known_blocked_upstream",
                 exit_code=5,
                 summary_found=False,
+                blocked_max_unknown_failures=0,
                 blocked_reason="readonly 3rdparty/gvisor omits ESR_MAGIC",
             ),
         ],
@@ -425,6 +428,16 @@ def test_parse_wine_selftest_json_validates_winetest_statuses() -> None:
     ]
     with pytest.raises(ValueError, match="must not have over_budget_rules"):
         wine.parse_wine_selftest_json(json.dumps(blocked_over_budget))
+
+    blocked_missing_budget = json.loads(_sample_summary().splitlines()[-1])
+    blocked_missing_budget["winetest_x64"][1]["blocked_max_unknown_failures"] = None
+    with pytest.raises(ValueError, match="blocked_max_unknown_failures"):
+        wine.parse_wine_selftest_json(json.dumps(blocked_missing_budget))
+
+    blocked_unknown_exceeded = json.loads(_sample_summary().splitlines()[-1])
+    blocked_unknown_exceeded["winetest_x64"][1]["unknown_failures_count"] = 1
+    with pytest.raises(ValueError, match="exceeding budget 0"):
+        wine.parse_wine_selftest_json(json.dumps(blocked_unknown_exceeded))
 
     pass_with_unknown = json.loads(_sample_summary().splitlines()[-1])
     pass_with_unknown["winetest_x64"][0]["unknown_failures_count"] = 1

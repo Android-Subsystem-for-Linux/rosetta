@@ -128,6 +128,16 @@ parse_winetest_module() {
         ([$lines[] | select(length > 0)] | if length > 0 then .[-1] else "" end) as $last_line |
         ("^[0-9a-fA-F]+:" + $mod + ":[^ ]* (?<executed>[0-9]+) tests executed \\((?<todo>[0-9]+) marked as todo, (?<flaky>[0-9]+) as flaky, (?<failures>[0-9]+) failures?\\), (?<skipped>[0-9]+) skipped\\.$") as $re |
         ([$last_line | capture($re)?] | if length > 0 then .[0] else null end) as $sum |
+        ([range(0; ($lines | length)) as $i | ($lines[$i] | capture($re)?) | {idx: $i, sum: .}]) as $all_summaries |
+        ("(^" + $mod + "\\.c:[0-9]+:|Test failed:|Test succeeded inside todo block:|Tests skipped:|unhandled exception|failures in child process|Fatal:)") as $test_activity_re |
+        (any($all_summaries[]; (.sum.failures | tonumber) > 0)) as $has_failing_summary |
+        (
+            ($all_summaries | length) > 0
+            and (
+                ($all_summaries[-1].idx) as $last_sum_idx |
+                ([$lines[($last_sum_idx + 1):][] | select(test($test_activity_re))] | length) == 0
+            )
+        ) as $has_terminal_summary |
         ($known[0].known_skip_patterns[$mod] // []) as $skip_pats |
         ($known[0].known_failures[$arch][$mod] // []) as $fail_rules |
         ($known[0].known_blocked_upstream[$mod] // null) as $blocked_entry |
@@ -167,7 +177,16 @@ parse_winetest_module() {
         (
             if $clean_pass then "pass"
             elif $known_only_pass then "pass_known_failures"
-            elif ($is_blocked and ($timed_out | not) and ($sum_ok | not) and (($over_budget | length) == 0) and ($rc == $blocked_entry.expected_rc)) then "known_blocked_upstream"
+            elif (
+                $is_blocked
+                and ($timed_out | not)
+                and ($sum_ok | not)
+                and ($has_failing_summary | not)
+                and ($has_terminal_summary | not)
+                and (($over_budget | length) == 0)
+                and (($unknown_fail_lines | length) <= $blocked_entry.max_unknown_failures)
+                and ($rc == $blocked_entry.expected_rc)
+            ) then "known_blocked_upstream"
             else "fail"
             end
         ) as $status |
@@ -184,13 +203,14 @@ parse_winetest_module() {
             known_failures_count: ($known_fail_lines | length),
             unknown_failures_count: ($unknown_fail_lines | length),
             over_budget_rules: $over_budget,
+            blocked_max_unknown_failures: (if $status == "known_blocked_upstream" then $blocked_entry.max_unknown_failures else null end),
             blocked_reason: (if $status == "known_blocked_upstream" then $blocked_entry.reason else null end),
             skipped: $skipped,
             known_skips: $known_skips,
             other_skips: $other_skips,
             failure_lines: (
-                if ($unknown_fail_lines | length) > 0 then $unknown_fail_lines[:60]
-                elif $status == "fail" then $all_fail_lines[:60]
+                if ($unknown_fail_lines | length) > 0 then $unknown_fail_lines[:200]
+                elif $status == "fail" then $all_fail_lines[:200]
                 else []
                 end
             )

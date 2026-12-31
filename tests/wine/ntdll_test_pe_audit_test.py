@@ -146,6 +146,7 @@ def _audit_known_manifest(known_path: Path) -> None:
             raise AssertionError(f"{known_path}: invalid known_blocked_upstream[{mod!r}]")
         arches = entry.get("arches")
         expected_rc = entry.get("expected_rc")
+        max_unknown = entry.get("max_unknown_failures")
         reason = entry.get("reason")
         if (
             not isinstance(arches, list)
@@ -155,6 +156,9 @@ def _audit_known_manifest(known_path: Path) -> None:
             or isinstance(expected_rc, bool)
             or not (1 <= expected_rc <= 255)
             or expected_rc == 124
+            or not isinstance(max_unknown, int)
+            or isinstance(max_unknown, bool)
+            or max_unknown < 0
             or not isinstance(reason, str)
             or not reason.strip()
         ):

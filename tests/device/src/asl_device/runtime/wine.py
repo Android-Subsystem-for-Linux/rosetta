@@ -91,6 +91,23 @@ def _validate_winetest_entry(key: str, item: dict[str, Any]) -> None:
                 f"wine selftest JSON {key} module {module!r} marked known_blocked_upstream "
                 "must not have over_budget_rules"
             )
+        max_unknown = item.get("blocked_max_unknown_failures")
+        unknown = item.get("unknown_failures_count")
+        if not isinstance(max_unknown, int) or isinstance(max_unknown, bool) or max_unknown < 0:
+            raise ValueError(
+                f"wine selftest JSON {key} module {module!r} marked known_blocked_upstream "
+                f"requires non-negative int blocked_max_unknown_failures, got {max_unknown!r}"
+            )
+        if (
+            not isinstance(unknown, int)
+            or isinstance(unknown, bool)
+            or unknown < 0
+            or unknown > max_unknown
+        ):
+            raise ValueError(
+                f"wine selftest JSON {key} module {module!r} marked known_blocked_upstream "
+                f"has unknown_failures_count={unknown!r} exceeding budget {max_unknown}"
+            )
     elif status in {"pass", "pass_known_failures"}:
         if item.get("summary_found") is not True or item.get("timed_out") is not False:
             raise ValueError(
