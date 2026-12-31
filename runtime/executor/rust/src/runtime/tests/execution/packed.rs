@@ -42,6 +42,7 @@ const EXPECTED_SUB_RFLAGS: u64 = 0x297;
 
 mod abi_v2;
 mod fixture;
+mod trampoline;
 
 use fixture::PackedFixture;
 

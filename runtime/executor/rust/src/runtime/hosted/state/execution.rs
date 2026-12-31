@@ -166,6 +166,54 @@ impl State {
         }
     }
 
+    /// x64 14 字节快进跳板慢路径（16 KiB 未驻留 M2 位图槽、并发淘汰竞态或 DIT）：
+    /// 按入口 14 字节精确解析目标并在 `AddressSpace` 核对 `is_native_code`，避免误判为非原生而
+    /// 执行序言破坏调用方栈；若目标确实非原生（或已被热补丁），设 `*written` 单步推进首条指令
+    /// 越过 16 字节对齐入口，消除重复回退循环。
+    pub(super) fn handle_x64_native_trampoline<'a, 'q>(
+        &'q self,
+        mut context: Context<'a, 'q>,
+        written: &mut Option<u64>,
+    ) -> io::Result<Option<Context<'a, 'q>>> {
+        let entry_pc = context.frame().pc;
+        let width = self
+            .code
+            .lock()
+            .expect("hosted code poisoned")
+            .target_for(crate::source::Isa::X64)
+            .x64_address_width();
+        let native_target = {
+            let mut space = self.space.lock().expect("hosted address space poisoned");
+            let target_pc = space
+                .read_code(entry_pc, crate::backend::X64_FAST_FORWARD_LEN)
+                .ok()
+                .and_then(|bytes| crate::backend::x64_fast_forward_target(entry_pc, &bytes, width));
+            if let Some(target_pc) = target_pc {
+                if self.page_table_base != 0
+                    && let Some(byte_addr) = space.native_code_bitmap_byte(target_pc)?
+                {
+                    let _ = space.ensure_alias_resident(byte_addr, false, false, false);
+                }
+                space.is_native_code(target_pc)?.then_some(target_pc)
+            } else {
+                None
+            }
+        };
+        if let Some(target_pc) = native_target {
+            context.frame_mut().pc = target_pc;
+            return self.execution_exit(
+                context,
+                ExecutionEvent {
+                    exit: ExecutionExit::NativeTarget,
+                    detail: target_pc,
+                },
+                None,
+            );
+        }
+        *written = Some(entry_pc & !(AddressSpace::PAGE_SIZE - 1));
+        Ok(Some(context))
+    }
+
     /// 命中直通白名单且本线程未置 `DISABLE_DIRECT_SYSCALL` 时返回目标 A64 系统调用号。
     pub(super) fn direct_syscall_target(&self, frame: &Frame) -> Option<u16> {
         use asl_abi_shim::{

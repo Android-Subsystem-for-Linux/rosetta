@@ -36,6 +36,9 @@ pub(in crate::runtime) fn source_read_fixup(pc: u64) -> Option<AccessFixup> {
         fn shim_interwork_leave_native_guarded();
         fn shim_interwork_leave_native_guarded_end();
         fn shim_interwork_leave_native_slow();
+        fn shim_native_trampoline_guarded();
+        fn shim_native_trampoline_guarded_end();
+        fn shim_native_trampoline_fault();
     }
     for (start, end, resume) in [
         (
@@ -82,6 +85,11 @@ pub(in crate::runtime) fn source_read_fixup(pc: u64) -> Option<AccessFixup> {
             shim_interwork_leave_native_guarded as *const () as u64,
             shim_interwork_leave_native_guarded_end as *const () as u64,
             shim_interwork_leave_native_slow as *const () as u64,
+        ),
+        (
+            shim_native_trampoline_guarded as *const () as u64,
+            shim_native_trampoline_guarded_end as *const () as u64,
+            shim_native_trampoline_fault as *const () as u64,
         ),
     ] {
         if (start..end).contains(&pc) {
@@ -156,6 +164,9 @@ pub(in crate::runtime) fn bridge_abort(pc: u64) -> Option<u64> {
         fn shim_soft_mmu_window();
         fn shim_soft_mmu_window_end();
         fn shim_soft_mmu_abort();
+        fn shim_native_trampoline_window();
+        fn shim_native_trampoline_window_end();
+        fn shim_native_trampoline_abort();
     }
     [
         (
@@ -197,6 +208,11 @@ pub(in crate::runtime) fn bridge_abort(pc: u64) -> Option<u64> {
             shim_soft_mmu_window as *const () as u64,
             shim_soft_mmu_window_end as *const () as u64,
             shim_soft_mmu_abort as *const () as u64,
+        ),
+        (
+            shim_native_trampoline_window as *const () as u64,
+            shim_native_trampoline_window_end as *const () as u64,
+            shim_native_trampoline_abort as *const () as u64,
         ),
     ]
     .into_iter()
@@ -269,5 +285,30 @@ mod tests {
         let [trampoline, table] = helpers();
         assert_ne!(trampoline, 0);
         assert_eq!(table, crate::helpers::HELPER_TABLE.as_ptr() as u64);
+
+        unsafe extern "C" {
+            fn shim_native_trampoline_window();
+            fn shim_native_trampoline_window_end();
+            fn shim_native_trampoline_abort();
+            fn shim_native_trampoline_guarded();
+            fn shim_native_trampoline_guarded_end();
+            fn shim_native_trampoline_fault();
+        }
+        let w_start = shim_native_trampoline_window as *const () as u64;
+        let w_end = shim_native_trampoline_window_end as *const () as u64;
+        let w_abort = shim_native_trampoline_abort as *const () as u64;
+        assert!(w_end > w_start);
+        for pc in (w_start..w_end).step_by(4) {
+            assert_eq!(bridge_abort(pc), Some(w_abort), "pc={pc:#x}");
+        }
+        assert_eq!(bridge_abort(w_end), None);
+        let g_start = shim_native_trampoline_guarded as *const () as u64;
+        let g_end = shim_native_trampoline_guarded_end as *const () as u64;
+        let g_fault = shim_native_trampoline_fault as *const () as u64;
+        assert!(g_end > g_start);
+        assert!(matches!(
+            source_read_fixup(g_start),
+            Some(AccessFixup::Resume(target)) if target == g_fault
+        ));
     }
 }

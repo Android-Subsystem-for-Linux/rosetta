@@ -2,6 +2,14 @@
 mod body;
 mod plt;
 mod record;
+mod trampoline;
+
+pub(in crate::backend) use trampoline::NativeTrampoline;
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "android", target_os = "linux")
+))]
+pub(crate) use trampoline::{X64_FAST_FORWARD_LEN, x64_fast_forward_target};
 
 use super::*;
 use crate::state::Frame;
@@ -16,6 +24,7 @@ struct AssembleInput<'a> {
     continuations: &'a [u64],
     dead_flags: &'a [bool],
     fused_flags: &'a [Option<usize>],
+    fast_forwards: &'a [(usize, u64)],
     tso_unaligned: Option<&'a BTreeSet<u64>>,
 }
 
@@ -91,8 +100,11 @@ impl Compiler {
         } else {
             memory::A64ExclusiveSoftMmu::None
         };
+        let fast_forwards =
+            Self::x64_fast_forwards(&source, &instructions, target.x64_address_width());
         let mut entries = vec![entry_pc];
         entries.extend_from_slice(&continuations);
+        entries.extend(fast_forwards.iter().map(|&(pos, _)| instructions[pos].pc));
         let mut needs_atomic_sync = a64_exclusive == memory::A64ExclusiveSoftMmu::AtomicSync;
         if source.isa().is_x86_family() {
             for instruction in &instructions {
@@ -116,7 +128,13 @@ impl Compiler {
         }
         let chainable = !aliases.is_exclusive() && !mode.is_single_step() && deferred.is_empty();
         let (dead_flags, fused_flags) = if source.isa().is_x86_family() {
-            Self::x64_flag_plan(source.isa(), &instructions, &targets, target.x64_fast_nan())
+            Self::x64_flag_plan(
+                source.isa(),
+                &instructions,
+                &targets,
+                &fast_forwards,
+                target.x64_fast_nan(),
+            )
         } else {
             (Vec::new(), Vec::new())
         };
@@ -169,6 +187,7 @@ impl Compiler {
                 continuations: &continuations,
                 dead_flags: &dead_flags,
                 fused_flags: &fused_flags,
+                fast_forwards: &fast_forwards,
                 tso_unaligned,
             };
             let compiler = Self::assemble_fitting(
@@ -280,60 +299,6 @@ impl Compiler {
         Ok(compiler)
     }
 
-    fn control_targets(
-        isa: Isa,
-        instructions: &[Instruction],
-        entry_pc: u64,
-        continuations: &[u64],
-    ) -> BTreeSet<u64> {
-        // 按 PC 查找时只走紧凑的 PC 表，不跨 Instruction 的大跨度。
-        let pcs: Vec<u64> = instructions
-            .iter()
-            .map(|instruction| instruction.pc)
-            .collect();
-        let contains = |pc: &u64| pcs.binary_search(pc).is_ok();
-        let mut targets: BTreeSet<_> = instructions
-            .iter()
-            .filter_map(|instruction| match instruction.operation {
-                Operation::Exit {
-                    kind: ExitKind::Jump | ExitKind::Call,
-                    target: Value::Immediate(target),
-                    ..
-                } if (matches!(
-                    instruction.operation,
-                    Operation::Exit {
-                        kind: ExitKind::Jump,
-                        ..
-                    }
-                ) || continuations
-                    .binary_search(&instruction.next_pc_for(isa))
-                    .is_ok())
-                    && contains(&target) =>
-                {
-                    Some(target)
-                }
-                Operation::X86(X86Operation::Loop { target, .. }) if contains(&target) => {
-                    Some(target)
-                }
-                _ => None,
-            })
-            .collect();
-        targets.extend(continuations.iter().copied());
-        for pair in instructions.windows(2) {
-            let next = pair[0].next_pc_for(isa);
-            if next != pair[1].pc && contains(&next) {
-                targets.insert(next);
-            }
-        }
-        if instructions
-            .first()
-            .is_some_and(|first| first.pc != entry_pc)
-        {
-            targets.insert(entry_pc);
-        }
-        targets
-    }
-
     fn into_artifact(
         self,
         source: Source,
@@ -400,6 +365,7 @@ impl Compiler {
             continuations,
             dead_flags,
             fused_flags,
+            fast_forwards,
             tso_unaligned,
         } = input;
         // 按指令数预留，避免逐条发射时反复扩容；不足时仍按需增长。
@@ -470,6 +436,7 @@ impl Compiler {
             x87_fault_dispatches: Vec::new(),
             cold_exits: Vec::new(),
             far_exits: Vec::new(),
+            native_trampolines: Vec::new(),
             branch_sites: Vec::new(),
             branch_layout,
             aliases,
@@ -511,8 +478,13 @@ impl Compiler {
             compiler.store64(16, Frame::EXECUTION_BINDING + 8);
         }
         if matches!(fast_path, memory::SoftMmuFastPath::None) {
-            let next_pc =
-                compiler.emit_instructions(instructions, entry_pc, dead_flags, fused_flags)?;
+            let next_pc = compiler.emit_instructions(
+                instructions,
+                entry_pc,
+                dead_flags,
+                fused_flags,
+                fast_forwards,
+            )?;
             compiler.emit_block_fallthrough(instructions, next_pc)?;
         } else {
             let slow_entry = compiler.code.new_dynamic_label();
@@ -524,8 +496,13 @@ impl Compiler {
             let entry_recovery = (compiler.recovery_base.clone(), compiler.recovery_base_id);
 
             compiler.soft_mmu.enter_fast_body(fast_path);
-            let fast_next =
-                compiler.emit_instructions(instructions, entry_pc, dead_flags, fused_flags)?;
+            let fast_next = compiler.emit_instructions(
+                instructions,
+                entry_pc,
+                dead_flags,
+                fused_flags,
+                fast_forwards,
+            )?;
             compiler.emit_block_fallthrough(instructions, fast_next)?;
 
             compiler.soft_mmu.enter_slow_body();
@@ -544,8 +521,13 @@ impl Compiler {
             compiler.vector_state = vector::upper::VectorState::default();
             compiler.checkpoint(Pc::Guest(entry_pc), 0, false);
             compiler.code.dynamic_label(slow_entry);
-            let slow_next =
-                compiler.emit_instructions(instructions, entry_pc, dead_flags, fused_flags)?;
+            let slow_next = compiler.emit_instructions(
+                instructions,
+                entry_pc,
+                dead_flags,
+                fused_flags,
+                fast_forwards,
+            )?;
             compiler.emit_block_fallthrough(instructions, slow_next)?;
         }
         for (label, pc, length) in std::mem::take(&mut compiler.sp_faults) {
@@ -561,32 +543,12 @@ impl Compiler {
         compiler.finish_x64_faults()?;
         compiler.finish_soft_mmu_stubs()?;
         compiler.finish_cold_exits();
+        compiler.finish_native_trampolines();
         compiler.finish_exit_stubs();
         compiler.finish_native();
         compiler.flush();
         compiler.finish_exit_slots();
         compiler.finish_literals();
         Ok(compiler)
-    }
-
-    fn emit_block_fallthrough(
-        &mut self,
-        instructions: &[Instruction],
-        next_pc: u64,
-    ) -> Result<(), CompileError> {
-        if instructions.last().is_none_or(|instruction| {
-            !matches!(
-                instruction.operation,
-                Operation::Exit {
-                    kind: ExitKind::Jump | ExitKind::Return,
-                    condition: None,
-                    ..
-                } | Operation::X64Return { .. }
-                    | Operation::X64Jump { .. }
-            )
-        }) {
-            self.fallthrough(next_pc)?;
-        }
-        Ok(())
     }
 }

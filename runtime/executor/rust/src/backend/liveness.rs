@@ -115,16 +115,25 @@ impl Compiler {
         isa: Isa,
         instructions: &[Instruction],
         targets: &BTreeSet<u64>,
+        fast_forwards: &[(usize, u64)],
         fast_nan: bool,
     ) -> (Vec<bool>, Vec<Option<usize>>) {
         let flow = Flow::new(isa, instructions);
         // 出口（RET、间接 JMP、CALL 与离开区域的边）读取全部标志。第二遍只算区域内
         // 真实读取者，用于 RSP/ESP 立即数加减：同 Box64，出口只需要“待定”状态时不提交。
-        let exits = Self::x64_live_in(isa, instructions, &flow, ALL);
-        let readers = Self::x64_live_in(isa, instructions, &flow, 0);
+        let exits = Self::x64_live_in(isa, instructions, &flow, fast_forwards, ALL);
+        let readers = Self::x64_live_in(isa, instructions, &flow, fast_forwards, 0);
         (
             Self::x64_flags_dead(isa, instructions, &flow, &exits, &readers),
-            Self::x64_flags_fused(isa, instructions, &flow, &exits, targets, fast_nan),
+            Self::x64_flags_fused(
+                isa,
+                instructions,
+                &flow,
+                &exits,
+                targets,
+                fast_forwards,
+                fast_nan,
+            ),
         )
     }
 
@@ -153,9 +162,24 @@ impl Compiler {
             .collect()
     }
 
-    fn x64_live_in(isa: Isa, instructions: &[Instruction], flow: &Flow, exit: u8) -> Vec<u8> {
+    fn x64_live_in(
+        isa: Isa,
+        instructions: &[Instruction],
+        flow: &Flow,
+        fast_forwards: &[(usize, u64)],
+        exit: u8,
+    ) -> Vec<u8> {
         let effects: Vec<Effect> = (0..instructions.len())
-            .map(|position| Self::x64_position_effect(isa, instructions, position, exit))
+            .map(|position| {
+                let mut effect = Self::x64_position_effect(isa, instructions, position, exit);
+                if fast_forwards
+                    .binary_search_by_key(&position, |&(pos, _)| pos)
+                    .is_ok()
+                {
+                    effect.reads |= exit;
+                }
+                effect
+            })
             .collect();
         let mut live_in = vec![0u8; instructions.len()];
         loop {

@@ -67,8 +67,8 @@ pub struct Frame {
     /// 三种 ISA 跳转表的根（[`JumpLayout`]），按 [`Frame::isa_index`] 索引；0 表示
     /// 没有表，出口一律回 Rust。interwork 在同一原生调用内切换 ISA 时查对应表。
     pub(crate) tables: [u64; Isa::COUNT],
-    /// `shim_interwork`（或 DIT 下的 `shim_interwork_dit`）的宿主地址：首部为 10 槽
-    /// 4 字节分支表，承载 bridge、enter、leave、syscall 分流、callback、packed 与位图快查全部原生互调。
+    /// `shim_interwork`（或 DIT 下的 `shim_interwork_dit`）的宿主地址：首部为 11 槽
+    /// 4 字节分支表，承载 bridge、enter、leave、syscall 分流、callback、packed、位图快查与快进跳板全部原生互调。
     pub(crate) interwork: u64,
     /// 宿主侧只读 `[AtomicU16; EXECUTION_SYSCALL_SLOTS]` 指针；0 表示关闭直通 syscall。
     pub(crate) syscall_map: u64,
@@ -269,7 +269,7 @@ impl Frame {
     pub const INTERWORK: u32 = core::mem::offset_of!(Self, interwork) as u32;
     pub const SYSCALL_MAP: u32 = core::mem::offset_of!(Self, syscall_map) as u32;
     pub const WINDOW_SIZE: u32 = core::mem::offset_of!(Self, window_size) as u32;
-    /// `shim_interwork` / `shim_interwork_dit` 首部 10 槽 4 字节分支跳板表偏移。
+    /// `shim_interwork` / `shim_interwork_dit` 首部 11 槽 4 字节分支跳板表偏移。
     pub const INTERWORK_BRIDGE_CALL: u32 = 0;
     pub const INTERWORK_BRIDGE_DIRECT: u32 = 4;
     pub const INTERWORK_BRIDGE_RETURN: u32 = 8;
@@ -280,6 +280,7 @@ impl Frame {
     pub const INTERWORK_CALLBACK_RETURN: u32 = 28;
     pub const INTERWORK_ENTER_PACKED: u32 = 32;
     pub const INTERWORK_NATIVE_CHECK: u32 = 36;
+    pub const INTERWORK_NATIVE_TRAMPOLINE: u32 = 40;
     pub const EXIT_CODE: u32 = core::mem::offset_of!(Self, exit_code) as u32;
     pub const EXECUTION_BINDING: u32 = core::mem::offset_of!(Self, execution_binding) as u32;
     pub const X64_FEATURES: u32 = core::mem::offset_of!(Self, x64_features) as u32;

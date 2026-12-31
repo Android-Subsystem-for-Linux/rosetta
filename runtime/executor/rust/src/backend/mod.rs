@@ -36,6 +36,11 @@ pub use artifact::{
     any(target_os = "android", target_os = "linux")
 ))]
 pub(crate) use artifact::{CachedPackage, MaterializedPackage};
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "android", target_os = "linux")
+))]
+pub(crate) use compile::{X64_FAST_FORWARD_LEN, x64_fast_forward_target};
 #[cfg_attr(
     all(
         not(test),
@@ -151,6 +156,7 @@ pub struct Compiler {
     /// 待提交的转移、出口类型与长度。
     cold_exits: Vec<control::ColdExit>,
     far_exits: Vec<control::FarExit>,
+    native_trampolines: Vec<compile::NativeTrampoline>,
     branch_sites: Vec<control::BranchSite>,
     branch_layout: control::BranchLayout,
     aliases: aliases::Aliases,

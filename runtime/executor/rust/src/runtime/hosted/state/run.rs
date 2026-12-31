@@ -71,7 +71,7 @@ impl State {
                 self.flush_pending_ic(&mut context)?;
             }
             if context.frame().isa().is_x86_family() {
-                match self.handle_x64_stop(context, stop)? {
+                match self.handle_x64_stop(context, stop, &mut written)? {
                     X64Stop::Continue(resumed) => {
                         context = resumed;
                         continue;
@@ -250,6 +250,7 @@ impl State {
         &'q self,
         mut context: Context<'a, 'q>,
         stop: Stop,
+        written: &mut Option<u64>,
     ) -> io::Result<X64Stop<'a, 'q>> {
         if stop == Stop::Boundary(ExitKind::Syscall)
             && let Some(a64_nr) = self.direct_syscall_target(context.frame())
@@ -299,6 +300,13 @@ impl State {
                     },
                     None,
                 )?
+                .map_or(X64Stop::Done, X64Stop::Continue));
+        }
+        if stop == Stop::Boundary(ExitKind::ExecutionNativeTrampoline)
+            && context.frame().isa() == Isa::X64
+        {
+            return Ok(self
+                .handle_x64_native_trampoline(context, written)?
                 .map_or(X64Stop::Done, X64Stop::Continue));
         }
         if let Some(event) = Self::execution_boundary(stop) {

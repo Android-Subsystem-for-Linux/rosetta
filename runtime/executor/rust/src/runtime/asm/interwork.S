@@ -1,6 +1,6 @@
 // 统一双 ISA 原生互调层：完全取代旧 bridge.S 与 shim_gate_leave/Gate::native。
 //
-// `shim_interwork` 首部是 10 槽 4 字节分支跳板表（与 `shim_interwork_dit` 一一对应），
+// `shim_interwork` 首部是 11 槽 4 字节分支跳板表（与 `shim_interwork_dit` 一一对应），
 // 覆盖全部跨 ISA 热路径：
 //   +0  bridge_call       单字节 INT3 查直接调用缓存（未中直转 leave_breakpoint）
 //   +4  bridge_direct     编译期折叠缓存条目的单字节 INT3 直接调用 A64
@@ -12,6 +12,7 @@
 //   +28 callback_return   EXECUTION_CALLBACK_RETURN 反向回调返回（x64 -> A64）
 //   +32 enter_packed      EXECUTION_ENTER_PACKED 寄存器直通入场（A64 -> x64，零 GPR/XMM 拷贝）
 //   +36 native_check      x64 出口未命中查 native_code_bitmap（置位直返 A64）
+//   +40 native_trampoline x64 14 字节快进跳板查 native_code_bitmap（置位跳过序言直返 A64）
 //
 // 关键不变量：
 // 1. A64 保留寄存器 x18/x27/x28 的 guest 值永远在 Frame.gpr[18/27/28]（内存到内存拷贝），
@@ -186,9 +187,10 @@ b shim_interwork_callback_call
 b shim_interwork_callback_return
 b shim_interwork_enter_packed
 b shim_interwork_native_check
+b shim_interwork_native_trampoline
 
 // DIT 托管的入场（Frame.entry 为 shim_leave_dit）把 Frame.interwork 设为这里，
-// 10 个槽位与 shim_interwork 一一对齐，一律走各自慢路径回 Rust，不在原生代码里切换 ISA。
+// 11 个槽位与 shim_interwork 一一对齐，一律走各自慢路径回 Rust，不在原生代码里切换 ISA。
 .p2align 4
 .global shim_interwork_dit
 .hidden shim_interwork_dit
@@ -203,6 +205,7 @@ b shim_interwork_callback_call_dit
 b shim_interwork_callback_return_slow
 b shim_interwork_enter_packed_dit
 b shim_interwork_native_check_miss
+b shim_native_trampoline_slow
 
 // ============================================================================
 // 1. 正向简单库 bridge（x64 单字节 INT3 <-> A64 目标函数）

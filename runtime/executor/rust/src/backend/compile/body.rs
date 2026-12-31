@@ -3,12 +3,67 @@
 use super::*;
 
 impl Compiler {
+    pub(super) fn control_targets(
+        isa: Isa,
+        instructions: &[Instruction],
+        entry_pc: u64,
+        continuations: &[u64],
+    ) -> BTreeSet<u64> {
+        // 按 PC 查找时只走紧凑的 PC 表，不跨 Instruction 的大跨度。
+        let pcs: Vec<u64> = instructions
+            .iter()
+            .map(|instruction| instruction.pc)
+            .collect();
+        let contains = |pc: &u64| pcs.binary_search(pc).is_ok();
+        let mut targets: BTreeSet<_> = instructions
+            .iter()
+            .filter_map(|instruction| match instruction.operation {
+                Operation::Exit {
+                    kind: ExitKind::Jump | ExitKind::Call,
+                    target: Value::Immediate(target),
+                    ..
+                } if (matches!(
+                    instruction.operation,
+                    Operation::Exit {
+                        kind: ExitKind::Jump,
+                        ..
+                    }
+                ) || continuations
+                    .binary_search(&instruction.next_pc_for(isa))
+                    .is_ok())
+                    && contains(&target) =>
+                {
+                    Some(target)
+                }
+                Operation::X86(X86Operation::Loop { target, .. }) if contains(&target) => {
+                    Some(target)
+                }
+                _ => None,
+            })
+            .collect();
+        targets.extend(continuations.iter().copied());
+        for pair in instructions.windows(2) {
+            let next = pair[0].next_pc_for(isa);
+            if next != pair[1].pc && contains(&next) {
+                targets.insert(next);
+            }
+        }
+        if instructions
+            .first()
+            .is_some_and(|first| first.pc != entry_pc)
+        {
+            targets.insert(entry_pc);
+        }
+        targets
+    }
+
     pub(super) fn emit_instructions(
         &mut self,
         instructions: &[Instruction],
         entry_pc: u64,
         dead_flags: &[bool],
         fused_flags: &[Option<usize>],
+        fast_forwards: &[(usize, u64)],
     ) -> Result<u64, CompileError> {
         if instructions
             .first()
@@ -68,6 +123,12 @@ impl Compiler {
             let pc = fused_compare_pc.unwrap_or(instruction.pc);
             self.current_pc = instruction.pc;
             self.checkpoint(Pc::Guest(pc), 0, false);
+            if fused_until.is_none()
+                && self.recovery_base_id == 0
+                && let Ok(found) = fast_forwards.binary_search_by_key(&position, |&(pos, _)| pos)
+            {
+                self.emit_x64_fast_forward_guard(instruction.pc, fast_forwards[found].1);
+            }
             self.shadow_load(position);
             if self.isa == Isa::A64
                 && let Some(plt) = Self::a64_plt(instructions, position)
@@ -206,6 +267,27 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; b =>label);
         } else {
             self.exit(ExitKind::Fallthrough, Value::Immediate(pc), 0)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn emit_block_fallthrough(
+        &mut self,
+        instructions: &[Instruction],
+        next_pc: u64,
+    ) -> Result<(), CompileError> {
+        if instructions.last().is_none_or(|instruction| {
+            !matches!(
+                instruction.operation,
+                Operation::Exit {
+                    kind: ExitKind::Jump | ExitKind::Return,
+                    condition: None,
+                    ..
+                } | Operation::X64Return { .. }
+                    | Operation::X64Jump { .. }
+            )
+        }) {
+            self.fallthrough(next_pc)?;
         }
         Ok(())
     }

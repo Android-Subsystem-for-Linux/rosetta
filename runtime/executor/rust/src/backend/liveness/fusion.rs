@@ -25,6 +25,7 @@ impl Compiler {
         flow: &Flow,
         live: &[u8],
         targets: &BTreeSet<u64>,
+        fast_forwards: &[(usize, u64)],
         fast_nan: bool,
     ) -> Vec<Option<usize>> {
         (0..instructions.len())
@@ -38,6 +39,9 @@ impl Compiler {
                     };
                     if candidate.pc != instructions[at - 1].next_pc_for(isa)
                         || targets.contains(&candidate.pc)
+                        || fast_forwards
+                            .binary_search_by_key(&at, |&(pos, _)| pos)
+                            .is_ok()
                     {
                         break;
                     }

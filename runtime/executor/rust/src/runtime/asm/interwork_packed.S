@@ -307,6 +307,7 @@ shim_native_check_guarded_end:
 ubfx w16, w23, #12, #3
 lsr w17, w17, w16
 tbz w17, #0, shim_interwork_native_check_miss
+.Lnative_check_hit:
 ldr x16, [x28, #{ic_count}]
 cbnz x16, shim_interwork_leave_native_slow
 ldr x16, [x28, #{call}]
@@ -450,5 +451,82 @@ br x16
 .global shim_interwork_native_check_miss
 .hidden shim_interwork_native_check_miss
 shim_interwork_native_check_miss:
+ldr x16, [x28, #{entry}]
+br x16
+
+// ============================================================================
+// 8. 14 字节快进跳板热路径位图查验（命中直达 NativeTarget，未中返回原序言指令）
+// ============================================================================
+.p2align 4
+shim_interwork_native_trampoline:
+// x23 = 规范目标 PC，x24 = 产物内未命中续点（执行原 4 条序言指令），x25 = 14B 跳板入口 PC。
+// 保持 x0..x15、q0..q15、x19..x22、x27、x28、sp 完好。
+ldr x16, [x28, #{native_code_bitmap}]
+cbz x16, shim_native_trampoline_window
+ldr x17, [x28, #{native_code_va_limit}]
+cbz x17, shim_native_trampoline_window
+cmp x23, x17
+b.hs shim_native_trampoline_window
+ldr x17, [x28, #{window_size}]
+adds x16, x16, x23, lsr #15
+b.cs shim_native_trampoline_window
+cmp x16, x17
+b.hs shim_native_trampoline_window
+// 16 KiB 子页模式：经平坦 4 KiB PTE 翻译位图字节地址；非驻留 M2 槽绝不误判为非原生而执行
+// 序言覆盖调用方栈，须经 shim_native_trampoline_slow 交 Rust `is_native_code` 精确裁决。
+ldr x26, [x28, #{page_table}]
+cbz x26, shim_native_trampoline_guarded
+lsr x17, x16, #12
+ldr x17, [x26, x17, lsl #3]
+cbz x17, .Lnative_trampoline_uniform
+tbz x17, #0, shim_native_trampoline_slow
+bic x17, x17, #0xfff
+add x16, x16, x17
+b shim_native_trampoline_guarded
+.Lnative_trampoline_uniform:
+mov x26, #0
+.global shim_native_trampoline_guarded
+.hidden shim_native_trampoline_guarded
+shim_native_trampoline_guarded:
+ldrb w17, [x27, x16]
+.global shim_native_trampoline_guarded_end
+.hidden shim_native_trampoline_guarded_end
+shim_native_trampoline_guarded_end:
+ubfx w16, w23, #12, #3
+lsr w17, w17, w16
+tbnz w17, #0, .Lnative_check_hit
+.global shim_native_trampoline_window
+.hidden shim_native_trampoline_window
+shim_native_trampoline_window:
+ldr x17, [x28, #{pending}]
+cbz x17, 1f
+// slot.pending 严格由本线程写入，无需获取屏障。
+ldr w17, [x17]
+cbnz w17, shim_native_trampoline_abort
+1:
+br x24
+.global shim_native_trampoline_window_end
+.hidden shim_native_trampoline_window_end
+shim_native_trampoline_window_end:
+.global shim_native_trampoline_abort
+.hidden shim_native_trampoline_abort
+shim_native_trampoline_abort:
+str x25, [x28, #{pc}]
+str xzr, [x28, #{exit}]
+ldr x16, [x28, #{entry}]
+br x16
+
+.global shim_native_trampoline_fault
+.hidden shim_native_trampoline_fault
+shim_native_trampoline_fault:
+// 4 KiB 宿主或 16 KiB Uniform 未映射稀疏位图页（x26 == 0）直接回退原序言；
+// 16 KiB M2 别名槽（x26 != 0）可能命中并发淘汰竞态，退回 Rust 精确核对。
+cbz x26, shim_native_trampoline_window
+.global shim_native_trampoline_slow
+.hidden shim_native_trampoline_slow
+shim_native_trampoline_slow:
+str x25, [x28, #{pc}]
+mov x16, #{execution_native_trampoline}
+str x16, [x28, #{exit}]
 ldr x16, [x28, #{entry}]
 br x16

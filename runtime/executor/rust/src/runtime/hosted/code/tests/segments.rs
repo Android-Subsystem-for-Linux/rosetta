@@ -144,3 +144,61 @@ fn a_newly_mapped_deferred_page_invalidates_only_the_partial_entry() {
     assert!(code.get(0x1ffc, Isa::A64).is_none());
     pause.resume().unwrap();
 }
+
+#[test]
+fn x64_fast_forward_hotpatch_invalidates_every_watched_byte() {
+    let _execution = source_thread();
+    let control = RunControl::default();
+    let mut space = space(&[0x1000]);
+    let features = A64Features::new(false, false);
+    let x64_target = Target::new(features, features)
+        .unwrap()
+        .with_x64_address_width(crate::target::X64AddressWidth::Bits48);
+    let mut code = Code::new(x64_target, Code::ARENA_BYTES, None).unwrap();
+    let mut ff = [
+        0x48u8, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x20, 0x55, 0x5d, 0xe9, 0, 0, 0, 0,
+    ];
+    let rel = (0x2_0000i64 - 0x100ei64) as i32;
+    ff[10..14].copy_from_slice(&rel.to_le_bytes());
+
+    for patch_offset in [0usize, 3, 5, 9, 10, 13] {
+        // SAFETY: 测试独占 0x1000 页。
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                ff.as_ptr(),
+                (space.window_base().unwrap() + 0x1000) as *mut u8,
+                ff.len(),
+            );
+        }
+        let block = Block::linear(
+            Source::new(Isa::X64, 0x1000, ff.to_vec()).unwrap(),
+            features,
+        )
+        .unwrap();
+        let exec = code.publish(block).unwrap();
+        assert_eq!(exec.source_segments().next().unwrap().1, &ff);
+        space.watch_code(0x1000..0x100e).unwrap();
+        // SAFETY: 本线程已登记 source_thread() 且独占空间。
+        assert!(unsafe { code.validate(&space, 0x1000, Isa::X64) }.is_some());
+
+        space.unwatch_code(0x1000).unwrap();
+        let mut patched = ff;
+        patched[patch_offset] ^= 0x01;
+        // SAFETY: 同上，已解除写监视。
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                patched.as_ptr(),
+                (space.window_base().unwrap() + 0x1000) as *mut u8,
+                patched.len(),
+            );
+        }
+        let pause = control.suspend(|| Ok(())).unwrap();
+        // SAFETY: 同上。
+        assert!(
+            unsafe { code.validate(&space, 0x1000, Isa::X64) }.is_none(),
+            "hot-patching byte {patch_offset} inside 14B fast-forward must revoke artifact"
+        );
+        assert!(code.get(0x1000, Isa::X64).is_none());
+        pause.resume().unwrap();
+    }
+}
