@@ -15,4 +15,5 @@ exports_files([
     "rules_android_dex_min_sdk.patch",
     "rules_jvm_external_android.patch",
     "rules_kotlin_extra_warnings.patch",
+    "wine_ntdll_test_arm64_wow64_exception.patch",
 ])
