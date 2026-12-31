@@ -4,6 +4,7 @@ fn instruction(operation: Operation) -> Instruction {
     Instruction {
         pc: 0x1000,
         length: 4,
+        x64_isa: X64Isa::Base,
         operation,
     }
 }

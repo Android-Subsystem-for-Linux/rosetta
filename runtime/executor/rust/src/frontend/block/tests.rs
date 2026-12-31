@@ -11,6 +11,7 @@ fn original_guest_exception_boundaries_are_not_engine_failures() {
         let instruction = Instruction {
             pc: 0x1004,
             length: 4,
+            x64_isa: crate::ir::X64Isa::Base,
             operation: Operation::Exit {
                 kind,
                 target: Value::Immediate(0x1004),

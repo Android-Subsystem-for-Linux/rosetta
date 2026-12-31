@@ -86,12 +86,13 @@ impl Compiler {
         tso_unaligned: Option<&BTreeSet<u64>>,
     ) -> Result<Artifact, CompileError> {
         let has_soft_mmu = !mode.is_direct();
-        let (source, entry_pc, instructions, deferred, continuations) = block.into_parts();
+        let (source, entry_pc, mut instructions, deferred, continuations) = block.into_parts();
         if source.isa() == Isa::X64 && target.x64_address_width().is_none() {
             return Err(CompileError::Unsupported(
                 "x64 target has no linear address width",
             ));
         }
+        Self::apply_x64_isa_gate(source.isa(), target, &mut instructions);
         let mut aliases = aliases::Aliases::plan(&instructions, source.isa())?;
         let has_a64_exclusive = source.isa() == Isa::A64 && aliases.is_exclusive();
         let targets = Self::control_targets(source.isa(), &instructions, entry_pc, &continuations);
@@ -250,6 +251,23 @@ impl Compiler {
         // 机器码上某个读取点的影子仍可能过期：去掉全部影子及其占位载体后重新发射。
         let aliases = fallback_aliases.unwrap_or_default().without_saved_gprs();
         Ok(try_emit(source, deferred, aliases, &shadow::Shadows::default())?.0)
+    }
+
+    /// 按 `Target::x64_cpu_features` 将被禁用的 AVX/AVX2/FMA/XSAVE 指令改写为 `#UD` 出口。
+    /// 须在标志融合、影子分析与 `x64_features` 之前执行，确保多基本块其余路径完整保留且默认档位零开销。
+    fn apply_x64_isa_gate(isa: Isa, target: Target, instructions: &mut [Instruction]) {
+        if !isa.is_x86_family() || (target.x64_avx_enabled() && target.x64_avx2_enabled()) {
+            return;
+        }
+        for instruction in instructions {
+            if !target.x64_supports_isa(instruction.x64_isa) {
+                instruction.operation = Operation::Exit {
+                    kind: ExitKind::UndefinedInstruction,
+                    target: Value::Immediate(instruction.pc),
+                    condition: None,
+                };
+            }
+        }
     }
 
     /// 先按短分支发射；放不下时按全长、再按实际需要的长分支重发。

@@ -54,6 +54,7 @@ mod undefined;
 mod x64_atomic;
 mod x64_atomic_interop;
 mod x64_avx;
+mod x64_avx_gate;
 mod x64_b2;
 mod x64_bitcount;
 mod x64_bmi;

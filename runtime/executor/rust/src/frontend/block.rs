@@ -67,6 +67,7 @@ impl Block {
             instructions: vec![Instruction {
                 pc: entry,
                 length,
+                x64_isa: crate::ir::X64Isa::Base,
                 operation: Operation::Exit {
                     kind,
                     target: Value::GuestPc(entry),

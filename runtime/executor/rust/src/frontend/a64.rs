@@ -203,6 +203,7 @@ pub fn decode(bytes: &[u8], pc: u64, features: A64Features) -> Result<Instructio
     Ok(Instruction {
         pc,
         length: 4,
+        x64_isa: X64Isa::Base,
         operation,
     })
 }

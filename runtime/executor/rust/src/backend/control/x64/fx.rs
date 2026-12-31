@@ -35,7 +35,8 @@ impl Compiler {
 
     pub(in crate::backend) fn fx_save(&mut self, instruction: &Instruction, wide: bool) {
         self.fx_save_x87(instruction, wide);
-        self.fx_save_sse(instruction);
+        self.fx_save_mxcsr(instruction);
+        self.fx_save_xmm(instruction);
     }
 
     pub(in crate::backend) fn fx_save_x87(&mut self, instruction: &Instruction, wide: bool) {
@@ -60,11 +61,14 @@ impl Compiler {
         }
     }
 
-    pub(in crate::backend) fn fx_save_sse(&mut self, instruction: &Instruction) {
+    pub(in crate::backend) fn fx_save_mxcsr(&mut self, instruction: &Instruction) {
         self.load64(16, Frame::MXCSR);
         self.fx_store(instruction, 24, 4);
         self.constant(16, MXCSR_MASK);
         self.fx_store(instruction, 28, 4);
+    }
+
+    pub(in crate::backend) fn fx_save_xmm(&mut self, instruction: &Instruction) {
         let count = if self.isa == Isa::X86 { 8u32 } else { 16u32 };
         for index in 0..count {
             self.code
@@ -86,7 +90,8 @@ impl Compiler {
     }
 
     pub(in crate::backend) fn fx_restore(&mut self, instruction: &Instruction, wide: bool) {
-        self.fx_restore_sse(instruction);
+        self.fx_restore_mxcsr(instruction);
+        self.fx_restore_xmm(instruction);
         self.fx_restore_x87(instruction, wide);
     }
 
@@ -115,15 +120,14 @@ impl Compiler {
         );
     }
 
-    pub(in crate::backend) fn fx_restore_sse(&mut self, instruction: &Instruction) {
-        self.fx_restore_mxcsr(instruction);
+    pub(in crate::backend) fn fx_restore_xmm(&mut self, instruction: &Instruction) {
         let count = if self.isa == Isa::X86 { 8u32 } else { 16u32 };
         for index in 0..count {
             self.fx_read_vector(instruction, 160 + index * 16, index as u8);
         }
     }
 
-    fn fx_restore_mxcsr(&mut self, instruction: &Instruction) {
+    pub(in crate::backend) fn fx_restore_mxcsr(&mut self, instruction: &Instruction) {
         self.fx_read(instruction, 24, 4);
         self.validate_mxcsr(instruction);
         self.store64(16, Frame::MXCSR);

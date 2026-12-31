@@ -521,10 +521,24 @@ pub enum Operation {
     Nop,
 }
 
+/// x86/x64 指令所需的特性档位（对应 `Target::x64_cpu_features` 门控）。
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum X64Isa {
+    /// SSE4.2 / BMI1 / BMI2 / SHA / x87 等基础与非 AVX 扩展。
+    #[default]
+    Base = 0,
+    /// AVX1 / F16C / XSAVE / XSAVEOPT / XRSTOR / XGETBV（`EXECUTION_CPU_DISABLE_AVX` 禁用）。
+    Avx = 1,
+    /// AVX2 / FMA3（`EXECUTION_CPU_DISABLE_AVX | EXECUTION_CPU_DISABLE_AVX2` 禁用）。
+    Avx2 = 2,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Instruction {
     pub pc: u64,
     pub length: u8,
+    pub x64_isa: X64Isa,
     pub operation: Operation,
 }
 

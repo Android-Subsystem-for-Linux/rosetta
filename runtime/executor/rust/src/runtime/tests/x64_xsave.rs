@@ -204,3 +204,133 @@ fn xsaveopt_xstate_bv_preservation_xgetbv_ecx32_and_disable_avx_ud() {
         assert_eq!(actual.pc, PC, "bytes={bytes:02x?}");
     }
 }
+
+#[test]
+fn xsave_partial_rfbm_saves_mxcsr_and_preserves_header_reserved_bytes() {
+    for save in [&[0x0f, 0xae, 0x23][..], &[0x0f, 0xae, 0x33][..]] {
+        for mask in 0u64..8 {
+            let mut fixture = Fixture::new(CAPACITY);
+            fixture.write_bytes(SLOT as usize, &[0; 1024]);
+            fixture.write_bytes(SLOT as usize + 520, &[0x55; 56]);
+            let mut before = state(&fixture);
+            before.mxcsr = 0x5f80;
+            before.fpcr = Fixture::mxcsr_fpcr(before.fpcr, before.mxcsr);
+            before.gpr[0] = mask;
+            before.gpr[2] = 0;
+            before.gpr[3] = SLOT;
+
+            let actual = execute(&mut fixture, save, &before);
+            assert_eq!(actual, finish(&before, save.len()), "mask={mask}");
+            assert_eq!(fixture.read(SLOT + 512), mask, "xstate_bv mask={mask}");
+            let bytes = fixture.bytes();
+            let base = SLOT as usize;
+            let saved_mxcsr = u32::from_le_bytes(bytes[base + 24..base + 28].try_into().unwrap());
+            let saved_mask = u32::from_le_bytes(bytes[base + 28..base + 32].try_into().unwrap());
+            let expect_mxcsr = if mask & 6 != 0 { 0x5f80 } else { 0 };
+            let expect_mask = if mask & 6 != 0 { 0xffbf } else { 0 };
+            assert_eq!(
+                saved_mxcsr, expect_mxcsr,
+                "mxcsr mask={mask} save={save:02x?}"
+            );
+            assert_eq!(
+                saved_mask, expect_mask,
+                "mxcsr_mask mask={mask} save={save:02x?}"
+            );
+            assert!(
+                bytes[base + 520..base + 576].iter().all(|&b| b == 0x55),
+                "header bytes 520..575 clobbered for mask={mask} save={save:02x?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn xrstor_partial_rfbm_matrix_and_cvtss2si_rounding() {
+    for mask in 0u64..8 {
+        for bv in [0u64, 2, 4, 6] {
+            let mut fixture = Fixture::new(CAPACITY);
+            fixture.write_bytes(SLOT as usize, &[0; 1024]);
+            fixture.write_bytes(SLOT as usize + 24, &0x5f80u32.to_le_bytes());
+            fixture.write(SLOT + 512, bv);
+
+            let mut before = state(&fixture);
+            before.mxcsr = 0x3f80;
+            before.fpcr = Fixture::mxcsr_fpcr(before.fpcr, before.mxcsr);
+            before.q[0] = [0xaa; 16];
+            before.gpr[0] = mask;
+            before.gpr[2] = 0;
+            before.gpr[3] = SLOT;
+
+            let actual = execute(&mut fixture, &[0x0f, 0xae, 0x2b], &before);
+            let expect_mxcsr = if mask & 6 != 0 { 0x5f80 } else { 0x3f80 };
+            assert_eq!(actual.mxcsr, expect_mxcsr, "mask={mask} bv={bv}");
+            assert_eq!(
+                actual.fpcr,
+                Fixture::mxcsr_fpcr(before.fpcr, expect_mxcsr),
+                "fpcr mask={mask} bv={bv}"
+            );
+            if mask & 2 != 0 && bv & 2 == 0 {
+                assert_eq!(actual.q[0], [0; 16], "xmm0 init mask={mask} bv={bv}");
+            }
+        }
+    }
+
+    // 精确舍入下 XRSTOR 后执行 CVTSS2SI(1.25f32)：向上舍入 (0x5f80) 必须统一得 2。
+    let precise = target().with_x64_fast_round(crate::target::X64FastRound::Precise);
+    for (mask, bv) in [(2u64, 2u64), (4, 4), (7, 0)] {
+        let mut fixture = Fixture::new(CAPACITY);
+        fixture.write_bytes(SLOT as usize, &[0; 1024]);
+        fixture.write_bytes(SLOT as usize + 24, &0x5f80u32.to_le_bytes());
+        fixture.write(SLOT + 512, bv);
+        fixture.write_bytes(SLOT as usize + 1024, &1.25f32.to_le_bytes());
+        // xrstor [rbx]; cvtss2si ecx, [rsi]
+        let bytes = [0x0f, 0xae, 0x2b, 0xf3, 0x0f, 0x2d, 0x0e];
+        let code = fixture.publish(Fixture::artifact(PC, &bytes, precise));
+        let mut actual = state(&fixture);
+        actual.mxcsr = 0x3f80;
+        actual.fpcr = Fixture::mxcsr_fpcr(actual.fpcr, actual.mxcsr);
+        actual.gpr[0] = mask;
+        actual.gpr[2] = 0;
+        actual.gpr[3] = SLOT;
+        actual.gpr[6] = SLOT + 1024;
+        assert_eq!(
+            fixture.execute(&code, &mut actual),
+            Stop::Boundary(ExitKind::Fallthrough),
+            "mask={mask} bv={bv}"
+        );
+        // 1.25 非精确整数：精确舍入模式下 CVTSS2SI 置位 MXCSR.PE（bit 5 = 0x20）。
+        assert_eq!(actual.mxcsr, 0x5f80 | 0x20, "mask={mask} bv={bv}");
+        assert_eq!(actual.gpr[1], 2, "CVTSS2SI(1.25) mask={mask} bv={bv}");
+    }
+}
+
+#[test]
+fn xrstor_invalid_mxcsr_faults_gp_for_ymm_only_and_preserves_x87() {
+    for (mask, bv) in [(4u64, 0u64), (3, 3)] {
+        let mut fixture = Fixture::new(CAPACITY);
+        fixture.write_bytes(SLOT as usize, &[0; 1024]);
+        fixture.write_bytes(SLOT as usize, &0x027fu16.to_le_bytes());
+        fixture.write_bytes(SLOT as usize + 32, &[0x77; 10]);
+        // 设置保留位 bit 16（超出 MXCSR_MASK=0xffbf），须触发 #GP。
+        fixture.write_bytes(SLOT as usize + 24, &0x0001_1f80u32.to_le_bytes());
+        fixture.write(SLOT + 512, bv);
+
+        let code = fixture.code(PC, &[0x0f, 0xae, 0x2b]);
+        let mut before = state(&fixture);
+        before.x87_status = 0x037f | (0xffff_u64 << 32);
+        before.x87[0] = [0x11; 16];
+        before.gpr[0] = mask;
+        before.gpr[2] = 0;
+        before.gpr[3] = SLOT;
+        let mut actual = before.clone();
+
+        let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
+            panic!("invalid MXCSR did not raise #GP for mask={mask} bv={bv}");
+        };
+        assert_eq!(fault.signal(), libc::SIGSEGV, "mask={mask} bv={bv}");
+        assert_eq!(actual.pc, PC, "mask={mask} bv={bv}");
+        assert_eq!(actual.x87_status, before.x87_status, "x87_status mutated");
+        assert_eq!(actual.x87[0], before.x87[0], "x87 slot mutated");
+        assert_eq!(actual.mxcsr, before.mxcsr, "mxcsr mutated");
+    }
+}

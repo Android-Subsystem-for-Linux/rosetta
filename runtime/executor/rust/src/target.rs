@@ -291,6 +291,14 @@ impl Target {
             == 0
     }
 
+    pub const fn x64_supports_isa(self, isa: crate::ir::X64Isa) -> bool {
+        match isa {
+            crate::ir::X64Isa::Base => true,
+            crate::ir::X64Isa::Avx => self.x64_avx_enabled(),
+            crate::ir::X64Isa::Avx2 => self.x64_avx2_enabled(),
+        }
+    }
+
     /// guest 线性地址模型，与宿主 VA 宽度和窗口容量无关。
     pub const fn with_x64_address_width(mut self, width: X64AddressWidth) -> Self {
         self.x64_address_width = Some(width);

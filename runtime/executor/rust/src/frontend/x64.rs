@@ -95,6 +95,7 @@ fn decode_with_extra_length(
     Ok(Instruction {
         pc,
         length: decoder.length(),
+        x64_isa: decoder.vector.isa,
         operation: decoder.vector_operation(operation),
     })
 }

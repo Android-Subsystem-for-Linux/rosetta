@@ -2,7 +2,7 @@
 mod table;
 
 use super::*;
-use table::{avx_legacy, is_vex_128_only, is_vex_256_only, is_vex_lig};
+use table::{VexTier, avx_legacy, is_vex_128_only, is_vex_256_only, is_vex_lig};
 
 #[derive(Clone, Copy)]
 pub(super) struct VectorEncoding {
@@ -12,6 +12,7 @@ pub(super) struct VectorEncoding {
     pub immediate: Option<u8>,
     pub vex: bool,
     pub wide: bool,
+    pub isa: X64Isa,
 }
 
 impl VectorEncoding {
@@ -39,13 +40,80 @@ impl VectorEncoding {
             || super::fma::is_fma(original);
         let wide = vex && instruction.prefixes.vex_l() && !is_vex_lig(original);
         let inputs = count - u8::from(immediate.is_some());
+        let right = if vex && inputs >= 3 { 2 } else { 1 };
+        let isa = Self::required_isa(
+            original,
+            mapped.map(|(_, tier)| tier),
+            wide,
+            instruction,
+            right,
+        );
         Self {
-            opcode: mapped.unwrap_or(original),
+            opcode: mapped.map_or(original, |(opcode, _)| opcode),
             left: u8::from(vex),
-            right: if vex && inputs >= 3 { 2 } else { 1 },
+            right,
             immediate,
             vex,
             wide,
+            isa,
+        }
+    }
+
+    fn required_isa(
+        original: Opcode,
+        tier: Option<VexTier>,
+        wide: bool,
+        instruction: &Decoded,
+        right: u8,
+    ) -> X64Isa {
+        if let Some(tier) = tier {
+            return match tier {
+                VexTier::Avx => X64Isa::Avx,
+                VexTier::Avx2 => X64Isa::Avx2,
+                VexTier::Avx2Wide => {
+                    if wide {
+                        X64Isa::Avx2
+                    } else {
+                        X64Isa::Avx
+                    }
+                }
+                VexTier::Avx2Reg => {
+                    if instruction.operand(right).is_memory() {
+                        X64Isa::Avx
+                    } else {
+                        X64Isa::Avx2
+                    }
+                }
+            };
+        }
+        if super::fma::is_fma(original)
+            || matches!(
+                original,
+                Opcode::VGATHERDPS
+                    | Opcode::VGATHERDPD
+                    | Opcode::VGATHERQPS
+                    | Opcode::VGATHERQPD
+                    | Opcode::VPGATHERDD
+                    | Opcode::VPGATHERDQ
+                    | Opcode::VPGATHERQD
+                    | Opcode::VPGATHERQQ
+            )
+        {
+            X64Isa::Avx2
+        } else if matches!(
+            original,
+            Opcode::VPERMILPS
+                | Opcode::VPERMILPD
+                | Opcode::VZEROUPPER
+                | Opcode::VZEROALL
+                | Opcode::XSAVE
+                | Opcode::XSAVEOPT
+                | Opcode::XRSTOR
+                | Opcode::XGETBV
+        ) {
+            X64Isa::Avx
+        } else {
+            X64Isa::Base
         }
     }
 }

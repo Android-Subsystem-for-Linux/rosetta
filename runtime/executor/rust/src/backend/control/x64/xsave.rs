@@ -12,13 +12,7 @@ impl Compiler {
         wide: bool,
         address: Address,
     ) -> Result<(), CompileError> {
-        if !self.x64_avx_enabled {
-            return self.exit(
-                ExitKind::UndefinedInstruction,
-                Value::Immediate(instruction.pc),
-                instruction.length,
-            );
-        }
+        debug_assert!(self.x64_avx_enabled);
         self.xsave_mask()?;
         if self.is_soft_mmu(instruction.pc) {
             if !self.x64_guest_address(instruction, address, IMAGE_BYTES)? {
@@ -45,13 +39,7 @@ impl Compiler {
         &mut self,
         instruction: &Instruction,
     ) -> Result<(), CompileError> {
-        if !self.x64_avx_enabled {
-            return self.exit(
-                ExitKind::UndefinedInstruction,
-                Value::Immediate(instruction.pc),
-                instruction.length,
-            );
-        }
+        debug_assert!(self.x64_avx_enabled);
         let register = self.read(Value::Register(Register::Gpr(1)), 16)?;
         let fault = self.x64_fault_label(instruction, ExitKind::X64GeneralProtection);
         // XGETBV 按 Intel SDM 只校验 32 位 ECX（忽略 RCX 高 32 位脏值）。
@@ -76,13 +64,18 @@ impl Compiler {
 
     fn xsave_features(&mut self, instruction: &Instruction, wide: bool) {
         let no_x87 = self.code.new_dynamic_label();
+        let no_mxcsr = self.code.new_dynamic_label();
         let no_sse = self.code.new_dynamic_label();
         let no_ymm = self.code.new_dynamic_label();
         dynasm!(self.code; .arch aarch64; tbz x24, 0, =>no_x87);
         self.fx_save_x87(instruction, wide);
         self.code.dynamic_label(no_x87);
+        // Intel SDM Vol. 1 §13.7.1：标准格式下 RFBM[1] 或 RFBM[2] 置位均须保存 MXCSR/MXCSR_MASK。
+        dynasm!(self.code; .arch aarch64; and x16, x24, 6; cbz x16, =>no_mxcsr);
+        self.fx_save_mxcsr(instruction);
+        self.code.dynamic_label(no_mxcsr);
         dynasm!(self.code; .arch aarch64; tbz x24, 1, =>no_sse);
-        self.fx_save_sse(instruction);
+        self.fx_save_xmm(instruction);
         self.code.dynamic_label(no_sse);
         dynasm!(self.code; .arch aarch64; tbz x24, 2, =>no_ymm);
         self.xsave_ymm(instruction);
@@ -90,14 +83,11 @@ impl Compiler {
     }
 
     fn xsave_header(&mut self, instruction: &Instruction) {
-        // Intel SDM Vol. 1 §13.7：保留不在 RFBM 中的 XSTATE_BV 位（old & !rfbm | rfbm == old | rfbm）。
+        // Intel SDM Vol. 1 §13.7：标准 XSAVE/XSAVEOPT 仅更新 XSTATE_BV（old | rfbm），
+        // 保留不在 RFBM 中的 XSTATE_BV 位且不得修改字节 520..575（XCOMP_BV 与保留区）。
         self.fx_read(instruction, 512, 8);
         dynasm!(self.code; .arch aarch64; orr x16, x16, x24);
         self.fx_store(instruction, 512, 8);
-        for offset in [520, 528, 536, 544, 552, 560, 568] {
-            dynasm!(self.code; .arch aarch64; mov x16, xzr);
-            self.fx_store(instruction, offset, 8);
-        }
     }
 
     fn xsave_validate_image(&mut self, instruction: &Instruction) {
@@ -116,6 +106,13 @@ impl Compiler {
     }
 
     fn xsave_restore_features(&mut self, instruction: &Instruction, wide: bool) {
+        // Intel SDM Vol. 1 §13.8.1：标准格式 XRSTOR 在 RFBM[1] 或 RFBM[2] 置位时
+        // 无论 XSTATE_BV[1..2] 取何值均须先校验并加载 MXCSR（在修改 x87/XMM/YMM 之前
+        // 校验保留位，确保非法 MXCSR 触发 #GP 时不污染 x87 现场）。
+        let no_mxcsr = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; and x16, x24, 6; cbz x16, =>no_mxcsr);
+        self.fx_restore_mxcsr(instruction);
+        self.code.dynamic_label(no_mxcsr);
         for bit in 0..3 {
             let initialize = self.code.new_dynamic_label();
             let load = self.code.new_dynamic_label();
@@ -128,13 +125,13 @@ impl Compiler {
             );
             match bit {
                 0 => self.xsave_init_x87(),
-                1 => self.xsave_init_sse(),
+                1 => self.xsave_init_xmm(),
                 _ => self.xsave_init_ymm(),
             }
             dynasm!(self.code; .arch aarch64; b =>done; =>load);
             match bit {
                 0 => self.fx_restore_x87(instruction, wide),
-                1 => self.fx_restore_sse(instruction),
+                1 => self.fx_restore_xmm(instruction),
                 _ => self.xsave_restore_ymm(instruction),
             }
             self.code.dynamic_label(done);
@@ -178,10 +175,7 @@ impl Compiler {
         }
     }
 
-    fn xsave_init_sse(&mut self) {
-        self.constant(16, 0x1f80);
-        self.store64(16, Frame::MXCSR);
-        self.x64_mxcsr_apply();
+    fn xsave_init_xmm(&mut self) {
         let count = if self.isa == Isa::X86 { 8u32 } else { 16u32 };
         for index in 0..count {
             self.code

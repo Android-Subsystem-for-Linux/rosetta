@@ -69,6 +69,7 @@ impl Scanner {
         Instruction {
             pc,
             length: 4,
+            x64_isa: crate::ir::X64Isa::Base,
             operation: Operation::Exit {
                 kind: if matches!(error, DecodeError::Invalid { .. }) {
                     ExitKind::UndefinedInstruction
