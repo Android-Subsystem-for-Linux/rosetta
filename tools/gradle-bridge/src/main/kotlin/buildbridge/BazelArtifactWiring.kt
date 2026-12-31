@@ -28,6 +28,7 @@ internal object BazelArtifactWiring {
         workspaceDir: File,
         bazelExe: File,
         versions: AndroidVersions,
+        appVersion: AppVersion,
         ext: BazelIdeExtension,
     ) {
         val components = project.extensions.getByType(
@@ -43,6 +44,7 @@ internal object BazelArtifactWiring {
                     workspaceDir,
                     bazelExe,
                     versions,
+                    appVersion,
                     "bazelBuild${cap}Apk",
                     target,
                     variant.applicationId,
@@ -70,6 +72,7 @@ internal object BazelArtifactWiring {
                     workspaceDir,
                     bazelExe,
                     versions,
+                    appVersion,
                     "bazelBuild${cap}Bundle",
                     target,
                     variant.applicationId,
@@ -95,6 +98,7 @@ internal object BazelArtifactWiring {
                     workspaceDir,
                     bazelExe,
                     versions,
+                    appVersion,
                     "bazelBuild${cap}Apk",
                     testTarget,
                     androidTest.applicationId,
@@ -122,6 +126,7 @@ internal object BazelArtifactWiring {
         workspaceDir: File,
         bazelExe: File,
         versions: AndroidVersions,
+        appVersion: AppVersion,
         taskName: String,
         bazelTarget: String,
         appId: Provider<String>,
@@ -134,6 +139,7 @@ internal object BazelArtifactWiring {
             workspaceDir,
             bazelExe,
             versions,
+            appVersion,
             bazelTarget,
             appId,
             variantName,
@@ -148,6 +154,7 @@ internal object BazelArtifactWiring {
         workspaceDir: File,
         bazelExe: File,
         versions: AndroidVersions,
+        appVersion: AppVersion,
         taskName: String,
         bazelTarget: String,
         appId: Provider<String>,
@@ -160,6 +167,7 @@ internal object BazelArtifactWiring {
             workspaceDir,
             bazelExe,
             versions,
+            appVersion,
             bazelTarget,
             appId,
             variantName,
@@ -178,6 +186,7 @@ internal object BazelArtifactWiring {
         workspaceDir: File,
         bazelExe: File,
         versions: AndroidVersions,
+        appVersion: AppVersion,
         bazelTarget: String,
         appId: Provider<String>,
         variantName: String,
@@ -192,6 +201,8 @@ internal object BazelArtifactWiring {
         this.variantName.set(variantName)
         ndkVersion.set(versions.ndkVersion)
         minSdk.set(versions.minSdk)
+        versionCode.set(appVersion.versionCode)
+        versionName.set(appVersion.versionName)
         redirectFilePath.set("")
         ideExportDirPath.set(ideExportDir)
         signingStoreFile.set(signing.storeFile)

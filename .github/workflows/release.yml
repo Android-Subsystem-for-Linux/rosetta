@@ -1,0 +1,376 @@
+# 正式发布流水线：校验附注标签与 app/version.bzl 单源一致、运行 Release 审计与 --stamp 构建、
+# 在构建后由 runner 本机使用发布密钥重签全部 15 个 APK 与 14 模块 AAB（密钥绝不进入 RBE），
+# 生成 SHA256SUMS.txt 并发布到 GitHub Releases。
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "已有附注发布标签（例如 v2027.01.01-alpha.1）"
+        required: true
+        type: string
+      draft:
+        description: "创建为 Draft Release（不立即公开）"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: 构建、重签并发布 Rosetta Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: 解析发布标签并预检密钥与防重
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          REF_NAME: ${{ github.ref_name }}
+          ROSETTA_SIGNING_KEYSTORE_B64: ${{ secrets.ROSETTA_SIGNING_KEYSTORE_B64 }}
+          ROSETTA_SIGNING_STORE_PASSWORD: ${{ secrets.ROSETTA_SIGNING_STORE_PASSWORD }}
+          ROSETTA_SIGNING_KEY_ALIAS: ${{ secrets.ROSETTA_SIGNING_KEY_ALIAS }}
+          ROSETTA_SIGNING_KEY_PASSWORD: ${{ secrets.ROSETTA_SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            tag="$INPUT_TAG"
+            draft="$INPUT_DRAFT"
+          else
+            tag="$REF_NAME"
+            draft="false"
+          fi
+
+          if [[ ! "$tag" =~ ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Invalid CalVer release tag '${tag}' (expected vYYYY.0M.0D[.N][-channel.N])"
+            exit 1
+          fi
+
+          for secret_var in \
+            ROSETTA_SIGNING_KEYSTORE_B64 \
+            ROSETTA_SIGNING_STORE_PASSWORD \
+            ROSETTA_SIGNING_KEY_ALIAS \
+            ROSETTA_SIGNING_KEY_PASSWORD; do
+            if [[ -z "${!secret_var:-}" ]]; then
+              echo "::error::Missing required signing secret: ${secret_var}"
+              exit 1
+            fi
+          done
+
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::GitHub Release '${tag}' already exists; refusing to overwrite."
+            exit 1
+          fi
+
+          version="${tag#v}"
+          prerelease="false"
+          if [[ "$tag" == *-* ]]; then
+            prerelease="true"
+          fi
+
+          {
+            echo "tag=${tag}"
+            echo "version=${version}"
+            echo "prerelease=${prerelease}"
+            echo "draft=${draft}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag=${tag} version=${version} prerelease=${prerelease} draft=${draft}"
+
+      - name: 释放构建磁盘空间
+        if: runner.environment == 'github-hosted'
+        run: |
+          df -h /
+          sudo rm -rf -- /usr/share/dotnet /usr/share/swift /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go \
+            /opt/hostedtoolcache/Python /opt/hostedtoolcache/node \
+            /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/PyPy \
+            /usr/share/miniconda /usr/local/share/boost \
+            /usr/local/share/powershell /opt/microsoft/powershell \
+            "$ANDROID_HOME/emulator" "$ANDROID_HOME/system-images"
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.meta.outputs.tag }}
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: 校验附注标签与 app/version.bzl 单源一致
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          EXPECTED_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag_type=$(git cat-file -t "refs/tags/${TAG}")
+          if [[ "$tag_type" != "tag" ]]; then
+            echo "::error::Tag '${TAG}' must be an annotated tag (got '${tag_type}') so devtools stamps it via git describe."
+            exit 1
+          fi
+
+          version_name=$(sed -n 's/^APP_VERSION_NAME = "\([^"]*\)".*/\1/p' app/version.bzl)
+          version_code=$(sed -n 's/^APP_VERSION_CODE = \([0-9][0-9]*\).*/\1/p' app/version.bzl)
+          if [[ -z "$version_name" || -z "$version_code" ]]; then
+            echo "::error::Failed to parse APP_VERSION_NAME / APP_VERSION_CODE from app/version.bzl"
+            exit 1
+          fi
+          if [[ "$version_name" != "$EXPECTED_VERSION" ]]; then
+            echo "::error::Tag '${TAG}' does not match app/version.bzl APP_VERSION_NAME='${version_name}'"
+            exit 1
+          fi
+          if [[ -n "$(git status --porcelain)" ]]; then
+            echo "::error::Working tree is dirty before build"
+            exit 1
+          fi
+          echo "Verified annotated tag ${TAG} matches app/version.bzl (${version_name}, versionCode=${version_code})"
+
+      - name: 取 moby 的版本标签与提交历史
+        working-directory: 3rdparty/moby
+        shell: bash
+        run: |
+          depth=()
+          if [[ $(git rev-parse --is-shallow-repository) == true ]]; then depth=(--unshallow); fi
+          git fetch "${depth[@]}" --no-tags origin "$(git rev-parse HEAD)" 'refs/tags/docker-v*:refs/tags/docker-v*'
+          git describe --tags --match 'docker-v*' --abbrev=0
+
+      - name: 缓存 Bazel 仓库缓存
+        id: bazel-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/bazel-repo
+          key: bazel-repo-${{ runner.os }}-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock', 'bazel/toolchains/android_versions.bzl') }}
+          restore-keys: |
+            bazel-repo-${{ runner.os }}-
+
+      - name: 配置 Bazel 缓存与 RBE
+        id: bazel-rbe
+        env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+          BAZEL_REMOTE_CACHE: ${{ vars.BAZEL_REMOTE_CACHE }}
+        run: |
+          mkdir -p "$HOME/.cache/bazel-repo"
+          {
+            echo "common --repository_cache=$HOME/.cache/bazel-repo"
+            if [[ -n "${BUILDBUDDY_API_KEY:-}" ]]; then
+              echo "build --config=rbe"
+              echo "build --remote_download_outputs=minimal"
+              echo "build --remote_header=x-buildbuddy-api-key=${BUILDBUDDY_API_KEY}"
+              echo "build --bes_header=x-buildbuddy-api-key=${BUILDBUDDY_API_KEY}"
+              echo "build --build_metadata=ROLE=RELEASE"
+              echo "build --build_metadata=REPO_URL=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+              echo "build --build_metadata=COMMIT_SHA=$(git rev-parse HEAD)"
+              echo "build --build_metadata=BRANCH_NAME=${{ steps.meta.outputs.tag }}"
+              echo "build --remote_upload_local_results=false"
+            elif [[ -n "${BAZEL_REMOTE_CACHE:-}" ]]; then
+              echo "common --remote_cache=${BAZEL_REMOTE_CACHE}"
+              echo "common --remote_upload_local_results=false"
+            fi
+          } > .bazelrc.user
+          chmod 600 .bazelrc.user
+          if [[ -n "${BUILDBUDDY_API_KEY:-}" ]]; then
+            echo "rbe=true" >> "$GITHUB_OUTPUT"
+            echo "Bazel execution mode: BuildBuddy RBE (rbe_linux_x86_64)"
+          elif [[ -n "${BAZEL_REMOTE_CACHE:-}" ]]; then
+            echo "rbe=false" >> "$GITHUB_OUTPUT"
+            echo "Bazel execution mode: local runner + remote cache"
+          else
+            echo "rbe=false" >> "$GITHUB_OUTPUT"
+            echo "Bazel execution mode: local runner"
+          fi
+          bazel --version
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: 安装 Android SDK 平台、Build-Tools 与 NDK（仅本地模式需要）
+        if: steps.bazel-rbe.outputs.rbe != 'true'
+        run: |
+          versions=bazel/toolchains/android_versions.bzl
+          ndk=$(sed -n 's/^ANDROID_NDK_VERSION = "\(.*\)"/\1/p' "$versions")
+          sdk_full=$(sed -n 's/^ANDROID_COMPILE_SDK_FULL = "\(.*\)"/\1/p' "$versions")
+          build_tools=$(sed -n 's/^ANDROID_BUILD_TOOLS_VERSION = "\(.*\)"/\1/p' "$versions")
+          platform="android-${sdk_full}"
+          if [[ "$RUNNER_ENVIRONMENT" == 'github-hosted' ]]; then
+            find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 ! -name "$ndk" -exec rm -rf -- {} +
+            find "$ANDROID_HOME/platforms" -mindepth 1 -maxdepth 1 ! -name "$platform" -exec rm -rf -- {} +
+            find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 ! -name "$build_tools" -exec rm -rf -- {} +
+          fi
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;$ndk" "platforms;$platform" "build-tools;$build_tools"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
+          df -h .
+
+      - name: 运行 Release 审计门禁并构建全部发布产物
+        run: |
+          set -euo pipefail
+          mapfile -t audit_tests < <(bazel query 'filter("^//app:rosetta_release.*_audit_test$", //app:all)')
+          if [[ ${#audit_tests[@]} -eq 0 ]]; then
+            echo "::error::No release audit tests matched under //app:all"
+            exit 1
+          fi
+          echo "Running ${#audit_tests[@]} release audit tests..."
+          bazel test --build_tests_only --test_output=errors "${audit_tests[@]}"
+
+          bazel build --stamp --remote_download_outputs=toplevel \
+            //app:rosetta_release \
+            //app:rosetta_release_splits \
+            //app:rosetta_release_aab \
+            //devtools/python/cli:devtools \
+            //tools/apk-packer:apk_resigner_deploy.jar \
+            //tools/apk-packer:bundletool_runner_deploy.jar
+
+      - name: 本机重签全部 APK/AAB、独立验签并生成 SHA256SUMS.txt
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          ROSETTA_SIGNING_KEYSTORE_B64: ${{ secrets.ROSETTA_SIGNING_KEYSTORE_B64 }}
+          ROSETTA_SIGNING_STORE_PASSWORD: ${{ secrets.ROSETTA_SIGNING_STORE_PASSWORD }}
+          ROSETTA_SIGNING_KEY_ALIAS: ${{ secrets.ROSETTA_SIGNING_KEY_ALIAS }}
+          ROSETTA_SIGNING_KEY_PASSWORD: ${{ secrets.ROSETTA_SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          dist_dir="${RUNNER_TEMP}/rosetta-release-dist"
+          keystore_path="${RUNNER_TEMP}/rosetta-release.p12"
+          sums_tmp="${RUNNER_TEMP}/SHA256SUMS.txt"
+          rm -rf "$dist_dir" "$keystore_path" "$sums_tmp"
+          mkdir -p "$dist_dir"
+          trap 'rm -f "$keystore_path" "$sums_tmp"' EXIT
+
+          (
+            umask 077
+            printf '%s' "$ROSETTA_SIGNING_KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$keystore_path"
+          )
+          chmod 600 "$keystore_path"
+
+          min_sdk=$(sed -n 's/^ANDROID_MIN_SDK = \([0-9][0-9]*\).*/\1/p' bazel/toolchains/android_versions.bzl)
+          if [[ -z "$min_sdk" ]]; then
+            echo "::error::Failed to parse ANDROID_MIN_SDK from bazel/toolchains/android_versions.bzl"
+            exit 1
+          fi
+
+          resigner_jar="bazel-bin/tools/apk-packer/apk_resigner_deploy.jar"
+          bundletool_jar="bazel-bin/tools/apk-packer/bundletool_runner_deploy.jar"
+          mono_in="bazel-bin/app/outputs/apk/release/rosetta-release.apk"
+          base_in="bazel-bin/app/outputs/apk/release/splits/rosetta-release-base.apk"
+          aab_in="bazel-bin/app/outputs/bundle/release/rosetta-release.aab"
+          devtools_in="bazel-bin/devtools/python/cli/devtools"
+
+          shopt -s nullglob
+          split_ins=(bazel-bin/app/outputs/apk/release/splits/rosetta-release-split-*.apk)
+          shopt -u nullglob
+          if [[ ${#split_ins[@]} -eq 0 ]]; then
+            echo "::error::No release split APKs found under bazel-bin/app/outputs/apk/release/splits/"
+            exit 1
+          fi
+
+          mono_out="${dist_dir}/rosetta-${VERSION}-arm64-v8a-release.apk"
+          base_out="${dist_dir}/rosetta-${VERSION}-arm64-v8a-base.apk"
+          aab_out="${dist_dir}/rosetta-${VERSION}-release.aab"
+          devtools_out="${dist_dir}/devtools-${VERSION}"
+
+          sign_args=(
+            --keystore "$keystore_path"
+            --key-alias "$ROSETTA_SIGNING_KEY_ALIAS"
+            --store-pass-env ROSETTA_SIGNING_STORE_PASSWORD
+            --key-pass-env ROSETTA_SIGNING_KEY_PASSWORD
+            --min-sdk "$min_sdk"
+            --apk "${mono_in}=${mono_out}"
+            --apk "${base_in}=${base_out}"
+            --aab "${aab_in}=${aab_out}"
+          )
+          split_outs=()
+          for split_in in "${split_ins[@]}"; do
+            split_file=$(basename "$split_in")
+            split_name="${split_file#rosetta-release-split-}"
+            split_name="${split_name%.apk}"
+            split_out="${dist_dir}/rosetta-${VERSION}-arm64-v8a-split-${split_name}.apk"
+            sign_args+=(--apk "${split_in}=${split_out}")
+            split_outs+=("$split_out")
+          done
+
+          java -jar "$resigner_jar" "${sign_args[@]}"
+          rm -f "$keystore_path"
+
+          # 独立校验证书签名与 AAB 结构（自签名证书不加 -strict，严格单证书指纹已由 apk_resigner 校验）
+          js_out=$(jarsigner -J-Duser.language=en -J-Duser.country=US -verify "$aab_out")
+          echo "$js_out"
+          grep -Fq "jar verified." <<< "$js_out"
+          java -jar "$bundletool_jar" validate --bundle="$aab_out"
+
+          # 拷贝并冒烟验证已 --stamp 的跨平台 Fat APE CLI
+          cp "$devtools_in" "$devtools_out"
+          chmod 755 "$devtools_out"
+          dt_ver=$(/bin/sh "$devtools_out" runsc --version)
+          echo "$dt_ver"
+          dt_first_line="${dt_ver%%$'\n'*}"
+          if [[ "$dt_first_line" != "runsc version asl ${TAG}" ]]; then
+            echo "::error::Unexpected devtools version line: '${dt_first_line}' (expected 'runsc version asl ${TAG}')"
+            exit 1
+          fi
+
+          # 断言全部预期产物存在且非空，生成并复核 SHA256SUMS.txt
+          for artifact in "$mono_out" "$base_out" "${split_outs[@]}" "$aab_out" "$devtools_out"; do
+            test -s "$artifact"
+          done
+          (
+            cd "$dist_dir"
+            LC_ALL=C sha256sum -- * > "$sums_tmp"
+          )
+          mv "$sums_tmp" "${dist_dir}/SHA256SUMS.txt"
+          (
+            cd "$dist_dir"
+            sha256sum -c SHA256SUMS.txt
+          )
+          ls -lh "$dist_dir"
+
+      - name: 发布 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          DRAFT: ${{ steps.meta.outputs.draft }}
+        run: |
+          set -euo pipefail
+          dist_dir="${RUNNER_TEMP}/rosetta-release-dist"
+          shopt -s nullglob
+          assets=("${dist_dir}"/*)
+          shopt -u nullglob
+          if [[ ${#assets[@]} -eq 0 ]]; then
+            echo "::error::No release assets staged in ${dist_dir}"
+            exit 1
+          fi
+
+          args=(
+            release create "$TAG"
+            --repo "$GITHUB_REPOSITORY"
+            --title "Rosetta ${TAG}"
+            --verify-tag
+            --generate-notes
+          )
+          if [[ "$PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          if [[ "$DRAFT" == "true" ]]; then
+            args+=(--draft)
+          fi
+          gh "${args[@]}" "${assets[@]}"
+
+      - name: 停止 Bazel 服务以备缓存归档
+        if: runner.environment == 'github-hosted' && steps.bazel-cache.outputs.cache-hit != 'true'
+        run: bazel shutdown

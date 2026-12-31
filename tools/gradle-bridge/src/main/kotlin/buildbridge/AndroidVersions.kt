@@ -54,19 +54,21 @@ internal data class AndroidVersions(
             }
         }
 
-        private fun readString(text: String, key: String, file: File): String =
-            Regex("""^$key\s*=\s*"([^"]+)"""", RegexOption.MULTILINE)
+        internal fun readString(text: String, key: String, file: File): String =
+            Regex("""^$key\s*=\s*"([^"]+)"(?:\s*(?:#.*)?)?\r?$""", RegexOption.MULTILINE)
                 .find(text)
                 ?.groupValues
                 ?.get(1)
                 ?: error("Missing $key in ${file.absolutePath}")
 
-        private fun readInt(text: String, key: String, file: File): Int =
-            Regex("""^$key\s*=\s*(\d+)""", RegexOption.MULTILINE)
+        internal fun readInt(text: String, key: String, file: File): Int {
+            val raw = Regex("""^$key\s*=\s*(\d+)(?:\s*(?:#.*)?)?\r?$""", RegexOption.MULTILINE)
                 .find(text)
                 ?.groupValues
                 ?.get(1)
-                ?.toInt()
                 ?: error("Missing integer $key in ${file.absolutePath}")
+            return raw.toIntOrNull()
+                ?: error("Invalid 32-bit integer $key ($raw) in ${file.absolutePath}")
+        }
     }
 }

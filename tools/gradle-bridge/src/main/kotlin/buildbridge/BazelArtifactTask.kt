@@ -43,6 +43,12 @@ abstract class BazelArtifactTask : DefaultTask() {
     abstract val minSdk: Property<Int>
 
     @get:Input
+    abstract val versionCode: Property<Int>
+
+    @get:Input
+    abstract val versionName: Property<String>
+
+    @get:Input
     abstract val redirectFilePath: Property<String>
 
     @get:Input
@@ -115,8 +121,8 @@ abstract class BazelArtifactTask : DefaultTask() {
             "attributes" to emptyList<Any>(),
         )
         if (includeVersionInfo) {
-            element["versionCode"] = 1
-            element["versionName"] = "1.0"
+            element["versionCode"] = versionCode.get()
+            element["versionName"] = versionName.get()
         }
         element["outputFile"] = outputFile
         val metadata = linkedMapOf<String, Any>(

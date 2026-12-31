@@ -17,3 +17,11 @@ java_binary(
         "@build_tools_maven//:com_android_tools_build_bundletool",
     ],
 )
+
+java_binary(
+    name = "apk_resigner",
+    main_class = "buildtools.apk.ApkResignerMain",
+    runtime_deps = [
+        "//tools/apk-packer/zip-support:zip_support",
+    ],
+)

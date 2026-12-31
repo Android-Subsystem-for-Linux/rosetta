@@ -130,6 +130,12 @@ bazel run --config=local //tests/device -- baseline-profile --serial <序列号>
 - **绝不打进单体 APK 的 5 个分包（`include_in_monolithic = False`）**：3 个纯原生开源 Vulkan 驱动分包（`feature_deps = []`、`android:hasCode="false"`、不含 DEX）和 2 个专有厂商 NPU 分包（`inference_qnn`、`inference_neuropilot`）只能随 Split APK 或 AAB 下发，严禁进入单体 APK，由 `forbidden_monolithic_entries` 门禁自动拦截。
 - **全量 16 KiB 对齐与 API 29 审计**：所有 `.so`（包括按 16 KiB ELF64 封装的 `libasl.erofs.*.so`）都要通过基于 `pyelftools` 实现的 `android_elf_audit` 检查，确保 `PT_LOAD` 满足 16 KiB 页对齐、不含会导致 Bionic `dlopen` 报错的 `DF_STATIC_TLS`，且引用的系统符号全部在 API 29 范围内（见[质量检查](quality.md#二进制apkaab-与依赖审计)）。
 
+### 版本单源与发布流水线
+
+- **版本单一来源（[`app/version.bzl`](../../app/version.bzl)）**：应用版本集中声明在 `app/version.bzl`——`APP_VERSION_NAME` 采用不带 `v` 前缀的 CalVer（`YYYY.0M.0D[-channel.N]`，WebUI 自行渲染 `v{version} ({code})`），`APP_VERSION_CODE` 为 9 位整数 `YYYYMMDD` 加当日修订号 `0..9`。`app/BUILD.bazel` 与 Gradle IDE 桥接（`settings.gradle.kts` / `tools/gradle-bridge/`）共同读取该文件，不再分散硬编码；对应的 Git 发布标签统一使用附注标签（`git tag -a v<APP_VERSION_NAME>`），以便 `bazel/status/workspace_status.sh` 在 `--stamp` 时将标签号写入 `devtools`。
+- **构建后本机/CI 重签（`//tools/apk-packer:apk_resigner`）**：Bazel 在 RBE 上始终只用调试签名完成打包，**发布私钥绝不进入仓库、Bazel action 或 RBE**。构建结束后，在宿主机或 CI runner 上使用纯 JVM 的 `//tools/apk-packer:apk_resigner_deploy.jar`（复用 `apksig`，无需安装 Android SDK）读取环境变量密码完成一次重签与自验：单体 APK、`base` 与全部 13 个 Split APK 统一启用 v2+v3 签名（禁用 v1，保留并逐项校验 16 KiB `.so` 页对齐与证书 SHA-256 一致），14 模块 AAB 剥离旧调试签名并改用同一发布证书做 v1 JAR 签名。
+- **密钥存放与 GitHub Actions 发布**：本机发布密钥库保存在仓库外的 `~/.config/rosetta/rosetta-release.p12`（`chmod 600`）；CI 发布由 [`.github/workflows/release.yml`](../../.github/workflows/release.yml) 响应 `v*` 标签推送或 `workflow_dispatch` 触发，依赖 4 个仓库 Secret（`ROSETTA_SIGNING_KEYSTORE_B64`、`ROSETTA_SIGNING_STORE_PASSWORD`、`ROSETTA_SIGNING_KEY_ALIAS`、`ROSETTA_SIGNING_KEY_PASSWORD`）。流水线会预检附注标签与 `app/version.bzl` 一致且不覆盖已有 Release，跑完 `rosetta_release*_audit_test` 并 `--stamp` 构建产物，重签后额外用 `jarsigner -verify`、`bundletool validate` 与 `devtools runsc --version` 复核，生成 `SHA256SUMS.txt` 并发布全部 17 个构建产物（含校验文件共 18 个文件，含 `-` 后缀的标签自动标记为 Pre-release）。
+
 ---
 
 ## 零落盘生成物与贡献许可

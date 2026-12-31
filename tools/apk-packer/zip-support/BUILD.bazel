@@ -6,7 +6,10 @@ package(default_visibility = ["//visibility:public"])
 
 kt_jvm_library(
     name = "zip_support",
-    srcs = ["src/main/kotlin/buildtools/apk/ApkZipSupport.kt"],
+    srcs = [
+        "src/main/kotlin/buildtools/apk/ApkResignerMain.kt",
+        "src/main/kotlin/buildtools/apk/ApkZipSupport.kt",
+    ],
     deps = [
         "//tools/bridge-common:bridge_common",
         "@build_tools_maven//:com_android_tools_build_apksig",
@@ -34,6 +37,7 @@ java_test(
 filegroup(
     name = "kt_srcs",
     srcs = [
+        "src/main/kotlin/buildtools/apk/ApkResignerMain.kt",
         "src/main/kotlin/buildtools/apk/ApkZipSupport.kt",
         "src/test/kotlin/buildtools/apk/ApkZipSupportTest.kt",
     ],

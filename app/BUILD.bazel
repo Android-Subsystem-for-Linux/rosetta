@@ -15,12 +15,18 @@ load(
     "FEATURE_SPLITS",
     "SPLIT_AGGREGATES",
 )
+load(":version.bzl", "APP_VERSION_CODE", "APP_VERSION_NAME")
 
 package(default_visibility = ["//visibility:private"])
 
 exports_files(
     ["packaging.bzl"],
     visibility = ["//tests/device:__pkg__"],
+)
+
+exports_files(
+    ["version.bzl"],
+    visibility = ["//visibility:public"],
 )
 
 # Pure manifest-only permission aggregation from optional feature modules so base APK keeps
@@ -125,8 +131,8 @@ _MANIFEST_VALUES = {
     "applicationId": "com.github.asl.rosetta",
     "minSdkVersion": str(ANDROID_MIN_SDK),
     "targetSdkVersion": str(ANDROID_TARGET_SDK),
-    "versionCode": "1",
-    "versionName": "1.0",
+    "versionCode": str(APP_VERSION_CODE),
+    "versionName": APP_VERSION_NAME,
 }
 
 _APP_BASE_PACK_DEPS = [

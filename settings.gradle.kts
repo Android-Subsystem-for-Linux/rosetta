@@ -19,6 +19,7 @@ plugins {
 
 bazelIde.configure {
     versionsFile = "bazel/toolchains/android_versions.bzl"
+    appVersionFile = "app/version.bzl"
     aspect = "//bazel/ide:project_info.bzl%ide_project_info_aspect"
     appPackage = "app/base"
     applicationId = "com.github.asl.rosetta"

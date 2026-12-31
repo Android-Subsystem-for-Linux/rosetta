@@ -34,6 +34,7 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
     private fun applyConfiguration(settings: Settings, ext: BazelIdeExtension) {
         val workspaceDir = settings.rootDir
         val versions = AndroidVersions.load(File(workspaceDir, ext.versionsFile))
+        val appVersion = AppVersion.load(File(workspaceDir, ext.appVersionFile))
         val bazelExe = BazelBootstrap.resolve(settings, workspaceDir)
         val syncModel = BazelIdeSync.syncOrLoad(settings, workspaceDir, bazelExe, versions, ext)
         val modulesByPath = syncModel.modules.associateBy { it.gradlePath }
@@ -56,7 +57,7 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
                 return@beforeProject
             }
             val mod = modulesByPath[path] ?: return@beforeProject
-            configureModule(this, workspaceDir, execRoot, bazelExe, versions, ext, mod)
+            configureModule(this, workspaceDir, execRoot, bazelExe, versions, appVersion, ext, mod)
         }
     }
 
@@ -102,6 +103,7 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
         execRoot: File,
         bazelExe: File,
         versions: AndroidVersions,
+        appVersion: AppVersion,
         ext: BazelIdeExtension,
         mod: BazelIdeSync.ModuleModel,
     ) {
@@ -127,6 +129,7 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
                 workspaceDir,
                 bazelExe,
                 versions,
+                appVersion,
                 ext,
                 mod,
                 mainDirs,
@@ -179,6 +182,7 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
         workspaceDir: File,
         bazelExe: File,
         versions: AndroidVersions,
+        appVersion: AppVersion,
         ext: BazelIdeExtension,
         mod: BazelIdeSync.ModuleModel,
         mainDirs: List<File>,
@@ -192,8 +196,8 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
                 if (ext.applicationId.isNotEmpty()) applicationId = ext.applicationId
                 minSdk = versions.minSdk
                 targetSdk = versions.targetSdk
-                versionCode = 1
-                versionName = "1.0"
+                versionCode = appVersion.versionCode
+                versionName = appVersion.versionName
                 testInstrumentationRunner = ext.testInstrumentationRunner
             }
             configureCommonAndroid(
@@ -207,7 +211,7 @@ class BazelIdeSettingsPlugin : Plugin<Settings> {
                 resDirs,
             )
         }
-        BazelArtifactWiring.wire(project, workspaceDir, bazelExe, versions, ext)
+        BazelArtifactWiring.wire(project, workspaceDir, bazelExe, versions, appVersion, ext)
     }
 
     private fun configureAndroidLibrary(
