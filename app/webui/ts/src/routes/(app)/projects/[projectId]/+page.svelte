@@ -1880,7 +1880,7 @@
 						<div
 							class={cn(
 								// Negative margins cancel the border + padding so toggling the highlight never shifts layout.
-								'-my-1.25 -mr-1.25 flex items-center gap-2 rounded-xl border py-1 pr-1 pl-3 transition-colors duration-200',
+								'-my-1.25 flex items-center gap-2 rounded-xl border py-1 pr-1 pl-3 transition-colors duration-200 desktop-layout:-mr-1.25',
 								hasChanges ? 'border-warning/30 bg-warning/10' : 'border-transparent'
 							)}
 						>
@@ -2182,7 +2182,7 @@
 {/snippet}
 
 {#snippet projectGitBackupTab(project: Project)}
-	<Tabs.Content value="backup" class="h-full min-h-0 overflow-y-auto">
+	<Tabs.Content value="backup" class="h-full min-h-0">
 		<ProjectGitBackupSummary
 			environmentId={envId}
 			projectId={project.id}
@@ -2717,7 +2717,7 @@
 
 			{@render projectServicesTab(project)}
 
-			<Tabs.Content value="metrics" class="h-full min-h-0 overflow-y-auto">
+			<Tabs.Content value="metrics" class="h-full min-h-0">
 				{#if selectedTab === 'metrics'}
 					<MetricsHistoryPanel environmentId={envId} target={{ kind: 'project', projectId: project.id }} />
 				{/if}
@@ -2727,7 +2727,7 @@
 				{@render projectGitBackupTab(project)}
 			{/if}
 
-			<Tabs.Content value="backups" class="h-full min-h-0 overflow-y-auto">
+			<Tabs.Content value="backups" class="h-full min-h-0">
 				<ProjectBackupsPanel
 					projectId={project.id}
 					environmentId={envId}

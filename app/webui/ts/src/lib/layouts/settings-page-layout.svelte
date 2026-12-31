@@ -79,7 +79,7 @@
 			</div>
 
 			{#if hasHeaderActions}
-				<div class="ml-auto flex shrink-0 items-center justify-end gap-2">
+				<div class="ml-auto flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2">
 					{#if showReadOnlyTag}
 						<SettingLock />
 					{/if}

@@ -773,7 +773,9 @@
 		table.setGlobalFilter('');
 	}
 
-	const shellClass = $derived(unstyled ? 'flex h-full min-h-0 flex-col' : 'flex h-full min-h-0 flex-col gap-3');
+	const shellClass = $derived(
+		unstyled ? 'flex h-full min-h-0 min-w-0 flex-col' : 'flex h-full min-h-0 min-w-0 flex-col gap-3'
+	);
 	const toolbarWrapClass = $derived(unstyled ? 'w-full shrink-0 border-b' : 'w-full shrink-0');
 
 	const showSkeleton = $derived(loading && !loadingState);

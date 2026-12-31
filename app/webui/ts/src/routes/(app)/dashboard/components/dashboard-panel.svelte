@@ -31,7 +31,7 @@
 		<div
 			class={cn(
 				'-mx-2 min-h-0 flex-1 px-2',
-				scrollable ? 'scrollbar-visible overflow-y-auto' : 'overflow-y-hidden',
+				scrollable ? 'scrollbar-visible overflow-x-hidden overflow-y-auto' : 'overflow-y-hidden',
 				moreBelow && 'scroll-fade-b'
 			)}
 			tabindex={scrollable ? 0 : undefined}

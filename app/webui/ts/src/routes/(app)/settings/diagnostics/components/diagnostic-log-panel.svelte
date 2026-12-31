@@ -152,7 +152,7 @@
 	<div
 		bind:this={viewport}
 		class={cn(
-			'overflow-y-auto bg-background px-3 py-2 font-mono text-xs leading-relaxed',
+			'overflow-x-hidden overflow-y-auto bg-background px-3 py-2 font-mono text-xs leading-relaxed',
 			viewportClass ?? 'h-(--panel-height)'
 		)}
 		style={viewportClass ? undefined : `--panel-height: ${height}`}
@@ -167,7 +167,7 @@
 				<div class="flex gap-2 rounded-xl px-1 py-0.5 hover:bg-foreground/5">
 					<span class="shrink-0 text-muted-foreground tabular-nums">{fmtTime(entry.time)}</span>
 					<span class={cn('w-12 shrink-0 font-semibold uppercase', levelClass(entry.level))}>{entry.level}</span>
-					<span class="min-w-0 break-words whitespace-pre-wrap">
+					<span class="min-w-0 break-words wrap-anywhere whitespace-pre-wrap">
 						{entry.message}
 						{#if entry.attrs}<span class="ml-2 text-muted-foreground">{attrsText(entry.attrs)}</span>{/if}
 					</span>

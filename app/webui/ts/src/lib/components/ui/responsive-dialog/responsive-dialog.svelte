@@ -83,7 +83,7 @@
 						{/if}
 					</Sheet.Header>
 				{/if}
-				<div class={cn('min-h-0 flex-1 overflow-y-auto px-6', className)}>
+				<div class={cn('min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-6', className)}>
 					{@render children()}
 				</div>
 				{#if footer}
@@ -121,7 +121,7 @@
 						{/if}
 					</Dialog.Header>
 				{/if}
-				<div class={cn('min-h-0 overflow-y-auto px-6', className)}>
+				<div class={cn('min-h-0 overflow-x-hidden overflow-y-auto px-6', className)}>
 					{@render children()}
 				</div>
 				{#if footer}
@@ -150,7 +150,7 @@
 					{/if}
 				</Drawer.Header>
 			{/if}
-			<div class={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain', className ?? 'px-4 pb-4', !footer && 'pb-(--rosetta-sheet-bottom)')}>
+			<div class={cn('min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain', className ?? 'px-4 pb-4', !footer && 'pb-(--rosetta-sheet-bottom)')}>
 				{@render children()}
 			</div>
 			{#if footer}

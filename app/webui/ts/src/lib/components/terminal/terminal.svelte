@@ -414,12 +414,12 @@
 <svelte:window onresize={handleResize} />
 
 <div
-	class={cn('rosetta-terminal-root flex min-h-48 w-full flex-col overflow-hidden', heightClass ?? 'h-(--terminal-height)')}
+	class={cn('rosetta-terminal-root relative flex min-h-48 w-full flex-col overflow-hidden', heightClass ?? 'h-(--terminal-height)')}
 	style={heightClass ? undefined : `--terminal-height: ${height}`}
 >
 	{#if connectionState === 'reconnecting' || connectionState === 'disconnected'}
 		<div
-			class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning/10 px-3 py-1.5 text-xs"
+			class="absolute inset-x-0 top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-card/95 px-3 py-1.5 text-xs backdrop-blur-sm"
 			role="status"
 		>
 			<div class="flex min-w-0 items-center gap-2 text-warning">

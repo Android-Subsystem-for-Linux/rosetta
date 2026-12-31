@@ -32,6 +32,8 @@
 	let clearSigningKey = $state(false);
 	let repositoryToEdit = $state<GitRepository | null>(null);
 	let isRefreshing = $state(false);
+	let isRefreshingCredentials = $state(false);
+	let credentialsComponent = $state<ReturnType<typeof Credentials>>();
 	const repositoriesQuery = createQuery(() => ({
 		...gitRepositoryListQuery(pageState.requestOptions),
 		placeholderData: (previous) => previous
@@ -108,11 +110,45 @@
 		saveRepositoryMutation.mutate({ repository, target: isEditMode && repositoryToEdit?.id ? repositoryToEdit : null });
 	}
 
+	async function refreshCredentials() {
+		if (!credentialsComponent) return;
+		isRefreshingCredentials = true;
+		await handleApiResultWithCallbacks({
+			result: await tryCatch(credentialsComponent.refresh()),
+			message: m.common_refresh_failed({ resource: m.credentials() }),
+			setLoadingState: (value) => (isRefreshingCredentials = value),
+			onSuccess: () => {
+				toast.success(m.common_refresh_success({ resource: m.credentials() }));
+			}
+		});
+	}
+
 	const canCreateRepository = $derived(hasShownPermission('git-repositories:create'));
 
 	const actionButtons: ActionButton[] = $derived.by(() => {
 		const buttons: ActionButton[] = [];
-		if (tab === 'credentials') return buttons;
+		if (tab === 'credentials') {
+			if (canCreateRepository) {
+				buttons.push({
+					id: 'create-credential',
+					action: 'create',
+					placement: 'primary',
+					label: m.add_credential(),
+					onclick: () => credentialsComponent?.openCreate()
+				});
+			}
+			buttons.push({
+				id: 'refresh-credentials',
+				action: 'refresh',
+				placement: 'secondary',
+				iconOnly: true,
+				label: m.common_refresh(),
+				onclick: refreshCredentials,
+				loading: isRefreshingCredentials,
+				disabled: isRefreshingCredentials
+			});
+			return buttons;
+		}
 		if (canCreateRepository) {
 			buttons.push({
 				id: 'create',
@@ -146,7 +182,7 @@
 					</Tabs.Trigger>
 				</Tabs.List>
 			{/if}
-			<Tabs.Content value="credentials"><Credentials /></Tabs.Content>
+			<Tabs.Content value="credentials"><Credentials bind:this={credentialsComponent} /></Tabs.Content>
 			<Tabs.Content value="repositories">
 				<RepositoryTable
 					{repositories}

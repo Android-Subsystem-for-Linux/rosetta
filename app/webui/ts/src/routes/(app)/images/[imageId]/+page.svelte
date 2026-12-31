@@ -427,7 +427,11 @@
 									<span>{m.common_tags()}</span>
 								</span>
 								{#each repoTags as tag (tag)}
-									<Badge variant="secondary" class="cursor-pointer select-all" title={m.common_click_to_select()}>
+									<Badge
+										variant="secondary"
+										class="max-w-full min-w-0 shrink cursor-pointer text-left break-all whitespace-normal select-all"
+										title={m.common_click_to_select()}
+									>
 										{tag}
 									</Badge>
 								{/each}

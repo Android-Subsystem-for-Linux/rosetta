@@ -25,7 +25,6 @@
 	let saving = $state(false);
 	let method = $state<GitCredential['authType']>('http');
 
-	const canCreate = $derived(hasShownPermission('git-repositories:create'));
 	const canUpdate = $derived(hasShownPermission('git-repositories:update'));
 	const canDelete = $derived(hasShownPermission('git-repositories:delete'));
 	const authOptions = $derived([
@@ -79,15 +78,17 @@
 			}
 		});
 	}
+
+	export function openCreate() {
+		edit();
+	}
+
+	export function refresh() {
+		return credentials.refetch({ throwOnError: true });
+	}
 </script>
 
 <div class="space-y-4">
-	{#if canCreate}
-		<div class="flex justify-end">
-			<WebuiButton action="create" customLabel={m.add_credential()} onclick={() => edit()} />
-		</div>
-	{/if}
-
 	{#if credentials.isPending}
 		<p class="py-4 text-sm text-muted-foreground">{m.common_loading()}</p>
 	{:else if credentials.isError}
@@ -133,7 +134,7 @@
 			{/each}
 		</div>
 
-		<div class="hidden md:block">
+		<div class="hidden overflow-x-auto md:block">
 			<Table.Root>
 				<Table.Header>
 					<Table.Row>

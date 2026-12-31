@@ -78,7 +78,7 @@
 			/>
 		{/if}
 
-		<div class={cn('flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto', compact ? 'p-4 pb-[calc(1rem+var(--rosetta-sheet-bottom))]' : 'px-6 py-5')}>
+		<div class={cn('flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto', compact ? 'p-4 pb-[calc(1rem+var(--rosetta-sheet-bottom))]' : 'px-6 py-5')}>
 			{#if resolved.kind === 'batch'}
 				{#if summary}
 					<ActivityDetailPanel activity={summary} />

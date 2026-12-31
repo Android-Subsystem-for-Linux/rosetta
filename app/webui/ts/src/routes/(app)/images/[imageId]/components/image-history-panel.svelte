@@ -69,7 +69,9 @@
 						{#if item.tags && item.tags.length > 0}
 							<div class="flex flex-wrap gap-1">
 								{#each item.tags as tag (tag)}
-									<Badge variant="secondary" size="sm">{tag}</Badge>
+									<Badge variant="secondary" size="sm" class="max-w-full min-w-0 shrink text-left break-all whitespace-normal">
+										{tag}
+									</Badge>
 								{/each}
 							</div>
 						{/if}
@@ -103,7 +105,7 @@
 								<td class="py-3">
 									<div class="flex flex-wrap gap-1">
 										{#each item.tags ?? [] as tag (tag)}
-											<Badge variant="secondary">{tag}</Badge>
+											<Badge variant="secondary" class="max-w-80 min-w-0 shrink text-left break-all whitespace-normal">{tag}</Badge>
 										{:else}
 											<span class="text-muted-foreground">{m.common_na()}</span>
 										{/each}

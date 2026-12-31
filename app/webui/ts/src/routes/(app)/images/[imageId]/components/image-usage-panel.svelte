@@ -144,36 +144,38 @@
 							</h4>
 							<Badge variant="secondary" size="sm">{m.compose()}</Badge>
 						</div>
-						<Table.Root>
-							<Table.Header>
-								<Table.Row>
-									<Table.Head scope="col">{m.container()}</Table.Head>
-									<Table.Head scope="col" class="w-px text-right">{m.common_status()}</Table.Head>
-								</Table.Row>
-							</Table.Header>
-							<Table.Body>
-								{#each group.containers as container (container.id)}
+						<div class="overflow-x-auto">
+							<Table.Root>
+								<Table.Header>
 									<Table.Row>
-										<Table.Cell class="break-words wrap-anywhere whitespace-normal">
-											{@const name = getContainerDisplayName(container)}
-											{#if canReadContainer(container)}
-												<ResourceName
-													{name}
-													href={resolve(`/(app)/containers/[containerId]?env=${environmentParam}`, { containerId: container.id })}
-												/>
-											{:else}
-												{name}
-											{/if}
-										</Table.Cell>
-										<Table.Cell class="text-right">
-											<Badge variant={getStateBadgeVariant(container.state)} size="sm">
-												{getContainerStatusLabel(container.state)}
-											</Badge>
-										</Table.Cell>
+										<Table.Head scope="col">{m.container()}</Table.Head>
+										<Table.Head scope="col" class="w-px text-right">{m.common_status()}</Table.Head>
 									</Table.Row>
-								{/each}
-							</Table.Body>
-						</Table.Root>
+								</Table.Header>
+								<Table.Body>
+									{#each group.containers as container (container.id)}
+										<Table.Row>
+											<Table.Cell class="break-words wrap-anywhere whitespace-normal">
+												{@const name = getContainerDisplayName(container)}
+												{#if canReadContainer(container)}
+													<ResourceName
+														{name}
+														href={resolve(`/(app)/containers/[containerId]?env=${environmentParam}`, { containerId: container.id })}
+													/>
+												{:else}
+													{name}
+												{/if}
+											</Table.Cell>
+											<Table.Cell class="text-right">
+												<Badge variant={getStateBadgeVariant(container.state)} size="sm">
+													{getContainerStatusLabel(container.state)}
+												</Badge>
+											</Table.Cell>
+										</Table.Row>
+									{/each}
+								</Table.Body>
+							</Table.Root>
+						</div>
 					</div>
 				{/each}
 			</div>

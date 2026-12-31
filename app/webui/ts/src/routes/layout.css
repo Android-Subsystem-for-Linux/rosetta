@@ -648,63 +648,68 @@ html.reduce-effects *::after {
 		.overflow-scroll,
 		.overflow-y-scroll,
 		.overflow-x-scroll,
+		[data-slot='tabbed-page-scroll'],
 		.webui-code-editor .cm-scroller
 	):hover {
 		scrollbar-color: var(--muted-foreground) transparent;
 	}
 
-	*::-webkit-scrollbar {
-		width: 8px;
-		height: 8px;
-	}
+	/* Keep classic 8px custom scrollbars on fine-pointer desktops so touch/WebView keeps 0px overlay scrollbars. */
+	@media (pointer: fine) {
+		*::-webkit-scrollbar {
+			width: 8px;
+			height: 8px;
+		}
 
-	*::-webkit-scrollbar-track {
-		background: transparent;
-		border-radius: 4px;
-	}
+		*::-webkit-scrollbar-track {
+			background: transparent;
+			border-radius: 4px;
+		}
 
-	*::-webkit-scrollbar-thumb {
-		background: transparent;
-		border-radius: 4px;
-		border: 2px solid transparent;
-		background-clip: content-box;
-		transition: background 0.2s ease;
-	}
+		*::-webkit-scrollbar-thumb {
+			background: transparent;
+			border-radius: 4px;
+			border: 2px solid transparent;
+			background-clip: content-box;
+			transition: background 0.2s ease;
+		}
 
-	:where(
-			html,
-			body,
-			.overflow-auto,
-			.overflow-y-auto,
-			.overflow-x-auto,
-			.overflow-scroll,
-			.overflow-y-scroll,
-			.overflow-x-scroll,
-			.webui-code-editor .cm-scroller
-		):hover::-webkit-scrollbar-thumb {
-		background: var(--muted-foreground);
-		border: 2px solid transparent;
-		background-clip: content-box;
+		:where(
+				html,
+				body,
+				.overflow-auto,
+				.overflow-y-auto,
+				.overflow-x-auto,
+				.overflow-scroll,
+				.overflow-y-scroll,
+				.overflow-x-scroll,
+				[data-slot='tabbed-page-scroll'],
+				.webui-code-editor .cm-scroller
+			):hover::-webkit-scrollbar-thumb {
+			background: var(--muted-foreground);
+			border: 2px solid transparent;
+			background-clip: content-box;
+		}
+
+		[data-table-scroll]::-webkit-scrollbar-thumb {
+			background: var(--muted-foreground);
+			border: 2px solid transparent;
+			background-clip: content-box;
+		}
+
+		*::-webkit-scrollbar-thumb:hover {
+			background: var(--foreground) !important;
+			border: 2px solid transparent;
+			background-clip: content-box;
+		}
+
+		*::-webkit-scrollbar-corner {
+			background: transparent;
+		}
 	}
 
 	[data-table-scroll] {
 		scrollbar-color: var(--muted-foreground) transparent;
-	}
-
-	[data-table-scroll]::-webkit-scrollbar-thumb {
-		background: var(--muted-foreground);
-		border: 2px solid transparent;
-		background-clip: content-box;
-	}
-
-	*::-webkit-scrollbar-thumb:hover {
-		background: var(--foreground) !important;
-		border: 2px solid transparent;
-		background-clip: content-box;
-	}
-
-	*::-webkit-scrollbar-corner {
-		background: transparent;
 	}
 }
 
@@ -820,10 +825,16 @@ body {
 main {
 	min-width: 0;
 	max-width: 100%;
+	overflow-x: clip;
 }
 
 main[data-slot='shell-main'] {
-	overflow-x: clip;
+	overflow-x: hidden;
+	scrollbar-gutter: stable;
+}
+
+[data-layout='desktop'] [data-slot='tabbed-page-scroll'] {
+	scrollbar-gutter: stable;
 }
 
 /* Native app touch feel on interactive chrome without blocking text selection inside content/code/tables. */
@@ -1242,11 +1253,9 @@ html[data-rosetta-posture='tabletop'][data-rosetta-ime='open'] [data-slot='alert
 @keyframes rosetta-tab-enter {
 	from {
 		opacity: 0;
-		transform: translate3d(0, 4px, 0);
 	}
 	to {
 		opacity: 1;
-		transform: translate3d(0, 0, 0);
 	}
 }
 
@@ -1254,12 +1263,20 @@ html[data-rosetta-posture='tabletop'][data-rosetta-ime='open'] [data-slot='alert
 	animation: rosetta-nav-fade 150ms cubic-bezier(0.2, 0, 0, 1) none;
 }
 
-.rosetta-nav-push {
-	animation: rosetta-nav-push 200ms cubic-bezier(0.2, 0, 0, 1) none;
+/* Fall back to vertical/opacity fade on Chromium < 90 where overflow-x: clip is unavailable, avoiding transient horizontal scroll. */
+.rosetta-nav-push,
+.rosetta-nav-pop {
+	animation: rosetta-nav-fade 150ms cubic-bezier(0.2, 0, 0, 1) none;
 }
 
-.rosetta-nav-pop {
-	animation: rosetta-nav-pop 180ms cubic-bezier(0.2, 0, 0, 1) none;
+@supports (overflow: clip) {
+	.rosetta-nav-push {
+		animation: rosetta-nav-push 200ms cubic-bezier(0.2, 0, 0, 1) none;
+	}
+
+	.rosetta-nav-pop {
+		animation: rosetta-nav-pop 180ms cubic-bezier(0.2, 0, 0, 1) none;
+	}
 }
 
 .rosetta-tab-enter {

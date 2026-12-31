@@ -70,7 +70,7 @@
 		<div class="px-3 pb-2">
 			<ActivitySearchBar />
 		</div>
-		<div class={['flex min-h-0 flex-1 flex-col overflow-y-auto border-t border-border/50', dialogTitle && 'pb-(--rosetta-sheet-bottom)']}>
+		<div class={['flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto border-t border-border/50', dialogTitle && 'pb-(--rosetta-sheet-bottom)']}>
 			<ActivityListStates>
 				<ActivitySectionList onSelect={(key) => activityStore.focus(key)} />
 			</ActivityListStates>
@@ -82,7 +82,7 @@
 				<ExpandIcon class="size-4" aria-hidden="true" />
 			</ActivityIconButton>
 		</ActivityPanelHeader>
-		<div class={['flex min-h-0 flex-1 flex-col overflow-y-auto', dialogTitle && 'pb-(--rosetta-sheet-bottom)']}>
+		<div class={['flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto', dialogTitle && 'pb-(--rosetta-sheet-bottom)']}>
 			<ActivityListStates filtered={false}>
 				{#if running.length > 0}
 					<div class="flex flex-col gap-2 px-3 pb-2">

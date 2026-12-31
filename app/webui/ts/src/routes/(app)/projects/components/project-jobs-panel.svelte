@@ -53,7 +53,7 @@
 		<JobsIcon class="size-4 text-muted-foreground" />
 		<span class="text-sm font-medium">{m.jobs()}</span>
 	</div>
-	<div class="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
+	<div class="min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto">
 		{#each jobs as job (job.name)}
 			{@const reason = runDisabledReason(job)}
 			<div class="group rounded-lg px-2 py-1.5 transition-colors hover:bg-foreground/4 has-data-[state=open]:bg-foreground/7">

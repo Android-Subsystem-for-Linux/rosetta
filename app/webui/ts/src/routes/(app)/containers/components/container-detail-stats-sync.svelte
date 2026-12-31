@@ -82,7 +82,9 @@
 			return;
 		}
 
-		hasInitialStatsLoaded = false;
+		if (!stats) {
+			hasInitialStatsLoaded = false;
+		}
 		isConnecting = true;
 		const requestGeneration = generation;
 		const requestedContainerId = containerId;

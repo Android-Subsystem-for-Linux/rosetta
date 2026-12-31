@@ -29,7 +29,7 @@
 		<div class="px-3 pb-2">
 			<ActivitySearchBar />
 		</div>
-		<div class="flex min-h-0 flex-1 flex-col overflow-y-auto border-t border-border/50">
+		<div class="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto border-t border-border/50">
 			<ActivityListStates>
 				<ActivitySectionList {selectedKey} onSelect={(key) => activityStore.focus(key)} />
 			</ActivityListStates>

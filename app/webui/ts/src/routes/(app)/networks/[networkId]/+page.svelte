@@ -251,9 +251,9 @@
 					<p class="mb-2 text-sm font-medium text-muted-foreground">{m.networks_ipam_options_label()}</p>
 					<div class="divide-y divide-border/50">
 						{#each Object.entries(network.ipam.options) as [key, value] (key)}
-							<div class="flex justify-between py-1.5 font-mono text-xs">
-								<span class="text-muted-foreground">{key}:</span>
-								<span>{value}</span>
+							<div class="flex min-w-0 justify-between gap-2 py-1.5 font-mono text-xs">
+								<span class="min-w-0 break-all wrap-anywhere text-muted-foreground">{key}:</span>
+								<span class="min-w-0 text-right break-all wrap-anywhere">{value}</span>
 							</div>
 						{/each}
 					</div>

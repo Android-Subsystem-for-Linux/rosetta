@@ -90,7 +90,7 @@
 				</div>
 			</div>
 
-			<ActionButtonGroup buttons={actions} class="ml-auto shrink-0" />
+			<ActionButtonGroup buttons={actions} class="ml-auto max-w-full min-w-0" />
 		</div>
 
 		{@render headerExtra?.()}

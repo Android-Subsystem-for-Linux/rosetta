@@ -45,7 +45,7 @@
 {:else}
 	<SettingsSection title={m.jobs_run_history()} variant="plain">
 		{#snippet actions()}
-			<div class="w-64">
+			<div class="w-64 max-w-full">
 				<SelectWithLabel
 					id="job-history-job"
 					label={m.jobs()}

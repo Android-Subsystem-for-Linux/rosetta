@@ -261,7 +261,11 @@
 	onDestroy(() => {
 		mounted = false;
 	});
-	afterNavigate(() => {
+	afterNavigate((event) => {
+		if (event.shallow) return;
+		const fromPathname = event.from?.url.pathname;
+		const toPathname = event.to?.url.pathname;
+		if (fromPathname && toPathname && fromPathname === toPathname) return;
 		void discoverStoredBackups();
 	});
 

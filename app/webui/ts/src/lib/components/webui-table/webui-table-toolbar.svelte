@@ -336,9 +336,9 @@
 		{/if}
 	</div>
 {:else}
-	<div class={cn('flex flex-nowrap items-center gap-2 px-4 py-3', className)}>
+	<div class={cn('flex flex-wrap items-center gap-2 px-4 py-3', className)}>
 		<div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-			<InputGroup.Root class="w-64 flex-none">
+			<InputGroup.Root class="min-w-44 max-w-64 flex-1">
 				<InputGroup.Addon>
 					<SearchIcon aria-hidden="true" />
 				</InputGroup.Addon>
@@ -354,7 +354,7 @@
 			</InputGroup.Root>
 
 			{#if hasFilterColumns}
-				<div class="flex items-center gap-1.5">
+				<div class="flex flex-wrap items-center gap-1.5">
 					{@render desktopFilterList()}
 				</div>
 			{/if}
@@ -371,7 +371,7 @@
 			{/if}
 		</div>
 
-		<div class="ml-auto flex shrink-0 items-center gap-2">
+		<div class="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
 			<WebuiTableBulkActions {selectedIds} {selectionDisabled} {bulkActions} {onClearSelection} />
 
 			{#if customToolbarActions}

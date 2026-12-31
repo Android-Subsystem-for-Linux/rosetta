@@ -16,16 +16,31 @@
 	let listEl = $state<HTMLElement | null>(null);
 	let overflow = $state.raw<ScrollOverflow>({ below: false, left: false, right: false, scrollable: false });
 
+	function scrollActiveIntoView(container: HTMLElement) {
+		const active = container.querySelector<HTMLElement>('[data-state="active"]');
+		if (!active || container.scrollWidth <= container.clientWidth) return;
+		const containerRect = container.getBoundingClientRect();
+		const activeRect = active.getBoundingClientRect();
+		// Keep active tab clear of horizontal scroll-fade masks without scrolling ancestor viewports.
+		const edgePad = Math.min(16, Math.max(0, (containerRect.width - activeRect.width) / 2));
+		let delta = 0;
+		if (activeRect.left < containerRect.left + edgePad) {
+			delta = activeRect.left - (containerRect.left + edgePad);
+		} else if (activeRect.right > containerRect.right - edgePad) {
+			delta = activeRect.right - (containerRect.right - edgePad);
+		}
+		if (delta !== 0) {
+			container.scrollLeft += delta;
+		}
+	}
+
 	$effect(() => {
 		const el = listEl;
 		if (!el) return;
 		const cleanupOverflow = trackOverflow((value) => (overflow = value))(el);
-		const scrollActiveIntoView = () => {
-			const active = el.querySelector<HTMLElement>('[data-state="active"]');
-			active?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-		};
-		scrollActiveIntoView();
-		const observer = new MutationObserver(scrollActiveIntoView);
+		const syncActiveTab = () => scrollActiveIntoView(el);
+		syncActiveTab();
+		const observer = new MutationObserver(syncActiveTab);
 		observer.observe(el, { subtree: true, attributes: true, attributeFilter: ['data-state'] });
 		return () => {
 			observer.disconnect();

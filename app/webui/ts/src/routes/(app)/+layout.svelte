@@ -82,7 +82,7 @@
 	let stopNavMotion: (() => void) | null = null;
 	if (browser) {
 		afterNavigate((event) => {
-			if (!event.from || !event.to) {
+			if (!event.from || !event.to || event.shallow) {
 				return;
 			}
 
@@ -91,10 +91,9 @@
 			if (fromPathname !== toPathname) {
 				stopNavMotion?.();
 				stopNavMotion = playMotionClass(pageSectionRef, resolveNavTransition(fromPathname, toPathname, event.type), 260);
-			}
-
-			if (isMobile.current || isTablet.current) {
-				window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+				if (isMobile.current || isTablet.current) {
+					window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+				}
 			}
 		});
 		onDestroy(() => {
@@ -155,7 +154,7 @@
 			<div class="relative z-(--webui-z-content) my-2 mr-2 h-full-inset-1 min-w-0 flex-1">
 				<!-- The glass lives on its own layer so it never becomes the containing block for fixed page content. -->
 				<div aria-hidden="true" class="shell-glass pointer-events-none absolute inset-0 rounded-2xl"></div>
-				<main data-slot="shell-main" class="rosetta-panel relative h-full overflow-y-auto rounded-2xl">
+				<main data-slot="shell-main" class="rosetta-panel relative h-full overflow-x-hidden overflow-y-auto rounded-2xl">
 					<section bind:this={pageSectionRef} class="h-full p-3 sm:p-5">
 						{@render page()}
 					</section>

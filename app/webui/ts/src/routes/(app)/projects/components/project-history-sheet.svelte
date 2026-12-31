@@ -87,7 +87,7 @@
 				<p class="mb-3 text-sm text-warning">{m.override_removal_pending({ filename: project.overrideFileName })}</p>
 			{/if}
 			<Tabs.Root value="compose">
-				<Tabs.List class="max-w-full overflow-x-auto">
+				<Tabs.List scrollable>
 					<Tabs.Trigger value="compose">{detail.composeFileName}</Tabs.Trigger>
 					{#if overrideName}<Tabs.Trigger value="override">{overrideName}</Tabs.Trigger>{/if}
 				</Tabs.List>

@@ -9,7 +9,7 @@
 <TabsPrimitive.Content
 	bind:ref
 	class={cn(
-		'h-full min-h-0 ring-offset-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none',
+		'h-full min-h-0 min-w-0 ring-offset-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none',
 		className
 	)}
 	{...restProps}

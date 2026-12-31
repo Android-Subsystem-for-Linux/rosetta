@@ -173,7 +173,7 @@
 	<div class="space-y-8 py-4 sm:space-y-12 sm:py-6">
 		<section class="grid items-center gap-8 sm:gap-10 lg:grid-cols-4 lg:gap-12">
 			<div
-				class="flex flex-col items-center gap-3 lg:col-span-2 lg:justify-center lg:self-stretch lg:border-r lg:border-border/50 lg:pr-12"
+				class="flex min-w-0 flex-col items-center gap-3 lg:col-span-2 lg:justify-center lg:self-stretch lg:border-r lg:border-border/50 lg:pr-12"
 			>
 				<RiskGauge
 					score={overview.riskScore}
@@ -187,7 +187,7 @@
 					{@const driver = overview.scoreDriver}
 					<button
 						type="button"
-						class="flex max-w-sm flex-col items-center gap-1.5 rounded-md px-2 py-1 text-center text-sm text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
+						class="flex w-full max-w-sm min-w-0 flex-col items-center gap-1.5 rounded-md px-2 py-1 text-center text-sm text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
 						onclick={() => onSelectVulnerability(driver.vulnerabilityId)}
 					>
 						<span class="flex flex-wrap items-center justify-center gap-1.5">
@@ -196,7 +196,7 @@
 								<Badge variant="red" size="xs">{m.vuln_kev_badge()}</Badge>
 							{/if}
 						</span>
-						<span class="font-mono text-xs">{driver.pkgName} → {driver.fixedVersion}</span>
+						<span class="max-w-full font-mono text-xs break-all wrap-anywhere">{driver.pkgName} → {driver.fixedVersion}</span>
 					</button>
 				{/if}
 			</div>

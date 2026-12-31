@@ -171,7 +171,7 @@
 		<LayersIcon class="size-4 text-muted-foreground" />
 		<span class="text-sm font-medium">{m.services()}</span>
 	</div>
-	<div class="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
+	<div class="min-h-0 flex-1 space-y-0.5 overflow-x-hidden overflow-y-auto">
 		{#each servicesWithIds as item (item.id)}
 			{@const status = actionStatus[item.id]}
 			{@const running = item.status?.toLowerCase() === 'running'}

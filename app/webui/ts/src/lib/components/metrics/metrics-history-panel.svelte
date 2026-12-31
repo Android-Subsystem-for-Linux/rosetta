@@ -317,7 +317,7 @@
 				<Alert.Description>{m.metrics_history_disabled_description()}</Alert.Description>
 			</Alert.Root>
 		{/if}
-		<div class="grid gap-6 lg:grid-cols-2 lg:gap-x-8">
+		<div class="grid grid-cols-1 gap-6 lg:grid-cols-2 lg:gap-x-8">
 			{#each charts as chart (chart.key)}
 				<div class="min-w-0">
 					<h3 class="mb-3 flex items-center gap-2 text-sm font-medium">

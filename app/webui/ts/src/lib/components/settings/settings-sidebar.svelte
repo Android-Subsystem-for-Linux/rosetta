@@ -17,8 +17,16 @@
 		const el = navEl;
 		if (!el) return;
 		const scrollActiveIntoView = () => {
+			if (el.scrollWidth <= el.clientWidth) return;
 			const active = el.querySelector<HTMLElement>('[aria-current="location"]');
-			active?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+			if (!active) return;
+			const elRect = el.getBoundingClientRect();
+			const activeRect = active.getBoundingClientRect();
+			if (activeRect.left < elRect.left) {
+				el.scrollTo({ left: el.scrollLeft + (activeRect.left - elRect.left) });
+			} else if (activeRect.right > elRect.right) {
+				el.scrollTo({ left: el.scrollLeft + (activeRect.right - elRect.right) });
+			}
 		};
 		scrollActiveIntoView();
 		const observer = new MutationObserver(scrollActiveIntoView);

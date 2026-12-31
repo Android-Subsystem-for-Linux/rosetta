@@ -518,7 +518,7 @@
 
 {#snippet ToolbarActions()}
 	{#if canBackupVolume}
-		<div class="flex items-center gap-2">
+		<div class="flex flex-wrap items-center gap-2">
 			<WebuiButton
 				action="create"
 				customLabel={m.volume_backup_add_schedule()}

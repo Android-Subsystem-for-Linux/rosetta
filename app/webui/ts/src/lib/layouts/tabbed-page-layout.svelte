@@ -84,7 +84,7 @@
 					</div>
 				</div>
 				{#if headerActions}
-					<div class="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2 sm:min-w-9 sm:flex-1 sm:basis-0">
+					<div class="ml-auto flex max-w-full min-w-0 shrink-0 flex-wrap items-center justify-end gap-2 sm:min-w-9 sm:flex-1 sm:basis-0">
 						{@render headerActions()}
 					</div>
 				{/if}
@@ -131,13 +131,17 @@
 			</div>
 		{/if}
 
-		<div class="flex min-h-0 flex-1 flex-col overflow-y-auto" onscroll={(event) => (scrollTop = event.currentTarget.scrollTop)}>
+		<div
+			data-slot="tabbed-page-scroll"
+			class="flex min-h-0 min-w-0 flex-1 flex-col desktop-layout:overflow-x-hidden desktop-layout:overflow-y-auto"
+			onscroll={(event) => (scrollTop = event.currentTarget.scrollTop)}
+		>
 			{#if showFloatingHeader !== false}
 				{@render fullHeader()}
 			{/if}
 			<div
 				bind:this={tabContentRef}
-				class="flex min-h-0 flex-1 flex-col px-0 pt-3 pb-6 desktop-layout:px-4 desktop-layout:py-4"
+				class="flex min-h-0 min-w-0 flex-1 flex-col px-0 pt-3 pb-6 desktop-layout:px-4 desktop-layout:py-4"
 			>
 				{@render tabContent(selectedTab)}
 			</div>

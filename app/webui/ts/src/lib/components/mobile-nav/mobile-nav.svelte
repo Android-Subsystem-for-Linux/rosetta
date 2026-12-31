@@ -70,7 +70,10 @@
 		}
 	);
 
-	afterNavigate(() => {
+	afterNavigate((event) => {
+		if (event.shallow || (event.from && event.to && event.from.url.pathname === event.to.url.pathname)) {
+			return;
+		}
 		navigation.visible = true;
 		gestures.reset();
 	});
