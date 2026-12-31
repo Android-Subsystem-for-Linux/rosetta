@@ -91,6 +91,7 @@ type encQueueInputParams struct {
 	bufIndex         uint32
 	inputKind        uint32
 	length           uint32
+	dataOffset       uint32
 	strideY          uint32
 	strideUV         uint32
 	uvOffset         uint32
@@ -125,6 +126,7 @@ func (c *codecClient) queueEncInput(p encQueueInputParams, fds ...int) error {
 		p.poolID,
 		p.bufID,
 		p.generation,
+		p.dataOffset,
 		dbusFDs,
 	))
 }

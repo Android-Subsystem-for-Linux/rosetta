@@ -3,10 +3,12 @@ package com.github.asl.sys.sentry.usb
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -189,6 +191,128 @@ class UsbPermissionCoordinatorTest {
         assertTrue(dev1.await())
         assertFalse(dev2.await())
         assertEquals(1, requestIds.size)
+        gate.close()
+    }
+
+    @Test
+    fun detachImmediatelyAfterDenialDoesNotLeaveStaleSuppressionOnReplug() = runTest {
+        val prompts = AtomicInteger(0)
+        val requestIds = CopyOnWriteArrayList<Int>()
+        val gate = UsbPermissionGate(
+            promptTimeout = 5.seconds,
+            timeoutBackoff = 10.seconds,
+        )
+        // Complete denied and detached back-to-back synchronously inside dispatchPrompt (mirrors
+        // Android QueuedWork.handler delivering permission=false + ACTION_USB_DEVICE_DETACHED
+        // before Dispatchers.IO resumes the prompt coroutine).
+        val first = gate.ensurePermission(42, { false }) { reqId ->
+            prompts.incrementAndGet()
+            requestIds.add(reqId)
+            gate.onPermissionResult(reqId, granted = false)
+            gate.onDeviceDetached(42)
+        }
+        assertFalse(first)
+        assertEquals(1, prompts.get())
+
+        // Wait briefly for any old Dispatchers.IO coroutine cleanup to finish, then replug same id.
+        delay(20.milliseconds)
+        val second = async {
+            gate.ensurePermission(42, { false }) { reqId ->
+                prompts.incrementAndGet()
+                requestIds.add(reqId)
+            }
+        }
+        while (requestIds.size < 2) {
+            delay(5.milliseconds)
+        }
+        gate.onPermissionResult(requestIds[1], granted = true)
+        assertTrue(second.await())
+        assertEquals(2, prompts.get())
+        gate.close()
+    }
+
+    @Test
+    fun detachImmediatelyAfterGrantReturnsFalseWithoutPoisoningReplug() = runTest {
+        val prompts = AtomicInteger(0)
+        val gate = UsbPermissionGate(promptTimeout = 5.seconds)
+        val first = gate.ensurePermission(55, { false }) { reqId ->
+            prompts.incrementAndGet()
+            gate.onPermissionResult(reqId, granted = true)
+            gate.onDeviceDetached(55)
+        }
+        assertFalse(first)
+        assertEquals(1, prompts.get())
+
+        val second = gate.ensurePermission(55, { false }) { reqId ->
+            prompts.incrementAndGet()
+            gate.onPermissionResult(reqId, granted = true)
+        }
+        assertTrue(second)
+        assertEquals(2, prompts.get())
+        gate.close()
+    }
+
+    @Test
+    fun detachAfterTimeoutDoesNotLeaveStaleTimeoutBackoff() = runTest {
+        val prompts = AtomicInteger(0)
+        val clock = TestTimeSource()
+        val gate = UsbPermissionGate(
+            promptTimeout = 0.milliseconds,
+            timeoutBackoff = 60.seconds,
+            timeSource = clock,
+        )
+        // Detach fires synchronously while promptTimeout=0 forces withTimeoutOrNull to return null.
+        val first = gate.ensurePermission(66, { false }) {
+            prompts.incrementAndGet()
+            gate.onDeviceDetached(66)
+        }
+        assertFalse(first)
+        delay(20.milliseconds)
+
+        // Same deviceId replugged immediately (clock unchanged) must still reach dispatchPrompt
+        // rather than being suppressed by a stale 60s timeout backoff.
+        assertFalse(
+            gate.ensurePermission(66, { false }) {
+                prompts.incrementAndGet()
+            },
+        )
+        assertEquals(2, prompts.get())
+        gate.close()
+    }
+
+    @Test
+    fun queuedDeviceDetachedWhileBlockedBehindAnotherPromptUnblocksImmediately() = runTest {
+        val requestIds = CopyOnWriteArrayList<Pair<Int, Int>>()
+        val gate = UsbPermissionGate(promptTimeout = 60.seconds)
+
+        val dev1 = async {
+            gate.ensurePermission(10, { false }) { reqId -> requestIds.add(10 to reqId) }
+        }
+        while (requestIds.isEmpty()) {
+            delay(5.milliseconds)
+        }
+        val dev2 = async {
+            gate.ensurePermission(20, { false }) { reqId -> requestIds.add(20 to reqId) }
+        }
+        delay(10.milliseconds)
+
+        // Device 2 detaches while Device 1's 60s dialog is still open; dev2 must unblock now.
+        gate.onDeviceDetached(20)
+        assertFalse(withTimeout(1.seconds) { dev2.await() })
+
+        // Replugging Device 2 starts a fresh prompt serialized behind Device 1.
+        val dev2Replugged = async {
+            gate.ensurePermission(20, { false }) { reqId -> requestIds.add(20 to reqId) }
+        }
+        gate.onPermissionResult(requestIds[0].second, granted = true)
+        assertTrue(dev1.await())
+
+        while (requestIds.size < 2) {
+            delay(5.milliseconds)
+        }
+        assertEquals(20, requestIds[1].first)
+        gate.onPermissionResult(requestIds[1].second, granted = true)
+        assertTrue(dev2Replugged.await())
         gate.close()
     }
 }

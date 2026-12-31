@@ -277,6 +277,7 @@ pub struct EncQueueInputParams {
     pub buf_index: u32,
     pub input_kind: u32,
     pub length: u32,
+    pub data_offset: u32,
     pub stride_y: u32,
     pub stride_uv: u32,
     pub uv_offset: u32,

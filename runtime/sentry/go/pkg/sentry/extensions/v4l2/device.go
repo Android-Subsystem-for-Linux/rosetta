@@ -412,14 +412,31 @@ func (s *queueSlot) decRefObj(ctx context.Context) {
 	}
 }
 
+// validatePlaneOffset enforces Linux V4L2 MPLANE invariants: bytesused includes data_offset,
+// and bytesused == 0 is only valid when data_offset == 0.
+func validatePlaneOffset(dataOffset, bytesUsed uint32) error {
+	if dataOffset > 0 && dataOffset >= bytesUsed {
+		return linuxerr.EINVAL
+	}
+	return nil
+}
+
 func (s *queueSlot) writeBuffer(
 	ctx context.Context, io usermem.IO, addr hostarch.Addr,
 	buf []byte, bufType, tsFlag, extraFlags, bytesUsed uint32, ptsUs int64, seq uint32,
 ) error {
+	return s.writeBufferAt(ctx, io, addr, buf, bufType, tsFlag, extraFlags, 0, bytesUsed, ptsUs, seq)
+}
+
+func (s *queueSlot) writeBufferAt(
+	ctx context.Context, io usermem.IO, addr hostarch.Addr,
+	buf []byte, bufType, tsFlag, extraFlags, dataOffset, bytesUsed uint32, ptsUs int64, seq uint32,
+) error {
 	return writeBufferOutPlanes(ctx, io, addr, buf, bufType, v4l2MemoryMmap, s.stateFlags(tsFlag)|extraFlags, ptsUs, seq, []bufferPlaneData{{
-		bytesUsed: bytesUsed,
-		length:    uint32(s.length),
-		memOrFD:   uint32(s.mmapOffset),
+		bytesUsed:  bytesUsed,
+		length:     uint32(s.length),
+		memOrFD:    uint32(s.mmapOffset),
+		dataOffset: dataOffset,
 	}})
 }
 

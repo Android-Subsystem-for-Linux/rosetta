@@ -173,6 +173,7 @@ pub trait CodecService: Send + Sync + 'static {
         pool_id: u64,
         buf_id: u64,
         generation: u64,
+        data_offset: u32,
         fds: Vec<ZbusOwnedFd>,
     ) -> crate::Result<()>;
     async fn enc_queue_capture(&self, cap_index: u32) -> crate::Result<()>;
@@ -343,6 +344,7 @@ impl CodecInterface {
         pool_id: u64,
         buf_id: u64,
         generation: u64,
+        data_offset: u32,
         fds: Vec<ZbusOwnedFd>,
     ) -> crate::Result<()> {
         self.svc()
@@ -361,6 +363,7 @@ impl CodecInterface {
                 pool_id,
                 buf_id,
                 generation,
+                data_offset,
                 fds,
             )
             .await

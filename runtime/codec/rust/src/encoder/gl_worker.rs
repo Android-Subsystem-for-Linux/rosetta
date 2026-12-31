@@ -27,7 +27,9 @@ use crate::ahb_inbox::AhbFrameInbox;
 use crate::encoder::cpu_blit::{
     CpuBlitTarget, CpuFrameLayout, RegisteredOutputSlot, blit_cpu_bytes, blit_transient_memfd,
 };
-use crate::encoder::format::{compute_monotonic_pts_ns, resolve_local_frame_crop};
+use crate::encoder::format::{
+    compute_monotonic_pts_ns, resolve_cpu_slice_range, resolve_local_frame_crop,
+};
 use crate::encoder::ndk_codec::OwnedMediaCodec;
 use crate::protocol::ENC_INPUT_FLAG_FORCE_KEYFRAME;
 use crate::server::CodecSignal;
@@ -51,11 +53,14 @@ pub enum EncInputSource {
     },
     RegisteredMemfd {
         slot: Arc<RegisteredOutputSlot>,
+        data_offset: u32,
+        length: u32,
         layout: CpuFrameLayout,
     },
     TransientMemfd {
         fd: OwnedFd,
-        length: usize,
+        data_offset: u32,
+        length: u32,
         layout: CpuFrameLayout,
     },
 }
@@ -375,17 +380,30 @@ impl GlWorkerCtx {
                 extra_acquire_fence,
                 pts_ns,
             ),
-            EncInputSource::RegisteredMemfd { slot, layout } => {
-                let mut target = self.cpu_target();
-                (
-                    blit_cpu_bytes(&mut target, slot.mmap.as_slice(), layout, pts_ns),
-                    None,
-                )
+            EncInputSource::RegisteredMemfd {
+                slot,
+                data_offset,
+                length,
+                layout,
+            } => {
+                let status = match resolve_cpu_slice_range(slot.mmap.len(), data_offset, length) {
+                    Ok(range) => {
+                        let mut target = self.cpu_target();
+                        blit_cpu_bytes(&mut target, &slot.mmap.as_slice()[range], layout, pts_ns)
+                    }
+                    Err(errno) => errno,
+                };
+                (status, None)
             }
-            EncInputSource::TransientMemfd { fd, length, layout } => {
+            EncInputSource::TransientMemfd {
+                fd,
+                data_offset,
+                length,
+                layout,
+            } => {
                 let mut target = self.cpu_target();
                 (
-                    blit_transient_memfd(&mut target, &fd, length, layout, pts_ns),
+                    blit_transient_memfd(&mut target, &fd, data_offset, length, layout, pts_ns),
                     None,
                 )
             }

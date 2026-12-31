@@ -19,8 +19,13 @@ import java.util.concurrent.atomic.AtomicReferenceArray
  * `ByteBuffer.allocateDirect` is never mixed with this allocator.
  */
 class GoCallFrame private constructor(val addr: Long, val buf: ByteBuffer) {
+    // Dedicated inline view keeps `buf` permanently at [0..FRAME_SIZE) so absolute header/pin
+    // reads (including offset 16..23 owned pinId) never trip on a narrowed inline input limit.
+    private val inlineBuf: ByteBuffer = buf.duplicate().order(ByteOrder.nativeOrder())
+
     fun release() {
         buf.clear()
+        inlineBuf.clear()
         val start = Thread.currentThread().hashCode() and (POOL_SIZE - 1)
         for (i in 0 until POOL_SIZE) {
             val idx = (start + i) and (POOL_SIZE - 1)
@@ -37,10 +42,10 @@ class GoCallFrame private constructor(val addr: Long, val buf: ByteBuffer) {
         require(size in 0..INLINE_CAP) {
             "Inline payload size $size out of range 0..$INLINE_CAP"
         }
-        buf.clear()
-        buf.limit(HEADER_SIZE + size)
-        buf.position(HEADER_SIZE)
-        return GoBufferWriter(buf)
+        inlineBuf.clear()
+        inlineBuf.limit(HEADER_SIZE + size)
+        inlineBuf.position(HEADER_SIZE)
+        return GoBufferWriter(inlineBuf)
     }
 
     fun readScalar(): Long = buf.getLong(0)
@@ -76,10 +81,10 @@ class GoCallFrame private constructor(val addr: Long, val buf: ByteBuffer) {
         if (len < 0 || len > INLINE_CAP) {
             throw GoException("Invalid inline frame payload length: $len")
         }
-        buf.clear()
-        buf.limit(HEADER_SIZE + len)
-        buf.position(HEADER_SIZE)
-        return buf
+        inlineBuf.clear()
+        inlineBuf.limit(HEADER_SIZE + len)
+        inlineBuf.position(HEADER_SIZE)
+        return inlineBuf
     }
 
     companion object {

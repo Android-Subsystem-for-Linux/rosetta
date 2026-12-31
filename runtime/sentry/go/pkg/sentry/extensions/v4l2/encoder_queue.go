@@ -127,9 +127,10 @@ func outputPlanesForSlot(s *encOutputSlot) []bufferPlaneData {
 		memOrFD0 = uint32(s.dmabufFDNum)
 	}
 	return []bufferPlaneData{{
-		bytesUsed: s.bytesUsed,
-		length:    uint32(s.length),
-		memOrFD:   memOrFD0,
+		bytesUsed:  s.bytesUsed,
+		length:     uint32(s.length),
+		memOrFD:    memOrFD0,
+		dataOffset: s.dataOffset,
 	}}
 }
 
@@ -202,22 +203,34 @@ func (e *encoderFD) qbufOutputLocked(
 	if s.queued {
 		return linuxerr.EINVAL
 	}
+	plane := planes[0]
+	if err := validatePlaneOffset(plane.dataOffset, plane.bytesUsed); err != nil {
+		return err
+	}
 	var dmabufFile *vfs.FileDescription
 	dmabufFDNum := int32(-1)
 	if memory == v4l2MemoryDmaBuf {
-		dmabufFDNum = int32(planes[0].memOrFD)
+		if plane.length > 0 && plane.bytesUsed > plane.length {
+			return linuxerr.EINVAL
+		}
+		dmabufFDNum = int32(plane.memOrFD)
 		dmabufFile = t.GetFile(dmabufFDNum)
 		if dmabufFile == nil {
 			return linuxerr.EBADF
 		}
-	} else if uint64(planes[0].dataOffset)+uint64(planes[0].bytesUsed) > s.length {
+		if err := validateEncDmaBufPlane(dmabufFile.Impl(), plane.dataOffset, plane.bytesUsed); err != nil {
+			dmabufFile.DecRef(t)
+			return err
+		}
+	} else if uint64(plane.bytesUsed) > s.length {
 		return linuxerr.EINVAL
 	}
 
 	s.queued = true
 	s.done = false
 	s.sentHost = false
-	s.bytesUsed = planes[0].bytesUsed
+	s.bytesUsed = plane.bytesUsed
+	s.dataOffset = plane.dataOffset
 	s.ptsUs = ptsUs
 	s.flags = 0
 	if e.pendingForceKF {
@@ -371,6 +384,7 @@ func (e *encoderFD) ioctlStreamOff(ctx context.Context, io usermem.IO, addr host
 				s.dmabufFile = nil
 			}
 			s.gpuBuf = nil
+			s.dataOffset = 0
 			s.resetQueueState()
 		}
 		client, shouldFlush := e.beginStreamOffLocked(true)

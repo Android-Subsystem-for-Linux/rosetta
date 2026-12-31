@@ -313,6 +313,7 @@ impl CodecService for CodecClientService {
         pool_id: u64,
         buf_id: u64,
         generation: u64,
+        data_offset: u32,
         fds: Vec<ZbusOwnedFd>,
     ) -> asl_dbus::Result<()> {
         let enc = self.instances.lock().await.active_encoder.clone();
@@ -320,6 +321,7 @@ impl CodecService for CodecClientService {
             buf_index,
             input_kind,
             length,
+            data_offset,
             stride_y,
             stride_uv,
             uv_offset,

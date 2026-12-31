@@ -143,7 +143,7 @@ func (v *videoFD) ioctlQueryBuf(ctx context.Context, io usermem.IO, addr hostarc
 			return linuxerr.EINVAL
 		}
 		s := v.outSlots[idx]
-		return s.writeBuffer(ctx, io, addr, buf[:], bufType, v4l2BufFlagTimestampCopy, 0, s.bytesUsed, s.ptsUs, s.sequence)
+		return s.writeBufferAt(ctx, io, addr, buf[:], bufType, v4l2BufFlagTimestampCopy, 0, s.dataOffset, s.bytesUsed, s.ptsUs, s.sequence)
 	}
 	if isCaptureType(bufType) {
 		if int(idx) >= len(v.capSlots) {
@@ -194,7 +194,7 @@ func (v *videoFD) qbufOutputLocked(
 		return linuxerr.EINVAL
 	}
 	s := v.outSlots[idx]
-	if s.queued || uint64(dataOffset)+uint64(bytesUsed) > s.length {
+	if s.queued || uint64(bytesUsed) > s.length || validatePlaneOffset(dataOffset, bytesUsed) != nil {
 		return linuxerr.EINVAL
 	}
 	s.queued = true
@@ -218,7 +218,7 @@ func (v *videoFD) qbufOutputLocked(
 			return err
 		}
 	}
-	return s.writeBuffer(ctx, io, addr, buf, bufType, v4l2BufFlagTimestampCopy, 0, s.bytesUsed, s.ptsUs, s.sequence)
+	return s.writeBufferAt(ctx, io, addr, buf, bufType, v4l2BufFlagTimestampCopy, 0, s.dataOffset, s.bytesUsed, s.ptsUs, s.sequence)
 }
 
 func (v *videoFD) qbufCaptureLocked(
@@ -249,10 +249,10 @@ func (v *videoFD) sendOutputToHostLocked(ctx context.Context, s *outputSlot, dat
 	fd := obj.Backing.FD()
 	client := v.client
 	seq := s.sequence
-	idx, length, flags, ptsUs := s.index, s.bytesUsed, s.flags, s.ptsUs
+	idx, payloadLen, flags, ptsUs := s.index, s.bytesUsed-dataOffset, s.flags, s.ptsUs
 	s.sentHost = true
 	v.mu.Unlock()
-	err := client.queueInput(idx, dataOffset, length, flags, ptsUs, fd)
+	err := client.queueInput(idx, dataOffset, payloadLen, flags, ptsUs, fd)
 	obj.DecRef(ctx)
 	v.mu.Lock()
 	if err != nil && s.sequence == seq {
@@ -308,7 +308,7 @@ func (v *videoFD) ioctlDQBuf(t *kernel.Task, io usermem.IO, addr hostarch.Addr) 
 			extra = v4l2BufFlagError
 		}
 		hostdev.Put32(buf[:], 0, idx)
-		return s.writeBuffer(t, io, addr, buf[:], bufType, v4l2BufFlagTimestampCopy, extra, s.bytesUsed, s.ptsUs, s.sequence)
+		return s.writeBufferAt(t, io, addr, buf[:], bufType, v4l2BufFlagTimestampCopy, extra, s.dataOffset, s.bytesUsed, s.ptsUs, s.sequence)
 	}
 	if isCaptureType(bufType) {
 		return v.dqbufCaptureLocked(
@@ -360,6 +360,7 @@ func (v *videoFD) ioctlStreamOff(ctx context.Context, io usermem.IO, addr hostar
 	v.mu.Lock()
 	if isOutputType(bufType) {
 		for _, s := range v.outSlots {
+			s.dataOffset = 0
 			s.resetQueueState()
 		}
 		client, shouldFlush := v.beginStreamOffLocked(true)

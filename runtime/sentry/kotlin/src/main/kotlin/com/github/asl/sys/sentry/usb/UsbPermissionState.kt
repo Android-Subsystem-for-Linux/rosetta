@@ -1,7 +1,5 @@
 package com.github.asl.sys.sentry.usb
 
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -11,11 +9,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -30,7 +27,7 @@ internal fun uniqueUsbPermissionAction(packageName: String, pid: Int): String =
  * Pure concurrency and policy gate for per-device USB permission prompts:
  * - Single-flight coalescing per `deviceId` (cancelling one caller does not cancel siblings)
  * - Global prompt serialization via [promptMutex] (prevents SystemUI dialog stomping)
- * - Immediate detach unblocking so a detached device never stalls [promptMutex]
+ * - Immediate detach unblocking so a detached device never stalls [promptMutex] or callers
  * - Explicit-denial suppression for the attachment lifetime + monotonic timeout backoff
  */
 internal class UsbPermissionGate(
@@ -46,15 +43,27 @@ internal class UsbPermissionGate(
         data object Detached : PromptOutcome
     }
 
-    private val promptScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private class DevicePrompt(val deviceId: Int) {
+        val result = CompletableDeferred<Boolean>()
+        lateinit var job: Job
+        var requestId: Int = 0
+        var outcomeDeferred: CompletableDeferred<PromptOutcome>? = null
+        var detached: Boolean = false
+    }
+
+    private val promptJob = SupervisorJob()
+    private val promptScope = CoroutineScope(promptJob + Dispatchers.IO)
     private val promptMutex = Mutex()
-    private val nextRequestId = AtomicInteger(1)
-    private val pendingByDevice = ConcurrentHashMap<Int, Deferred<Boolean>>()
-    private val pendingByRequest = ConcurrentHashMap<Int, CompletableDeferred<PromptOutcome>>()
-    private val activeRequestByDevice = ConcurrentHashMap<Int, Int>()
-    private val explicitlyDenied = ConcurrentHashMap.newKeySet<Int>()
-    private val timeoutBackoffUntil = ConcurrentHashMap<Int, TimeMark>()
-    private val closed = AtomicBoolean(false)
+
+    // Strict leaf lock guarding in-memory maps/flags only; never held across callbacks,
+    // promptMutex, or CompletableDeferred.complete().
+    private val stateLock = Any()
+    private var nextRequestId = 1
+    private val pendingByDevice = HashMap<Int, DevicePrompt>()
+    private val pendingByRequest = HashMap<Int, DevicePrompt>()
+    private val explicitlyDenied = HashSet<Int>()
+    private val timeoutBackoffUntil = HashMap<Int, TimeMark>()
+    private var closed = false
 
     suspend fun ensurePermission(
         deviceId: Int,
@@ -62,74 +71,118 @@ internal class UsbPermissionGate(
         isAttached: () -> Boolean = { true },
         dispatchPrompt: (requestId: Int) -> Unit,
     ): Boolean {
-        if (closed.get()) return false
+        if (synchronized(stateLock) { closed }) return false
         if (hasPermission()) {
-            clearSuppression(deviceId)
+            synchronized(stateLock) { clearSuppressionLocked(deviceId) }
             return true
         }
-        if (explicitlyDenied.contains(deviceId)) {
-            return false
-        }
-        val backoffUntil = timeoutBackoffUntil[deviceId]
-        if (backoffUntil != null && backoffUntil.hasNotPassedNow()) {
-            return false
-        }
-
         var created = false
-        val entry = pendingByDevice.computeIfAbsent(deviceId) {
-            created = true
-            promptScope.async(start = CoroutineStart.LAZY) {
-                runCoalescedPrompt(deviceId, hasPermission, isAttached, dispatchPrompt)
+        val prompt = synchronized(stateLock) {
+            if (closed || isSuppressedLocked(deviceId)) return false
+            pendingByDevice[deviceId] ?: run {
+                created = true
+                DevicePrompt(deviceId).also { createdPrompt ->
+                    createdPrompt.job = promptScope.launch(start = CoroutineStart.LAZY) {
+                        val granted = runCoalescedPrompt(
+                            createdPrompt,
+                            hasPermission,
+                            isAttached,
+                            dispatchPrompt,
+                        )
+                        createdPrompt.result.complete(granted)
+                    }
+                    pendingByDevice[deviceId] = createdPrompt
+                }
             }
         }
         if (created) {
-            entry.invokeOnCompletion { pendingByDevice.remove(deviceId, entry) }
-            entry.start()
+            prompt.job.invokeOnCompletion {
+                synchronized(stateLock) { removePendingLocked(prompt) }
+                prompt.result.complete(false)
+            }
+            prompt.job.start()
         }
-        return entry.await()
+        return prompt.result.await()
     }
 
     fun onPermissionResult(requestId: Int, granted: Boolean) {
-        val outcome = if (granted) PromptOutcome.Granted else PromptOutcome.Denied
-        pendingByRequest.remove(requestId)?.complete(outcome)
+        val deferred = synchronized(stateLock) {
+            pendingByRequest.remove(requestId)?.outcomeDeferred
+        } ?: return
+        deferred.complete(if (granted) PromptOutcome.Granted else PromptOutcome.Denied)
     }
 
     fun onDeviceDetached(deviceId: Int) {
-        clearSuppression(deviceId)
-        activeRequestByDevice.remove(deviceId)?.let { reqId ->
-            pendingByRequest.remove(reqId)?.complete(PromptOutcome.Detached)
+        var outcomeDeferred: CompletableDeferred<PromptOutcome>? = null
+        var queuedJob: Job? = null
+        var result: CompletableDeferred<Boolean>? = null
+        synchronized(stateLock) {
+            clearSuppressionLocked(deviceId)
+            val prompt = pendingByDevice.remove(deviceId) ?: return
+            prompt.detached = true
+            if (prompt.requestId != 0) {
+                pendingByRequest.remove(prompt.requestId)
+                outcomeDeferred = prompt.outcomeDeferred
+            } else {
+                queuedJob = prompt.job
+            }
+            result = prompt.result
         }
+        outcomeDeferred?.complete(PromptOutcome.Detached)
+        queuedJob?.cancel()
+        result?.complete(false)
     }
 
     override fun close() {
-        if (!closed.compareAndSet(false, true)) return
-        for (deferred in pendingByRequest.values) {
+        val outcomes = ArrayList<CompletableDeferred<PromptOutcome>>()
+        val results = ArrayList<CompletableDeferred<Boolean>>()
+        synchronized(stateLock) {
+            if (closed) return
+            closed = true
+            for (prompt in pendingByDevice.values) {
+                prompt.detached = true
+                prompt.outcomeDeferred?.let(outcomes::add)
+                results.add(prompt.result)
+            }
+            pendingByDevice.clear()
+            pendingByRequest.clear()
+            explicitlyDenied.clear()
+            timeoutBackoffUntil.clear()
+        }
+        for (deferred in outcomes) {
             deferred.complete(PromptOutcome.Detached)
         }
-        pendingByRequest.clear()
-        activeRequestByDevice.clear()
-        promptScope.cancel()
-        pendingByDevice.clear()
-        explicitlyDenied.clear()
-        timeoutBackoffUntil.clear()
+        for (result in results) {
+            result.complete(false)
+        }
+        promptJob.cancel()
     }
 
     private suspend fun runCoalescedPrompt(
-        deviceId: Int,
+        prompt: DevicePrompt,
         hasPermission: () -> Boolean,
         isAttached: () -> Boolean,
         dispatchPrompt: (requestId: Int) -> Unit,
     ): Boolean = try {
         promptMutex.withLock {
-            if (closed.get()) return@withLock false
-            if (hasPermission()) {
-                clearSuppression(deviceId)
-                return@withLock true
-            }
-            if (explicitlyDenied.contains(deviceId)) {
+            if (synchronized(stateLock) { closed || prompt.detached }) {
                 return@withLock false
             }
-            runPromptLocked(deviceId, isAttached, dispatchPrompt)
+            if (hasPermission()) {
+                return@withLock synchronized(stateLock) {
+                    if (closed || prompt.detached) return@synchronized false
+                    clearSuppressionLocked(prompt.deviceId)
+                    removePendingLocked(prompt)
+                    true
+                }
+            }
+            val blocked = synchronized(stateLock) {
+                closed || prompt.detached || isSuppressedLocked(prompt.deviceId)
+            }
+            if (blocked) {
+                return@withLock false
+            }
+            runPromptLocked(prompt, isAttached, dispatchPrompt)
         }
     } catch (cancel: CancellationException) {
         throw cancel
@@ -138,46 +191,76 @@ internal class UsbPermissionGate(
     }
 
     private suspend fun runPromptLocked(
-        deviceId: Int,
+        prompt: DevicePrompt,
         isAttached: () -> Boolean,
         dispatchPrompt: (requestId: Int) -> Unit,
     ): Boolean {
-        val reqId = nextRequestId.getAndIncrement()
-        val resultDeferred = CompletableDeferred<PromptOutcome>()
-        pendingByRequest[reqId] = resultDeferred
-        activeRequestByDevice[deviceId] = reqId
+        var reqId = 0
         try {
             if (!isAttached()) {
                 return false
             }
+            val registered = synchronized(stateLock) {
+                if (closed || prompt.detached) return@synchronized null
+                val id = nextRequestId++
+                val deferred = CompletableDeferred<PromptOutcome>()
+                prompt.requestId = id
+                prompt.outcomeDeferred = deferred
+                pendingByRequest[id] = prompt
+                id to deferred
+            } ?: return false
+            reqId = registered.first
             dispatchPrompt(reqId)
-            val outcome = withTimeoutOrNull(promptTimeout) { resultDeferred.await() }
-            return when (outcome) {
+            val outcome = withTimeoutOrNull(promptTimeout) { registered.second.await() }
+            return commitOutcome(prompt, outcome)
+        } finally {
+            synchronized(stateLock) {
+                if (reqId != 0 && pendingByRequest[reqId] === prompt) {
+                    pendingByRequest.remove(reqId)
+                }
+                removePendingLocked(prompt)
+            }
+        }
+    }
+
+    private fun commitOutcome(prompt: DevicePrompt, outcome: PromptOutcome?): Boolean =
+        synchronized(stateLock) {
+            removePendingLocked(prompt)
+            if (closed || prompt.detached) return false
+            when (outcome) {
                 PromptOutcome.Granted -> {
-                    clearSuppression(deviceId)
+                    clearSuppressionLocked(prompt.deviceId)
                     true
                 }
 
                 PromptOutcome.Denied -> {
-                    explicitlyDenied.add(deviceId)
-                    timeoutBackoffUntil.remove(deviceId)
+                    explicitlyDenied.add(prompt.deviceId)
+                    timeoutBackoffUntil.remove(prompt.deviceId)
                     false
                 }
 
                 PromptOutcome.Detached -> false
 
                 null -> {
-                    timeoutBackoffUntil[deviceId] = timeSource.markNow() + timeoutBackoff
+                    timeoutBackoffUntil[prompt.deviceId] = timeSource.markNow() + timeoutBackoff
                     false
                 }
             }
-        } finally {
-            activeRequestByDevice.remove(deviceId, reqId)
-            pendingByRequest.remove(reqId, resultDeferred)
+        }
+
+    private fun isSuppressedLocked(deviceId: Int): Boolean {
+        if (explicitlyDenied.contains(deviceId)) return true
+        val backoffUntil = timeoutBackoffUntil[deviceId]
+        return backoffUntil != null && backoffUntil.hasNotPassedNow()
+    }
+
+    private fun removePendingLocked(prompt: DevicePrompt) {
+        if (pendingByDevice[prompt.deviceId] === prompt) {
+            pendingByDevice.remove(prompt.deviceId)
         }
     }
 
-    private fun clearSuppression(deviceId: Int) {
+    private fun clearSuppressionLocked(deviceId: Int) {
         explicitlyDenied.remove(deviceId)
         timeoutBackoffUntil.remove(deviceId)
     }

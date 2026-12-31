@@ -10,6 +10,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -253,5 +254,65 @@ class GoBufferTest {
         }
         assertEquals(size > 0, writeCalled)
         assertArrayEquals(payload, readBack)
+    }
+
+    @Test
+    fun syncOwnedDescriptorReadableAfterShortInlineWireInputs() {
+        val frame = GoCallFrame.acquire()
+        try {
+            // Simulate Go WriteFrameOwned ([0..7]=len, [8..15]=addr, [16..23]=pinId) after inline
+            // wire inputs of 1..8 bytes (short records, strings len 0..3, empty slices).
+            for (wireSize in 1..8) {
+                val input = ByteArray(wireSize) { idx -> (idx + 1).toByte() }
+                val status = GoCallFrame.withWireInput(
+                    frame = frame,
+                    size = wireSize,
+                    write = { it.writeRawBytes(input) },
+                ) { inAddr, inLen ->
+                    assertEquals(wireSize, inLen)
+                    assertArrayEquals(
+                        input,
+                        GoCallFrame.readRawBytes(GoCallFrame.wrapNativeBuffer(inAddr, inLen)),
+                    )
+                    val nativeView = GoCallFrame.wrapNativeBuffer(frame.addr, 24)
+                    nativeView.putLong(0, 0L)
+                    nativeView.putLong(8, 0L)
+                    nativeView.putLong(16, 0L)
+                    GoRuntime.STATUS_OK
+                }
+                assertSame(
+                    OwnedNativeBuffer.empty(),
+                    GoRuntime.takeSyncOwnedBuffer(status, frame),
+                )
+
+                // Verify non-zero pinned descriptor fields at offset 16..23 remain readable too.
+                GoCallFrame.withWireInput(
+                    frame = frame,
+                    size = wireSize,
+                    write = { it.writeRawBytes(input) },
+                ) { _, _ ->
+                    val nativeView = GoCallFrame.wrapNativeBuffer(frame.addr, 24)
+                    nativeView.putLong(0, 32L)
+                    nativeView.putLong(8, 0x1000L + wireSize)
+                    nativeView.putLong(16, 0x55AA0000L + wireSize)
+                }
+                assertEquals(32, frame.readPayloadLength())
+                assertEquals(0x1000L + wireSize, frame.readHeapPtr())
+                assertEquals(0x55AA0000L + wireSize, frame.readOwnedPinId())
+            }
+
+            // Direct zero-byte inlineWriter call must also leave full header range readable.
+            frame.inlineWriter(0)
+            val nativeView = GoCallFrame.wrapNativeBuffer(frame.addr, 24)
+            nativeView.putLong(0, 0L)
+            nativeView.putLong(8, 0L)
+            nativeView.putLong(16, 0L)
+            assertSame(
+                OwnedNativeBuffer.empty(),
+                GoRuntime.takeSyncOwnedBuffer(GoRuntime.STATUS_OK, frame),
+            )
+        } finally {
+            frame.release()
+        }
     }
 }

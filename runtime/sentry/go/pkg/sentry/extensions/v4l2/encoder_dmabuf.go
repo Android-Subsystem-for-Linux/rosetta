@@ -3,6 +3,8 @@
 package v4l2
 
 import (
+	"math"
+
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/internal/hostdev"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/context"
@@ -28,20 +30,21 @@ func (e *encoderFD) sendEncMmapInputLocked(s *encOutputSlot) error {
 	}
 	pixfmt, _ := encPixFmtToWire(e.outFourCC)
 	uvOff := e.outUVOffset
-	length := s.bytesUsed
-	if length == 0 {
-		length = e.outSizeImage
+	payloadLen := e.outSizeImage
+	if s.bytesUsed > 0 {
+		payloadLen = s.bytesUsed - s.dataOffset
 	}
 	params := encQueueInputParams{
-		bufIndex:  s.index,
-		inputKind: encInputKindMemfd,
-		length:    length,
-		strideY:   e.outStrideY,
-		strideUV:  e.outStrideUV,
-		uvOffset:  uvOff,
-		pixfmt:    pixfmt,
-		flags:     s.flags,
-		ptsUs:     s.ptsUs,
+		bufIndex:   s.index,
+		inputKind:  encInputKindMemfd,
+		length:     payloadLen,
+		dataOffset: s.dataOffset,
+		strideY:    e.outStrideY,
+		strideUV:   e.outStrideUV,
+		uvOffset:   uvOff,
+		pixfmt:     pixfmt,
+		flags:      s.flags,
+		ptsUs:      s.ptsUs,
 	}
 	client := e.client
 	seq := s.sequence
@@ -65,19 +68,20 @@ func (e *encoderFD) sendEncDmaBufInputLocked(ctx context.Context, s *encOutputSl
 
 	pixfmt, _ := encPixFmtToWire(e.outFourCC)
 	uvOff := e.outUVOffset
-	length := s.bytesUsed
-	if length == 0 {
-		length = e.outSizeImage
+	var payloadLen uint32
+	if s.bytesUsed > 0 {
+		payloadLen = s.bytesUsed - s.dataOffset
 	}
 	params := encQueueInputParams{
-		bufIndex: s.index,
-		length:   length,
-		strideY:  e.outStrideY,
-		strideUV: e.outStrideUV,
-		uvOffset: uvOff,
-		pixfmt:   pixfmt,
-		flags:    s.flags,
-		ptsUs:    s.ptsUs,
+		bufIndex:   s.index,
+		length:     payloadLen,
+		dataOffset: s.dataOffset,
+		strideY:    e.outStrideY,
+		strideUV:   e.outStrideUV,
+		uvOffset:   uvOff,
+		pixfmt:     pixfmt,
+		flags:      s.flags,
+		ptsUs:      s.ptsUs,
 	}
 	if gpu, ok := dmabufFile.Impl().(hostdev.GpuExportableDmaBuf); ok {
 		if _, _, rel, hasCPU := gpu.CPUMemfdBacking(); !hasCPU {
@@ -104,6 +108,52 @@ func (e *encoderFD) sendEncDmaBufInputLocked(ctx context.Context, s *encOutputSl
 		return err
 	}
 	return nil
+}
+
+// validateEncDmaBufPlane rejects non-zero byte offsets on opaque AHB dma-bufs and checks
+// bytesused against backing size on CPU-memfd-backed dma-bufs synchronously at VIDIOC_QBUF.
+func validateEncDmaBufPlane(impl vfs.FileDescriptionImpl, dataOffset, bytesUsed uint32) error {
+	if local, ok := impl.(hostdev.LocalCodecFrameDmaBuf); ok {
+		if _, hasLocal := local.LocalCodecFrameHandle(); hasLocal {
+			if dataOffset != 0 {
+				return linuxerr.EINVAL
+			}
+			return nil
+		}
+	}
+	if gpu, ok := impl.(hostdev.GpuExportableDmaBuf); ok {
+		if _, size, rel, hasCPU := gpu.CPUMemfdBacking(); hasCPU {
+			if rel != nil {
+				rel()
+			}
+			if uint64(bytesUsed) > size {
+				return linuxerr.EINVAL
+			}
+			return nil
+		}
+		if dataOffset != 0 {
+			return linuxerr.EINVAL
+		}
+		return nil
+	}
+	if cpu, ok := impl.(hostdev.CPUBackingDmaBuf); ok {
+		if _, size, rel, hasCPU := cpu.CPUMemfdBacking(); hasCPU {
+			if rel != nil {
+				rel()
+			}
+			if uint64(bytesUsed) > size {
+				return linuxerr.EINVAL
+			}
+			return nil
+		}
+	}
+	if _, ok := impl.(hostdev.PooledExternalDmaBuf); ok {
+		if dataOffset != 0 {
+			return linuxerr.EINVAL
+		}
+		return nil
+	}
+	return linuxerr.EINVAL
 }
 
 func dispatchEncDmaBufInput(
@@ -157,6 +207,9 @@ func queueEncInputWithOptFence(client *codecClient, params encQueueInputParams, 
 }
 
 func sendLocalCodecFrameInput(client *codecClient, impl vfs.FileDescriptionImpl, frameHandle uint32, params encQueueInputParams) error {
+	if params.dataOffset != 0 {
+		return linuxerr.EINVAL
+	}
 	params.inputKind = encInputKindLocalFrame
 	params.localFrameHandle = frameHandle
 	fenceFD := -1
@@ -175,13 +228,22 @@ func sendLocalCodecFrameInput(client *codecClient, impl vfs.FileDescriptionImpl,
 
 func sendCPUMemfdInput(client *codecClient, memfd int, size uint64, params encQueueInputParams) error {
 	params.inputKind = encInputKindMemfd
-	if params.length == 0 || uint64(params.length) > size {
-		params.length = uint32(size)
+	if uint64(params.dataOffset) >= size {
+		return linuxerr.EINVAL
+	}
+	avail := size - uint64(params.dataOffset)
+	if params.length == 0 {
+		params.length = uint32(min(avail, math.MaxUint32))
+	} else if uint64(params.length) > avail {
+		return linuxerr.EINVAL
 	}
 	return client.queueEncInput(params, memfd)
 }
 
 func sendPooledAhbInput(client *codecClient, consumerKey string, pooled hostdev.PooledExternalDmaBuf, params encQueueInputParams) error {
+	if params.dataOffset != 0 {
+		return linuxerr.EINVAL
+	}
 	lease, err := pooled.EnsureLeasedToPeer(consumerKey, client.attachAhbProducer)
 	if err != nil {
 		return err
@@ -204,6 +266,9 @@ func sendGpuExportedAhbInput(
 	gpu hostdev.GpuExportableDmaBuf,
 	params encQueueInputParams,
 ) error {
+	if params.dataOffset != 0 {
+		return linuxerr.EINVAL
+	}
 	if broker == nil {
 		return linuxerr.ENODEV
 	}

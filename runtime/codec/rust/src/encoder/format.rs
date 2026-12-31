@@ -298,6 +298,30 @@ pub fn resolve_local_frame_crop(
     }
 }
 
+/// Validates `(data_offset, length)` against a mapped CPU frame buffer of `buf_len` bytes and
+/// returns the exact payload range `data_offset..end`.
+///
+/// `length == 0` spans `data_offset..buf_len` (preserving V4L2 `bytesused == 0` whole-buffer
+/// semantics) while rejecting `data_offset >= buf_len` or `data_offset + length > buf_len`.
+pub fn resolve_cpu_slice_range(
+    buf_len: usize,
+    data_offset: u32,
+    length: u32,
+) -> Result<std::ops::Range<usize>, i32> {
+    let off = data_offset as usize;
+    if length == 0 {
+        if off >= buf_len {
+            return Err(-libc::EINVAL);
+        }
+        return Ok(off..buf_len);
+    }
+    let end = off.checked_add(length as usize).ok_or(-libc::EINVAL)?;
+    if end > buf_len {
+        return Err(-libc::EINVAL);
+    }
+    Ok(off..end)
+}
+
 fn align_up(v: u32, align: u32) -> u32 {
     let a = align.max(1);
     let rem = v % a;
@@ -532,6 +556,23 @@ mod tests {
         assert_eq!(
             resolve_local_frame_crop([0, 0, 1920, 1088], 1920, 1088, 1280, 720),
             [0, 0, 1920, 1088]
+        );
+    }
+
+    #[test]
+    fn resolve_cpu_slice_range_validates_offset_length_and_bounds() {
+        assert_eq!(resolve_cpu_slice_range(65536, 0, 64512), Ok(0..64512));
+        assert_eq!(resolve_cpu_slice_range(65536, 64, 64512), Ok(64..64576));
+        assert_eq!(resolve_cpu_slice_range(65536, 1024, 64512), Ok(1024..65536));
+        assert_eq!(resolve_cpu_slice_range(65536, 0, 0), Ok(0..65536));
+        assert_eq!(
+            resolve_cpu_slice_range(65536, 1024, 64513),
+            Err(-libc::EINVAL)
+        );
+        assert_eq!(resolve_cpu_slice_range(65536, 65536, 0), Err(-libc::EINVAL));
+        assert_eq!(
+            resolve_cpu_slice_range(65536, u32::MAX, 1),
+            Err(-libc::EINVAL)
         );
     }
 }

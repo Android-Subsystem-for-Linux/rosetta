@@ -28,6 +28,8 @@ type mockEncoderServer struct {
 	lastFPSNum      uint32
 	lastFPSDen      uint32
 	lastInputKind   uint32
+	lastInputLength uint32
+	lastDataOffset  uint32
 	lastLocalHandle uint32
 	lastPeerChan    uint64
 	lastPoolID      uint64
@@ -89,14 +91,16 @@ func (s *mockEncoderServer) handleDbus(conn *dbusmock.Conn, _, member string, bo
 		return nil, nil
 	case "EncQueueInput":
 		bufIdx, _ := body[0].(uint32)
-		fds, _ := body[14].([]dbus.UnixFD)
+		fds, _ := body[15].([]dbus.UnixFD)
 		s.mu.Lock()
 		s.lastInputKind, _ = body[1].(uint32)
+		s.lastInputLength, _ = body[2].(uint32)
 		s.lastLocalHandle, _ = body[9].(uint32)
 		s.lastPeerChan, _ = body[10].(uint64)
 		s.lastPoolID, _ = body[11].(uint64)
 		s.lastBufID, _ = body[12].(uint64)
 		s.lastGen, _ = body[13].(uint64)
+		s.lastDataOffset, _ = body[14].(uint32)
 		s.lastInputFDs = len(fds)
 		s.mu.Unlock()
 		go func() {

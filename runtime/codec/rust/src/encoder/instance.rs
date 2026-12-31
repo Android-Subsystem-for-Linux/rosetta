@@ -19,7 +19,7 @@ use crate::ahb_inbox::AhbFrameInbox;
 use crate::encoder::cpu_blit::{CpuFrameLayout, RegisteredOutputSlot};
 use crate::encoder::format::{
     align_clamp_dims, clamp_bitrate, color_matrix_for_encoder, compute_fps, gop_frames_to_seconds,
-    map_bitrate_mode, resolve_set_params, surface_output_color,
+    map_bitrate_mode, resolve_cpu_slice_range, resolve_set_params, surface_output_color,
 };
 use crate::encoder::gl_worker::{
     EncInputJob, EncInputSource, EncoderGlWorker, GlWorkerCmd, GlWorkerConfig, SendWindow,
@@ -239,42 +239,31 @@ impl EncoderInstance {
 
     pub fn queue_input(&self, req: &EncQueueInputParams, mut fds: Vec<OwnedFd>) -> i32 {
         let source = match req.input_kind {
-            ENC_INPUT_KIND_LOCAL_FRAME => EncInputSource::LocalFrame {
-                frame_handle: req.local_frame_handle,
-                extra_acquire_fence: take_optional_fence(req.flags, &mut fds),
-            },
-            ENC_INPUT_KIND_AHB_POOL => EncInputSource::AhbPool {
-                peer_channel_id: req.peer_channel_id,
-                pool_id: req.pool_id,
-                buf_id: req.buf_id,
-                generation: req.generation,
-                extra_acquire_fence: take_optional_fence(req.flags, &mut fds),
-            },
-            ENC_INPUT_KIND_MEMFD => {
-                let layout = CpuFrameLayout {
-                    pixfmt: req.pixfmt,
-                    stride_y: req.stride_y,
-                    stride_uv: req.stride_uv,
-                    uv_offset: req.uv_offset,
-                };
-                if !fds.is_empty() {
-                    EncInputSource::TransientMemfd {
-                        fd: fds.remove(0),
-                        length: req.length as usize,
-                        layout,
-                    }
-                } else {
-                    let Some(slot) = self
-                        .output_slots
-                        .lock_unpoison()
-                        .get(&req.buf_index)
-                        .cloned()
-                    else {
-                        return -libc::EINVAL;
-                    };
-                    EncInputSource::RegisteredMemfd { slot, layout }
+            ENC_INPUT_KIND_LOCAL_FRAME => {
+                if req.data_offset != 0 {
+                    return -libc::EINVAL;
+                }
+                EncInputSource::LocalFrame {
+                    frame_handle: req.local_frame_handle,
+                    extra_acquire_fence: take_optional_fence(req.flags, &mut fds),
                 }
             }
+            ENC_INPUT_KIND_AHB_POOL => {
+                if req.data_offset != 0 {
+                    return -libc::EINVAL;
+                }
+                EncInputSource::AhbPool {
+                    peer_channel_id: req.peer_channel_id,
+                    pool_id: req.pool_id,
+                    buf_id: req.buf_id,
+                    generation: req.generation,
+                    extra_acquire_fence: take_optional_fence(req.flags, &mut fds),
+                }
+            }
+            ENC_INPUT_KIND_MEMFD => match self.build_memfd_input_source(req, &mut fds) {
+                Ok(src) => src,
+                Err(errno) => return errno,
+            },
             _ => return -libc::EINVAL,
         };
 
@@ -288,6 +277,48 @@ impl EncoderInstance {
             return -libc::EPIPE;
         }
         0
+    }
+
+    fn build_memfd_input_source(
+        &self,
+        req: &EncQueueInputParams,
+        fds: &mut Vec<OwnedFd>,
+    ) -> Result<EncInputSource, i32> {
+        let layout = CpuFrameLayout {
+            pixfmt: req.pixfmt,
+            stride_y: req.stride_y,
+            stride_uv: req.stride_uv,
+            uv_offset: req.uv_offset,
+        };
+        if !fds.is_empty() {
+            if (req.data_offset as usize)
+                .checked_add(req.length as usize)
+                .is_none_or(|n| n == 0)
+            {
+                return Err(-libc::EINVAL);
+            }
+            return Ok(EncInputSource::TransientMemfd {
+                fd: fds.remove(0),
+                data_offset: req.data_offset,
+                length: req.length,
+                layout,
+            });
+        }
+        let Some(slot) = self
+            .output_slots
+            .lock_unpoison()
+            .get(&req.buf_index)
+            .cloned()
+        else {
+            return Err(-libc::EINVAL);
+        };
+        resolve_cpu_slice_range(slot.mmap.len(), req.data_offset, req.length)?;
+        Ok(EncInputSource::RegisteredMemfd {
+            slot,
+            data_offset: req.data_offset,
+            length: req.length,
+            layout,
+        })
     }
 
     pub fn queue_capture(&self, cap_index: u32) -> i32 {

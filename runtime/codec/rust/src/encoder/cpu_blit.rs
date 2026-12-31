@@ -9,7 +9,7 @@ use asl_ndk_compat::egl::EglSurface;
 use log::warn;
 use rustix::mm::ProtFlags;
 
-use crate::encoder::format::map_cpu_rgba_format;
+use crate::encoder::format::{map_cpu_rgba_format, resolve_cpu_slice_range};
 use crate::protocol::PIXFMT_NV12;
 
 /// Pre-registered read-only `V4L2_MEMORY_MMAP` encoder input slot.
@@ -36,15 +36,26 @@ pub struct CpuBlitTarget<'a> {
     pub color_matrix: ColorMatrix,
 }
 
-/// Maps a transient sealed `memfd` and blits its pixels into the encoder input `EGLSurface`.
+/// Maps a transient sealed `memfd` and blits `[data_offset .. data_offset + length)` into the
+/// encoder input `EGLSurface`.
 pub fn blit_transient_memfd(
     target: &mut CpuBlitTarget<'_>,
     fd: &OwnedFd,
-    length: usize,
+    data_offset: u32,
+    length: u32,
     layout: CpuFrameLayout,
     pts_ns: i64,
 ) -> i32 {
-    let map_len = length.max(1);
+    let Some(map_len) = (data_offset as usize)
+        .checked_add(length as usize)
+        .filter(|&n| n > 0)
+    else {
+        warn!(
+            "encoder {}: invalid transient input range offset={data_offset} len={length}",
+            target.encoder_id
+        );
+        return -libc::EINVAL;
+    };
     // SAFETY: `map_sealed_memfd` validates seals and size; V4L2/dma-buf slot is exclusively
     // queued to the host while this call executes.
     let map = match unsafe { RawMmap::map_sealed_memfd(fd.as_fd(), map_len, ProtFlags::READ) } {
@@ -57,7 +68,11 @@ pub fn blit_transient_memfd(
             return -libc::EINVAL;
         }
     };
-    blit_cpu_bytes(target, map.as_slice(), layout, pts_ns)
+    let range = match resolve_cpu_slice_range(map.len(), data_offset, length) {
+        Ok(r) => r,
+        Err(errno) => return errno,
+    };
+    blit_cpu_bytes(target, &map.as_slice()[range], layout, pts_ns)
 }
 
 /// Uploads NV12 or 32bpp RGBA/BGRA CPU bytes into the encoder input `EGLSurface`.
