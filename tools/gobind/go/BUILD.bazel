@@ -35,6 +35,7 @@ go_test(
         "analyze_test.go",
         "emit_test.go",
         "emit_typecheck_test.go",
+        "owned_test.go",
     ],
     embed = [":extract_lib"],
     deps = [

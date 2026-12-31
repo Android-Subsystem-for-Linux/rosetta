@@ -3,11 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"os"
-	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -222,7 +218,14 @@ func verifyRichMainFile(t *testing.T, mainSrc string) {
 	}
 
 	assertContainsAll(t, "gobind_main.go", mainSrc, []string{
-		"//export gobind_init_callbacks",
+		"//export gobind_init_events",
+		"func gobind_init_events() C.int32_t",
+		"//export gobind_drain_events",
+		"func gobind_drain_events(buf unsafe.Pointer, bufCap C.int32_t, ackPins unsafe.Pointer, ackCount C.int32_t) C.int32_t",
+		"//export gobind_shutdown_events",
+		"func gobind_shutdown_events()",
+		"//export gobind_release_pin",
+		"func gobind_release_pin(pinID C.int64_t)",
 		"//export gobind_free",
 		"//export gobind_alloc",
 		"//export gobind_release_handle",
@@ -231,6 +234,11 @@ func verifyRichMainFile(t *testing.T, mainSrc string) {
 		"//export gobind_complete_kotlin_call",
 		"func gobind_complete_kotlin_call(cbID C.int64_t, status C.int32_t, scalar C.int64_t, dataPtr unsafe.Pointer, dataLen C.int32_t)",
 	})
+	for _, forbidden := range []string{"gobind_init_callbacks", "InitCallbacks", "gobind_wait_and_drain", "WaitAndDrainEvents"} {
+		if strings.Contains(mainSrc, forbidden) {
+			t.Errorf("gobind_main.go must not contain removed symbol %q", forbidden)
+		}
+	}
 }
 
 func verifyRichBridgeInvariants(t *testing.T, mod *irpb.Module, brSrc string) {
@@ -370,7 +378,9 @@ func TestEmitMinimalModulesHaveMinimalImports(t *testing.T) {
 			}
 		}
 	})
+}
 
+func TestEmitCallbackBridgeEdgeCases(t *testing.T) {
 	t.Run("sync non-error kotlin callback omits context and errors and panics on failure", func(t *testing.T) {
 		src := `package cb
 //gobind:object
@@ -495,149 +505,4 @@ func TestEmitDeterminismAndRequiredFlags(t *testing.T) {
 			t.Errorf("%s differs across input orders", name)
 		}
 	}
-}
-
-func emitSinglePkg(t *testing.T, impPath, fileName, src string) map[string]string {
-	t.Helper()
-	fset, inputs, imp := typeCheckPackagesWithImporter(t, []testPkgSpec{
-		{importPath: impPath, files: map[string]string{fileName: src}},
-	})
-	mod, err := analyzeModule(fset, analyzeConfig{
-		libName:        "mod",
-		kotlinPackage:  "com.example",
-		runtimePackage: "com.example.rt",
-	}, inputs)
-	if err != nil {
-		t.Fatalf("analyzeModule: %v", err)
-	}
-	outDir := t.TempDir()
-	if err := emitGoBridge(outDir, mod, testRTGoPkg, nil); err != nil {
-		t.Fatalf("emitGoBridge: %v", err)
-	}
-	files := readEmittedFiles(t, outDir)
-	typeCheckEmittedBridge(t, fset, imp, testRTGoPkg, nil, files)
-	return files
-}
-
-func readEmittedFiles(t *testing.T, dir string) map[string]string {
-	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("ReadDir(%s): %v", dir, err)
-	}
-	want := map[string]bool{
-		"gobind_main.go":   true,
-		"gobind_bridge.go": true,
-	}
-	if len(entries) != len(want) {
-		t.Fatalf("emitted %d files, want exactly %d", len(entries), len(want))
-	}
-	out := make(map[string]string, len(want))
-	for _, ent := range entries {
-		if !want[ent.Name()] {
-			t.Fatalf("unexpected emitted file %q", ent.Name())
-		}
-		raw, err := os.ReadFile(filepath.Join(dir, ent.Name()))
-		if err != nil {
-			t.Fatalf("read %s: %v", ent.Name(), err)
-		}
-		out[ent.Name()] = string(raw)
-	}
-	return out
-}
-
-func parseAndCheckImports(t *testing.T, filename, src string) *ast.File {
-	t.Helper()
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, filename, src, parser.ParseComments)
-	if err != nil {
-		t.Fatalf("parse %s failed: %v\n%s", filename, err, src)
-	}
-
-	usedIdents := map[string]bool{}
-	ast.Inspect(file, func(n ast.Node) bool {
-		if sel, ok := n.(*ast.SelectorExpr); ok {
-			if id, ok := sel.X.(*ast.Ident); ok {
-				usedIdents[id.Name] = true
-			}
-		}
-		return true
-	})
-
-	for _, imp := range file.Imports {
-		if imp.Name != nil && imp.Name.Name == "_" {
-			continue
-		}
-		impPath, err := strconv.Unquote(imp.Path.Value)
-		if err != nil {
-			t.Fatalf("%s: unquote import %s: %v", filename, imp.Path.Value, err)
-		}
-		localName := path.Base(impPath)
-		if imp.Name != nil {
-			localName = imp.Name.Name
-		}
-		if !usedIdents[localName] {
-			t.Errorf("%s: unused import %q (local name %q)\n%s", filename, impPath, localName, src)
-		}
-	}
-	return file
-}
-
-func assertContainsAll(t *testing.T, name, src string, wants []string) {
-	t.Helper()
-	for _, want := range wants {
-		if !strings.Contains(src, want) {
-			t.Errorf("%s missing %q", name, want)
-		}
-	}
-}
-
-func assertCgoStdintPreamble(t *testing.T, filename, src string) {
-	t.Helper()
-	const wantPreamble = "/*\n#include <stdint.h>\n*/\nimport \"C\""
-	if !strings.Contains(src, wantPreamble) {
-		t.Errorf("%s must contain exact cgo preamble %q", filename, wantPreamble)
-	}
-}
-
-func findMethodID(t *testing.T, mod *irpb.Module, pkgName, handleName, methodName string) uint32 {
-	t.Helper()
-	for _, pkg := range mod.Packages {
-		if pkg.GoName != pkgName {
-			continue
-		}
-		for _, h := range pkg.Handles {
-			if h.GoName != handleName {
-				continue
-			}
-			for _, m := range h.Methods {
-				if m.GoName == methodName {
-					return m.MethodId
-				}
-			}
-		}
-	}
-	t.Fatalf("method %s.%s.%s not found", pkgName, handleName, methodName)
-	return 0
-}
-
-func findIfaceMethodID(t *testing.T, mod *irpb.Module, pkgName, ifaceName, methodName string) uint32 {
-	t.Helper()
-	for _, pkg := range mod.Packages {
-		if pkg.GoName != pkgName {
-			continue
-		}
-		for _, iface := range pkg.Interfaces {
-			if iface.GoName != ifaceName {
-				continue
-			}
-			for _, m := range iface.Methods {
-				if m.GoName == methodName {
-					return m.MethodId
-				}
-			}
-		}
-	}
-	t.Fatalf("interface method %s.%s.%s not found", pkgName, ifaceName, methodName)
-	return 0
 }

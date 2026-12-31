@@ -10,65 +10,67 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class KeyStoreEnvelopeTest {
-    private class InMemoryKeyProvider : KeyStoreEnvelope.KeyProvider {
-        private val random = SecureRandom()
-        private val keys = LinkedHashMap<String, SecretKey>()
+    private val random = SecureRandom()
 
-        override fun getOrCreateKey(alias: String): SecretKey = keys.getOrPut(alias) {
-            val bytes = ByteArray(32).also(random::nextBytes)
-            SecretKeySpec(bytes, "AES")
-        }
-
-        override fun getExistingKey(alias: String): SecretKey? = keys[alias]
-
-        override fun deleteKey(alias: String) {
-            keys.remove(alias)
-        }
-    }
+    private fun randomAes256Key(): SecretKey =
+        SecretKeySpec(ByteArray(32).also(random::nextBytes), "AES")
 
     @Test
     fun roundTripSealsAndUnsealsWithRandomIv() {
-        val envelope = KeyStoreEnvelope(InMemoryKeyProvider())
+        val key = randomAes256Key()
         val plaintext = "webui-secret-payload".toByteArray(Charsets.UTF_8)
         val aad = "asl.rosetta.webui.secrets.v1".toByteArray(Charsets.UTF_8)
 
-        val first = envelope.seal("alias-1", plaintext, aad)
-        val second = envelope.seal("alias-1", plaintext, aad)
+        val first = KeyStoreEnvelope.sealWithKey(key, plaintext, aad)
+        val second = KeyStoreEnvelope.sealWithKey(key, plaintext, aad)
         assertFalse(
             "Fresh random IV must produce distinct ciphertexts",
             first.contentEquals(second),
         )
-        assertArrayEquals(plaintext, envelope.unseal("alias-1", first, aad))
-        assertArrayEquals(plaintext, envelope.unseal("alias-1", second, aad))
+        assertArrayEquals(plaintext, KeyStoreEnvelope.unsealWithKey(key, first, aad))
+        assertArrayEquals(plaintext, KeyStoreEnvelope.unsealWithKey(key, second, aad))
     }
 
     @Test
-    fun rejectsWrongAadWrongAliasTamperingAndDeletedKey() {
-        val provider = InMemoryKeyProvider()
-        val envelope = KeyStoreEnvelope(provider)
+    fun rejectsWrongAadWrongKeyTamperingAndMalformedHeaders() {
+        val key = randomAes256Key()
+        val otherKey = randomAes256Key()
         val plaintext = "tpm-nvram-state".toByteArray(Charsets.UTF_8)
         val aad = "c:deadbeef:permall".toByteArray(Charsets.UTF_8)
 
-        val sealed = envelope.seal("asl.tpm.c.deadbeef", plaintext, aad)
+        val sealed = KeyStoreEnvelope.sealWithKey(key, plaintext, aad)
 
         assertThrows(GeneralSecurityException::class.java) {
-            envelope.unseal("asl.tpm.c.deadbeef", sealed, "c:deadbeef:savestate".toByteArray())
+            KeyStoreEnvelope.unsealWithKey(key, sealed, "c:deadbeef:savestate".toByteArray())
+        }
+        assertThrows(GeneralSecurityException::class.java) {
+            KeyStoreEnvelope.unsealWithKey(otherKey, sealed, aad)
         }
 
-        provider.getOrCreateKey("asl.tpm.c.other")
+        val tampered = sealed.copyOf().apply {
+            this[lastIndex] = (this[lastIndex].toInt() xor 1).toByte()
+        }
         assertThrows(GeneralSecurityException::class.java) {
-            envelope.unseal("asl.tpm.c.other", sealed, aad)
+            KeyStoreEnvelope.unsealWithKey(key, tampered, aad)
         }
 
-        val tampered = sealed.copyOf()
-        tampered[tampered.lastIndex] = (tampered[tampered.lastIndex].toInt() xor 0x01).toByte()
+        val badMagic = sealed.copyOf().apply { this[0] = 'X'.code.toByte() }
         assertThrows(GeneralSecurityException::class.java) {
-            envelope.unseal("asl.tpm.c.deadbeef", tampered, aad)
+            KeyStoreEnvelope.unsealWithKey(key, badMagic, aad)
         }
 
-        envelope.deleteKey("asl.tpm.c.deadbeef")
+        val badVersion = sealed.copyOf().apply { this[4] = 2 }
         assertThrows(GeneralSecurityException::class.java) {
-            envelope.unseal("asl.tpm.c.deadbeef", sealed, aad)
+            KeyStoreEnvelope.unsealWithKey(key, badVersion, aad)
+        }
+
+        val shortIv = sealed.copyOf().apply { this[5] = 8 }
+        assertThrows(GeneralSecurityException::class.java) {
+            KeyStoreEnvelope.unsealWithKey(key, shortIv, aad)
+        }
+
+        assertThrows(GeneralSecurityException::class.java) {
+            KeyStoreEnvelope.unsealWithKey(key, ByteArray(10), aad)
         }
     }
 }

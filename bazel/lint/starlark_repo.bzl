@@ -25,6 +25,17 @@ def _should_stage_extra(rel, name, exact_set, prefixes, suffixes):
         return False
     return any([rel.startswith(p) for p in prefixes])
 
+def _should_stage_prod_source(rel, name, suffixes, exclude_prefixes, exclude_substrings, exclude_suffixes):
+    if not any([name.endswith(sfx) for sfx in suffixes]):
+        return False
+    if any([rel.startswith(p) for p in exclude_prefixes]):
+        return False
+    if any([sub in rel for sub in exclude_substrings]):
+        return False
+    if any([name.endswith(sfx) for sfx in exclude_suffixes]):
+        return False
+    return True
+
 def _add_ancestors(rel_path, dir_set, include_self = False):
     parts = rel_path.split("/")
     limit = len(parts) if include_self else len(parts) - 1
@@ -56,6 +67,10 @@ def _starlark_repo_impl(rctx):
     extra_exact = {p: True for p in cfg.get("extra_stage_exact", [])}
     extra_prefixes = tuple(cfg.get("extra_stage_prefixes", []))
     extra_suffixes = tuple(cfg.get("extra_stage_suffixes", []))
+    prod_suffixes = tuple(cfg.get("prod_source_suffixes", []))
+    prod_excl_prefixes = tuple(cfg.get("prod_source_exclude_prefixes", []))
+    prod_excl_substrings = tuple(cfg.get("prod_source_exclude_substrings", []))
+    prod_excl_suffixes = tuple(cfg.get("prod_source_exclude_suffixes", []))
     inspect_symlinks = {n: True for n in cfg.get("inspect_symlinks", [])}
 
     ws_root = rctx.path(rctx.attr._root_marker).dirname
@@ -63,6 +78,7 @@ def _starlark_repo_impl(rctx):
     stack = [(ws_root, "")]
     collected = []
     extra_collected = []
+    prod_collected = []
     all_files = []
     shallow_subdirs = []
     symlink_targets = {}
@@ -105,6 +121,8 @@ def _starlark_repo_impl(rctx):
                                 collected.append((crel, child))
                             if _should_stage_extra(crel, cname, extra_exact, extra_prefixes, extra_suffixes):
                                 extra_collected.append((crel, child))
+                            if _should_stage_prod_source(crel, cname, prod_suffixes, prod_excl_prefixes, prod_excl_substrings, prod_excl_suffixes):
+                                prod_collected.append((crel, child))
                     continue
                 if name in skip_dirs or rel in skip_rel_dirs:
                     continue
@@ -115,6 +133,8 @@ def _starlark_repo_impl(rctx):
                     collected.append((rel, entry))
                 if _should_stage_extra(rel, name, extra_exact, extra_prefixes, extra_suffixes):
                     extra_collected.append((rel, entry))
+                if _should_stage_prod_source(rel, name, prod_suffixes, prod_excl_prefixes, prod_excl_substrings, prod_excl_suffixes):
+                    prod_collected.append((rel, entry))
         for item in reversed(sub_dirs):
             stack.append(item)
 
@@ -143,6 +163,15 @@ def _starlark_repo_impl(rctx):
         extra_manifest[staged] = rel
         staged_extra.append(staged)
 
+    prod_collected = sorted(prod_collected, key = lambda item: item[0])
+    prod_manifest = {}
+    staged_prod = []
+    for idx, (rel, src_path) in enumerate(prod_collected):
+        staged = "prod/p" + str(idx) + "_" + src_path.basename
+        rctx.symlink(src_path, staged)
+        prod_manifest[staged] = rel
+        staged_prod.append(staged)
+
     dir_set = {}
     for rel in all_files:
         _add_ancestors(rel, dir_set, include_self = False)
@@ -163,6 +192,7 @@ def _starlark_repo_impl(rctx):
 
     rctx.file("manifest.json", json.encode_indent(manifest, indent = "  ") + "\n", executable = False)
     rctx.file("extra_manifest.json", json.encode_indent(extra_manifest, indent = "  ") + "\n", executable = False)
+    rctx.file("prod_manifest.json", json.encode_indent(prod_manifest, indent = "  ") + "\n", executable = False)
     rctx.file("layout_manifest.json", json.encode_indent(layout_manifest, indent = "  ") + "\n", executable = False)
     rctx.file(
         "BUILD.bazel",
@@ -172,6 +202,7 @@ exports_files([
     "extra_manifest.json",
     "layout_manifest.json",
     "manifest.json",
+    "prod_manifest.json",
 ])
 
 filegroup(
@@ -183,9 +214,15 @@ filegroup(
     name = "extra_srcs",
     srcs = {extra_srcs},
 )
+
+filegroup(
+    name = "prod_srcs",
+    srcs = {prod_srcs},
+)
 """.format(
             srcs = json.encode_indent(staged_srcs, indent = "    "),
             extra_srcs = json.encode_indent(staged_extra, indent = "    "),
+            prod_srcs = json.encode_indent(staged_prod, indent = "    "),
         ),
         executable = False,
     )

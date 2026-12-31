@@ -61,10 +61,10 @@ object SystemCleaner {
         private val armed = AtomicBoolean(false)
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-        internal val isArmedForTest: Boolean
+        internal val isArmed: Boolean
             get() = armed.get()
 
-        internal val activeCountForTest: Int
+        internal val activeCount: Int
             get() = active.size
 
         override fun register(obj: Any, action: Runnable): Cleanable {

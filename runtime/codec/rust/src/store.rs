@@ -85,8 +85,8 @@ impl StoredFrame {
         }
     }
 
-    #[cfg(not(target_os = "android"))]
-    pub fn new_host_test(
+    #[cfg(all(test, not(target_os = "android")))]
+    fn new_test(
         meta: StoredFrameMeta,
         in_flight: Arc<AtomicUsize>,
         on_freed: Arc<dyn Fn() + Send + Sync>,
@@ -401,7 +401,7 @@ mod tests {
         let freed = Arc::new(AtomicUsize::new(0));
         let freed_cb = Arc::clone(&freed);
 
-        let frame = Arc::new(StoredFrame::new_host_test(
+        let frame = Arc::new(StoredFrame::new_test(
             test_meta(1, 1, 1),
             Arc::clone(&in_flight),
             Arc::new(move || {
@@ -447,7 +447,7 @@ mod tests {
 
         let in_flight = Arc::new(AtomicUsize::new(0));
         let (freed_tx, freed_rx) = mpsc::channel();
-        let frame = Arc::new(StoredFrame::new_host_test(
+        let frame = Arc::new(StoredFrame::new_test(
             test_meta(7, 3, 1),
             Arc::clone(&in_flight),
             Arc::new(move || {

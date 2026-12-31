@@ -15,6 +15,7 @@ from python.runfiles import runfiles
 from bazel.lint import (
     android_versions_sync,
     dep_policy,
+    host_test_intrusion_gate,
     kotlin_analysis_sync_test,
     repo_layout_test,
 )
@@ -1057,6 +1058,111 @@ wheels = [{ url = "https://example.invalid/multiver-2.0.0-py3-none-any.whl" }]
                 source_tags,
                 f"{lint_target}.gotags drifted from {spec['source_build']} {source_var}",
             )
+
+    def test_m5_rejects_kotlin_host_probes_and_test_hooks(self) -> None:
+        ok_src = (
+            "package com.example\n"
+            "import android.os.Build\n"
+            "fun api33() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU\n"
+            "fun preApi31() = Build.VERSION.SDK_INT < Build.VERSION_CODES.S\n"
+        )
+        ok_errors: list[str] = []
+        host_test_intrusion_gate.check_source_text(
+            "framework/demo/src/main/kotlin/Ok.kt", ok_src, ok_errors
+        )
+        self.assertEqual(ok_errors, [])
+
+        bad_src = (
+            '@SuppressLint("ObsoleteSdkInt")\n'
+            "fun isHost() = Build.VERSION.SDK_INT == 0 || 0 < Build.VERSION.SDK_INT\n"
+            "// Avoid mockable_android_jar crash\n"
+            "@VisibleForTesting internal fun resetForTest() {}\n"
+            "private var testCacheFactory: (() -> Any)? = null\n"
+            "private var testRestoringCallback: (() -> Unit)? = null\n"
+        )
+        # Test paths are exempt even when using all patterns above.
+        for test_path in (
+            "framework/demo/src/test/kotlin/DemoTest.kt",
+            "framework/demo/src/androidTest/kotlin/DemoAndroidTest.kt",
+            "tests/demo/src/main/kotlin/Harness.kt",
+        ):
+            exempt_errors: list[str] = []
+            host_test_intrusion_gate.check_source_text(test_path, bad_src, exempt_errors)
+            self.assertEqual(exempt_errors, [], test_path)
+
+        bad_errors: list[str] = []
+        rel = "framework/demo/src/main/kotlin/Bad.kt"
+        host_test_intrusion_gate.check_source_text(rel, bad_src, bad_errors)
+        code = host_test_intrusion_gate.VIOLATION_CODE
+        self._assert_violation(bad_errors, code, f"{rel}:1", "ObsoleteSdkInt")
+        self._assert_violation(bad_errors, code, f"{rel}:2", "SDK_INT == 0")
+        self._assert_violation(bad_errors, code, f"{rel}:3", "mockable_android_jar")
+        self._assert_violation(bad_errors, code, f"{rel}:4", "VisibleForTesting")
+        self._assert_violation(bad_errors, code, f"{rel}:5", "testCacheFactory")
+        self._assert_violation(bad_errors, code, f"{rel}:6", "testRestoringCallback")
+
+    def test_m5_rejects_go_test_hooks_and_skips_test_and_generated_files(self) -> None:
+        src = "package demo\nfunc SetHostPageShiftForTesting(int) {}\n"
+        for exempt in (
+            "framework/demo/demo_test.go",
+            "framework/demo/demo.pb.go",
+            "framework/demo/demo_state_autogen.go",
+            "tests/demo/helper.go",
+        ):
+            exempt_errors: list[str] = []
+            host_test_intrusion_gate.check_source_text(exempt, src, exempt_errors)
+            self.assertEqual(exempt_errors, [], exempt)
+
+        errors: list[str] = []
+        rel = "framework/demo/demo.go"
+        host_test_intrusion_gate.check_source_text(rel, src, errors)
+        self.assertEqual(len(errors), 1, errors)
+        self._assert_violation(
+            errors,
+            host_test_intrusion_gate.VIOLATION_CODE,
+            f"{rel}:2",
+            "SetHostPageShiftForTesting",
+        )
+
+    def test_m5_rust_strips_cfg_test_and_rejects_non_android_test_fns(self) -> None:
+        ok_rs = (
+            '#[cfg(not(target_os = "android"))]\n'
+            "// fn test_doc_mention_ignored()\n"
+            "pub fn purge_allocator_memory() {}\n"
+            "\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            '    const BRACE: &str = r#"}"#;\n'
+            "    const CH: char = '}';\n"
+            "    fn new_host_test<'a>(_x: &'a str) -> [u8; 4] { [0; 4] }\n"
+            "}\n"
+            "\n"
+            '#[cfg(all(test, not(target_os = "android")))]\n'
+            "fn new_host_test() -> [u8; 4] { [0; 4] }\n"
+        )
+        ok_errors: list[str] = []
+        host_test_intrusion_gate.check_source_text("runtime/codec/rust/src/ok.rs", ok_rs, ok_errors)
+        self.assertEqual(ok_errors, [])
+
+        bad_rs = (
+            "#[cfg(test)]\n"
+            "mod tests { fn new_host_test() {} }\n"
+            '#[cfg(not(target_os = "android"))]\n'
+            "pub fn new_host_test() {}\n"
+            '#[cfg(not(target_os = "android"))]\n'
+            "mod host_stub {\n"
+            "    pub fn make_test_frame() {}\n"
+            "}\n"
+            "pub fn helperForTest() {}\n"
+        )
+        bad_errors: list[str] = []
+        rel = "runtime/codec/rust/src/bad.rs"
+        host_test_intrusion_gate.check_source_text(rel, bad_rs, bad_errors)
+        code = host_test_intrusion_gate.VIOLATION_CODE
+        self.assertEqual(len(bad_errors), 3, bad_errors)
+        self._assert_violation(bad_errors, code, f"{rel}:4", "new_host_test")
+        self._assert_violation(bad_errors, code, f"{rel}:7", "make_test_frame")
+        self._assert_violation(bad_errors, code, f"{rel}:9", "helperForTest")
 
 
 if __name__ == "__main__":

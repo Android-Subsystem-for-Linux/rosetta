@@ -24,7 +24,10 @@ java_binary(
 kt_jvm_library(
     name = "codegen_test_lib",
     testonly = True,
-    srcs = ["src/test/kotlin/buildtools/gobind/codegen/KotlinPoetEmitterTest.kt"],
+    srcs = [
+        "src/test/kotlin/buildtools/gobind/codegen/IrTestFixtures.kt",
+        "src/test/kotlin/buildtools/gobind/codegen/KotlinPoetEmitterTest.kt",
+    ],
     associates = [":codegen_lib"],
     visibility = ["//visibility:private"],
     deps = [

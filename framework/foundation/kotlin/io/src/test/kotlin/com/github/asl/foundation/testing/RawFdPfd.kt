@@ -4,9 +4,8 @@ import android.os.ParcelFileDescriptor
 import com.sun.jna.LastErrorException
 import com.sun.jna.Library
 import com.sun.jna.Native
-import java.nio.file.Path
 
-/** Host JVM [ParcelFileDescriptor] test wrapper backed directly by POSIX `open`/`close`. */
+/** Host JVM [ParcelFileDescriptor] test wrapper backed directly by POSIX `close`. */
 class RawFdPfd(private var rawFd: Int) : ParcelFileDescriptor(null) {
     override fun getFd(): Int {
         check(rawFd >= 0) { "RawFdPfd already closed or detached" }
@@ -34,16 +33,10 @@ class RawFdPfd(private var rawFd: Int) : ParcelFileDescriptor(null) {
 
     private interface Posix : Library {
         @Throws(LastErrorException::class)
-        fun open(path: String, flags: Int, mode: Int): Int
-
-        @Throws(LastErrorException::class)
         fun close(fd: Int): Int
     }
 
     companion object {
-        private const val O_RDONLY = 0
         private val posix: Posix = Native.load("c", Posix::class.java)
-
-        fun openReadOnly(path: Path): RawFdPfd = RawFdPfd(posix.open(path.toString(), O_RDONLY, 0))
     }
 }

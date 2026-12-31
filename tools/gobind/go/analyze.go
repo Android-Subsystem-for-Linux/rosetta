@@ -136,16 +136,34 @@ func (a *analyzer) collectSymbols() error {
 			a.typeKinds[typeKey{importPath: in.pkg.Path(), name: name}] = meta.kind
 		}
 
-		for mk, pos := range ann.allDirects {
+		for _, mk := range sortedMethodKeys(ann.methods) {
+			meta := ann.methods[mk]
+			if meta.empty() {
+				continue
+			}
 			if a.typeKinds[typeKey{importPath: in.pkg.Path(), name: mk.recvType}] != kindObject {
 				return fmt.Errorf(
-					"%s: //gobind:direct on method %s.%s requires %s to be annotated with //gobind:object",
-					a.fset.Position(pos), mk.recvType, mk.method, mk.recvType,
+					"%s: %s on method %s.%s requires %s to be annotated with //gobind:object",
+					a.fset.Position(meta.pos), meta.firstDirective(), mk.recvType, mk.method, mk.recvType,
 				)
 			}
 		}
 	}
 	return nil
+}
+
+func sortedMethodKeys(m map[methodKey]*declMeta) []methodKey {
+	keys := make([]methodKey, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b methodKey) int {
+		if c := cmp.Compare(a.recvType, b.recvType); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.method, b.method)
+	})
+	return keys
 }
 
 func validateTypeKind(pos token.Position, pkgPath, name string, kind symbolKind, underlying types.Type) error {
@@ -210,7 +228,7 @@ func (a *analyzer) buildPackage(in packageInput) (*irpb.Package, error) {
 			return nil, fmt.Errorf("%s: %s.%s is not a function", a.fset.Position(meta.pos), in.pkg.Path(), name)
 		}
 		sig := fnObj.Type().(*types.Signature)
-		fn, err := a.buildFunction(in.pkg.Path()+"."+name, name, meta.doc, sig, meta.directParams, true)
+		fn, err := a.buildFunction(in.pkg.Path()+"."+name, name, meta.doc, sig, meta.bufferDirectives, true)
 		if err != nil {
 			return nil, err
 		}

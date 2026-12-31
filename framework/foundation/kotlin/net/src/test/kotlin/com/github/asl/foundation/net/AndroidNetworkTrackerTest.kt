@@ -1,5 +1,6 @@
 package com.github.asl.foundation.net
 
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -9,27 +10,6 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class AndroidNetworkTrackerTest {
-    private class FakeRegistrar : AndroidNetworkTracker.NetworkRegistrar {
-        var registerCount: Int = 0
-        var unregisterCount: Int = 0
-        val activeSinks =
-            LinkedHashMap<NetworkBindSpec, AndroidNetworkTracker.NetworkObservationSink>()
-
-        override fun register(
-            spec: NetworkBindSpec,
-            sink: AndroidNetworkTracker.NetworkObservationSink,
-        ): AndroidNetworkTracker.NetworkRegistration {
-            registerCount++
-            activeSinks[spec] = sink
-            return AndroidNetworkTracker.NetworkRegistration {
-                unregisterCount++
-                if (activeSinks[spec] === sink) {
-                    activeSinks.remove(spec)
-                }
-            }
-        }
-    }
-
     @Test
     fun parseNetworkBindSpecValidatesTransportsAndInterfaces() {
         assertEquals(NetworkBindSpec.Transport.WIFI, NetworkBindSpec.parse("wifi"))
@@ -64,136 +44,79 @@ class AndroidNetworkTrackerTest {
     }
 
     @Test
-    fun refcountsRegistrationsAcrossSharedLeases() {
-        val registrar = FakeRegistrar()
-        val tracker = AndroidNetworkTracker(registrar)
-        val spec = NetworkBindSpec.Transport.CELLULAR
-
-        val leaseA = tracker.acquire(spec)
-        val leaseB = tracker.acquire(spec)
-        assertEquals(1, registrar.registerCount)
-        assertEquals(0, registrar.unregisterCount)
-
-        // Idempotent close on leaseA keeps registration alive for leaseB.
-        leaseA.close()
-        leaseA.close()
-        assertEquals(0, registrar.unregisterCount)
-
-        leaseB.close()
-        assertEquals(1, registrar.unregisterCount)
-
-        // Subsequent acquire creates a fresh registration.
-        val leaseC = tracker.acquire(spec)
-        assertEquals(2, registrar.registerCount)
-        leaseC.close()
-        assertEquals(2, registrar.unregisterCount)
-    }
-
-    @Test
     fun prefersValidatedNetworkAndFallsBackOnLoss() {
-        val registrar = FakeRegistrar()
-        val tracker = AndroidNetworkTracker(registrar)
-        val spec = NetworkBindSpec.Transport.WIFI
+        val tracker = NetworkCandidateTracker(NetworkBindSpec.Transport.WIFI)
+        assertEquals(BoundNetworkState.Unavailable, tracker.state.value)
 
-        tracker.acquire(spec).use { lease ->
-            val sink = registrar.activeSinks.getValue(spec)
-            assertEquals(BoundNetworkState.Unavailable, lease.state.value)
+        tracker.onUpdate(ObservedNetwork(handle = 101L, validated = false))
+        assertEquals(BoundNetworkState.Available(101L), tracker.state.value)
 
-            sink.onUpdate(AndroidNetworkTracker.ObservedNetwork(handle = 101L, validated = false))
-            assertEquals(BoundNetworkState.Available(101L), lease.state.value)
+        tracker.onUpdate(ObservedNetwork(handle = 202L, validated = true))
+        assertEquals(BoundNetworkState.Available(202L), tracker.state.value)
 
-            sink.onUpdate(AndroidNetworkTracker.ObservedNetwork(handle = 202L, validated = true))
-            assertEquals(BoundNetworkState.Available(202L), lease.state.value)
+        tracker.onLost(202L)
+        assertEquals(BoundNetworkState.Available(101L), tracker.state.value)
 
-            sink.onLost(202L)
-            assertEquals(BoundNetworkState.Available(101L), lease.state.value)
-
-            sink.onLost(101L)
-            assertEquals(BoundNetworkState.Unavailable, lease.state.value)
-        }
+        tracker.onLost(101L)
+        assertEquals(BoundNetworkState.Unavailable, tracker.state.value)
     }
 
     @Test
     fun requestNetworkReplacementDropsSupersededValidatedNetworkAndFailsClosedOnLoss() {
-        val registrar = FakeRegistrar()
-        val tracker = AndroidNetworkTracker(registrar)
-        val spec = NetworkBindSpec.Transport.CELLULAR
+        val tracker = NetworkCandidateTracker(NetworkBindSpec.Transport.CELLULAR)
+        tracker.onUpdate(ObservedNetwork(handle = 101L, validated = true), replaceExisting = true)
+        assertEquals(BoundNetworkState.Available(101L), tracker.state.value)
 
-        tracker.acquire(spec).use { lease ->
-            val sink = registrar.activeSinks.getValue(spec)
-            sink.onUpdate(
-                AndroidNetworkTracker.ObservedNetwork(handle = 101L, validated = true),
-                replaceExisting = true,
-            )
-            assertEquals(BoundNetworkState.Available(101L), lease.state.value)
+        // requestNetwork hands over to N2 without sending onLost(N1): must switch immediately
+        // even while N2 is not yet validated, and go Unavailable when N2 is lost.
+        tracker.onUpdate(ObservedNetwork(handle = 202L, validated = false), replaceExisting = true)
+        assertEquals(BoundNetworkState.Available(202L), tracker.state.value)
 
-            // requestNetwork hands over to N2 without sending onLost(N1): must switch immediately
-            // even while N2 is not yet validated, and go Unavailable when N2 is lost.
-            sink.onUpdate(
-                AndroidNetworkTracker.ObservedNetwork(handle = 202L, validated = false),
-                replaceExisting = true,
-            )
-            assertEquals(BoundNetworkState.Available(202L), lease.state.value)
-
-            sink.onLost(202L)
-            assertEquals(BoundNetworkState.Unavailable, lease.state.value)
-        }
+        tracker.onLost(202L)
+        assertEquals(BoundNetworkState.Unavailable, tracker.state.value)
     }
 
     @Test
     fun matchesPrimaryAndRouteInterfacesAndDropsWhenRenamed() {
-        val registrar = FakeRegistrar()
-        val tracker = AndroidNetworkTracker(registrar)
-        val spec = NetworkBindSpec.Interface("v4-rmnet_data0")
+        val tracker = NetworkCandidateTracker(NetworkBindSpec.Interface("v4-rmnet_data0"))
 
-        tracker.acquire(spec).use { lease ->
-            val sink = registrar.activeSinks.getValue(spec)
-            sink.onUpdate(
-                AndroidNetworkTracker.ObservedNetwork(
-                    handle = 10L,
-                    validated = true,
-                    interfaceNames = setOf("wlan0"),
-                ),
-            )
-            assertEquals(BoundNetworkState.Unavailable, lease.state.value)
+        tracker.onUpdate(
+            ObservedNetwork(handle = 10L, validated = true, interfaceNames = setOf("wlan0")),
+        )
+        assertEquals(BoundNetworkState.Unavailable, tracker.state.value)
 
-            sink.onUpdate(
-                AndroidNetworkTracker.ObservedNetwork(
-                    handle = 20L,
-                    validated = true,
-                    interfaceNames = setOf("rmnet_data0", "v4-rmnet_data0"),
-                ),
-            )
-            assertEquals(BoundNetworkState.Available(20L), lease.state.value)
+        tracker.onUpdate(
+            ObservedNetwork(
+                handle = 20L,
+                validated = true,
+                interfaceNames = setOf("rmnet_data0", "v4-rmnet_data0"),
+            ),
+        )
+        assertEquals(BoundNetworkState.Available(20L), tracker.state.value)
 
-            // LinkProperties update removes the stacked interface -> fail-closed.
-            sink.onUpdate(
-                AndroidNetworkTracker.ObservedNetwork(
-                    handle = 20L,
-                    validated = true,
-                    interfaceNames = setOf("rmnet_data0"),
-                ),
-            )
-            assertEquals(BoundNetworkState.Unavailable, lease.state.value)
-        }
+        // LinkProperties update removes the stacked interface -> fail-closed.
+        tracker.onUpdate(
+            ObservedNetwork(handle = 20L, validated = true, interfaceNames = setOf("rmnet_data0")),
+        )
+        assertEquals(BoundNetworkState.Unavailable, tracker.state.value)
     }
 
     @Test
-    fun awaitInitialResolvesOnArrivalOrTimesOutFailClosedWhileKeepingListener() = runBlocking {
-        val registrar = FakeRegistrar()
-        val tracker = AndroidNetworkTracker(registrar)
-        val spec = NetworkBindSpec.Transport.VPN
+    fun leaseAwaitInitialResolvesOnArrivalOrTimesOutAndClosesIdempotently() = runBlocking {
+        val tracker = NetworkCandidateTracker(NetworkBindSpec.Transport.VPN)
+        val releases = AtomicInteger(0)
+        val lease = NetworkBindingLease(tracker.state) { releases.incrementAndGet() }
 
-        tracker.acquire(spec).use { lease ->
-            assertEquals(BoundNetworkState.Unavailable, lease.awaitInitial(50.milliseconds))
-            assertEquals(0, registrar.unregisterCount)
+        assertEquals(BoundNetworkState.Unavailable, lease.awaitInitial(50.milliseconds))
+        assertEquals(0, releases.get())
 
-            val waiting = async { lease.awaitInitial(500.milliseconds) }
-            delay(30.milliseconds)
-            registrar.activeSinks.getValue(spec).onUpdate(
-                AndroidNetworkTracker.ObservedNetwork(handle = 777L, validated = true),
-            )
-            assertEquals(BoundNetworkState.Available(777L), waiting.await())
-        }
+        val waiting = async { lease.awaitInitial(500.milliseconds) }
+        delay(30.milliseconds)
+        tracker.onUpdate(ObservedNetwork(handle = 777L, validated = true))
+        assertEquals(BoundNetworkState.Available(777L), waiting.await())
+
+        lease.close()
+        lease.close()
+        assertEquals(1, releases.get())
     }
 }

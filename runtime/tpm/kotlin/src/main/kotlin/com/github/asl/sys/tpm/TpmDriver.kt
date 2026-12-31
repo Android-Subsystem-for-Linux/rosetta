@@ -18,8 +18,8 @@ import java.io.File
  * (`dev.asl.tpm.name`) are left intact for reuse across container recreations.
  */
 @AutoService(ContainerDriver::class)
-class TpmDriver internal constructor(private val envelope: KeyStoreEnvelope) : ContainerDriver {
-    constructor() : this(KeyStoreEnvelope())
+class TpmDriver : ContainerDriver {
+    private val envelope = KeyStoreEnvelope()
 
     override val id: String = "tpm"
 
@@ -47,27 +47,32 @@ class TpmDriver internal constructor(private val envelope: KeyStoreEnvelope) : C
     }
 
     override fun onContainerRemoved(containerId: String, dispatcher: SingletonDispatcher) {
-        deleteContainerState(ProcessContext.application.dataDir, containerId)
-    }
-
-    internal fun deleteContainerState(dataDir: File, containerId: String) {
-        if (containerId.isEmpty()) return
-        val target = TpmPaths.containerPersistentTarget(dataDir, containerId)
-        val socketDir = TpmPaths.socketDirectory(dataDir, containerId)
-        if (!target.stateDir.exists() && !socketDir.exists()) return
-        if (target.stateDir.exists()) {
-            target.stateDir.deleteRecursively()
-        }
-        if (socketDir.exists()) {
-            socketDir.deleteRecursively()
-        }
-        runCatching { envelope.deleteKey(target.keyAlias) }
+        val removed = deleteContainerDirectories(ProcessContext.application.dataDir, containerId)
+            ?: return
+        runCatching { envelope.deleteKey(removed.keyAlias) }
             .onFailure { error ->
-                Log.w(TAG, "Deleting TPM KeyStore alias ${target.keyAlias} failed", error)
+                Log.w(TAG, "Deleting TPM KeyStore alias ${removed.keyAlias} failed", error)
             }
     }
 
-    private companion object {
-        const val TAG = "AslTpm"
+    companion object {
+        private const val TAG = "AslTpm"
+
+        internal fun deleteContainerDirectories(
+            dataDir: File,
+            containerId: String,
+        ): TpmPaths.PersistentTarget? {
+            if (containerId.isEmpty()) return null
+            val target = TpmPaths.containerPersistentTarget(dataDir, containerId)
+            val socketDir = TpmPaths.socketDirectory(dataDir, containerId)
+            if (!target.stateDir.exists() && !socketDir.exists()) return null
+            if (target.stateDir.exists()) {
+                target.stateDir.deleteRecursively()
+            }
+            if (socketDir.exists()) {
+                socketDir.deleteRecursively()
+            }
+            return target
+        }
     }
 }

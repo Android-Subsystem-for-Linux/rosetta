@@ -1,0 +1,16 @@
+load("//bazel/rules:gobind.bzl", "gobind_native_library")
+
+package(default_visibility = ["//visibility:public"])
+
+gobind_native_library(
+    name = "libgobind_sample",
+    testonly = True,
+    kotlin_package = "buildtools.gobind.sample",
+    lib_name = "gobind_sample",
+    runtime_go_dep = "//framework/gobind/go",
+    runtime_package = "com.github.asl.gobind",
+    deps = [
+        "//tests/gobind/go/sample",
+        "//tests/gobind/go/samplebase",
+    ],
+)

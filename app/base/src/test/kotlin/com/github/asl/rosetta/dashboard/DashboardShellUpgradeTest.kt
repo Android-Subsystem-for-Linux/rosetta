@@ -1,60 +1,16 @@
 package com.github.asl.rosetta.dashboard
 
-import android.os.Build
 import androidx.core.graphics.Insets
-import androidx.core.view.WindowInsetsCompat
-import com.github.asl.rosetta.MainFragment
+import com.github.asl.rosetta.ImePaddingState
 import com.github.asl.rosetta.dashboard.launch.DashboardSkeleton
 import com.github.asl.rosetta.dashboard.launch.DashboardStatusCapsule
-import com.github.asl.rosetta.webui.WebUiClient
-import com.github.asl.rosetta.webui.WebUiControl
-import io.grpc.Status
-import io.grpc.StatusException
-import java.io.IOException
-import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 
 class DashboardShellUpgradeTest {
-    private class FakeWebUiControl : WebUiControl {
-        override suspend fun ensureStarted(dockerSocketPath: String): Int = 18080
-
-        override suspend fun mintLocalSession(): List<String> = emptyList()
-
-        override suspend fun getEngineStatus(): String = "{}"
-    }
-
-    private fun fakeSession(port: Int = 41234): DashboardHost.Session = DashboardHost.Session(
-        connection = DashboardHost.EngineConnection(
-            supervisor = java.lang.reflect.Proxy.newProxyInstance(
-                javaClass.classLoader,
-                arrayOf(com.github.asl.process.Supervisor::class.java),
-            ) { _, _, _ -> null } as com.github.asl.process.Supervisor,
-            engine = java.lang.reflect.Proxy.newProxyInstance(
-                javaClass.classLoader,
-                arrayOf(com.github.asl.sys.engine.EngineControl::class.java),
-            ) { _, _, _ -> "" } as com.github.asl.sys.engine.EngineControl,
-            socketPath = "/tmp/docker.sock",
-            supervisorLease = AutoCloseable {},
-        ),
-        webUi = FakeWebUiControl(),
-        port = port,
-        origin = "http://127.0.0.1:$port",
-        cookies = listOf("rosetta_gate=abc"),
-    )
-
     @Test
     fun viewportImeZeroesBottomInsetWithoutPerFrameChurn() {
         val bars = Insets.of(12, 96, 18, 72)
@@ -101,68 +57,40 @@ class DashboardShellUpgradeTest {
 
     @Test
     fun webContainerImePaddingHoldsDuringAnimationAndAppliesOnceOnEnd() {
-        val applied = mutableListOf<Int>()
-        val pendingFallback = mutableListOf<Runnable>()
-        val controller = MainFragment.ImePaddingController(
-            applyBottomPadding = applied::add,
-            postApi30PrepareTimeout = pendingFallback::add,
-            cancelApi30PrepareTimeout = pendingFallback::remove,
-            sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
-        )
+        val state = ImePaddingState()
 
-        // Open animation: hold padding at 0 across prepare/apply/start, apply 840 once on end.
-        controller.onPrepare(WindowInsetsCompat.Type.ime())
-        assertTrue(controller.isImeAnimating)
-        controller.onApplyImeBottom(840)
-        controller.onStart(WindowInsetsCompat.Type.ime(), durationMillis = 285L)
-        assertEquals(emptyList<Int>(), applied)
-        controller.onEnd(WindowInsetsCompat.Type.ime())
-        assertFalse(controller.isImeAnimating)
-        assertEquals(listOf(840), applied)
-
-        // Non-IME system bar animation must never stall or alter IME padding.
-        controller.onPrepare(WindowInsetsCompat.Type.systemBars())
-        assertFalse(controller.isImeAnimating)
-        controller.onStart(WindowInsetsCompat.Type.systemBars(), durationMillis = 200L)
-        controller.onEnd(WindowInsetsCompat.Type.systemBars())
-        assertEquals(listOf(840), applied)
+        // Open animation: hold padding steady across prepare/apply/start, emit 840 once on end.
+        state.onImePrepare()
+        assertTrue(state.isImePrepared)
+        assertNull(state.onApplyImeBottom(840))
+        state.onImeStart(durationMillis = 285L)
+        assertFalse(state.isImePrepared)
+        assertEquals(840, state.onImeEnd())
+        assertNull(state.onImeEnd())
 
         // Close animation: hold 840 steady across slide, clear to 0 once on end.
-        controller.onPrepare(WindowInsetsCompat.Type.ime())
-        controller.onApplyImeBottom(0)
-        controller.onStart(WindowInsetsCompat.Type.ime(), durationMillis = 285L)
-        assertEquals(listOf(840), applied)
-        controller.onEnd(WindowInsetsCompat.Type.ime())
-        assertEquals(listOf(840, 0), applied)
+        state.onImePrepare()
+        assertNull(state.onApplyImeBottom(0))
+        state.onImeStart(durationMillis = 285L)
+        assertEquals(0, state.onImeEnd())
 
         // Non-animated dispatch (hardware keyboard / orientation change) applies immediately.
-        controller.onApplyImeBottom(600)
-        assertEquals(listOf(840, 0, 600), applied)
+        assertEquals(600, state.onApplyImeBottom(600))
+        assertNull(state.onApplyImeBottom(600))
 
         // Showing native Display clears padding immediately and suppresses IME while covered.
-        controller.setShowingDisplay(true)
-        assertEquals(listOf(840, 0, 600, 0), applied)
-        controller.onApplyImeBottom(720)
-        assertEquals(listOf(840, 0, 600, 0), applied)
-        controller.setShowingDisplay(false)
-        assertEquals(listOf(840, 0, 600, 0, 720), applied)
+        assertEquals(0, state.setShowingDisplay(true))
+        assertNull(state.onApplyImeBottom(720))
+        assertEquals(720, state.setShowingDisplay(false))
 
-        // API 30 orphaned onPrepare recovers cleanly on the posted fallback frame.
-        val api30Applied = mutableListOf<Int>()
-        val api30Callbacks = mutableListOf<Runnable>()
-        val api30Controller = MainFragment.ImePaddingController(
-            applyBottomPadding = api30Applied::add,
-            postApi30PrepareTimeout = api30Callbacks::add,
-            cancelApi30PrepareTimeout = api30Callbacks::remove,
-            sdkInt = Build.VERSION_CODES.R,
-        )
-        api30Controller.onPrepare(WindowInsetsCompat.Type.ime())
-        api30Controller.onApplyImeBottom(500)
-        assertEquals(emptyList<Int>(), api30Applied)
-        assertEquals(1, api30Callbacks.size)
-        api30Callbacks.removeAt(0).run()
-        assertFalse(api30Controller.isImeAnimating)
-        assertEquals(listOf(500), api30Applied)
+        // API 30 orphaned onPrepare recovers cleanly on fallback timeout.
+        val api30 = ImePaddingState()
+        api30.onImePrepare()
+        assertNull(api30.onApplyImeBottom(500))
+        assertTrue(api30.isImePrepared)
+        assertEquals(500, api30.onPrepareFallbackTimeout())
+        assertFalse(api30.isImePrepared)
+        assertNull(api30.onPrepareFallbackTimeout())
     }
 
     @Test
@@ -279,150 +207,5 @@ class DashboardShellUpgradeTest {
             insets = Insets.of(0, 48, 0, 32),
         )
         assertEquals(32 + 64 + 16 + 48, tablet.bottomMarginPx)
-    }
-
-    @Test
-    fun backendRecoveryGatesOnForegroundAndPreservesRelativePath(): Unit = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        try {
-            val handedOver = true
-            var uiStarted = false
-            var sessionAlive = true
-            val session = fakeSession()
-            var prepareCount = 0
-            var reloadCount = 0
-            val reloadGate = CompletableDeferred<Unit>()
-
-            val recovery = DashboardBackendRecovery(
-                mainScope = scope,
-                mainDispatcher = Dispatchers.Unconfined,
-                isHandedOver = { handedOver },
-                isUiStarted = { uiStarted },
-                activeSession = { session },
-                isSessionAlive = { sessionAlive },
-                currentLastUrl = { "http://127.0.0.1:41234/settings/backups?page=2#s3" },
-                onPrepareRecovery = { prepareCount++ },
-                reloadDashboard = {
-                    reloadCount++
-                    reloadGate.await()
-                },
-                onRecoveryFailed = { fail("Unexpected recovery failure: $it") },
-                syncCookies = { _, _ -> true },
-            )
-
-            // Death in background only marks pending; does not invoke restore or reload yet.
-            sessionAlive = false
-            recovery.onWebUiStateChanged(WebUiClient.State.Reconnecting)
-            assertTrue(recovery.hasPendingOrActiveRecovery)
-            assertEquals(0, prepareCount)
-            assertEquals(0, reloadCount)
-
-            // Returning to foreground starts recovery, keeps handedOver=true, preserves route.
-            uiStarted = true
-            assertTrue(recovery.maybeRecoverOnForeground())
-            assertTrue(handedOver)
-            assertTrue(recovery.hasPendingOrActiveRecovery)
-            assertEquals(1, prepareCount)
-            assertEquals(1, reloadCount)
-            assertEquals("/settings/backups?page=2#s3", recovery.consumeRecoveryPath())
-            assertNull(recovery.consumeRecoveryPath())
-
-            // Re-scheduling while recovery is active reuses the in-flight job cleanly.
-            recovery.scheduleRecovery()
-            assertEquals(1, prepareCount)
-            assertEquals(1, reloadCount)
-
-            // Cancelling active recovery (e.g. cold re-bootstrap on Activity recreate) clears state.
-            recovery.cancel()
-            assertFalse(recovery.hasPendingOrActiveRecovery)
-            assertNull(recovery.consumeRecoveryPath())
-
-            reloadGate.complete(Unit)
-        } finally {
-            scope.cancel()
-        }
-    }
-
-    @Test
-    fun refreshLocalSessionCoalescesConcurrentCallersAndRecoversWhenDead() = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        try {
-            val session = fakeSession()
-            var sessionAlive = true
-            val mintCalls = AtomicInteger(0)
-            val syncCalls = AtomicInteger(0)
-            val mintGate = CompletableDeferred<Unit>()
-            var prepareCount = 0
-            var reloadCount = 0
-
-            val recovery = DashboardBackendRecovery(
-                mainScope = scope,
-                mainDispatcher = Dispatchers.Unconfined,
-                isHandedOver = { true },
-                isUiStarted = { true },
-                activeSession = { session },
-                isSessionAlive = { sessionAlive },
-                currentLastUrl = { "http://127.0.0.1:41234/images" },
-                onPrepareRecovery = { prepareCount++ },
-                reloadDashboard = { reloadCount++ },
-                onRecoveryFailed = { fail("Unexpected failure: $it") },
-                mintCookies = {
-                    mintCalls.incrementAndGet()
-                    mintGate.await()
-                    listOf("rosetta_session=fresh")
-                },
-                syncCookies = { _, cookies ->
-                    assertEquals(listOf("rosetta_session=fresh"), cookies)
-                    syncCalls.incrementAndGet()
-                    true
-                },
-            )
-
-            // 8 concurrent callers coalesce into a single mintLocalSession + cookie sync.
-            // Run on runBlocking's single-threaded event loop so all 8 enter runSingleFlight
-            // before mintGate is released (deterministic, zero thread-scheduling flakiness).
-            val jobs = List(8) {
-                async { recovery.refreshLocalSession() }
-            }
-            repeat(10) { kotlinx.coroutines.yield() }
-            assertEquals(1, mintCalls.get())
-            mintGate.complete(Unit)
-            jobs.awaitAll()
-            assertEquals(1, mintCalls.get())
-            assertEquals(1, syncCalls.get())
-            assertEquals(0, prepareCount)
-
-            // When session dies, refreshLocalSession triggers backend recovery and signals UNAVAILABLE.
-            sessionAlive = false
-            try {
-                recovery.refreshLocalSession()
-                fail("Expected UNAVAILABLE when session is dead")
-            } catch (error: StatusException) {
-                assertEquals(Status.Code.UNAVAILABLE, error.status.code)
-            }
-            assertEquals(1, prepareCount)
-            assertEquals(1, reloadCount)
-            assertEquals("/images", recovery.consumeRecoveryPath())
-
-            // Recovery failure propagates to onRecoveryFailed callback.
-            var capturedError: Exception? = null
-            val failingRecovery = DashboardBackendRecovery(
-                mainScope = scope,
-                mainDispatcher = Dispatchers.Unconfined,
-                isHandedOver = { true },
-                isUiStarted = { true },
-                activeSession = { session },
-                isSessionAlive = { false },
-                currentLastUrl = { "http://127.0.0.1:41234/containers" },
-                onPrepareRecovery = {},
-                reloadDashboard = { throw IOException("bind failed") },
-                onRecoveryFailed = { capturedError = it },
-                syncCookies = { _, _ -> true },
-            )
-            failingRecovery.scheduleRecovery()?.join()
-            assertEquals("bind failed", capturedError?.message)
-        } finally {
-            scope.cancel()
-        }
     }
 }

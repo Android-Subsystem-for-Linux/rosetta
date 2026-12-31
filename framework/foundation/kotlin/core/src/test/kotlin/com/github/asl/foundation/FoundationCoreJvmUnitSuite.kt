@@ -8,6 +8,7 @@ import com.github.asl.foundation.os.RuntimePermissionRegistryTest
 import com.github.asl.foundation.os.SystemCleanerTest
 import com.github.asl.foundation.split.ApkServiceLoaderTest
 import com.github.asl.foundation.split.SplitComponentFactoryTest
+import com.github.asl.foundation.split.SplitServiceCacheTest
 import org.junit.runner.RunWith
 import org.junit.runners.Suite
 
@@ -19,6 +20,7 @@ import org.junit.runners.Suite
     AndroidCaCertStoreTest::class,
     RuntimePermissionRegistryTest::class,
     SplitComponentFactoryTest::class,
+    SplitServiceCacheTest::class,
     SystemCleanerTest::class,
     DeviceSocInfoTest::class,
     HexIdsTest::class,

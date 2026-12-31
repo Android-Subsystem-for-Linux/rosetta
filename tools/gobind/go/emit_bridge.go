@@ -190,7 +190,7 @@ func (e *bridgeEmitter) emitEntrySignature(fn *irpb.Function, hasRecv bool) {
 		params = append(params, "_handle C.int64_t")
 	}
 	for i, p := range fn.Params {
-		if p.DirectBuffer {
+		if isRawBufferParam(p) {
 			params = append(params, fmt.Sprintf("_p%dPtr unsafe.Pointer, _p%dLen C.int32_t", i, i))
 		} else if isScalarParam(p) {
 			params = append(params, fmt.Sprintf("_p%d %s", i, cScalarType(p.Type)))
@@ -258,7 +258,7 @@ func (e *bridgeEmitter) emitEntryDecode(fn *irpb.Function, recv *entryReceiver) 
 }
 
 func (e *bridgeEmitter) emitEntryParamDecode(fn *irpb.Function, i int, p *irpb.Param) {
-	if p.DirectBuffer {
+	if isRawBufferParam(p) {
 		fmt.Fprintf(&e.body, "\t_arg%d := gobindrt.DirectSlice(_p%dPtr, int32(_p%dLen))\n", i, i, i)
 		return
 	}
@@ -323,17 +323,22 @@ func (e *bridgeEmitter) emitEntrySyncCall(fn *irpb.Function, recv *entryReceiver
 		e.body.WriteString("\t_ret = gobindrt.StatusOK\n")
 	case fn.ReturnType != nil && !fn.ReturnsError:
 		fmt.Fprintf(&e.body, "\t_res := %s\n", call)
-		e.emitSyncReturnWrite(fn.ReturnType)
+		e.emitSyncReturnWrite(fn)
 	default:
 		fmt.Fprintf(&e.body, "\t_res, _callErr := %s\n", call)
 		e.body.WriteString("\tif _callErr != nil {\n\t\t_ret = gobindrt.WriteFrameErr(_frame, gobindrt.StatusError, _callErr.Error())\n\t\treturn\n\t}\n")
-		e.emitSyncReturnWrite(fn.ReturnType)
+		e.emitSyncReturnWrite(fn)
 	}
 	e.body.WriteString("\treturn\n")
 }
 
-func (e *bridgeEmitter) emitSyncReturnWrite(ref *irpb.TypeRef) {
-	switch k := ref.Kind.(type) {
+func (e *bridgeEmitter) emitSyncReturnWrite(fn *irpb.Function) {
+	if fn.ReturnOwnedBuffer {
+		fmt.Fprintf(&e.body, "\t_pinID, _pinAddr, _pinLen := gobindrt.PinOwnedReturn(_res%s)\n", borrowedArgSuffix(fn))
+		e.body.WriteString("\t_ret = gobindrt.WriteFrameOwned(_frame, _pinID, _pinAddr, _pinLen)\n")
+		return
+	}
+	switch k := fn.ReturnType.Kind.(type) {
 	case *irpb.TypeRef_Primitive:
 		switch k.Primitive {
 		case irpb.Primitive_STRING:
@@ -385,7 +390,7 @@ func (e *bridgeEmitter) emitEntryAsyncCall(fn *irpb.Function, recv *entryReceive
 		e.body.WriteString("\t\tif _callErr != nil {\n")
 		e.emitAsyncErrReport()
 		e.body.WriteString("\t\t\treturn\n\t\t}\n")
-		e.emitAsyncReturnWrite(fn.ReturnType)
+		e.emitAsyncReturnWrite(fn)
 	}
 	e.body.WriteString("\t}()\n")
 	e.body.WriteString("\treturn nil\n")
@@ -398,8 +403,12 @@ func (e *bridgeEmitter) emitAsyncErrReport() {
 	e.body.WriteString("\t\t\tgobindrt.SendGoDoneString(_cid, _status, _callErr.Error())\n")
 }
 
-func (e *bridgeEmitter) emitAsyncReturnWrite(ref *irpb.TypeRef) {
-	switch k := ref.Kind.(type) {
+func (e *bridgeEmitter) emitAsyncReturnWrite(fn *irpb.Function) {
+	if fn.ReturnOwnedBuffer {
+		fmt.Fprintf(&e.body, "\t\tgobindrt.SendGoDoneOwned(_cid, _res%s)\n", borrowedArgSuffix(fn))
+		return
+	}
+	switch k := fn.ReturnType.Kind.(type) {
 	case *irpb.TypeRef_Primitive:
 		switch k.Primitive {
 		case irpb.Primitive_STRING:
@@ -490,8 +499,25 @@ func collectIfaceParams(fn *irpb.Function) []ifaceParam {
 	return out
 }
 
+func isRawBufferParam(p *irpb.Param) bool {
+	return p.DirectBuffer || p.OwnedBuffer
+}
+
+func borrowedArgSuffix(fn *irpb.Function) string {
+	var args []string
+	for i, p := range fn.Params {
+		if isRawBufferParam(p) {
+			args = append(args, fmt.Sprintf("_arg%d", i))
+		}
+	}
+	if len(args) == 0 {
+		return ""
+	}
+	return ", " + strings.Join(args, ", ")
+}
+
 func isScalarParam(p *irpb.Param) bool {
-	if p.DirectBuffer {
+	if isRawBufferParam(p) {
 		return false
 	}
 	return isScalarType(p.Type)
@@ -515,7 +541,7 @@ func isPrimitive(ref *irpb.TypeRef, prim irpb.Primitive) bool {
 
 func hasWireArgs(fn *irpb.Function) bool {
 	for _, p := range fn.Params {
-		if !p.DirectBuffer && !isScalarParam(p) {
+		if !isRawBufferParam(p) && !isScalarParam(p) {
 			return true
 		}
 	}

@@ -29,8 +29,8 @@ class BinderDiscoveryAndroidTest {
     @Test
     fun realAndroidBroadcastTransportCoversColdQueryPushAndRecreationOrder() =
         runBlocking(Dispatchers.IO) {
-            val publisher = BinderDiscovery.createForTest()
-            val subscriber = BinderDiscovery.createForTest()
+            val publisher = BinderDiscovery.createIsolated()
+            val subscriber = BinderDiscovery.createIsolated()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val endpointName = "test.discovery.${UUID.randomUUID()}"
             val secondCalls = AtomicInteger(0)
@@ -126,7 +126,7 @@ class BinderDiscoveryAndroidTest {
                     }
                 }
                 // After unpublish, a fresh cold peer sees null via real ACTION_QUERY barrier.
-                val freshPeer = BinderDiscovery.createForTest()
+                val freshPeer = BinderDiscovery.createIsolated()
                 try {
                     assertNull(
                         freshPeer.await(

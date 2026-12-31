@@ -21,30 +21,48 @@ type methodKey struct {
 	method   string
 }
 
-type declMeta struct {
-	kind         symbolKind
-	doc          string
+type bufferDirectives struct {
 	directParams []string
-	pos          token.Pos
+	ownedParams  []string
+	ownedReturn  bool
+}
+
+func (b bufferDirectives) empty() bool {
+	return len(b.directParams) == 0 && len(b.ownedParams) == 0 && !b.ownedReturn
+}
+
+func (b bufferDirectives) firstDirective() string {
+	if len(b.directParams) > 0 {
+		return "//gobind:direct"
+	}
+	if len(b.ownedParams) > 0 || b.ownedReturn {
+		return "//gobind:owned"
+	}
+	return ""
+}
+
+type declMeta struct {
+	kind symbolKind
+	doc  string
+	bufferDirectives
+	pos token.Pos
 }
 
 type pkgAnnotations struct {
-	funcs      map[string]*declMeta
-	types      map[string]*declMeta
-	methods    map[methodKey]*declMeta
-	ifaceDocs  map[methodKey]string
-	fieldDocs  map[methodKey]string
-	allDirects map[methodKey]token.Pos
+	funcs     map[string]*declMeta
+	types     map[string]*declMeta
+	methods   map[methodKey]*declMeta
+	ifaceDocs map[methodKey]string
+	fieldDocs map[methodKey]string
 }
 
 func parsePackageAnnotations(fset *token.FileSet, files []*ast.File) (*pkgAnnotations, error) {
 	ann := &pkgAnnotations{
-		funcs:      map[string]*declMeta{},
-		types:      map[string]*declMeta{},
-		methods:    map[methodKey]*declMeta{},
-		ifaceDocs:  map[methodKey]string{},
-		fieldDocs:  map[methodKey]string{},
-		allDirects: map[methodKey]token.Pos{},
+		funcs:     map[string]*declMeta{},
+		types:     map[string]*declMeta{},
+		methods:   map[methodKey]*declMeta{},
+		ifaceDocs: map[methodKey]string{},
+		fieldDocs: map[methodKey]string{},
 	}
 
 	for _, file := range files {
@@ -100,7 +118,7 @@ func scanFuncDecl(
 	}
 
 	if decl.Recv == nil {
-		if parsed.kind == kindNone && len(parsed.directParams) == 0 {
+		if parsed.kind == kindNone && parsed.empty() {
 			return nil
 		}
 		if !ast.IsExported(decl.Name.Name) {
@@ -110,17 +128,17 @@ func scanFuncDecl(
 			return fmt.Errorf("%s: function %s must be annotated with //gobind:export", fset.Position(decl.Pos()), decl.Name.Name)
 		}
 		ann.funcs[decl.Name.Name] = &declMeta{
-			kind:         kindExport,
-			doc:          parsed.doc,
-			directParams: parsed.directParams,
-			pos:          decl.Pos(),
+			kind:             kindExport,
+			doc:              parsed.doc,
+			bufferDirectives: parsed.bufferDirectives,
+			pos:              decl.Pos(),
 		}
 		return nil
 	}
 
 	recvName := receiverTypeName(decl.Recv)
 	if recvName == "" {
-		if parsed.kind != kindNone || len(parsed.directParams) > 0 {
+		if parsed.kind != kindNone || !parsed.empty() {
 			return fmt.Errorf("%s: unsupported receiver on method %s", fset.Position(decl.Pos()), decl.Name.Name)
 		}
 		return nil
@@ -135,23 +153,21 @@ func scanFuncDecl(
 			kindName(parsed.kind),
 		)
 	}
-	if len(parsed.directParams) > 0 && !ast.IsExported(decl.Name.Name) {
+	if !parsed.empty() && !ast.IsExported(decl.Name.Name) {
 		return fmt.Errorf(
-			"%s: //gobind:direct on unexported method %s.%s",
+			"%s: %s on unexported method %s.%s",
 			fset.Position(decl.Pos()),
+			parsed.firstDirective(),
 			recvName,
 			decl.Name.Name,
 		)
 	}
 	key := methodKey{recvType: recvName, method: decl.Name.Name}
-	if len(parsed.directParams) > 0 {
-		ann.allDirects[key] = decl.Pos()
-	}
-	if parsed.doc != "" || len(parsed.directParams) > 0 {
+	if parsed.doc != "" || !parsed.empty() {
 		ann.methods[key] = &declMeta{
-			doc:          parsed.doc,
-			directParams: parsed.directParams,
-			pos:          decl.Pos(),
+			doc:              parsed.doc,
+			bufferDirectives: parsed.bufferDirectives,
+			pos:              decl.Pos(),
 		}
 	}
 	return nil
@@ -168,7 +184,7 @@ func scanTypeGenDecl(
 		if err != nil {
 			return err
 		}
-		if groupParsed.kind != kindNone || len(groupParsed.directParams) > 0 {
+		if groupParsed.kind != kindNone || !groupParsed.empty() {
 			return fmt.Errorf(
 				"%s: attach //gobind:* directives directly to individual types inside a grouped type block",
 				fset.Position(decl.Pos()),
@@ -193,8 +209,13 @@ func scanTypeGenDecl(
 		if err != nil {
 			return err
 		}
-		if len(parsed.directParams) > 0 {
-			return fmt.Errorf("%s: //gobind:direct is only valid on functions and methods, not type %s", fset.Position(spec.Pos()), spec.Name.Name)
+		if !parsed.empty() {
+			return fmt.Errorf(
+				"%s: %s is only valid on functions and methods, not type %s",
+				fset.Position(spec.Pos()),
+				parsed.firstDirective(),
+				spec.Name.Name,
+			)
 		}
 		if parsed.kind != kindNone {
 			if !ast.IsExported(spec.Name.Name) {
@@ -230,7 +251,7 @@ func scanTypeBodyDocs(
 			if err != nil {
 				return err
 			}
-			if parsed.kind != kindNone || len(parsed.directParams) > 0 {
+			if parsed.kind != kindNone || !parsed.empty() {
 				return fmt.Errorf(
 					"%s: gobind directives are not allowed on interface member of %s",
 					fset.Position(field.Pos()),
@@ -252,7 +273,7 @@ func scanTypeBodyDocs(
 			if err != nil {
 				return err
 			}
-			if parsed.kind != kindNone || len(parsed.directParams) > 0 {
+			if parsed.kind != kindNone || !parsed.empty() {
 				return fmt.Errorf(
 					"%s: gobind directives are not allowed on struct field of %s",
 					fset.Position(field.Pos()),
@@ -270,9 +291,9 @@ func scanTypeBodyDocs(
 }
 
 type parsedComments struct {
-	kind         symbolKind
-	doc          string
-	directParams []string
+	kind symbolKind
+	doc  string
+	bufferDirectives
 }
 
 func parseCommentGroup(
@@ -349,6 +370,19 @@ func applyDirective(pos token.Position, raw string, out *parsedComments) error {
 			return fmt.Errorf("%s: //gobind:direct expects exactly one parameter name", pos)
 		}
 		out.directParams = append(out.directParams, fields[1])
+		return nil
+	case "owned":
+		if len(fields) != 2 {
+			return fmt.Errorf("%s: //gobind:owned expects a parameter name or \"return\"", pos)
+		}
+		if fields[1] == "return" {
+			if out.ownedReturn {
+				return fmt.Errorf("%s: duplicate //gobind:owned return", pos)
+			}
+			out.ownedReturn = true
+			return nil
+		}
+		out.ownedParams = append(out.ownedParams, fields[1])
 		return nil
 	default:
 		return fmt.Errorf("%s: unknown gobind directive %q", pos, raw)

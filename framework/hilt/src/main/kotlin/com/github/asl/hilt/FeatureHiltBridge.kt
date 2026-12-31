@@ -8,8 +8,6 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.CreationExtras
-import com.github.asl.foundation.os.ProcessContext
-import com.github.asl.foundation.split.ApkServiceLoader
 import com.github.asl.foundation.split.SplitServiceCache
 import dagger.hilt.EntryPoints
 import dagger.hilt.android.ActivityRetainedLifecycle
@@ -25,13 +23,12 @@ import java.lang.reflect.Field
  * `getDefaultViewModelProviderFactory()` hooks.
  */
 object FeatureHiltBridge {
-    private val lock = Any()
-
-    @Volatile
-    private var cache: SplitServiceCache<List<FeatureHiltContributor>>? = null
-
-    @Volatile
-    private var testCacheFactory: (() -> SplitServiceCache<List<FeatureHiltContributor>>)? = null
+    private val cache: SplitServiceCache<List<FeatureHiltContributor>> by lazy {
+        SplitServiceCache.discover(
+            service = FeatureHiltContributor::class.java,
+            transform = { it },
+        )
+    }
 
     private val retainedComponentManagerField: Field? by lazy {
         try {
@@ -44,6 +41,8 @@ object FeatureHiltBridge {
     }
 
     /** Unified injection entry point for all 5 `@AndroidEntryPoint` target types. */
+    // Invoked via ASM-rewritten Split APK Hilt bytecode (kept via consumer-rules.pro).
+    @Suppress("unused")
     @JvmStatic
     fun inject(baseComponent: Any, target: Any) {
         val context = resolveContext(baseComponent, target)
@@ -60,6 +59,8 @@ object FeatureHiltBridge {
      * `@HiltViewModel` classes resolve through installed [FeatureHiltContributor]s before falling
      * back to [baseFactory].
      */
+    // Invoked via ASM-rewritten Split APK Hilt bytecode (kept via consumer-rules.pro).
+    @Suppress("unused")
     @JvmStatic
     fun wrapViewModelFactory(
         baseFactory: ViewModelProvider.Factory,
@@ -84,59 +85,18 @@ object FeatureHiltBridge {
         }
     }
 
-    internal fun configureForTest(
-        inMemoryFingerprint: () -> String = ProcessContext::inMemorySplitFingerprint,
-        liveFingerprint: () -> String = ProcessContext::splitFingerprint,
-        loader: () -> List<FeatureHiltContributor> = {
-            ApkServiceLoader.load(FeatureHiltContributor::class.java)
-        },
-    ) {
-        synchronized(lock) {
-            testCacheFactory = {
-                SplitServiceCache.dynamic(
-                    inMemoryFingerprint = inMemoryFingerprint,
-                    liveFingerprint = liveFingerprint,
-                    loader = loader,
-                )
-            }
-            cache = null
-        }
-    }
-
-    internal fun resetForTest() {
-        synchronized(lock) {
-            testCacheFactory = null
-            cache = null
-        }
-    }
-
     private inline fun <R : Any> dispatchWithRefresh(action: (FeatureHiltContributor) -> R?): R? {
-        val activeCache = resolveCache()
-        val initial = activeCache.get(checkLive = false)
+        val initial = cache.get(checkLive = false)
         for (contributor in initial) {
             action(contributor)?.let { return it }
         }
-        val refreshed = activeCache.get(checkLive = true)
+        val refreshed = cache.get(checkLive = true)
         if (refreshed !== initial) {
             for (contributor in refreshed) {
                 action(contributor)?.let { return it }
             }
         }
         return null
-    }
-
-    private fun resolveCache(): SplitServiceCache<List<FeatureHiltContributor>> {
-        cache?.let { return it }
-        return synchronized(lock) {
-            cache ?: run {
-                val created = testCacheFactory?.invoke() ?: SplitServiceCache.discover(
-                    service = FeatureHiltContributor::class.java,
-                    transform = { it },
-                )
-                cache = created
-                created
-            }
-        }
     }
 
     private fun resolveContext(baseComponent: Any, target: Any): FeatureHiltContext =

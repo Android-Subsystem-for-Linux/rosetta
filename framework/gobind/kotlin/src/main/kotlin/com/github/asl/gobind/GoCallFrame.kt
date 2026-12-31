@@ -11,7 +11,8 @@ import java.util.concurrent.atomic.AtomicReferenceArray
  *
  * Layout (16-byte aligned, native byte order):
  * - `[0..7]`: `valOrLen` (64-bit scalar/handle or payload byte length)
- * - `[8..15]`: `heapPtr` (`0` for inline payload, or Go-allocated `C.malloc` address on overflow)
+ * - `[8..15]`: `heapPtr` (`0` for inline payload, Go `C.malloc` address on overflow, or pinned addr)
+ * - `[16..23]`: `pinId` when returning a sync `//gobind:owned` [OwnedNativeBuffer]
  * - `[16..4095]`: 4080-byte inline payload area reused sequentially for input and output
  *
  * Every frame is allocated with [Native.malloc] and released with [Native.free];
@@ -47,6 +48,8 @@ class GoCallFrame private constructor(val addr: Long, val buf: ByteBuffer) {
     fun readPayloadLength(): Int = buf.getLong(0).toInt()
 
     fun readHeapPtr(): Long = buf.getLong(8)
+
+    fun readOwnedPinId(): Long = buf.getLong(16)
 
     @PublishedApi
     internal inline fun <T> readPayload(
@@ -149,73 +152,6 @@ class GoCallFrame private constructor(val addr: Long, val buf: ByteBuffer) {
             Native.free(addr)
         }
 
-        @PublishedApi
-        internal fun writeHeader(outFrame: Pointer, valOrLen: Long, heapPtr: Long) {
-            outFrame.setLong(0L, valOrLen)
-            outFrame.setLong(8L, heapPtr)
-        }
-
-        @PublishedApi
-        internal inline fun writeOutPayload(
-            outFrame: Pointer,
-            status: Int,
-            size: Int,
-            allocOverflow: (Int) -> Long,
-            freeOverflow: (Long) -> Unit,
-            write: (GoBufferWriter) -> Unit,
-        ): Int {
-            require(size >= 0) { "Negative payload size: $size" }
-            if (size == 0) {
-                writeHeader(outFrame, 0L, 0L)
-                return status
-            }
-            if (size <= INLINE_CAP) {
-                val slice = outFrame
-                    .getByteBuffer(HEADER_SIZE.toLong(), size.toLong())
-                    .order(ByteOrder.nativeOrder())
-                write(GoBufferWriter(slice))
-                writeHeader(outFrame, size.toLong(), 0L)
-                return status
-            }
-            val ptr = allocOverflow(size)
-            try {
-                write(GoBufferWriter(wrapNativeBuffer(ptr, size)))
-            } catch (t: Throwable) {
-                freeOverflow(ptr)
-                throw t
-            }
-            writeHeader(outFrame, size.toLong(), ptr)
-            return status
-        }
-
-        internal fun writeOutBytes(
-            outFrame: Pointer,
-            status: Int,
-            bytes: ByteArray,
-            allocOverflow: (Int) -> Long,
-            freeOverflow: (Long) -> Unit,
-        ): Int {
-            val len = bytes.size
-            if (len == 0) {
-                writeHeader(outFrame, 0L, 0L)
-                return status
-            }
-            if (len <= INLINE_CAP) {
-                outFrame.write(HEADER_SIZE.toLong(), bytes, 0, len)
-                writeHeader(outFrame, len.toLong(), 0L)
-                return status
-            }
-            val ptr = allocOverflow(len)
-            try {
-                Pointer(ptr).write(0L, bytes, 0, len)
-            } catch (t: Throwable) {
-                freeOverflow(ptr)
-                throw t
-            }
-            writeHeader(outFrame, len.toLong(), ptr)
-            return status
-        }
-
         internal fun readLengthPrefixedUtf8(addr: Long): String {
             val len = Pointer(addr)
                 .getByteBuffer(0L, 4L)
@@ -227,11 +163,6 @@ class GoCallFrame private constructor(val addr: Long, val buf: ByteBuffer) {
         fun wrapNativeBuffer(addr: Long, len: Int): ByteBuffer {
             if (addr == 0L || len <= 0) return EMPTY_BUFFER
             return Pointer(addr).getByteBuffer(0L, len.toLong()).order(ByteOrder.nativeOrder())
-        }
-
-        fun wrapPointerBuffer(ptr: Pointer?, len: Int): ByteBuffer {
-            if (ptr == null || Pointer.nativeValue(ptr) == 0L || len <= 0) return EMPTY_BUFFER
-            return ptr.getByteBuffer(0L, len.toLong()).order(ByteOrder.nativeOrder())
         }
 
         fun readRawBytes(buf: ByteBuffer): ByteArray {

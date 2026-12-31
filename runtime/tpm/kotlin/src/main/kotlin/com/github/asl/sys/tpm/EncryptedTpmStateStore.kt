@@ -14,10 +14,10 @@ import java.io.FileNotFoundException
  * stored atomically at `0600` inside a `0700` parent directory via [KeyStoreEnvelope.sealToFile].
  * Hot checkpoint snapshots are sealed and unsealed under [TpmPaths.CHECKPOINT_KEY_ALIAS].
  */
-internal class EncryptedTpmStateStore(
-    private val target: TpmPaths.PersistentTarget,
-    private val envelope: KeyStoreEnvelope = KeyStoreEnvelope(),
-) : TpmStateStore {
+internal class EncryptedTpmStateStore(private val target: TpmPaths.PersistentTarget) :
+    TpmStateStore {
+    private val envelope = KeyStoreEnvelope()
+
     fun prepareKeys() {
         envelope.ensureKey(target.keyAlias)
         envelope.ensureKey(TpmPaths.CHECKPOINT_KEY_ALIAS)
@@ -72,7 +72,7 @@ internal class EncryptedTpmStateStore(
     }
 
     companion object {
-        private fun deleteAtomic(file: File): Boolean {
+        internal fun deleteAtomic(file: File): Boolean {
             val backupFile = File("${file.path}.bak")
             val newFile = File("${file.path}.new")
             val existed = file.exists() || backupFile.exists() || newFile.exists()

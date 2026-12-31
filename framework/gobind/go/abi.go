@@ -8,10 +8,8 @@ import "C"
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"unsafe"
 )
 
@@ -23,32 +21,13 @@ const (
 	FrameSize       int   = 4096
 	FrameHeaderSize int   = 16
 	FrameInlineCap  int   = FrameSize - FrameHeaderSize // 4080
-
-	callbacksUninitializedMsg = "gobind: callbacks not initialized"
 )
 
-var (
-	goDoneFn        atomic.Uintptr
-	cancelKtFn      atomic.Uintptr
-	dropKtFn        atomic.Uintptr
-	invokeKtSyncFn  atomic.Uintptr
-	invokeKtAsyncFn atomic.Uintptr
-
-	// framePool recycles noscan 4 KiB buffers for Go->Kotlin call frames and wire arguments.
-	framePool = sync.Pool{
-		New: func() any {
-			return new([FrameSize]byte)
-		},
-	}
-)
-
-// InitCallbacks registers the JNA callback function pointers invoked from Go.
-func InitCallbacks(doneFn, cancelFn, dropFn, syncFn, asyncFn unsafe.Pointer) {
-	goDoneFn.Store(uintptr(doneFn))
-	cancelKtFn.Store(uintptr(cancelFn))
-	dropKtFn.Store(uintptr(dropFn))
-	invokeKtSyncFn.Store(uintptr(syncFn))
-	invokeKtAsyncFn.Store(uintptr(asyncFn))
+// framePool recycles noscan 4 KiB buffers for wire arguments and async payloads.
+var framePool = sync.Pool{
+	New: func() any {
+		return new([FrameSize]byte)
+	},
 }
 
 // Free releases memory allocated via C.malloc (Alloc, WriteFrame*, AllocErrBlock).
@@ -74,7 +53,7 @@ func SliceFromC(ptr unsafe.Pointer, n int32) []byte {
 	return unsafe.Slice((*byte)(ptr), int(n))
 }
 
-// DirectSlice views a //gobind:direct buffer as a non-nil Go byte slice without copying.
+// DirectSlice views a //gobind:direct or //gobind:owned buffer as a non-nil Go byte slice without copying.
 func DirectSlice(ptr unsafe.Pointer, n int32) []byte {
 	if n <= 0 || ptr == nil {
 		return []byte{}
@@ -93,6 +72,16 @@ func NonNilBytes(b []byte) []byte {
 // WriteFrameScalar writes a 64-bit scalar result into frame and returns StatusOK.
 func WriteFrameScalar(frame unsafe.Pointer, val int64) int32 {
 	writeFrameHeader(frame, val, nil)
+	return StatusOK
+}
+
+// WriteFrameOwned writes a pinned //gobind:owned return descriptor into frame
+// ([0..7]=length, [8..15]=addr, [16..23]=pinID) and returns StatusOK.
+func WriteFrameOwned(frame unsafe.Pointer, pinID int64, addr uintptr, length int32) int32 {
+	hdr := unsafe.Slice((*byte)(frame), 24)
+	binary.NativeEndian.PutUint64(hdr[0:8], uint64(int64(length)))
+	binary.NativeEndian.PutUint64(hdr[8:16], uint64(addr))
+	binary.NativeEndian.PutUint64(hdr[16:24], uint64(pinID))
 	return StatusOK
 }
 
@@ -155,176 +144,6 @@ func RecoverAsyncStart(errPtrOut *unsafe.Pointer) {
 	}
 }
 
-// SendGoDone delivers the completion result of an async Go call back to Kotlin.
-func SendGoDone(callID int64, status int32, scalar int64, data []byte) {
-	fn := goDoneFn.Load()
-	if fn == 0 {
-		return
-	}
-	var ptr unsafe.Pointer
-	if len(data) > 0 {
-		ptr = unsafe.Pointer(unsafe.SliceData(data))
-	}
-	C.gobind_call_go_done(
-		C.uintptr_t(fn),
-		C.int64_t(callID),
-		C.int32_t(status),
-		C.int64_t(scalar),
-		ptr,
-		C.int32_t(checkedLen32(len(data))),
-	)
-}
-
-// SendGoDoneString delivers an async Go string result or error to Kotlin without copying s.
-func SendGoDoneString(callID int64, status int32, s string) {
-	fn := goDoneFn.Load()
-	if fn == 0 {
-		return
-	}
-	var ptr unsafe.Pointer
-	if len(s) > 0 {
-		ptr = unsafe.Pointer(unsafe.StringData(s))
-	}
-	C.gobind_call_go_done(
-		C.uintptr_t(fn),
-		C.int64_t(callID),
-		C.int32_t(status),
-		0,
-		ptr,
-		C.int32_t(checkedLen32(len(s))),
-	)
-}
-
-// CancelKotlin requests cancellation of an in-flight async Kotlin callback.
-func CancelKotlin(cbID int64) {
-	fn := cancelKtFn.Load()
-	if fn == 0 {
-		return
-	}
-	C.gobind_call_cancel_kt(C.uintptr_t(fn), C.int64_t(cbID))
-}
-
-// DropKotlinHandle releases a Kotlin-side interface handle when its Go proxy is collected.
-func DropKotlinHandle(handle int64) {
-	if handle == 0 {
-		return
-	}
-	fn := dropKtFn.Load()
-	if fn == 0 {
-		return
-	}
-	C.gobind_call_drop_kt(C.uintptr_t(fn), C.int64_t(handle))
-}
-
-func invokeKotlinSyncFrame(
-	methodID int32,
-	handle int64,
-	arg0 int64,
-	argsPtr unsafe.Pointer,
-	argsLen int32,
-) (int32, *[FrameSize]byte) {
-	fn := invokeKtSyncFn.Load()
-	if fn == 0 {
-		return StatusError, nil
-	}
-	frame := acquireFrame()
-	rc := int32(C.gobind_call_invoke_kt_sync(
-		C.uintptr_t(fn),
-		C.int32_t(methodID),
-		C.int64_t(handle),
-		C.int64_t(arg0),
-		argsPtr,
-		C.int32_t(argsLen),
-		unsafe.Pointer(&frame[0]),
-	))
-	return rc, frame
-}
-
-// InvokeKotlinSyncScalar calls a synchronous Kotlin callback expecting a 64-bit scalar or void result.
-func InvokeKotlinSyncScalar(
-	methodID int32,
-	handle int64,
-	arg0 int64,
-	argsPtr unsafe.Pointer,
-	argsLen int32,
-) (int32, int64, string) {
-	rc, frame := invokeKotlinSyncFrame(methodID, handle, arg0, argsPtr, argsLen)
-	if frame == nil {
-		return StatusError, 0, callbacksUninitializedMsg
-	}
-	defer releaseFrame(frame)
-	if rc == StatusOK {
-		return StatusOK, int64(binary.NativeEndian.Uint64(frame[:8])), ""
-	}
-	return rc, 0, takeFrameString(frame)
-}
-
-// InvokeKotlinSyncBytes calls a synchronous Kotlin callback expecting a byte slice or wire record.
-func InvokeKotlinSyncBytes(
-	methodID int32,
-	handle int64,
-	arg0 int64,
-	argsPtr unsafe.Pointer,
-	argsLen int32,
-) (int32, []byte) {
-	rc, frame := invokeKotlinSyncFrame(methodID, handle, arg0, argsPtr, argsLen)
-	if frame == nil {
-		return StatusError, []byte(callbacksUninitializedMsg)
-	}
-	defer releaseFrame(frame)
-	return rc, takeFrameBytes(frame)
-}
-
-// InvokeKotlinSyncString calls a synchronous Kotlin callback expecting a UTF-8 string result.
-func InvokeKotlinSyncString(
-	methodID int32,
-	handle int64,
-	arg0 int64,
-	argsPtr unsafe.Pointer,
-	argsLen int32,
-) (int32, string) {
-	rc, frame := invokeKotlinSyncFrame(methodID, handle, arg0, argsPtr, argsLen)
-	if frame == nil {
-		return StatusError, callbacksUninitializedMsg
-	}
-	defer releaseFrame(frame)
-	return rc, takeFrameString(frame)
-}
-
-// InvokeKotlinAsync launches an asynchronous Kotlin callback and returns any synchronous startup error.
-func InvokeKotlinAsync(
-	cbID int64,
-	methodID int32,
-	handle int64,
-	arg0 int64,
-	argsPtr unsafe.Pointer,
-	argsLen int32,
-) error {
-	fn := invokeKtAsyncFn.Load()
-	if fn == 0 {
-		return errors.New(callbacksUninitializedMsg)
-	}
-	frame := acquireFrame()
-	defer releaseFrame(frame)
-	rc := int32(C.gobind_call_invoke_kt_async(
-		C.uintptr_t(fn),
-		C.int64_t(cbID),
-		C.int32_t(methodID),
-		C.int64_t(handle),
-		C.int64_t(arg0),
-		argsPtr,
-		C.int32_t(argsLen),
-		unsafe.Pointer(&frame[0]),
-	))
-	if rc == StatusOK {
-		return nil
-	}
-	if msg := takeFrameString(frame); msg != "" {
-		return errors.New(msg)
-	}
-	return fmt.Errorf("gobind: async kotlin callback %d failed with status %d", methodID, rc)
-}
-
 func acquireFrame() *[FrameSize]byte {
 	return framePool.Get().(*[FrameSize]byte)
 }
@@ -346,43 +165,4 @@ func writeFrameHeader(frame unsafe.Pointer, valOrLen int64, heapPtr unsafe.Point
 	hdr := unsafe.Slice((*byte)(frame), FrameHeaderSize)
 	binary.NativeEndian.PutUint64(hdr[:8], uint64(valOrLen))
 	*(*unsafe.Pointer)(unsafe.Add(frame, 8)) = heapPtr
-}
-
-func readFrameHeader(frame unsafe.Pointer) (int64, unsafe.Pointer) {
-	hdr := unsafe.Slice((*byte)(frame), FrameHeaderSize)
-	valOrLen := int64(binary.NativeEndian.Uint64(hdr[:8]))
-	heapPtr := *(*unsafe.Pointer)(unsafe.Add(frame, 8))
-	return valOrLen, heapPtr
-}
-
-func takeFramePayload(frame *[FrameSize]byte) (payload []byte, heapPtr unsafe.Pointer) {
-	n, heapPtr := readFrameHeader(unsafe.Pointer(frame))
-	if n <= 0 {
-		return nil, heapPtr
-	}
-	if heapPtr != nil {
-		return unsafe.Slice((*byte)(heapPtr), int(n)), heapPtr
-	}
-	return frame[FrameHeaderSize : FrameHeaderSize+int(n)], nil
-}
-
-func takeFrameBytes(frame *[FrameSize]byte) []byte {
-	src, heapPtr := takeFramePayload(frame)
-	var out []byte
-	if len(src) > 0 {
-		out = make([]byte, len(src))
-		copy(out, src)
-	}
-	Free(heapPtr)
-	return out
-}
-
-func takeFrameString(frame *[FrameSize]byte) string {
-	src, heapPtr := takeFramePayload(frame)
-	var s string
-	if len(src) > 0 {
-		s = string(src)
-	}
-	Free(heapPtr)
-	return s
 }

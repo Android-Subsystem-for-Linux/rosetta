@@ -1,12 +1,8 @@
 package com.github.asl.gobind
 
 import com.github.asl.foundation.os.SystemCleaner
-import com.sun.jna.Callback
-import com.sun.jna.CallbackReference
-import com.sun.jna.CallbackThreadInitializer
 import com.sun.jna.Native
 import com.sun.jna.NativeLibrary
-import com.sun.jna.Pointer
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -28,9 +24,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 /**
  * Process-wide JNA runtime shared by all `gobind`-generated Kotlin bindings.
  *
- * Enforces the Go `c-shared` single-library-per-process constraint, manages the 5 static JNA
- * callbacks and bidirectional `context.Context` <-> `suspend` cancellation tables, and delegates
- * GC fallback cleanup of Go handles to [SystemCleaner.cleaner].
+ * Enforces the Go `c-shared` single-library-per-process constraint, drives Go -> Kotlin events
+ * through [GoEventLoop] with zero reverse JNA callbacks, manages bidirectional
+ * `context.Context` <-> `suspend` cancellation tables, and delegates GC fallback cleanup of Go
+ * handles to [SystemCleaner.cleaner].
  */
 object GoRuntime {
     const val STATUS_OK: Int = 0
@@ -38,35 +35,27 @@ object GoRuntime {
     const val STATUS_CANCELED: Int = 2
 
     interface CallbackDispatcher {
-        fun invokeSync(
-            methodId: Int,
-            handle: Long,
-            arg0: Long,
-            argsBuf: ByteBuffer,
-            outFrame: Pointer,
-        ): Int
+        fun invokeSync(cbId: Long, methodId: Int, handle: Long, arg0: Long, argsBuf: ByteBuffer)
 
-        fun invokeAsync(
-            cbId: Long,
-            methodId: Int,
-            handle: Long,
-            arg0: Long,
-            argsBuf: ByteBuffer,
-            outFrame: Pointer,
-        ): Int
+        fun invokeAsync(cbId: Long, methodId: Int, handle: Long, arg0: Long, argsBuf: ByteBuffer)
     }
 
     // JNA Direct Mapping requires method names matching the C ABI symbols exported by Go c-shared.
     @Suppress("ktlint:standard:function-naming")
     internal object NativeBridge {
         @JvmStatic
-        external fun gobind_init_callbacks(
-            doneFn: Pointer,
-            cancelFn: Pointer,
-            dropFn: Pointer,
-            syncFn: Pointer,
-            asyncFn: Pointer,
-        )
+        external fun gobind_init_events(): Int
+
+        @JvmStatic
+        external fun gobind_drain_events(
+            bufAddr: Long,
+            bufCap: Int,
+            ackPinsAddr: Long,
+            ackCount: Int,
+        ): Int
+
+        @JvmStatic
+        external fun gobind_shutdown_events()
 
         @JvmStatic
         external fun gobind_free(addr: Long)
@@ -79,6 +68,9 @@ object GoRuntime {
 
         @JvmStatic
         external fun gobind_clone_handle(handle: Long): Long
+
+        @JvmStatic
+        external fun gobind_release_pin(pinId: Long)
 
         @JvmStatic
         external fun gobind_cancel_go_call(callId: Long)
@@ -95,37 +87,49 @@ object GoRuntime {
 
     private class PendingGoCall<T>(
         private val cont: CancellableContinuation<T>,
-        private val decode: (Long, ByteBuffer) -> T,
+        private val decode: (Long, ByteBuffer, OwnedNativeBuffer?) -> T,
         private val onCancelValue: ((T) -> Unit)?,
+        private val onFinally: (() -> Unit)?,
     ) {
-        fun complete(status: Int, scalar: Long, data: ByteBuffer) {
+        fun complete(status: Int, scalar: Long, data: ByteBuffer, owned: OwnedNativeBuffer?) {
             val needsDispatch = isUnconfinedOrNoDispatcher(cont.context)
-            when (status) {
-                STATUS_OK -> {
-                    val value = try {
-                        decode(scalar, data)
-                    } catch (t: Throwable) {
-                        resumeFailure(t, needsDispatch)
-                        return
-                    }
-                    dispatch(needsDispatch) { deliverSuccess(value) }
-                }
-
-                STATUS_CANCELED -> {
-                    if (cont.isActive) {
-                        resumeFailure(
-                            CancellationException(GoCallFrame.readUtf8(data)),
-                            needsDispatch,
-                        )
-                    }
-                }
-
-                else -> {
-                    if (cont.isActive) {
-                        resumeFailure(GoException(GoCallFrame.readUtf8(data)), needsDispatch)
-                    }
-                }
+            val outcome: Result<T>? = try {
+                decodeOutcome(status, scalar, data, owned)
+            } catch (t: Throwable) {
+                owned?.close()
+                Result.failure(t)
+            } finally {
+                runFinallySafe(onFinally)
             }
+            if (outcome == null) return
+            outcome.fold(
+                onSuccess = { value -> dispatch(needsDispatch) { deliverSuccess(value) } },
+                onFailure = { cause -> resumeFailure(cause, needsDispatch) },
+            )
+        }
+
+        private fun decodeOutcome(
+            status: Int,
+            scalar: Long,
+            data: ByteBuffer,
+            owned: OwnedNativeBuffer?,
+        ): Result<T>? {
+            if (status == STATUS_OK) {
+                if (onCancelValue != null || cont.isActive) {
+                    return Result.success(decode(scalar, data, owned))
+                }
+                owned?.close()
+                return null
+            }
+            owned?.close()
+            if (!cont.isActive) return null
+            val msg = GoCallFrame.readUtf8(data)
+            val err: Throwable = if (status == STATUS_CANCELED) {
+                CancellationException(msg)
+            } else {
+                GoException(msg)
+            }
+            return Result.failure(err)
         }
 
         private fun deliverSuccess(value: T) {
@@ -170,41 +174,6 @@ object GoRuntime {
         }
     }
 
-    internal interface OnGoCallDone : Callback {
-        fun invoke(callId: Long, status: Int, scalar: Long, dataPtr: Pointer?, dataLen: Int)
-    }
-
-    internal interface OnCancelKotlinCall : Callback {
-        fun invoke(cbId: Long)
-    }
-
-    internal interface OnDropKotlinHandle : Callback {
-        fun invoke(handle: Long)
-    }
-
-    internal interface OnInvokeKotlinSync : Callback {
-        fun invoke(
-            methodId: Int,
-            handle: Long,
-            arg0: Long,
-            argsPtr: Pointer?,
-            argsLen: Int,
-            outFrame: Pointer,
-        ): Int
-    }
-
-    internal interface OnInvokeKotlinAsync : Callback {
-        fun invoke(
-            cbId: Long,
-            methodId: Int,
-            handle: Long,
-            arg0: Long,
-            argsPtr: Pointer?,
-            argsLen: Int,
-            outFrame: Pointer,
-        ): Int
-    }
-
     private val loadLock = Any()
 
     @Volatile
@@ -223,57 +192,52 @@ object GoRuntime {
     private val kotlinHandles = ConcurrentHashMap<Long, Any>()
     private val callbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val onGoCallDoneCb: OnGoCallDone = object : OnGoCallDone {
-        override fun invoke(
+    private val eventHandler = object : GoEventLoop.EventHandler {
+        override fun onGoDone(
             callId: Long,
             status: Int,
             scalar: Long,
-            dataPtr: Pointer?,
-            dataLen: Int,
-        ) = runCallbackGuarded {
-            inFlightGoCalls.remove(callId)
-                ?.complete(status, scalar, GoCallFrame.wrapPointerBuffer(dataPtr, dataLen))
+            data: ByteBuffer,
+            owned: OwnedNativeBuffer?,
+        ) {
+            val slot = inFlightGoCalls.remove(callId)
+            if (slot == null) {
+                owned?.close()
+                return
+            }
+            slot.complete(status, scalar, data, owned)
         }
-    }
 
-    private val onCancelKotlinCallCb: OnCancelKotlinCall = object : OnCancelKotlinCall {
-        override fun invoke(cbId: Long) = runCallbackGuarded {
+        override fun onCancelKotlinCall(cbId: Long) {
             inFlightKotlinCalls[cbId]?.cancel()
         }
-    }
 
-    private val onDropKotlinHandleCb: OnDropKotlinHandle = object : OnDropKotlinHandle {
-        override fun invoke(handle: Long) = runCallbackGuarded {
+        override fun onDropKotlinHandle(handle: Long) {
             kotlinHandles.remove(handle)
         }
-    }
 
-    private val onInvokeKotlinSyncCb: OnInvokeKotlinSync = object : OnInvokeKotlinSync {
-        override fun invoke(
-            methodId: Int,
-            handle: Long,
-            arg0: Long,
-            argsPtr: Pointer?,
-            argsLen: Int,
-            outFrame: Pointer,
-        ): Int = dispatchKotlinCallback(outFrame, argsPtr, argsLen) { dispatcher, argsBuf ->
-            dispatcher.invokeSync(methodId, handle, arg0, argsBuf, outFrame)
-        }
-    }
-
-    private val onInvokeKotlinAsyncCb: OnInvokeKotlinAsync = object : OnInvokeKotlinAsync {
-        override fun invoke(
+        override fun onInvokeKotlinSync(
             cbId: Long,
             methodId: Int,
             handle: Long,
             arg0: Long,
-            argsPtr: Pointer?,
-            argsLen: Int,
-            outFrame: Pointer,
-        ): Int = dispatchKotlinCallback(outFrame, argsPtr, argsLen) { dispatcher, argsBuf ->
-            dispatcher.invokeAsync(cbId, methodId, handle, arg0, argsBuf, outFrame)
+            argsBuf: ByteBuffer,
+        ) = dispatchKotlinCallback(cbId) { dispatcher ->
+            dispatcher.invokeSync(cbId, methodId, handle, arg0, argsBuf)
+        }
+
+        override fun onInvokeKotlinAsync(
+            cbId: Long,
+            methodId: Int,
+            handle: Long,
+            arg0: Long,
+            argsBuf: ByteBuffer,
+        ) = dispatchKotlinCallback(cbId) { dispatcher ->
+            dispatcher.invokeAsync(cbId, methodId, handle, arg0, argsBuf)
         }
     }
+
+    private val eventLoop = GoEventLoop(eventHandler)
 
     fun load(libraryName: String, dispatcher: CallbackDispatcher? = null): NativeLibrary {
         require(libraryName.isNotBlank()) { "Native library name must not be blank" }
@@ -295,19 +259,16 @@ object GoRuntime {
                 val lib = NativeLibrary.getInstance(libraryName)
                 Native.register(NativeBridge::class.java, lib)
                 activeDispatcher = dispatcher
-                val threadInit = CallbackThreadInitializer(true, false, "gobind-cb")
-                Native.setCallbackThreadInitializer(onGoCallDoneCb, threadInit)
-                Native.setCallbackThreadInitializer(onCancelKotlinCallCb, threadInit)
-                Native.setCallbackThreadInitializer(onDropKotlinHandleCb, threadInit)
-                Native.setCallbackThreadInitializer(onInvokeKotlinSyncCb, threadInit)
-                Native.setCallbackThreadInitializer(onInvokeKotlinAsyncCb, threadInit)
-                NativeBridge.gobind_init_callbacks(
-                    CallbackReference.getFunctionPointer(onGoCallDoneCb),
-                    CallbackReference.getFunctionPointer(onCancelKotlinCallCb),
-                    CallbackReference.getFunctionPointer(onDropKotlinHandleCb),
-                    CallbackReference.getFunctionPointer(onInvokeKotlinSyncCb),
-                    CallbackReference.getFunctionPointer(onInvokeKotlinAsyncCb),
-                )
+                val dupFd = NativeBridge.gobind_init_events()
+                if (dupFd < 0) {
+                    throw IllegalStateException("gobind_init_events failed: $dupFd")
+                }
+                try {
+                    eventLoop.start(dupFd)
+                } catch (t: Throwable) {
+                    NativeBridge.gobind_shutdown_events()
+                    throw t
+                }
                 loadedNativeLib = lib
                 loadedLibrary = libraryName
                 return lib
@@ -384,6 +345,15 @@ object GoRuntime {
         return readFramePayload(frame) { buf -> decode(GoBufferReader(buf)) }
     }
 
+    fun takeSyncOwnedBuffer(status: Int, frame: GoCallFrame): OwnedNativeBuffer {
+        checkSyncStatus(status, frame)
+        return OwnedNativeBuffer.fromGoPin(
+            pinId = frame.readOwnedPinId(),
+            addr = frame.readHeapPtr(),
+            len = frame.readPayloadLength(),
+        )
+    }
+
     inline fun <T> readFramePayload(frame: GoCallFrame, reader: (ByteBuffer) -> T): T =
         frame.readPayload({ freeGoHeap(it) }, reader)
 
@@ -400,128 +370,134 @@ object GoRuntime {
     suspend fun <T> awaitGoCall(
         decode: (Long, ByteBuffer) -> T,
         onCancelValue: ((T) -> Unit)? = null,
+        onFinally: (() -> Unit)? = null,
         start: (Long) -> Long,
-    ): T {
-        requireLoaded()
-        return suspendCancellableCoroutine { cont ->
-            val callId = nextCallId.incrementAndGet()
-            val slot = PendingGoCall(cont, decode, onCancelValue)
-            inFlightGoCalls[callId] = slot
-            try {
-                checkAsyncStartError(start(callId))
-            } catch (t: Throwable) {
-                inFlightGoCalls.remove(callId, slot)
-                if (cont.isActive) cont.resumeWithException(t)
-                return@suspendCancellableCoroutine
+    ): T = awaitGoCallCore(
+        decode = { scalar, data, owned ->
+            owned?.close()
+            decode(scalar, data)
+        },
+        onCancelValue = onCancelValue,
+        onFinally = onFinally,
+        start = start,
+    )
+
+    suspend fun awaitGoCallOwned(
+        onFinally: (() -> Unit)? = null,
+        start: (Long) -> Long,
+    ): OwnedNativeBuffer = awaitGoCallCore(
+        decode = { _, data, owned ->
+            when {
+                owned != null -> owned
+                data.remaining() == 0 -> OwnedNativeBuffer.empty()
+                else -> throw GoException("Expected owned native buffer payload")
             }
-            cont.invokeOnCancellation { NativeBridge.gobind_cancel_go_call(callId) }
+        },
+        onCancelValue = { it.close() },
+        onFinally = onFinally,
+        start = start,
+    )
+
+    fun launchCallbackUnit(cbId: Long, cancellable: Boolean = true, block: suspend () -> Unit) =
+        launchCallbackCore(cbId, cancellable) {
+            block()
+            completeScalar(cbId, 0L)
         }
-    }
 
-    fun writeOutScalar(outFrame: Pointer, value: Long): Int {
-        GoCallFrame.writeHeader(outFrame, value, 0L)
-        return STATUS_OK
-    }
+    fun launchCallbackScalar(cbId: Long, cancellable: Boolean = true, block: suspend () -> Long) =
+        launchCallbackCore(cbId, cancellable) { completeScalar(cbId, block()) }
 
-    fun writeOutBytes(outFrame: Pointer, status: Int, bytes: ByteArray): Int =
-        GoCallFrame.writeOutBytes(outFrame, status, bytes, ::allocGoHeap, ::freeGoHeap)
+    fun launchCallbackString(
+        cbId: Long,
+        cancellable: Boolean = true,
+        block: suspend () -> String,
+    ) = launchCallbackCore(cbId, cancellable) { completeString(cbId, block()) }
 
-    fun writeOutString(outFrame: Pointer, status: Int, value: String): Int =
-        GoCallFrame.writeOutPayload(
-            outFrame,
-            status,
-            GoBufferWriter.utf8Length(value),
-            ::allocGoHeap,
-            ::freeGoHeap,
-        ) { it.writeRawUtf8(value) }
-
-    inline fun writeOutRecord(outFrame: Pointer, size: Int, write: (GoBufferWriter) -> Unit): Int =
-        GoCallFrame.writeOutPayload(
-            outFrame,
-            STATUS_OK,
-            size,
-            { allocGoHeap(it) },
-            { freeGoHeap(it) },
-            write,
-        )
-
-    fun writeOutError(outFrame: Pointer, status: Int, message: String): Int =
-        writeOutString(outFrame, status, message)
-
-    fun launchCallbackUnit(cbId: Long, block: suspend () -> Unit) = launchCallbackCore(cbId) {
-        block()
-        NativeBridge.gobind_complete_kotlin_call(cbId, STATUS_OK, 0L, 0L, 0)
-    }
-
-    fun launchCallbackScalar(cbId: Long, block: suspend () -> Long) = launchCallbackCore(cbId) {
-        val scalar = block()
-        NativeBridge.gobind_complete_kotlin_call(cbId, STATUS_OK, scalar, 0L, 0)
-    }
-
-    fun launchCallbackString(cbId: Long, block: suspend () -> String) = launchCallbackCore(cbId) {
-        completeKotlinPayload(cbId, STATUS_OK, block())
-    }
-
-    fun launchCallbackBytes(cbId: Long, block: suspend () -> ByteArray) = launchCallbackCore(cbId) {
-        val bytes = block()
-        completeKotlinWire(cbId, STATUS_OK, bytes.size) { it.writeRawBytes(bytes) }
-    }
+    fun launchCallbackBytes(
+        cbId: Long,
+        cancellable: Boolean = true,
+        block: suspend () -> ByteArray,
+    ) = launchCallbackCore(cbId, cancellable) { completeBytes(cbId, block()) }
 
     fun <T> launchCallbackRecord(
         cbId: Long,
         sizeOf: (T) -> Int,
         encode: (T, GoBufferWriter) -> Unit,
+        cancellable: Boolean = true,
         block: suspend () -> T,
-    ) = launchCallbackCore(cbId) {
-        val value = block()
-        completeKotlinWire(cbId, STATUS_OK, sizeOf(value)) { encode(value, it) }
-    }
-
-    @PublishedApi
-    internal fun allocGoHeap(size: Int): Long {
-        val ptr = NativeBridge.gobind_alloc(size)
-        if (ptr == 0L) throw GoException("gobind_alloc($size) returned null")
-        return ptr
+    ) = launchCallbackCore(cbId, cancellable) {
+        completeRecord(cbId, block(), sizeOf, encode)
     }
 
     @PublishedApi
     internal fun freeGoHeap(addr: Long) = NativeBridge.gobind_free(addr)
 
-    private inline fun runCallbackGuarded(block: () -> Unit) {
+    internal fun releasePin(pinId: Long) = NativeBridge.gobind_release_pin(pinId)
+
+    internal fun reportCallbackThrowable(t: Throwable) {
         try {
-            block()
-        } catch (t: Throwable) {
-            reportCallbackThrowable(t)
+            System.err.println("gobind callback failure: ${t.stackTraceToString()}")
+        } catch (_: Throwable) {
+            // Never allow logging failure to kill the Go event loop.
         }
     }
 
-    private inline fun dispatchKotlinCallback(
-        outFrame: Pointer,
-        argsPtr: Pointer?,
-        argsLen: Int,
-        call: (CallbackDispatcher, ByteBuffer) -> Int,
-    ): Int = try {
-        val dispatcher = activeDispatcher
-        if (dispatcher == null) {
-            writeOutErrorSafe(outFrame, STATUS_ERROR, "No CallbackDispatcher registered")
-        } else {
-            call(dispatcher, GoCallFrame.wrapPointerBuffer(argsPtr, argsLen))
+    private suspend fun <T> awaitGoCallCore(
+        decode: (Long, ByteBuffer, OwnedNativeBuffer?) -> T,
+        onCancelValue: ((T) -> Unit)?,
+        onFinally: (() -> Unit)?,
+        start: (Long) -> Long,
+    ): T {
+        var registered = false
+        try {
+            requireLoaded()
+            return suspendCancellableCoroutine { cont ->
+                val callId = nextCallId.incrementAndGet()
+                val slot = PendingGoCall(cont, decode, onCancelValue, onFinally)
+                inFlightGoCalls[callId] = slot
+                registered = true
+                try {
+                    checkAsyncStartError(start(callId))
+                } catch (t: Throwable) {
+                    if (inFlightGoCalls.remove(callId, slot)) {
+                        runFinallySafe(onFinally)
+                    }
+                    if (cont.isActive) cont.resumeWithException(t)
+                    return@suspendCancellableCoroutine
+                }
+                cont.invokeOnCancellation { NativeBridge.gobind_cancel_go_call(callId) }
+            }
+        } catch (t: Throwable) {
+            if (!registered) runFinallySafe(onFinally)
+            throw t
         }
-    } catch (e: CancellationException) {
-        writeOutErrorSafe(outFrame, STATUS_CANCELED, e.message ?: "canceled")
-    } catch (t: Throwable) {
-        writeOutErrorSafe(outFrame, STATUS_ERROR, t.message ?: t.javaClass.name)
+    }
+
+    private inline fun dispatchKotlinCallback(cbId: Long, call: (CallbackDispatcher) -> Unit) {
+        try {
+            val dispatcher = activeDispatcher
+                ?: throw GoException("No CallbackDispatcher registered")
+            call(dispatcher)
+        } catch (e: CancellationException) {
+            completeKotlinErrorSafe(cbId, STATUS_CANCELED, e.message ?: "canceled")
+        } catch (t: Throwable) {
+            completeKotlinErrorSafe(cbId, STATUS_ERROR, t.message ?: t.javaClass.name)
+        }
     }
 
     @OptIn(DelicateCoroutinesApi::class)
-    private fun launchCallbackCore(cbId: Long, runner: suspend () -> Unit) {
-        val slot = CallbackSlot()
-        inFlightKotlinCalls[cbId] = slot
+    private fun launchCallbackCore(cbId: Long, cancellable: Boolean, runner: suspend () -> Unit) {
+        val slot = if (cancellable) {
+            CallbackSlot().also { inFlightKotlinCalls[cbId] = it }
+        } else {
+            null
+        }
+        val start = if (cancellable) CoroutineStart.ATOMIC else CoroutineStart.DEFAULT
         try {
-            // ATOMIC dispatches onto Dispatchers.IO (never running user code or blocking
-            // withContext(Dispatchers.IO) fast-paths on the gobind-cb thread) while still entering
-            // runner() unconditionally on pre-cancellation so callbacks adopting FDs run finally.
-            val job = callbackScope.launch(start = CoroutineStart.ATOMIC) {
+            // Async callbacks use ATOMIC on Dispatchers.IO so pre-canceled invocations still run
+            // adoptFd / finally; sync callbacks dispatch on Dispatchers.IO so user code never
+            // executes on the QueuedWork event-loop thread.
+            val job = callbackScope.launch(start = start) {
                 try {
                     runner()
                 } catch (e: CancellationException) {
@@ -529,15 +505,31 @@ object GoRuntime {
                 } catch (t: Throwable) {
                     completeKotlinErrorSafe(cbId, STATUS_ERROR, t.message ?: t.javaClass.name)
                 } finally {
-                    inFlightKotlinCalls.remove(cbId, slot)
+                    if (slot != null) inFlightKotlinCalls.remove(cbId, slot)
                 }
             }
-            slot.attachJob(job)
+            slot?.attachJob(job)
         } catch (t: Throwable) {
-            inFlightKotlinCalls.remove(cbId, slot)
+            if (slot != null) inFlightKotlinCalls.remove(cbId, slot)
             throw t
         }
     }
+
+    private fun completeScalar(cbId: Long, scalar: Long) =
+        NativeBridge.gobind_complete_kotlin_call(cbId, STATUS_OK, scalar, 0L, 0)
+
+    private fun completeString(cbId: Long, value: String) =
+        completeKotlinPayload(cbId, STATUS_OK, value)
+
+    private fun completeBytes(cbId: Long, bytes: ByteArray) =
+        completeKotlinWire(cbId, STATUS_OK, bytes.size) { it.writeRawBytes(bytes) }
+
+    private fun <T> completeRecord(
+        cbId: Long,
+        value: T,
+        sizeOf: (T) -> Int,
+        encode: (T, GoBufferWriter) -> Unit,
+    ) = completeKotlinWire(cbId, STATUS_OK, sizeOf(value)) { encode(value, it) }
 
     private inline fun completeKotlinWire(
         cbId: Long,
@@ -562,24 +554,17 @@ object GoRuntime {
         }
     }
 
-    private fun writeOutErrorSafe(outFrame: Pointer, status: Int, message: String): Int = try {
-        writeOutError(outFrame, status, message)
-    } catch (t: Throwable) {
-        reportCallbackThrowable(t)
-        GoCallFrame.writeHeader(outFrame, 0L, 0L)
-        status
+    private fun runFinallySafe(onFinally: (() -> Unit)?) {
+        if (onFinally == null) return
+        try {
+            onFinally()
+        } catch (t: Throwable) {
+            reportCallbackThrowable(t)
+        }
     }
 
     private fun isUnconfinedOrNoDispatcher(ctx: CoroutineContext): Boolean {
         val interceptor = ctx[ContinuationInterceptor]
         return interceptor == null || interceptor === Dispatchers.Unconfined
-    }
-
-    private fun reportCallbackThrowable(t: Throwable) {
-        try {
-            System.err.println("gobind callback failure: ${t.stackTraceToString()}")
-        } catch (_: Throwable) {
-            // Never allow logging failure to escape across a JNA libffi callback.
-        }
     }
 }

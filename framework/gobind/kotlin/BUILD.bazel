@@ -26,8 +26,8 @@ kt_jvm_library(
     name = "unit_tests_lib",
     testonly = True,
     srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":gobind"],
     deps = [
-        ":gobind",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
         "@android_maven//:junit_junit",
         "@android_maven//:net_java_dev_jna_jna",

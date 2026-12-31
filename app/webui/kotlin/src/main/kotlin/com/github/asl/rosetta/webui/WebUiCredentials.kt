@@ -29,20 +29,18 @@ object WebUiCredentials {
 
     private val envelope = KeyStoreEnvelope()
 
-    fun loadOrCreate(context: Context): Secrets = loadOrCreate(
-        file = File(context.filesDir, FILE_NAME),
-        envelope = envelope,
-    )
-
-    internal fun loadOrCreate(
-        file: File,
-        envelope: KeyStoreEnvelope,
-        random: SecureRandom = SecureRandom(),
-    ): Secrets {
+    fun loadOrCreate(context: Context): Secrets {
+        val file = File(context.filesDir, FILE_NAME)
         val existing = envelope.unsealFileOrNull(file, KEYSTORE_ALIAS, AAD)
         if (existing != null) {
-            return Json.decodeFromString<Secrets>(existing.toString(Charsets.UTF_8))
+            return decodeSecrets(existing)
         }
+        val secrets = generateSecrets()
+        envelope.sealToFile(file, KEYSTORE_ALIAS, encodeSecrets(secrets), AAD)
+        return secrets
+    }
+
+    internal fun generateSecrets(random: SecureRandom = SecureRandom()): Secrets {
         val chars = mutableListOf(
             UPPER[random.nextInt(UPPER.length)],
             LOWER[random.nextInt(LOWER.length)],
@@ -54,9 +52,12 @@ object WebUiCredentials {
         val password = chars.joinToString("")
         val keyBytes = ByteArray(ENCRYPTION_KEY_BYTES).also(random::nextBytes)
         val encryptionKey = "hex:${keyBytes.toHexString()}"
-        val secrets = Secrets(DEFAULT_USERNAME, password, encryptionKey)
-        val payload = Json.encodeToString(secrets).toByteArray(Charsets.UTF_8)
-        envelope.sealToFile(file, KEYSTORE_ALIAS, payload, AAD)
-        return secrets
+        return Secrets(DEFAULT_USERNAME, password, encryptionKey)
     }
+
+    internal fun encodeSecrets(secrets: Secrets): ByteArray =
+        Json.encodeToString(secrets).toByteArray(Charsets.UTF_8)
+
+    internal fun decodeSecrets(raw: ByteArray): Secrets =
+        Json.decodeFromString<Secrets>(raw.toString(Charsets.UTF_8))
 }

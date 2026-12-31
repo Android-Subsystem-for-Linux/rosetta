@@ -22,16 +22,16 @@ class SystemCleanerTest {
         val runs = AtomicInteger(0)
 
         val cleanable = cleaner.register(target) { runs.incrementAndGet() }
-        assertEquals(1, cleaner.activeCountForTest)
+        assertEquals(1, cleaner.activeCount)
         assertEquals(0, runs.get())
 
         cleanable.clean()
         assertEquals(1, runs.get())
-        assertEquals(0, cleaner.activeCountForTest)
+        assertEquals(0, cleaner.activeCount)
 
         cleanable.clean()
         assertEquals(1, runs.get())
-        assertEquals(0, cleaner.activeCountForTest)
+        assertEquals(0, cleaner.activeCount)
         Reference.reachabilityFence(target)
     }
 
@@ -50,7 +50,7 @@ class SystemCleanerTest {
 
         assertTrue("Expected GC sentinel to drain ReferenceQueue", awaitLatchWithGc(latch))
         assertEquals(1, runs.get())
-        assertEquals(0, cleaner.activeCountForTest)
+        assertEquals(0, cleaner.activeCount)
 
         val worker = checkNotNull(cleanupThread.get())
         assertNotEquals(Thread.currentThread(), worker)
@@ -67,21 +67,21 @@ class SystemCleanerTest {
     @Test
     fun idleCleanerAutoDisarmsAndRearms() = runBlocking {
         val cleaner = SystemCleaner.FallbackCleaner()
-        assertFalse(cleaner.isArmedForTest)
+        assertFalse(cleaner.isArmed)
 
         val target = Any()
         val cleanable = cleaner.register(target) {}
-        assertTrue(cleaner.isArmedForTest)
+        assertTrue(cleaner.isArmed)
 
         cleanable.clean()
-        assertEquals(0, cleaner.activeCountForTest)
+        assertEquals(0, cleaner.activeCount)
         Reference.reachabilityFence(target)
 
         assertTrue(
             "Expected idle cleaner to disarm after GC",
-            awaitConditionWithGc { !cleaner.isArmedForTest },
+            awaitConditionWithGc { !cleaner.isArmed },
         )
-        assertFalse(cleaner.isArmedForTest)
+        assertFalse(cleaner.isArmed)
 
         // Verify re-arming works cleanly after disarming.
         val latch = CountDownLatch(1)
@@ -92,7 +92,7 @@ class SystemCleanerTest {
         )
         assertTrue(
             "Expected re-armed cleaner to disarm when idle again",
-            awaitConditionWithGc { !cleaner.isArmedForTest },
+            awaitConditionWithGc { !cleaner.isArmed },
         )
     }
 
@@ -105,7 +105,7 @@ class SystemCleanerTest {
             error("explicit cleanup failure")
         }
         explicitThrowing.clean()
-        assertEquals(0, cleaner.activeCountForTest)
+        assertEquals(0, cleaner.activeCount)
         Reference.reachabilityFence(explicitTarget)
 
         val firstSurvivorLatch = CountDownLatch(1)

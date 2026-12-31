@@ -324,22 +324,14 @@ kt_jvm_library(
     srcs = _UNIT_TEST_SRCS,
     associates = [":app_impl"],
     deps = [
-        "//app/webui/kotlin",
         "//bazel/toolchains/android_sdk:mockable_android_jar",
-        "//contracts/parcel/process",
         "//contracts/proto:dashboard_jvm",
-        "//framework/binder/runtime",
         "//framework/foundation/kotlin/core",
-        "//framework/process/runtime",
-        "//framework/startup/core",
-        "//runtime/engine/kotlin/api",
-        "@android_maven//:androidx_compose_ui_ui_unit_android",
         "@android_maven//:androidx_core_core_ktx",
         "@android_maven//:androidx_lifecycle_lifecycle_common",
         "@android_maven//:androidx_lifecycle_lifecycle_runtime",
         "@android_maven//:junit_junit",
         "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
-        "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test",
     ],
 )
 

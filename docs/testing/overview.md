@@ -30,7 +30,7 @@ flowchart TB
 | 静态检查与宿主单测 | `bazel test --build_tests_only //...`，完整门禁与审计清单见[质量检查](../development/quality.md) |
 | QEMU user-mode ARM64 | 在 Linux x86_64 或 RBE 上随 `bazel test //...` 自动运行 5 组 `qemu_aarch64_test`（`hosted`、`boot`、`xta64`、`shim`、`guest-erofs`）以及 `//tests/inference:rootfs_import_smoke_test` |
 | 设备测试总控 | `bazel run --config=local //tests/device -- COMMAND [flags]`（不带参数可列出全部子命令），报告统一写入 `tests/build/reports/` |
-| Android 仪表盘与首页 | `//tests/device -- instrument --serial <序列号> com.github.asl.rosetta.DashboardLaunchTest`：验证从显示页返回时复用 WebView，以及 `chrome://kill` 后渲染进程自动恢复 |
+| Android 仪表盘、基础框架与 `gobind` | `//tests/device -- instrument --serial <序列号> <测试类>`（打包于 `//app:rosetta_android_test`）：验证 WebView 复用与渲染恢复（`DashboardLaunchTest`），以及真实 ART + `QueuedWork.queue` 下的单向 JNA 与 `OwnedNativeBuffer` 零拷贝（`buildtools.gobind.tests.GobindJnaIntegrationTest` / `GobindOwnedIntegrationTest`） |
 | 执行端（Rust）与 Hosted 单测 | `shim`、`hosted`、`queue`、`syscall`、`execution`、`floating`、`wine-probe`，详见 [tests/hosted](../../tests/hosted/README.md) |
 | 设备端 Go 单测 | `//tests/device -- go --serial <序列号> [--run REGEX] [--root]`：在设备上跑依赖 Android/Linux 环境的 Go 单测；`boot` 与 `decorfs` 涉及特殊节点创建时，需在 userdebug 设备上加 `--root` |
 | 执行级探针 | 只要改动 DBT（动态二进制翻译）热路径，就必须提供能实际执行并逐条核对翻译结果的探针，不能只看反汇编 |
@@ -88,5 +88,5 @@ bazel run --config=local //tests/device -- runsc --serial "$DEVICE_SERIAL" --roo
 | `tests/wine` | 原生 ARM64 Wine 11 `wine_stack_probe_{x64,x86}` Win32 端到端探针（对应容器镜像见 [tests/images/compat/wine](../../tests/images/compat/wine/README.md)） |
 | [tests/ntsync](../../tests/ntsync/README.md) | Linux 官方 `ntsync` selftests 以及补充契约和性能探针 |
 | `tests/interop` · `tests/guest-erofs` | Go 侧 Sentry 与 Rust 扩展的互操作测试；`core.erofs` 布局校验与 QEMU ARM64 挂载测试 |
-| `tests/hilt` · `tests/split-smoke` · `tests/gobind` | Split Hilt 2.61 单测、最小 Split APK/AAB 冒烟审计，以及 JVM ↔ Go JNA 集成测试 |
+| `tests/hilt` · `tests/split-smoke` · `tests/gobind` | Split Hilt 2.61 单测、最小 Split APK/AAB 冒烟审计，以及打包进 `rosetta-androidTest.apk` 的 Android ART ↔ Go 单向 JNA 与 `OwnedNativeBuffer` 零拷贝 instrumentation 测试 |
 | `tests/bench/{cpu,gpu,net}` | 公开基准套件：[CPU（cpubench）](../../tests/bench/cpu/README.md)、GPU（GFXBench 4.0/5.0 与 `vkmark`）、[网络（netbench）](../../tests/bench/net/README.md) |

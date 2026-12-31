@@ -25,7 +25,7 @@ flowchart TB
 | **C / C++** | `clang_format_test`（使用 NDK 的 `clang-format --dry-run -Werror`） | `//runtime/graphics/rust/server:gfxstream_glsl_tests`（6 项）与 `//guest/graphics:mobileglues_tests`（4 项） |
 | **Starlark** | `buildifier_test`（检查全仓 `BUILD.bazel`、`MODULE.bazel` 和 `.bzl`，排除 `3rdparty/`） | — |
 | **Python** | `ruff_check_test`、`ruff_format_test`、`mypy --strict` 与 `py_scripts_typecheck_test` | `//devtools/python/common:common_test`、`//devtools/python/cli:devtools_host_test`、`//tests/device:device_test` |
-| **Kotlin / Android** | `-Wextra -Werror`、KSP2/Hilt/Room、5 项按域聚合的 `ktlint_*_test`、4 项按域分片的 Qodana K2（`kotlin_inspect_shards` + `kotlin_analysis_targets_sync_test`）、基于常驻 Worker 的未使用符号分析（`kotlin_unused_symbols_test`）以及 Android Lint（`-Wall -Werror`） | `app/{base,graphics}`、`framework/*`、`runtime/*/kotlin`、`tools/*`、`tests/gobind/kotlin`（15 项 JNA）、`tests/hilt` |
+| **Kotlin / Android** | `-Wextra -Werror`、KSP2/Hilt/Room、5 项按域聚合的 `ktlint_*_test`、4 项按域分片的 Qodana K2（`kotlin_inspect_shards` + `kotlin_analysis_targets_sync_test`）、基于常驻 Worker 的未使用符号分析（`kotlin_unused_symbols_test`）以及 Android Lint（`-Wall -Werror`） | `app/{base,graphics}`、`framework/*`、`runtime/*/kotlin`、`tools/*`、`tests/hilt`（`tests/gobind` 打包进 `//app:rosetta_android_test` 在真实 ART 运行） |
 | **TypeScript** | `@aspect_rules_ts`（开启 `strict`、`verbatimModuleSyntax` 与 `noUncheckedIndexedAccess`）以及 `@aspect_rules_esbuild` 的 `chrome74` 目标校验 | `//framework/grpcjsb/ts:grpcjsb_ts_test` 与 `//app/webui/ts` |
 
 ---

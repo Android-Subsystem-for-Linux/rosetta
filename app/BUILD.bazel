@@ -401,6 +401,7 @@ EOF""" % (ANDROID_MIN_SDK, ANDROID_TARGET_SDK),
         ("binder_discovery_android_test_jar_file", "//framework/binder/discovery:android_test_lib", "binder_discovery_android_test_classes.jar"),
         ("foundation_core_android_test_jar_file", "//framework/foundation/kotlin/core:android_test_lib", "foundation_core_android_test_classes.jar"),
         ("foundation_io_android_test_jar_file", "//framework/foundation/kotlin/io:android_test_lib", "foundation_io_android_test_classes.jar"),
+        ("gobind_android_test_jar_file", "//tests/gobind/kotlin:android_test_lib", "gobind_android_test_classes.jar"),
         ("graphics_android_test_jar_file", "//runtime/graphics/kotlin/server:android_test_lib", "graphics_android_test_classes.jar"),
     ]
 ]
@@ -411,9 +412,10 @@ java_import(
     jars = [
         ":app_android_test_jar_file",
         ":binder_discovery_android_test_jar_file",
-        ":graphics_android_test_jar_file",
         ":foundation_core_android_test_jar_file",
         ":foundation_io_android_test_jar_file",
+        ":gobind_android_test_jar_file",
+        ":graphics_android_test_jar_file",
     ],
     deps = [
         "@android_maven//:androidx_test_ext_junit",
@@ -428,7 +430,10 @@ android_binary(
     custom_package = "com.github.asl.rosetta.test",
     instruments = ":app_fat_base",
     manifest = ":android_test_manifest",
-    deps = [":app_android_test_jar"],
+    deps = [
+        ":app_android_test_jar",
+        "//tests/gobind/kotlin:sample_bindings",
+    ],
 )
 
 pack_apk(
@@ -437,6 +442,9 @@ pack_apk(
     out = "outputs/apk/androidTest/debug/rosetta-androidTest.apk",
     base_apk = ":app_android_test_base.apk",
     build_mode = "debug",
+    native_libs = {
+        "//tests/gobind/go:libgobind_sample_so": "arm64-v8a/libgobind_sample.so",
+    },
     stored_asset_files = {
         "@guest_busybox//:busybox-aarch64": "rootfs/busybox-aarch64",
     },

@@ -427,44 +427,11 @@ func TestCancelAndCallbackTables(t *testing.T) {
 	CompleteKotlinCall(cbID2, StatusError, 0, nil, 0)
 }
 
-func TestTakeFrameAndUninitializedCallbacks(t *testing.T) {
-	frame := acquireFrame()
-	defer releaseFrame(frame)
-
-	WriteFrameString(unsafe.Pointer(frame), StatusOK, "inline-ok")
-	if got := takeFrameString(frame); got != "inline-ok" {
-		t.Fatalf("takeFrameString(inline)=%q", got)
-	}
-
-	big := strings.Repeat("z", FrameInlineCap+16)
-	WriteFrameString(unsafe.Pointer(frame), StatusOK, big)
-	if got := takeFrameString(frame); got != big {
-		t.Fatalf("takeFrameString(overflow) len=%d, want %d", len(got), len(big))
-	}
-
-	raw := makePattern(FrameInlineCap + 32)
-	WriteFrameBytes(unsafe.Pointer(frame), StatusOK, raw)
-	if got := takeFrameBytes(frame); !bytes.Equal(got, raw) {
-		t.Fatalf("takeFrameBytes(overflow) len=%d, want %d", len(got), len(raw))
-	}
-
-	InitCallbacks(nil, nil, nil, nil, nil)
-	SendGoDone(1, StatusOK, 0, nil)
-	SendGoDoneString(1, StatusOK, "noop")
-	CancelKotlin(1)
-	DropKotlinHandle(1)
-	if st, _, msg := InvokeKotlinSyncScalar(1, 1, 0, nil, 0); st != StatusError || msg == "" {
-		t.Fatalf("uninitialized scalar: (%d, %q)", st, msg)
-	}
-	if st, data := InvokeKotlinSyncBytes(1, 1, 0, nil, 0); st != StatusError || len(data) == 0 {
-		t.Fatalf("uninitialized bytes: (%d, %q)", st, data)
-	}
-	if st, s := InvokeKotlinSyncString(1, 1, 0, nil, 0); st != StatusError || s == "" {
-		t.Fatalf("uninitialized string: (%d, %q)", st, s)
-	}
-	if err := InvokeKotlinAsync(1, 1, 1, 0, nil, 0); err == nil {
-		t.Fatal("uninitialized async expected error")
-	}
+func readFrameHeader(frame unsafe.Pointer) (int64, unsafe.Pointer) {
+	hdr := unsafe.Slice((*byte)(frame), FrameHeaderSize)
+	valOrLen := int64(binary.NativeEndian.Uint64(hdr[:8]))
+	heapPtr := *(*unsafe.Pointer)(unsafe.Add(frame, 8))
+	return valOrLen, heapPtr
 }
 
 func makePattern(n int) []byte {

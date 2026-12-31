@@ -56,6 +56,7 @@ message Param {
   string kotlin_name = 2;
   TypeRef type = 3;
   bool direct_buffer = 4;
+  bool owned_buffer = 5;
 }
 
 message Field {
@@ -74,6 +75,7 @@ message Function {
   repeated Param params = 6;
   TypeRef return_type = 7;
   uint32 method_id = 8;
+  bool return_owned_buffer = 9;
 }
 
 message Record {

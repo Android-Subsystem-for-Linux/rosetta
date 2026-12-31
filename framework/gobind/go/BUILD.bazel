@@ -11,12 +11,18 @@ go_library(
     srcs = [
         "abi.go",
         "abi.h",
+        "events.go",
         "handles.go",
+        "pins.go",
+        "wake_linux.go",
         "wire.go",
     ],
     cgo = True,
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/framework/gobind/go",
     visibility = ["//visibility:public"],
+    deps = [
+        "@org_golang_x_sys//unix",
+    ],
 )
 
 alias(
@@ -27,6 +33,12 @@ alias(
 
 go_test(
     name = "gobindrt_test",
-    srcs = ["rt_test.go"],
+    srcs = [
+        "events_test.go",
+        "rt_test.go",
+    ],
     embed = [":gobindrt"],
+    deps = [
+        "@org_golang_x_sys//unix",
+    ],
 )

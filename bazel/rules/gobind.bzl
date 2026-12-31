@@ -6,7 +6,6 @@ load("@io_bazel_rules_go//go:def.bzl", "GoArchive", "go_binary", "go_context", "
 # buildifier: disable=bzl-visibility
 load("@io_bazel_rules_go//go/private/rules:transition.bzl", "go_transition")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
-load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load(":elf_audit.bzl", "android_elf_audit")
 load(":transitions.bzl", "android_arm64_artifact")
 
@@ -163,6 +162,7 @@ def gobind_native_library(
         extra_providers = [],
         required_rodata_strings = [],
         x_defs = {},
+        testonly = False,
         visibility = None):
     """Builds an audited Android arm64 c-shared gobind library and emits its Protobuf IR."""
     for key, value in x_defs.items():
@@ -181,6 +181,7 @@ def gobind_native_library(
         runtime_go_dep = runtime_go_dep,
         runtime_package = runtime_package,
         target_compatible_with = _ANDROID_ARM64,
+        testonly = testonly,
         visibility = ["//visibility:private"],
         deps = deps,
     )
@@ -189,12 +190,14 @@ def gobind_native_library(
         srcs = [":" + name + "_extract"],
         output_group = "ir",
         target_compatible_with = _ANDROID_ARM64,
+        testonly = testonly,
         visibility = ["//visibility:private"],
     )
     android_arm64_artifact(
         name = name + "_ir",
         src = ":" + name + "_ir_raw",
         target_compatible_with = _ANDROID_ARM64,
+        testonly = testonly,
         visibility = visibility,
     )
     go_binary(
@@ -216,6 +219,7 @@ def gobind_native_library(
         gotags = gotags,
         linkmode = "c-shared",
         target_compatible_with = _ANDROID_ARM64,
+        testonly = testonly,
         visibility = ["//visibility:private"],
         x_defs = x_defs,
         deps = list(deps) + list(init_deps) + [runtime_go_dep],
@@ -227,6 +231,7 @@ def gobind_native_library(
         out = "lib" + lib_name + ".so",
         required_rodata_strings = required_rodata_strings,
         target_compatible_with = _ANDROID_ARM64,
+        testonly = testonly,
         visibility = visibility,
     )
 
@@ -235,28 +240,33 @@ def gobind_android_library(
         custom_package,
         ir,
         runtime_dep,
+        testonly = False,
         visibility = None):
     """Generates and compiles pure Kotlin JNA bindings from an Android arm64 gobind IR."""
     android_arm64_artifact(
         name = name + "_ir_artifact",
         src = ir,
+        testonly = testonly,
         visibility = ["//visibility:private"],
     )
     gobind_kotlin_codegen(
         name = name + "_kt_gen",
         ir = ":" + name + "_ir_artifact",
+        testonly = testonly,
         visibility = ["//visibility:private"],
     )
     native.filegroup(
         name = name + "_srcjar",
         srcs = [":" + name + "_kt_gen"],
         output_group = "srcjar",
+        testonly = testonly,
         visibility = ["//visibility:private"],
     )
     native.filegroup(
         name = name + "_proguard",
         srcs = [":" + name + "_kt_gen"],
         output_group = "proguard",
+        testonly = testonly,
         visibility = ["//visibility:private"],
     )
     kt_android_library(
@@ -266,90 +276,11 @@ def gobind_android_library(
         exports = [runtime_dep],
         kotlinc_opts = "//bazel/toolchains/kotlin:strict_kotlinc_options",
         proguard_specs = [":" + name + "_proguard"],
+        testonly = testonly,
         visibility = visibility,
         deps = [
             runtime_dep,
             "@android_maven//:net_java_dev_jna_jna",
             "@android_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
         ],
-    )
-
-def gobind_jvm_test_bindings(
-        name,
-        lib_name,
-        kotlin_package,
-        runtime_package,
-        runtime_dep,
-        runtime_go_dep,
-        deps,
-        extra_deps = [],
-        gotags = [],
-        init_deps = [],
-        visibility = None):
-    """Builds host shared library (.so/.dylib) and JVM Kotlin bindings for end-to-end JNA tests."""
-    gobind_extract(
-        name = name + "_extract",
-        go_dir = name + "_cgo",
-        gotags = gotags,
-        init_deps = init_deps,
-        kotlin_package = kotlin_package,
-        lib_name = lib_name,
-        runtime_go_dep = runtime_go_dep,
-        runtime_package = runtime_package,
-        testonly = True,
-        visibility = ["//visibility:private"],
-        deps = deps,
-    )
-    native.filegroup(
-        name = name + "_ir",
-        srcs = [":" + name + "_extract"],
-        output_group = "ir",
-        testonly = True,
-        visibility = ["//visibility:private"],
-    )
-    go_binary(
-        name = name + "_lib",
-        srcs = [":" + name + "_extract"],
-        out = select({
-            "@platforms//os:macos": "lib" + lib_name + ".dylib",
-            "//conditions:default": "lib" + lib_name + ".so",
-        }),
-        cgo = True,
-        gc_linkopts = select({
-            "@platforms//os:macos": [],
-            "//conditions:default": [
-                "-extldflags",
-                "-Wl,-soname,lib" + lib_name + ".so",
-            ],
-        }),
-        gotags = gotags,
-        linkmode = "c-shared",
-        testonly = True,
-        visibility = visibility,
-        deps = list(deps) + list(init_deps) + [runtime_go_dep],
-    )
-    gobind_kotlin_codegen(
-        name = name + "_kt_gen",
-        ir = ":" + name + "_ir",
-        testonly = True,
-        visibility = ["//visibility:private"],
-    )
-    native.filegroup(
-        name = name + "_srcjar",
-        srcs = [":" + name + "_kt_gen"],
-        output_group = "srcjar",
-        testonly = True,
-        visibility = ["//visibility:private"],
-    )
-    kt_jvm_library(
-        name = name,
-        srcs = [":" + name + "_srcjar"],
-        exports = [runtime_dep],
-        testonly = True,
-        visibility = visibility,
-        deps = [
-            runtime_dep,
-            "@build_tools_maven//:net_java_dev_jna_jna",
-            "@build_tools_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
-        ] + list(extra_deps),
     )

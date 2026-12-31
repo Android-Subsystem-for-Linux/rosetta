@@ -8,39 +8,19 @@ import android.net.NetworkRequest
 import android.os.Build
 import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.foundation.os.QueuedWork
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * 按 [NetworkBindSpec] 引用计数管理 Android `ConnectivityManager` 监听与主动拉起租约，
  * 供 `SentryService` 与 `EngineContainerHost` 共用。
  */
-class AndroidNetworkTracker internal constructor(private val registrar: NetworkRegistrar) {
-    constructor() : this(createConnectivityRegistrar())
-
-    internal data class ObservedNetwork(
-        val handle: Long,
-        val validated: Boolean = false,
-        val interfaceNames: Set<String> = emptySet(),
-    )
-
-    internal interface NetworkObservationSink {
-        fun onUpdate(network: ObservedNetwork, replaceExisting: Boolean = false)
-
-        fun onLost(handle: Long)
-    }
-
-    internal fun interface NetworkRegistration {
-        fun unregister()
-    }
-
-    internal fun interface NetworkRegistrar {
-        fun register(spec: NetworkBindSpec, sink: NetworkObservationSink): NetworkRegistration
-    }
-
+class AndroidNetworkTracker {
     private val lock = Any()
     private val entries = HashMap<NetworkBindSpec, SpecEntry>()
+
+    private val connectivityManager: ConnectivityManager by lazy {
+        ProcessContext.application.getSystemService(ConnectivityManager::class.java)
+            ?: error("ConnectivityManager 不可用")
+    }
 
     fun acquire(spec: NetworkBindSpec): NetworkBindingLease {
         val entry = synchronized(lock) {
@@ -50,73 +30,51 @@ class AndroidNetworkTracker internal constructor(private val registrar: NetworkR
                 existing
             } else {
                 val created = SpecEntry(spec)
-                created.registration = registrar.register(spec, created)
+                val callback = registerCallback(spec, created.tracker)
+                created.callback = callback
                 entries[spec] = created
                 created
             }
         }
-        return NetworkBindingLease(entry.state) { release(spec, entry) }
+        return NetworkBindingLease(entry.tracker.state) { release(spec, entry) }
     }
 
     private fun release(spec: NetworkBindSpec, entry: SpecEntry) {
-        val registration = synchronized(lock) {
+        val callback = synchronized(lock) {
             if (entries[spec] !== entry) return
             entry.refCount--
             if (entry.refCount > 0) return
             entries.remove(spec)
-            entry.registration
+            entry.callback
         }
-        registration?.unregister()
+        if (callback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(callback)
+            } catch (_: IllegalArgumentException) {
+                // 回调已被系统清理时忽略重复注销。
+            }
+        }
     }
 
-    private class SpecEntry(private val spec: NetworkBindSpec) : NetworkObservationSink {
-        private val stateFlow = MutableStateFlow<BoundNetworkState>(BoundNetworkState.Unavailable)
-        val state: StateFlow<BoundNetworkState> = stateFlow.asStateFlow()
+    private fun registerCallback(
+        spec: NetworkBindSpec,
+        tracker: NetworkCandidateTracker,
+    ): ConnectivityManager.NetworkCallback {
+        val request = buildNetworkRequest(spec)
+        val callback = createCallback(spec, tracker)
+        if (shouldRequestNetwork(spec)) {
+            // 不使用带超时的 requestNetwork 重载，避免超时后永久停止监听网络恢复。
+            connectivityManager.requestNetwork(request, callback, QueuedWork.handler)
+        } else {
+            connectivityManager.registerNetworkCallback(request, callback, QueuedWork.handler)
+        }
+        return callback
+    }
 
+    private class SpecEntry(spec: NetworkBindSpec) {
+        val tracker = NetworkCandidateTracker(spec)
         var refCount: Int = 1
-        var registration: NetworkRegistration? = null
-
-        private val candidates = LinkedHashMap<Long, ObservedNetwork>()
-
-        @Synchronized
-        override fun onUpdate(network: ObservedNetwork, replaceExisting: Boolean) {
-            if (replaceExisting) {
-                candidates.clear()
-            }
-            if (matches(network)) {
-                candidates[network.handle] = network
-            } else {
-                candidates.remove(network.handle)
-            }
-            recompute()
-        }
-
-        @Synchronized
-        override fun onLost(handle: Long) {
-            if (candidates.remove(handle) != null) {
-                recompute()
-            }
-        }
-
-        private fun matches(network: ObservedNetwork): Boolean = when (spec) {
-            is NetworkBindSpec.Transport -> network.handle != 0L
-
-            is NetworkBindSpec.Interface ->
-                network.handle != 0L && spec.name in network.interfaceNames
-        }
-
-        private fun recompute() {
-            val chosen = candidates.values.firstOrNull { it.validated }
-                ?: candidates.values.firstOrNull()
-            val next = if (chosen != null) {
-                BoundNetworkState.Available(chosen.handle)
-            } else {
-                BoundNetworkState.Unavailable
-            }
-            if (stateFlow.value != next) {
-                stateFlow.value = next
-            }
-        }
+        var callback: ConnectivityManager.NetworkCallback? = null
     }
 
     private class NetworkMeta(
@@ -126,28 +84,6 @@ class AndroidNetworkTracker internal constructor(private val registrar: NetworkR
     )
 
     companion object {
-        private fun createConnectivityRegistrar(): NetworkRegistrar {
-            val cm = ProcessContext.application.getSystemService(ConnectivityManager::class.java)
-                ?: error("ConnectivityManager 不可用")
-            return NetworkRegistrar { spec, sink ->
-                val request = buildNetworkRequest(spec)
-                val callback = createCallback(spec, sink)
-                if (shouldRequestNetwork(spec)) {
-                    // 不使用带超时的 requestNetwork 重载，避免超时后永久停止监听网络恢复。
-                    cm.requestNetwork(request, callback, QueuedWork.handler)
-                } else {
-                    cm.registerNetworkCallback(request, callback, QueuedWork.handler)
-                }
-                NetworkRegistration {
-                    try {
-                        cm.unregisterNetworkCallback(callback)
-                    } catch (_: IllegalArgumentException) {
-                        // 回调已被系统清理时忽略重复注销。
-                    }
-                }
-            }
-        }
-
         private fun shouldRequestNetwork(spec: NetworkBindSpec): Boolean =
             spec is NetworkBindSpec.Transport && spec != NetworkBindSpec.Transport.VPN
 
@@ -192,24 +128,24 @@ class AndroidNetworkTracker internal constructor(private val registrar: NetworkR
 
         private fun createCallback(
             spec: NetworkBindSpec,
-            sink: NetworkObservationSink,
+            tracker: NetworkCandidateTracker,
         ): ConnectivityManager.NetworkCallback {
             if (shouldRequestNetwork(spec)) {
-                return createSingleNetworkCallback(sink)
+                return createSingleNetworkCallback(tracker)
             }
-            return createMultiNetworkCallback(spec is NetworkBindSpec.Interface, sink)
+            return createMultiNetworkCallback(spec is NetworkBindSpec.Interface, tracker)
         }
 
         // requestNetwork 仅跟踪单条最佳网络；系统切换网络时直接回调 onAvailable(newNet)
         // 而不对旧网络回调 onLost，因此必须替换活跃句柄并忽略旧网络残余事件。
         private fun createSingleNetworkCallback(
-            sink: NetworkObservationSink,
+            tracker: NetworkCandidateTracker,
         ): ConnectivityManager.NetworkCallback {
             var activeHandle = 0L
             return object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     activeHandle = network.networkHandle
-                    sink.onUpdate(
+                    tracker.onUpdate(
                         ObservedNetwork(activeHandle, validated = false),
                         replaceExisting = true,
                     )
@@ -224,7 +160,7 @@ class AndroidNetworkTracker internal constructor(private val registrar: NetworkR
                     val validated = networkCapabilities.hasCapability(
                         NetworkCapabilities.NET_CAPABILITY_VALIDATED,
                     )
-                    sink.onUpdate(
+                    tracker.onUpdate(
                         ObservedNetwork(handle, validated = validated),
                         replaceExisting = true,
                     )
@@ -234,14 +170,14 @@ class AndroidNetworkTracker internal constructor(private val registrar: NetworkR
                     val handle = network.networkHandle
                     if (handle != activeHandle) return
                     activeHandle = 0L
-                    sink.onLost(handle)
+                    tracker.onLost(handle)
                 }
             }
         }
 
         private fun createMultiNetworkCallback(
             requireLinkProps: Boolean,
-            sink: NetworkObservationSink,
+            tracker: NetworkCandidateTracker,
         ): ConnectivityManager.NetworkCallback {
             val states = HashMap<Long, NetworkMeta>()
             return object : ConnectivityManager.NetworkCallback() {
@@ -249,7 +185,9 @@ class AndroidNetworkTracker internal constructor(private val registrar: NetworkR
                     val handle = network.networkHandle
                     val meta = states.getOrPut(handle) { NetworkMeta() }
                     if (!requireLinkProps) {
-                        sink.onUpdate(ObservedNetwork(handle, meta.validated, meta.interfaceNames))
+                        tracker.onUpdate(
+                            ObservedNetwork(handle, meta.validated, meta.interfaceNames),
+                        )
                     }
                 }
 
@@ -263,7 +201,9 @@ class AndroidNetworkTracker internal constructor(private val registrar: NetworkR
                         NetworkCapabilities.NET_CAPABILITY_VALIDATED,
                     )
                     if (!requireLinkProps || meta.hasLinkProps) {
-                        sink.onUpdate(ObservedNetwork(handle, meta.validated, meta.interfaceNames))
+                        tracker.onUpdate(
+                            ObservedNetwork(handle, meta.validated, meta.interfaceNames),
+                        )
                     }
                 }
 
@@ -275,13 +215,13 @@ class AndroidNetworkTracker internal constructor(private val registrar: NetworkR
                     val meta = states.getOrPut(handle) { NetworkMeta() }
                     meta.interfaceNames = collectInterfaceNames(linkProperties)
                     meta.hasLinkProps = true
-                    sink.onUpdate(ObservedNetwork(handle, meta.validated, meta.interfaceNames))
+                    tracker.onUpdate(ObservedNetwork(handle, meta.validated, meta.interfaceNames))
                 }
 
                 override fun onLost(network: Network) {
                     val handle = network.networkHandle
                     states.remove(handle)
-                    sink.onLost(handle)
+                    tracker.onLost(handle)
                 }
             }
         }

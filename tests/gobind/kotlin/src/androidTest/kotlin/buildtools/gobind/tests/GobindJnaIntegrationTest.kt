@@ -1,9 +1,8 @@
 package buildtools.gobind.tests
 
-import buildtools.gobind.sample.sample.Box
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import buildtools.gobind.sample.sample.ExecSession
 import buildtools.gobind.sample.sample.ExecSessionListener
-import buildtools.gobind.sample.sample.Host
 import buildtools.gobind.sample.sample.RichRecord
 import buildtools.gobind.sample.sample.SliceHost
 import buildtools.gobind.sample.sample.SliceTreeRecord
@@ -75,8 +74,10 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
 
-/** End-to-end JVM <-> Go c-shared JNA integration test covering all 13 gobind v2 scenarios. */
+/** End-to-end Android ART <-> Go JNA integration test covering all 13 gobind v2 scenarios. */
+@RunWith(AndroidJUnit4::class)
 class GobindJnaIntegrationTest {
     @Before
     fun setUp() {
@@ -583,42 +584,5 @@ class GobindJnaIntegrationTest {
         assertThrows(GoException::class.java) {
             reader.readSlice { reader.readInt32() }
         }
-    }
-
-    private open class StubHost(
-        private val onExec: suspend (String, ExecSessionListener) -> ExecSession = { _, _ ->
-            error("unexpected exec")
-        },
-        private val onRecord: suspend (RichRecord) -> RichRecord = { it },
-        private val onBox: (Box) -> Box = { it },
-        private val onReturnString: (Int) -> String = { "" },
-        private val onHold: suspend (String) -> Long = { 0L },
-        private val onRaceSuccess: suspend () -> Long = { 0L },
-        private val onThrowBeforeSuspend: suspend () -> Long = { 0L },
-    ) : Host {
-        override suspend fun exec(cmd: String, listener: ExecSessionListener): ExecSession =
-            onExec(cmd, listener)
-
-        override suspend fun roundTripRecord(rec: RichRecord): RichRecord = onRecord(rec)
-
-        override suspend fun echoBox(box: Box): Box = onBox(box)
-
-        override fun syncEchoBox(box: Box): Box = onBox(box)
-
-        override fun syncVoidNotice(msg: String) {
-            if (msg == "throw-check") {
-                throw IllegalStateException("sync void boom")
-            }
-        }
-
-        override fun syncReturnString(size: Int): String = onReturnString(size)
-
-        override fun syncReentrantStep(depth: Int): Long = 0L
-
-        override suspend fun holdUntilCancel(token: String): Long = onHold(token)
-
-        override suspend fun raceSuccessOnCancel(): Long = onRaceSuccess()
-
-        override suspend fun throwBeforeSuspend(): Long = onThrowBeforeSuspend()
     }
 }

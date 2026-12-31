@@ -6,13 +6,11 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import android.view.Window
-import android.webkit.CookieManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import com.github.asl.binder.BinderRpc
 import com.github.asl.dashboard.proto.ViewportUpdate
@@ -20,6 +18,7 @@ import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.grpcjsb.webview.WebViewOriginPolicy
 import com.github.asl.process.Supervisor
 import com.github.asl.rosetta.di.ProcessScope
+import com.github.asl.rosetta.webui.WebUiClient
 import com.github.asl.rosetta.webui.WebUiControl
 import com.github.asl.startup.StartupEngine
 import com.github.asl.sys.engine.EngineControl
@@ -29,11 +28,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,31 +46,10 @@ import kotlinx.coroutines.withContext
  * `WebUiClient`, `SupervisorClient`).
  */
 @Singleton
-class DashboardHost internal constructor(
+class DashboardHost @Inject constructor(
     private val startupEngine: StartupEngine,
-    private val processScope: CoroutineScope,
-    private val webUiGateway: WebUiGateway,
-    private val mainDispatcher: CoroutineDispatcher,
-    recoveryBudget: BackendRecoveryBudget,
-    private val discoverSplitServices: Boolean,
-    private val cookieManagerProvider: () -> CookieManager?,
-    private val lastUrlProvider: () -> String?,
+    @ProcessScope private val processScope: CoroutineScope,
 ) {
-    @Inject
-    constructor(
-        startupEngine: StartupEngine,
-        @ProcessScope processScope: CoroutineScope,
-    ) : this(
-        startupEngine = startupEngine,
-        processScope = processScope,
-        webUiGateway = WebUiGateway.Production,
-        mainDispatcher = Dispatchers.Main.immediate,
-        recoveryBudget = BackendRecoveryBudget(),
-        discoverSplitServices = true,
-        cookieManagerProvider = { null },
-        lastUrlProvider = { null },
-    )
-
     /** Live Binder connection to `:supervisor` and the persistent Docker engine employee. */
     class EngineConnection(
         val supervisor: Supervisor,
@@ -151,14 +127,13 @@ class DashboardHost internal constructor(
             .build()
     }
 
-    private val mainScope = CoroutineScope(SupervisorJob() + mainDispatcher)
+    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _surfaceState = MutableStateFlow(BrowserSurfaceState())
     private val viewportState = MutableStateFlow(ViewportState())
     private val _pageFailure = MutableStateFlow<Exception?>(null)
     private val engineConnector = DashboardEngineConnector()
 
     private var ui: UiHost? = null
-    private var testRestoringCallback: (() -> Unit)? = null
     private var container: FrameLayout? = null
     private var browser: DashboardBrowser? = null
     private var activeSession: Session? = null
@@ -167,15 +142,13 @@ class DashboardHost internal constructor(
     private var freshSessionPending = false
     private var handedOver = false
 
-    internal val backendRecovery = DashboardBackendRecovery(
+    private val backendRecovery = DashboardBackendRecovery(
         mainScope = mainScope,
-        mainDispatcher = mainDispatcher,
-        budget = recoveryBudget,
         isHandedOver = { handedOver },
         isUiStarted = ::isUiForegroundForRecovery,
         activeSession = { activeSession },
         isSessionAlive = ::isSessionHealthy,
-        currentLastUrl = { browser?.lastUrl ?: lastUrlProvider() },
+        currentLastUrl = { browser?.lastUrl },
         onPrepareRecovery = ::prepareBackendRecovery,
         reloadDashboard = {
             startupEngine.awaitTask<DashboardBridge>(DashboardStartupTasks.TASK_DASHBOARD_LOAD)
@@ -183,8 +156,7 @@ class DashboardHost internal constructor(
         onRecoveryFailed = ::onBackendRecoveryFailed,
         onSessionLostBeforeHandOver = ::onSessionLostBeforeHandOver,
         syncCookies = { origin, cookies ->
-            val manager = browser?.cookieManager ?: cookieManagerProvider()
-                ?: return@DashboardBackendRecovery false
+            val manager = browser?.cookieManager ?: return@DashboardBackendRecovery false
             DashboardShellActions.syncResponseCookies(manager, origin, cookies)
             true
         },
@@ -222,7 +194,7 @@ class DashboardHost internal constructor(
             }
         }
         mainScope.launch {
-            webUiGateway.state.collect(backendRecovery::onWebUiStateChanged)
+            WebUiClient.state.collect(backendRecovery::onWebUiStateChanged)
         }
     }
 
@@ -276,29 +248,19 @@ class DashboardHost internal constructor(
     internal suspend fun loadDashboard(
         session: Session,
         browser: DashboardBrowser,
-    ): DashboardBridge = loadDashboard(
-        session,
-        browser.cookieManager,
-        browser::viewportSize,
-        browser::postVisualStateCallback,
-        browser::load,
-    )
-
-    internal suspend fun loadDashboard(
-        session: Session,
-        cookieManager: CookieManager,
-        viewportSize: () -> IntSize,
-        postVisualState: (() -> Unit) -> Unit,
-        loadPage: (String, String, DashboardBridge, Boolean) -> Unit,
     ): DashboardBridge {
-        DashboardShellActions.syncResponseCookies(cookieManager, session.origin, session.cookies)
+        DashboardShellActions.syncResponseCookies(
+            browser.cookieManager,
+            session.origin,
+            session.cookies,
+        )
         installActiveSession(session)
         hasOverlay = false
         bridge?.close()
         val nextBridge = DashboardBridge(
             session = session,
-            viewportSize = viewportSize,
-            postVisualState = postVisualState,
+            viewportSize = browser::viewportSize,
+            postVisualState = browser::postVisualStateCallback,
             viewport = { viewportState.value.toProto() },
             onScheme = ::onPageScheme,
             onOverlay = { hasOverlay = it },
@@ -310,30 +272,14 @@ class DashboardHost internal constructor(
             onOpenExternalUrl = ::onOpenExternalUrl,
             onOpenDisplay = ::onOpenDisplay,
             onOpenPermissions = ::onOpenPermissions,
-            discoverSplitServices = discoverSplitServices,
         )
         bridge = nextBridge
         val fresh = freshSessionPending
         freshSessionPending = false
         val recoveryPath = backendRecovery.consumeRecoveryPath()
         val targetUrl = recoveryPath?.let { "${session.origin}$it" } ?: session.landingUrl
-        loadPage(session.origin, targetUrl, nextBridge, fresh)
+        browser.load(session.origin, targetUrl, nextBridge, fresh)
         return nextBridge
-    }
-
-    internal fun bindUiForTest(lifecycle: Lifecycle, onRestoring: () -> Unit = {}) {
-        testRestoringCallback = onRestoring
-        backendRecovery.observeLifecycle(lifecycle)
-    }
-
-    internal fun closeForTest() {
-        backendRecovery.cancel()
-        backendRecovery.clearObservedLifecycle()
-        testRestoringCallback = null
-        clearActiveSession()
-        bridge?.close()
-        bridge = null
-        mainScope.cancel()
     }
 
     fun attachUi(next: UiHost) {
@@ -428,7 +374,7 @@ class DashboardHost internal constructor(
      * on [lifecycle].
      */
     suspend fun awaitFirstFrame(lifecycle: Lifecycle): DashboardBridge.Frame {
-        withContext(mainDispatcher) {
+        withContext(Dispatchers.Main.immediate) {
             val wasRecovering = backendRecovery.hasPendingOrActiveRecovery
             backendRecovery.cancel()
             handedOver = false
@@ -468,30 +414,36 @@ class DashboardHost internal constructor(
         resetBackend(forceReconnect = true)
     }
 
-    internal fun resetBackend(forceReconnect: Boolean = true) {
+    private fun resetBackend(forceReconnect: Boolean) {
         val engineConn = startupEngine.getCompletedOrNull<EngineConnection>(
             DashboardStartupTasks.TASK_SUPERVISOR_ENGINE,
         )
-        val engineAlive = engineConn != null && engineConn.isAlive()
         val cachedWebUi = startupEngine.getCompletedOrNull<WebUiControl>(
             DashboardStartupTasks.TASK_WEBUI_CONNECT,
         )
-        val webUiClientAlive = webUiGateway.isAlive()
-        val cachedWebUiValid = webUiGateway.isControlCurrentAndAlive(cachedWebUi)
+        val plan = BackendResetPlan.compute(
+            engineAlive = engineConn != null && engineConn.isAlive(),
+            webUiClientAlive = WebUiClient.isAlive(),
+            cachedWebUiValid = isWebUiControlCurrentAndAlive(cachedWebUi),
+            bindInProgress = isWebUiBindInProgress(),
+            forceReconnect = forceReconnect,
+        )
 
         clearActiveSession()
-        if (!engineAlive) {
+        if (plan.releaseEngine) {
             engineConnector.release()
             runCatching { engineConn?.close() }.onFailure {}
+        }
+        if (plan.invalidateEngine) {
             startupEngine.invalidate(DashboardStartupTasks.TASK_SUPERVISOR_ENGINE)
         }
-        if (!webUiClientAlive && (forceReconnect || !webUiGateway.isBindInProgress())) {
-            webUiGateway.reconnect()
+        if (plan.reconnectWebUi) {
+            WebUiClient.reconnect()
         }
-        if (!cachedWebUiValid) {
+        if (plan.invalidateWebUiConnect) {
             startupEngine.invalidate(DashboardStartupTasks.TASK_WEBUI_CONNECT)
         }
-        if (engineAlive && cachedWebUiValid) {
+        if (plan.invalidateWebUiReady) {
             startupEngine.invalidate(DashboardStartupTasks.TASK_WEBUI_READY)
         }
     }
@@ -509,14 +461,22 @@ class DashboardHost internal constructor(
         activeOriginPolicy = WebViewOriginPolicy.of(session.origin)
     }
 
+    private fun isWebUiControlCurrentAndAlive(control: WebUiControl?): Boolean = control != null &&
+        BinderRpc.binderOf(control).isBinderAlive &&
+        control === WebUiClient.currentOrNull()
+
+    private fun isWebUiBindInProgress(): Boolean = WebUiClient.state.value.let {
+        it is WebUiClient.State.Connecting || it is WebUiClient.State.Reconnecting
+    }
+
     private fun isSessionHealthy(session: Session): Boolean =
-        session.isAlive() && webUiGateway.isControlCurrentAndAlive(session.webUi)
+        session.isAlive() && isWebUiControlCurrentAndAlive(session.webUi)
 
     private fun isActiveSessionHealthy(): Boolean = activeSession?.let(::isSessionHealthy) == true
 
     private fun isCachedWebUiStale(): Boolean = startupEngine
         .getCompletedOrNull<WebUiControl>(DashboardStartupTasks.TASK_WEBUI_CONNECT)
-        ?.let { !webUiGateway.isControlCurrentAndAlive(it) } == true
+        ?.let { !isWebUiControlCurrentAndAlive(it) } == true
 
     private fun onSessionLostBeforeHandOver(session: Session, reason: String) {
         if (activeSession !== session) return
@@ -524,8 +484,7 @@ class DashboardHost internal constructor(
     }
 
     private fun isUiForegroundForRecovery(): Boolean {
-        val lifecycle = ui?.activity?.lifecycle ?: backendRecovery.observedLifecycleOrNull()
-            ?: return false
+        val lifecycle = ui?.activity?.lifecycle ?: return false
         return lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
             !_surfaceState.value.paused
     }
@@ -557,7 +516,7 @@ class DashboardHost internal constructor(
     }
 
     private fun onRestoring() {
-        ui?.onRestoring?.invoke() ?: testRestoringCallback?.invoke()
+        ui?.onRestoring?.invoke()
     }
 
     private fun onPainted() {

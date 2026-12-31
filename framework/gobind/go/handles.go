@@ -7,7 +7,7 @@ import (
 	"unsafe"
 )
 
-// CbResult carries the completion payload of an asynchronous Kotlin callback.
+// CbResult carries the completion payload of a Kotlin callback (sync or async).
 type CbResult struct {
 	Status int32
 	Scalar int64
@@ -110,7 +110,7 @@ func CancelGoCall(callID int64) {
 	}
 }
 
-// RegisterCb allocates a callback ID and buffered result channel for an async Kotlin call.
+// RegisterCb allocates a callback ID and buffered result channel for a Kotlin callback.
 func RegisterCb() (int64, chan CbResult) {
 	cbID := nextCbID.Add(1)
 	ch := make(chan CbResult, 1)
@@ -120,7 +120,7 @@ func RegisterCb() (int64, chan CbResult) {
 	return cbID, ch
 }
 
-// RemoveCb removes an async Kotlin callback entry when invocation fails before dispatch.
+// RemoveCb removes a Kotlin callback entry when invocation fails before dispatch.
 func RemoveCb(cbID int64) {
 	cbMu.Lock()
 	delete(cbs, cbID)
@@ -140,5 +140,19 @@ func CompleteKotlinCall(cbID int64, status int32, scalar int64, dataPtr unsafe.P
 	cbMu.Unlock()
 	if ch != nil {
 		ch <- CbResult{Status: status, Scalar: scalar, Data: copied}
+	}
+}
+
+func failAllPendingCbs() {
+	cbMu.Lock()
+	pending := cbs
+	cbs = map[int64]chan CbResult{}
+	cbMu.Unlock()
+	if len(pending) == 0 {
+		return
+	}
+	res := CbResult{Status: StatusError, Data: []byte(eventsShutdownMsg)}
+	for _, ch := range pending {
+		ch <- res
 	}
 }

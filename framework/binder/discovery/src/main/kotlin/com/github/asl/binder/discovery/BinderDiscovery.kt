@@ -360,7 +360,7 @@ class BinderDiscovery internal constructor(
 
         val instance: BinderDiscovery by lazy { create() }
 
-        internal fun createForTest(): BinderDiscovery = create()
+        internal fun createIsolated(): BinderDiscovery = create()
 
         private fun create(): BinderDiscovery {
             val epoch = nextEpoch()

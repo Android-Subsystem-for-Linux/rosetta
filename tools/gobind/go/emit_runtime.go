@@ -65,9 +65,24 @@ func renderGobindMain(rtGoPkg string, initPkgs []string) ([]byte, error) {
 
 const gobindMainExports = `func main() {}
 
-//export gobind_init_callbacks
-func gobind_init_callbacks(doneFn, cancelFn, dropFn, syncFn, asyncFn unsafe.Pointer) {
-	gobindrt.InitCallbacks(doneFn, cancelFn, dropFn, syncFn, asyncFn)
+//export gobind_init_events
+func gobind_init_events() C.int32_t {
+	return C.int32_t(gobindrt.InitEvents())
+}
+
+//export gobind_drain_events
+func gobind_drain_events(buf unsafe.Pointer, bufCap C.int32_t, ackPins unsafe.Pointer, ackCount C.int32_t) C.int32_t {
+	return C.int32_t(gobindrt.DrainEvents(buf, int32(bufCap), ackPins, int32(ackCount)))
+}
+
+//export gobind_shutdown_events
+func gobind_shutdown_events() {
+	gobindrt.ShutdownEvents()
+}
+
+//export gobind_release_pin
+func gobind_release_pin(pinID C.int64_t) {
+	gobindrt.ReleasePin(int64(pinID))
 }
 
 //export gobind_free

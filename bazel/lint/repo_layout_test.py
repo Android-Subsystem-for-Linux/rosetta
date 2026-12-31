@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 from typing import Any, NamedTuple, override
 
+from bazel.lint import host_test_intrusion_gate
+
 _LABEL_RE = re.compile(r"^(?:@@|@)?//([a-zA-Z0-9_./-]*)(?::([a-zA-Z0-9_./+-]+))?$")
 _DOCS_LABEL_RE = re.compile(r"^(?:@@|@[a-zA-Z0-9_.-]*)?//docs(/|:|$)")
 _MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
@@ -1334,6 +1336,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--layout-manifest", required=True)
     parser.add_argument("--starlark-manifest", required=True)
     parser.add_argument("--extra-manifest", required=True)
+    parser.add_argument("--prod-manifest", required=True)
     parser.add_argument("--py-target-srcs", nargs="*", default=[])
     args = parser.parse_args(argv)
 
@@ -1341,9 +1344,11 @@ def main(argv: list[str]) -> int:
     layout: dict[str, Any] = _load_json(Path(args.layout_manifest))
     starlark_manifest: dict[str, str] = _load_json(Path(args.starlark_manifest))
     extra_manifest: dict[str, str] = _load_json(Path(args.extra_manifest))
+    prod_manifest: dict[str, str] = _load_json(Path(args.prod_manifest))
 
     starlark_repo_dir = Path(args.starlark_manifest).parent
     extra_repo_dir = Path(args.extra_manifest).parent
+    prod_repo_dir = Path(args.prod_manifest).parent
 
     top_dirs: list[str] = layout["top_dirs"]
     all_dirs: list[str] = layout["dirs"]
@@ -1362,6 +1367,7 @@ def main(argv: list[str]) -> int:
         rules, starlark_manifest, starlark_repo_dir, errors, build_trees
     )
     _check_module_boundaries(all_dirs_set, bazel_packages, build_trees, errors, rules)
+    host_test_intrusion_gate.check_host_test_prod_intrusion(prod_manifest, prod_repo_dir, errors)
     _check_py_target_refs(
         args.py_target_srcs, bazel_packages, pkg_targets, dynamic_target_pkgs, errors
     )
@@ -1375,7 +1381,7 @@ def main(argv: list[str]) -> int:
     print(
         f"repo_layout_test passed: {len(top_dirs)} top dirs, {len(all_dirs)} dirs, "
         f"{len(all_files)} files, {len(starlark_manifest)} Starlark files, "
-        f"{len(bazel_packages)} Bazel packages."
+        f"{len(prod_manifest)} prod source files, {len(bazel_packages)} Bazel packages."
     )
     return 0
 

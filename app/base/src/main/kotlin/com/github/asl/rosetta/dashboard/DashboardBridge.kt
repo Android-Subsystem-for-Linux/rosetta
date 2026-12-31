@@ -71,7 +71,6 @@ class DashboardBridge(
         oled: Boolean,
     ) -> Unit,
     private val onOpenPermissions: () -> Unit,
-    discoverSplitServices: Boolean = true,
 ) : AutoCloseable {
     /** The first interactive page, in the pixels of a [viewWidth] x [viewHeight] WebView. */
     data class Frame(
@@ -107,22 +106,18 @@ class DashboardBridge(
     val server: GrpcJsbServer = GrpcJsbServer.builder()
         .addService(DashboardServiceImpl())
         .addService(DashboardHostServiceImpl())
-        .apply {
-            if (discoverSplitServices) {
-                fallbackHandlerRegistry(
-                    SplitHandlerRegistry.discover(
-                        service = DashboardServiceContributor::class.java,
-                    ) { contributor ->
-                        contributor.createServices(
-                            DashboardServiceContributor.HostContext(
-                                supervisor = session.supervisor,
-                                pickDocument = onPickDocument,
-                            ),
-                        )
-                    },
+        .fallbackHandlerRegistry(
+            SplitHandlerRegistry.discover(
+                service = DashboardServiceContributor::class.java,
+            ) { contributor ->
+                contributor.createServices(
+                    DashboardServiceContributor.HostContext(
+                        supervisor = session.supervisor,
+                        pickDocument = onPickDocument,
+                    ),
                 )
-            }
-        }
+            },
+        )
         .build()
 
     init {
@@ -164,7 +159,7 @@ class DashboardBridge(
         return completed
     }
 
-    internal fun completeFirstFrame(measured: Frame): Boolean {
+    private fun completeFirstFrame(measured: Frame): Boolean {
         firstPagePhase = FirstPagePhase.Completed
         return frame.complete(measured)
     }

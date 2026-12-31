@@ -21,7 +21,7 @@ flowchart TB
 
 | 边界方案 | 适用 Employee / 场景 | 异步与取消模型 | FD 与载荷策略 |
 |---|---|---|---|
-| `gobind`（JNA + KotlinPoet） | `EngineService`（`libasl.engine.so`）、`SentryService`（`libasl.sentry.so`）、`WebUiService`（`libasl.webui.so`） | 共享 `//framework/gobind/{go,kotlin}`；Go `context.Context` 与 Kotlin `suspend` 双向映射 | 标量走寄存器，`record` 经 4 KiB 池化帧原地编解码，`//gobind:direct` 支持零拷贝 `DirectByteBuffer`；FD 经 `int64` 显式移交 |
+| `gobind`（单向 JNA + KotlinPoet） | `EngineService`（`libasl.engine.so`）、`SentryService`（`libasl.sentry.so`）、`WebUiService`（`libasl.webui.so`） | 共享 `//framework/gobind/{go,kotlin}`；Go `context.Context` 与 Kotlin `suspend` 双向映射；Android 挂 `QueuedWork.queue` `eventfd` 零新增线程收事件 | 标量走寄存器，同步 `record` 经 4 KiB 池化帧原地编解码，`//gobind:direct` 支持同步可写 `DirectByteBuffer`，`//gobind:owned`（`OwnedNativeBuffer`）支持同步/异步双向零拷贝；FD 经 `int64` 显式移交 |
 | `UniFFI 0.33`（10 个 Rust 库） | 5 个同步导出（3 个无 Tokio + 2 个内置 Tokio）与 5 个异步 Tokio 导出 | 同步直调，或通过 `async_runtime = "tokio"` 暴露 `suspend` 与事件流 | 强类型 record/enum 与 `&[u8]` / `&mut [u8]` 零拷贝；`ExecutorService` 经 `LibBinderNdk` 将 `AIBinder*` 转为 `IBinder` |
 | `AIDL NDK Binder` | Sentry（Go）-> Executor（Rust）（`IExecutor`） | 同步事务承载 `attach`、`createThread`、`filesUpdated`，`oneway` 承载名称与优先级同步 | 单源 `.aidl` 生成 C++ 绑定；复合消息走 PB bytes，FD 借用与回传见 [Executor 通道](executor-channel.md#引导消息与就绪握手) |
 | `P2P D-Bus`（`zbus 6.7.0`） | Sentry（Go）<-> 宿主扩展（Rust）（8 个接口） | 无需 `dbus-daemon`，点对点 `AF_UNIX` + `SASL` | Rust `zbus` 单源定义，构建期自动内省生成 Go 客户端，支持原生 `SCM_RIGHTS` FD 传递 |
@@ -47,10 +47,10 @@ flowchart LR
         Codegen --> KtSrc
     end
     IR --> Codegen
-    GoRt["framework/gobind/go（sync.Pool 帧 · 编解码）"] --> So["go_binary(c-shared) + ELF 审计"]
+    GoRt["framework/gobind/go（无界事件队列 · eventfd · runtime.Pinner · sync.Pool 帧）"] --> So["go_binary(c-shared) + ELF 审计"]
     GoC --> So
     KtSrc --> KtLib["kt_android_library（engine · sentry · webui_gobind）"]
-    Rt["framework/gobind/kotlin（GoRuntime · GoCallFrame · SystemCleaner）"] --> KtLib
+    Rt["framework/gobind/kotlin（GoRuntime · GoEventLoop · OwnedNativeBuffer · GoCallFrame · SystemCleaner）"] --> KtLib
 ```
 
 只要不改动导出签名、只修改 Go 函数体，`ir.pb` 就不会变，下游 Action 2 和 Kotlin 编译都能全量命中缓存。
@@ -63,6 +63,7 @@ flowchart LR
 | `//gobind:object` | 有状态 `struct`（须按指针 `*T` 传入/返回） | `class Foo : AutoCloseable`，单调原子句柄 + `reachabilityFence` 防止并发回收，`close()` 同步释放 |
 | `//gobind:record` | 纯值 `struct`（须按值 `T` 传入/返回；支持嵌套 `record` 与切片） | 纯 Kotlin `data class`（含 `encodedSize()`），通过原生字节序 `GoCallFrame` 一次值传递 |
 | `//gobind:direct {param}` | 仅限同步顶层函数或 `object` 方法的 `[]byte` 入参 | 映射为可写 `DirectByteBuffer`，传裸 `Long` 地址给 Go `unsafe.Slice` 零拷贝访问，空缓冲传 `0L` |
+| `//gobind:owned {param}` / `//gobind:owned return` | 顶层函数与 `object` 方法的 `[]byte` 入参或返回值（支持同步与 `suspend` 异步；不可与 `//gobind:direct` 同用于同一参数） | 映射为 `OwnedNativeBuffer : AutoCloseable`；入参引用计数保活至 Go 调用结束，返回经 Go `runtime.Pinner` 零拷贝钉住，含别名重叠检测防 UAF 与 `SystemCleaner` 兜底回收 |
 
 由于 Go `c-shared` 限制单个进程只能运行一份 Go 运行时，且 Employee 架构本身也是“单进程单 `EmployeeType`”，全 APK 共享唯一一份 `//framework/gobind/{go,kotlin}` 运行时。初始化时由 `GoRuntime.load(libName, dispatcher)` 做“单进程单库”守卫：加载同一个库是幂等的，在同一进程加载第二个库会直接抛出 `IllegalStateException`：
 
@@ -70,17 +71,18 @@ flowchart LR
 - `//runtime/sentry/go` -> `libasl.sentry.so`（`:sentry_gobind`，包 `com.github.asl.sys.sentry.gobind`），不引入 Moby、BuildKit 与 Containerd。
 - `//app/webui/go` -> `libasl.webui.so`（`:webui_gobind`，包 `com.github.asl.rosetta.webui.gobind`），运行在独立 `:webui` 进程，承载宿主原生管理界面与反代后端。
 
-### 帧池、GC 回收与双向协程安全不变量
+### 单向事件泵、帧池、零拷贝与双向协程安全不变量
 
-- **有界帧池与极小 ABI 面**：Kotlin 侧 `GoCallFrame` 维护一个 8 槽有界无锁池（每槽 4 KiB = 16 B 帧头 + 4080 B 内联区，常驻 native 内存封顶 32 KiB），Go 侧用 `sync.Pool` 复用 `*[4096]byte` `noscan` 缓冲。整个桥接层只导出 7 个共享 C ABI 符号，并注册 5 个静态 JNA `Callback`（外层捕获 `Throwable` 防止 Java 异常穿透 `libffi`）。≤ 4080 B 的小载荷直接原地读写，大载荷按需分配并在 `finally` 释放；异步调用在挂起前 100% 归还入参帧。
-- **跨语言句柄兜底回收**：Go 持有的 Kotlin 代理挂接 `runtime.AddCleanup` 和 `runtime.KeepAlive`；Kotlin 侧的 `Handle` 和 `GoProxy` 通过 `framework/foundation/kotlin/core` 的 `SystemCleaner.cleaner` 释放 Go 句柄（API 33+ 直接委托系统 `SystemCleaner`，API 29–32 用 `ReferenceQueue` + `GcSentinel` 唤醒 `Dispatchers.IO`，不养常驻阻塞线程）。
+- **零反向 JNA 回调与零新增线程事件泵**：整个桥接层仅导出 **10 个**单向 C ABI 符号（`gobind_init_events`、`gobind_drain_events`、`gobind_shutdown_events`、`gobind_release_pin`、`gobind_free`、`gobind_alloc`、`gobind_release_handle`、`gobind_clone_handle`、`gobind_cancel_go_call`、`gobind_complete_kotlin_call`），**零**反向 JNA `Callback` / `libffi` closure / `AttachCurrentThread`，彻底消除 `gobind-cb` 线程与 `TCCL = null` 污染。Go 侧通过无界 FIFO 事件队列与合并唤醒标志驱动 `eventfd2(0, EFD_NONBLOCK | EFD_CLOEXEC)`，并将 `F_DUPFD_CLOEXEC` 副本 FD 移交 Kotlin。Kotlin 侧无条件通过 `ParcelFileDescriptor.adoptFd` 挂接到进程共享的 `QueuedWork.queue`（`MessageQueue.addOnFileDescriptorEventListener` / 原生 `ALooper` `epoll`），**零新增常驻线程**且无宿主回退分支；每轮 Looper 回调非阻塞最多连续 drain 4 批（256 KiB）即让出，队列抽空时必须在 Go 侧持有 `qMu` 期间清零 `eventfd` 计数以杜绝水平触发 TOCTOU 漏唤醒。
+- **64 KiB 共享事件缓冲、有界帧池与 `//gobind:owned` 双向零拷贝**：`GoEventLoop` 独占 1 块 64 KiB 原生 `DirectByteBuffer` 与 1 块 1 KiB `ackPins` 缓冲（最多 128 个待释放 `pinId`，每次 `drain` 顺手批量带回释放）。事件采用 56 B 原生字节序 8 B 对齐头：`<= 4080 B` 小载荷内联写入共享缓冲（8 B 对齐补齐），`> 4080 B` 或 `//gobind:owned return` 经 Go `runtime.Pinner` 零拷贝钉住直传指针。同步 Kotlin -> Go 调用继续沿用 `GoCallFrame` 8 槽有界无锁池（每槽 4 KiB = 16 B 帧头 + 4080 B 内联区，常驻 native 内存封顶 32 KiB；同步 `//gobind:owned return` 在帧头前 24 B 写回 `(len, addr, pinID)`），Go 侧用 `sync.Pool` 复用 `*[4096]byte` `noscan` 缓冲，异步调用在挂起前 100% 归还入参帧。`//gobind:owned` 映射为引用计数的 `OwnedNativeBuffer : AutoCloseable`：入参通过 `borrowAddressAndRetain()` 保活至 Go 结束（调用方在途提前 `close()` 也不触发 UAF），返回值为只读零拷贝视图；同一函数同时含 `//gobind:owned` 入参与返回时，Go `PinOwnedReturn` 做 $O(1)$ 地址区间重叠检查，重叠则先 `bytes.Clone` 再 `Pin` 消除别名 UAF。
+- **跨语言句柄与原生缓冲兜底回收**：Go 持有的 Kotlin 代理挂接 `runtime.AddCleanup` 和 `runtime.KeepAlive`；Kotlin 侧的 `Handle`、`GoProxy` 与 `OwnedNativeBuffer` 统一通过 `framework/foundation/kotlin/core` 的 `SystemCleaner.cleaner` 释放 Go 句柄 / `pinId` / `Native.malloc` 内存（API 33+ 直接委托系统 `SystemCleaner`，API 29–32 用 `ReferenceQueue` + `GcSentinel` 唤醒 `Dispatchers.IO`，不养常驻阻塞线程）。
 
 | 双向协程安全不变量 | 保障语义 |
 |---|---|
-| 双向无条件入场 | `awaitGoCall` 以及 Go 回调 Kotlin `suspend` 时，即使协程入场前已被取消也不直接短路；Kotlin 统一用 `CoroutineStart.ATOMIC` 派发到 `Dispatchers.IO`，保证预取消场景也能完整入场把 FD 接管并关闭，杜绝 FD 泄漏 |
-| 登记顺序与线程隔离 | 先登记在途调用再入场，返回后再挂取消钩子；完成回调解完码后，不在 JNA 回调线程上同步跑 `Unconfined` 业务协程。只有 `context.Canceled` 映射为 `CancellationException`，超时错误继续保留为 `GoException` |
-| 取消竞态保留成功值 | 回调先入表再在 `Dispatchers.IO` 启动，结束时在 `finally` 移除。Go 发出取消后继续等 Kotlin 跑完 `finally` 回包，成功结果优先于取消返回，防止竞态泄漏 FD 或 `SpawnedExecutor` |
-| 全路径 panic 兜底与原子提交 | 所有 Go `//export` 入口都会捕获 panic 转为 `GoException`（经 `BinderRpc` 映射为 `IllegalStateException`）。多接口参数在最后一步才登记回调句柄，任一前置步骤失败或 panic 立刻回滚；返回 `(nil, nil)` 统一报错，空地址短路返回静态空 `ByteBuffer` |
+| 双向无条件入场 | `awaitGoCall` / `awaitGoCallOwned` 以及 Go 回调 Kotlin `suspend` 时，即使协程入场前已被取消也不直接短路；Kotlin 统一用 `CoroutineStart.ATOMIC` 派发到 `Dispatchers.IO`，保证预取消场景也能完整入场把 FD 接管并关闭，杜绝 FD 泄漏 |
+| 登记顺序与线程隔离 | 先登记在途调用再入场，返回后再挂取消钩子；`QueuedWork` 回调内仅做非阻塞 `gobind_drain_events`、内存解码与派发，严禁执行用户回调或阻塞 I/O，所有同步/异步 Kotlin 回调与 `Unconfined` 续体恢复均派发至 `Dispatchers.IO`（携带正常 `AppClassLoader` TCCL）。只有 `context.Canceled` 映射为 `CancellationException`，超时错误继续保留为 `GoException` |
+| 取消竞态保留成功值与防泄漏 | 回调先入表再在 `Dispatchers.IO` 启动，结束时在 `finally` 移除；Go 发出取消后继续等 Kotlin 跑完 `finally` 回包，成功结果优先于取消返回，防止竞态泄漏 FD 或 `SpawnedExecutor`。Kotlin 侧对异步返回的 `Handle`、`GoProxy` 与 `OwnedNativeBuffer` 挂接 `onCancelValue = { it.close() }`，取消竞态下立刻释放泄露句柄或 Go `pinId` |
+| 全路径 panic 兜底与原子提交 | 所有 Go `//export` 入口都会捕获 panic 转为 `GoException`（经 `BinderRpc` 映射为 `IllegalStateException`）。多接口参数在最后一步才登记回调句柄，任一前置步骤失败或 panic 立刻回滚；多 `OwnedNativeBuffer` 入参按逆序 `releaseBorrow()` 回滚；返回 `(nil, nil)` 统一报错，空切片/空地址短路返回静态空 `ByteArray(0)` / `OwnedNativeBuffer.empty()` |
 
 Android 侧业务的 Go 日志通过 `framework/foundation/go/logcat`（`Sentry`、`dockerd`、`GoLog`）直接写进 logcat，不绕道 Kotlin 回调。
 

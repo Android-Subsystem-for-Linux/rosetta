@@ -33,6 +33,26 @@
   "extra_stage_suffixes": [
     ".md"
   ],
+  "prod_source_suffixes": [
+    ".kt",
+    ".go",
+    ".rs"
+  ],
+  "prod_source_exclude_prefixes": [
+    "tests/"
+  ],
+  "prod_source_exclude_substrings": [
+    "/src/test/",
+    "/src/androidTest/",
+    "/tests/"
+  ],
+  "prod_source_exclude_suffixes": [
+    "_test.go",
+    ".pb.go",
+    "_state_autogen.go",
+    "abi_generated.go",
+    "dbus_generated.go"
+  ],
   "inspect_symlinks": [
     "CLAUDE.md"
   ]

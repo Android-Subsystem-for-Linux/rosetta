@@ -4,7 +4,10 @@ package(default_visibility = ["//tests/gobind:__subpackages__"])
 
 go_library(
     name = "sample",
-    srcs = ["sample.go"],
+    srcs = [
+        "owned.go",
+        "sample.go",
+    ],
     importpath = "github.com/Android-Subsystem-for-Linux/rosetta/tests/gobind/go/sample",
     deps = [
         "//tests/gobind/go/samplebase",

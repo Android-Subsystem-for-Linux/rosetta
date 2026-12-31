@@ -5,8 +5,15 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	irpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/gobind"
 )
 
 func typeCheckEmittedBridge(
@@ -47,6 +54,57 @@ func typeCheckEmittedBridge(
 	}
 }
 
+type bridgeStubSpec struct {
+	path string
+	src  string
+}
+
+var bridgeStdStubs = []bridgeStubSpec{
+	{
+		path: "C",
+		src: `package C
+type (
+	C_int8_t  int8
+	C_int32_t int32
+	C_int64_t int64
+	C_float   float32
+	C_double  float64
+)
+`,
+	},
+	{
+		path: "errors",
+		src: `package errors
+func New(string) error { return nil }
+func Is(error, error) bool { return false }
+`,
+	},
+	{
+		path: "fmt",
+		src: `package fmt
+func Sprintf(string, ...any) string { return "" }
+func Errorf(string, ...any) error { return nil }
+`,
+	},
+	{
+		path: "math",
+		src: `package math
+func Float32bits(float32) uint32 { return 0 }
+func Float32frombits(uint32) float32 { return 0 }
+func Float64bits(float64) uint64 { return 0 }
+func Float64frombits(uint64) float64 { return 0 }
+`,
+	},
+	{
+		path: "runtime",
+		src: `package runtime
+type Cleanup struct{}
+func AddCleanup[T, S any](*T, func(S), S) Cleanup { return Cleanup{} }
+func KeepAlive(any) {}
+`,
+	},
+}
+
 func addBridgeCheckStubs(
 	t *testing.T,
 	fset *token.FileSet,
@@ -57,65 +115,11 @@ func addBridgeCheckStubs(
 	t.Helper()
 	imp.pkgs["unsafe"] = types.Unsafe
 
-	stubs := []struct {
-		path string
-		src  string
-	}{
-		{
-			path: "C",
-			src: `package C
-type (
-	C_int8_t  int8
-	C_int32_t int32
-	C_int64_t int64
-	C_float   float32
-	C_double  float64
-)
-`,
-		},
-		{
-			path: "errors",
-			src: `package errors
-func New(string) error { return nil }
-func Is(error, error) bool { return false }
-`,
-		},
-		{
-			path: "fmt",
-			src: `package fmt
-func Sprintf(string, ...any) string { return "" }
-func Errorf(string, ...any) error { return nil }
-`,
-		},
-		{
-			path: "math",
-			src: `package math
-func Float32bits(float32) uint32 { return 0 }
-func Float32frombits(uint32) float32 { return 0 }
-func Float64bits(float64) uint64 { return 0 }
-func Float64frombits(uint64) float64 { return 0 }
-`,
-		},
-		{
-			path: "runtime",
-			src: `package runtime
-type Cleanup struct{}
-func AddCleanup[T, S any](*T, func(S), S) Cleanup { return Cleanup{} }
-func KeepAlive(any) {}
-`,
-		},
-		{
-			path: rtGoPkg,
-			src:  syntheticGobindRTStub,
-		},
-	}
-
+	stubs := slices.Clone(bridgeStdStubs)
+	stubs = append(stubs, bridgeStubSpec{path: rtGoPkg, src: syntheticGobindRTStub})
 	for _, p := range initPkgs {
 		if p != "" {
-			stubs = append(stubs, struct {
-				path string
-				src  string
-			}{path: p, src: "package initpkg\n"})
+			stubs = append(stubs, bridgeStubSpec{path: p, src: "package initpkg\n"})
 		}
 	}
 
@@ -133,6 +137,167 @@ func KeepAlive(any) {}
 		}
 		imp.pkgs[st.path] = pkg
 	}
+}
+
+func emitSinglePkg(t *testing.T, impPath, fileName, src string) map[string]string {
+	t.Helper()
+	fset, inputs, imp := typeCheckPackagesWithImporter(t, []testPkgSpec{
+		{importPath: impPath, files: map[string]string{fileName: src}},
+	})
+	mod, err := analyzeModule(fset, analyzeConfig{
+		libName:        "mod",
+		kotlinPackage:  "com.example",
+		runtimePackage: "com.example.rt",
+	}, inputs)
+	if err != nil {
+		t.Fatalf("analyzeModule: %v", err)
+	}
+	outDir := t.TempDir()
+	if err := emitGoBridge(outDir, mod, testRTGoPkg, nil); err != nil {
+		t.Fatalf("emitGoBridge: %v", err)
+	}
+	files := readEmittedFiles(t, outDir)
+	typeCheckEmittedBridge(t, fset, imp, testRTGoPkg, nil, files)
+	return files
+}
+
+func readEmittedFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", dir, err)
+	}
+	want := map[string]bool{
+		"gobind_main.go":   true,
+		"gobind_bridge.go": true,
+	}
+	if len(entries) != len(want) {
+		t.Fatalf("emitted %d files, want exactly %d", len(entries), len(want))
+	}
+	out := make(map[string]string, len(want))
+	for _, ent := range entries {
+		if !want[ent.Name()] {
+			t.Fatalf("unexpected emitted file %q", ent.Name())
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, ent.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", ent.Name(), err)
+		}
+		out[ent.Name()] = string(raw)
+	}
+	return out
+}
+
+func parseAndCheckImports(t *testing.T, filename, src string) *ast.File {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filename, src, parser.ParseComments)
+	if err != nil {
+		t.Fatalf("parse %s failed: %v\n%s", filename, err, src)
+	}
+
+	usedIdents := map[string]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if id, ok := sel.X.(*ast.Ident); ok {
+				usedIdents[id.Name] = true
+			}
+		}
+		return true
+	})
+
+	for _, imp := range file.Imports {
+		if imp.Name != nil && imp.Name.Name == "_" {
+			continue
+		}
+		impPath, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			t.Fatalf("%s: unquote import %s: %v", filename, imp.Path.Value, err)
+		}
+		localName := path.Base(impPath)
+		if imp.Name != nil {
+			localName = imp.Name.Name
+		}
+		if !usedIdents[localName] {
+			t.Errorf("%s: unused import %q (local name %q)\n%s", filename, impPath, localName, src)
+		}
+	}
+	return file
+}
+
+func assertContainsAll(t *testing.T, name, src string, wants []string) {
+	t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(src, want) {
+			t.Errorf("%s missing %q", name, want)
+		}
+	}
+}
+
+func assertCgoStdintPreamble(t *testing.T, filename, src string) {
+	t.Helper()
+	const wantPreamble = "/*\n#include <stdint.h>\n*/\nimport \"C\""
+	if !strings.Contains(src, wantPreamble) {
+		t.Errorf("%s must contain exact cgo preamble %q", filename, wantPreamble)
+	}
+}
+
+func findFuncID(t *testing.T, mod *irpb.Module, pkgName, funcName string) uint32 {
+	t.Helper()
+	for _, pkg := range mod.Packages {
+		if pkg.GoName != pkgName {
+			continue
+		}
+		for _, fn := range pkg.Functions {
+			if fn.GoName == funcName {
+				return fn.MethodId
+			}
+		}
+	}
+	t.Fatalf("function %s.%s not found", pkgName, funcName)
+	return 0
+}
+
+func findMethodID(t *testing.T, mod *irpb.Module, pkgName, handleName, methodName string) uint32 {
+	t.Helper()
+	for _, pkg := range mod.Packages {
+		if pkg.GoName != pkgName {
+			continue
+		}
+		for _, h := range pkg.Handles {
+			if h.GoName != handleName {
+				continue
+			}
+			for _, m := range h.Methods {
+				if m.GoName == methodName {
+					return m.MethodId
+				}
+			}
+		}
+	}
+	t.Fatalf("method %s.%s.%s not found", pkgName, handleName, methodName)
+	return 0
+}
+
+func findIfaceMethodID(t *testing.T, mod *irpb.Module, pkgName, ifaceName, methodName string) uint32 {
+	t.Helper()
+	for _, pkg := range mod.Packages {
+		if pkg.GoName != pkgName {
+			continue
+		}
+		for _, iface := range pkg.Interfaces {
+			if iface.GoName != ifaceName {
+				continue
+			}
+			for _, m := range iface.Methods {
+				if m.GoName == methodName {
+					return m.MethodId
+				}
+			}
+		}
+	}
+	t.Fatalf("interface method %s.%s.%s not found", pkgName, ifaceName, methodName)
+	return 0
 }
 
 const syntheticGobindRTStub = `package gobindrt
@@ -160,12 +325,21 @@ type CbResult struct {
 type Writer struct{}
 type Reader struct{}
 
-func InitCallbacks(doneFn, cancelFn, dropFn, syncFn, asyncFn unsafe.Pointer) {}
+func InitEvents() int32 { return 0 }
+func DrainEvents(buf unsafe.Pointer, capBytes int32, ackPins unsafe.Pointer, ackCount int32) int32 {
+	return 0
+}
+func ShutdownEvents() {}
+func ReleasePin(pinID int64) {}
 func Free(ptr unsafe.Pointer) {}
 func Alloc(size int32) unsafe.Pointer { return nil }
 func SliceFromC(ptr unsafe.Pointer, n int32) []byte { return nil }
 func DirectSlice(ptr unsafe.Pointer, n int32) []byte { return nil }
 func NonNilBytes(b []byte) []byte { return b }
+func PinOwnedReturn(data []byte, borrowed ...[]byte) (int64, uintptr, int32) { return 0, 0, 0 }
+func WriteFrameOwned(frame unsafe.Pointer, pinID int64, addr uintptr, length int32) int32 {
+	return StatusOK
+}
 func WriteFrameScalar(frame unsafe.Pointer, val int64) int32 { return 0 }
 func WriteFrameBytes(frame unsafe.Pointer, status int32, data []byte) int32 { return status }
 func WriteFrameString(frame unsafe.Pointer, status int32, s string) int32 { return status }
@@ -175,6 +349,7 @@ func AllocErrBlock(msg string) unsafe.Pointer { return nil }
 func RecoverAsyncStart(errPtrOut *unsafe.Pointer) {}
 func SendGoDone(callID int64, status int32, scalar int64, data []byte) {}
 func SendGoDoneString(callID int64, status int32, s string) {}
+func SendGoDoneOwned(callID int64, data []byte, borrowed ...[]byte) {}
 func CancelKotlin(cbID int64) {}
 func DropKotlinHandle(handle int64) {}
 func InvokeKotlinSyncScalar(methodID int32, handle int64, arg0 int64, argsPtr unsafe.Pointer, argsLen int32) (int32, int64, string) {

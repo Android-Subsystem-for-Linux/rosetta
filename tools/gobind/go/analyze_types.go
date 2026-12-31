@@ -81,13 +81,13 @@ func (a *analyzer) buildHandle(
 	}
 	for _, m := range methods {
 		var doc string
-		var directParams []string
+		var bufDirs bufferDirectives
 		if mm, ok := ann.methods[methodKey{recvType: name, method: m.Name()}]; ok {
 			doc = mm.doc
-			directParams = mm.directParams
+			bufDirs = mm.bufferDirectives
 		}
 		sig := m.Type().(*types.Signature)
-		fn, err := a.buildFunction(fmt.Sprintf("%s.%s.%s", pkgPath, name, m.Name()), m.Name(), doc, sig, directParams, true)
+		fn, err := a.buildFunction(fmt.Sprintf("%s.%s.%s", pkgPath, name, m.Name()), m.Name(), doc, sig, bufDirs, true)
 		if err != nil {
 			return nil, err
 		}
@@ -148,7 +148,7 @@ func (a *analyzer) buildInterface(
 	for _, m := range methods {
 		doc := ann.ifaceDocs[methodKey{recvType: name, method: m.Name()}]
 		sig := m.Type().(*types.Signature)
-		fn, err := a.buildFunction(fmt.Sprintf("%s.%s.%s", pkgPath, name, m.Name()), m.Name(), doc, sig, nil, false)
+		fn, err := a.buildFunction(fmt.Sprintf("%s.%s.%s", pkgPath, name, m.Name()), m.Name(), doc, sig, bufferDirectives{}, false)
 		if err != nil {
 			return nil, err
 		}
@@ -160,8 +160,8 @@ func (a *analyzer) buildInterface(
 func (a *analyzer) buildFunction(
 	desc, goName, doc string,
 	sig *types.Signature,
-	directParams []string,
-	allowDirect bool,
+	bufDirs bufferDirectives,
+	allowBufDirs bool,
 ) (*irpb.Function, error) {
 	if sig.TypeParams().Len() > 0 {
 		return nil, fmt.Errorf("%s: generic functions are not supported by gobind", desc)
@@ -178,29 +178,72 @@ func (a *analyzer) buildFunction(
 		startIdx = 1
 	}
 
-	directSet := map[string]bool{}
-	for _, p := range directParams {
-		if !allowDirect {
-			return nil, fmt.Errorf("%s: //gobind:direct is not allowed on interface methods", desc)
-		}
+	directSet, ownedSet, err := validateBufferDirectives(desc, bufDirs, allowBufDirs, hasContext)
+	if err != nil {
+		return nil, err
+	}
+	irParams, err := a.buildFunctionParams(desc, params, startIdx, bufDirs, directSet, ownedSet)
+	if err != nil {
+		return nil, err
+	}
+	retType, returnsErr, err := a.buildFunctionResult(desc, sig.Results(), hasContext, bufDirs.ownedReturn)
+	if err != nil {
+		return nil, err
+	}
+
+	return &irpb.Function{
+		GoName:            goName,
+		KotlinName:        goToKotlinIdent(goName),
+		Doc:               doc,
+		HasContext:        hasContext,
+		ReturnsError:      returnsErr,
+		Params:            irParams,
+		ReturnType:        retType,
+		ReturnOwnedBuffer: bufDirs.ownedReturn,
+	}, nil
+}
+
+func validateBufferDirectives(
+	desc string,
+	bufDirs bufferDirectives,
+	allowBufDirs, hasContext bool,
+) (directSet, ownedSet map[string]bool, err error) {
+	if !allowBufDirs && !bufDirs.empty() {
+		return nil, nil, fmt.Errorf("%s: %s is not allowed on interface methods", desc, bufDirs.firstDirective())
+	}
+	directSet = make(map[string]bool, len(bufDirs.directParams))
+	for _, p := range bufDirs.directParams {
 		if hasContext {
-			return nil, fmt.Errorf("%s: //gobind:direct is forbidden on context.Context async function (param %q)", desc, p)
+			return nil, nil, fmt.Errorf("%s: //gobind:direct is forbidden on context.Context async function (param %q)", desc, p)
 		}
 		if directSet[p] {
-			return nil, fmt.Errorf("%s: duplicate //gobind:direct for param %q", desc, p)
+			return nil, nil, fmt.Errorf("%s: duplicate //gobind:direct for param %q", desc, p)
 		}
 		directSet[p] = true
 	}
-
-	fn := &irpb.Function{
-		GoName:     goName,
-		KotlinName: goToKotlinIdent(goName),
-		Doc:        doc,
-		HasContext: hasContext,
-		Params:     make([]*irpb.Param, 0, params.Len()-startIdx),
+	ownedSet = make(map[string]bool, len(bufDirs.ownedParams))
+	for _, p := range bufDirs.ownedParams {
+		if ownedSet[p] {
+			return nil, nil, fmt.Errorf("%s: duplicate //gobind:owned for param %q", desc, p)
+		}
+		if directSet[p] {
+			return nil, nil, fmt.Errorf("%s: parameter %q cannot have both //gobind:direct and //gobind:owned", desc, p)
+		}
+		ownedSet[p] = true
 	}
+	return directSet, ownedSet, nil
+}
 
-	usedDirect := map[string]bool{}
+func (a *analyzer) buildFunctionParams(
+	desc string,
+	params *types.Tuple,
+	startIdx int,
+	bufDirs bufferDirectives,
+	directSet, ownedSet map[string]bool,
+) ([]*irpb.Param, error) {
+	out := make([]*irpb.Param, 0, params.Len()-startIdx)
+	usedDirect := make(map[string]bool, len(directSet))
+	usedOwned := make(map[string]bool, len(ownedSet))
 	seenKotlinParams := map[string]bool{}
 	for i := startIdx; i < params.Len(); i++ {
 		p := params.At(i)
@@ -221,62 +264,88 @@ func (a *analyzer) buildFunction(
 		}
 		seenKotlinParams[pKtName] = true
 		isDirect := directSet[p.Name()]
-		if isDirect {
-			if prim, ok := ref.Kind.(*irpb.TypeRef_Primitive); !ok || prim.Primitive != irpb.Primitive_BYTES {
-				return nil, fmt.Errorf("%s: //gobind:direct param %q must have type []byte", desc, p.Name())
+		isOwned := ownedSet[p.Name()]
+		if isDirect || isOwned {
+			if !isPrimitive(ref, irpb.Primitive_BYTES) {
+				dir := "//gobind:direct"
+				if isOwned {
+					dir = "//gobind:owned"
+				}
+				return nil, fmt.Errorf("%s: %s param %q must have type []byte", desc, dir, p.Name())
 			}
-			usedDirect[p.Name()] = true
+			if isDirect {
+				usedDirect[p.Name()] = true
+			} else {
+				usedOwned[p.Name()] = true
+			}
 		}
-		fn.Params = append(fn.Params, &irpb.Param{
+		out = append(out, &irpb.Param{
 			GoName:       pGoName,
 			KotlinName:   pKtName,
 			Type:         ref,
 			DirectBuffer: isDirect,
+			OwnedBuffer:  isOwned,
 		})
 	}
-	for p := range directSet {
+	for _, p := range bufDirs.directParams {
 		if !usedDirect[p] {
 			return nil, fmt.Errorf("%s: //gobind:direct references unknown parameter %q", desc, p)
 		}
 	}
+	for _, p := range bufDirs.ownedParams {
+		if !usedOwned[p] {
+			return nil, fmt.Errorf("%s: //gobind:owned references unknown parameter %q", desc, p)
+		}
+	}
+	return out, nil
+}
 
-	results := sig.Results()
+func (a *analyzer) buildFunctionResult(
+	desc string,
+	results *types.Tuple,
+	hasContext, ownedReturn bool,
+) (*irpb.TypeRef, bool, error) {
+	var retType *irpb.TypeRef
+	var returnsErr bool
 	switch results.Len() {
 	case 0:
 	case 1:
 		r0 := results.At(0).Type()
 		if isErrorType(r0) {
-			fn.ReturnsError = true
+			returnsErr = true
 		} else {
 			ref, err := a.resolveTypeRef(desc+" return value", r0)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
-			fn.ReturnType = ref
+			retType = ref
 		}
 	case 2:
 		r0 := results.At(0).Type()
 		r1 := results.At(1).Type()
 		if !isErrorType(r1) {
-			return nil, fmt.Errorf("%s: second return value must be error, got %s", desc, r1)
+			return nil, false, fmt.Errorf("%s: second return value must be error, got %s", desc, r1)
 		}
 		if isErrorType(r0) {
-			return nil, fmt.Errorf("%s: first return value cannot be error", desc)
+			return nil, false, fmt.Errorf("%s: first return value cannot be error", desc)
 		}
 		ref, err := a.resolveTypeRef(desc+" return value", r0)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		fn.ReturnType = ref
-		fn.ReturnsError = true
+		retType = ref
+		returnsErr = true
 	default:
-		return nil, fmt.Errorf("%s: at most 2 return values (T, error) are supported, got %d", desc, results.Len())
+		return nil, false, fmt.Errorf("%s: at most 2 return values (T, error) are supported, got %d", desc, results.Len())
 	}
 
-	if hasContext && !fn.ReturnsError {
-		return nil, fmt.Errorf("%s: context.Context function must return error to propagate cancellation", desc)
+	if hasContext && !returnsErr {
+		return nil, false, fmt.Errorf("%s: context.Context function must return error to propagate cancellation", desc)
 	}
-	return fn, nil
+	if ownedReturn && (retType == nil || !isPrimitive(retType, irpb.Primitive_BYTES)) {
+		return nil, false, fmt.Errorf("%s: //gobind:owned return requires a []byte return value", desc)
+	}
+	return retType, returnsErr, nil
 }
 
 func (a *analyzer) resolveTypeRef(desc string, t types.Type) (*irpb.TypeRef, error) {

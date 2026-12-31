@@ -82,30 +82,6 @@ java_test(
 )
 
 java_test(
-    name = "erofs_archive_jvm_test",
-    data = [
-        "//framework/foundation/rust/jni:asl_foundation_jni_host_so",
-        "//framework/foundation/rust/jni:erofs_fixture_image",
-        "//framework/foundation/rust/jni:erofs_fixture_large",
-        "//framework/foundation/rust/jni:erofs_fixture_small",
-    ],
-    jvm_flags = [
-        "-Djna.library.path=framework/foundation/rust/jni/host",
-        "-Dasl.erofs.img=$(rootpath //framework/foundation/rust/jni:erofs_fixture_image)",
-        "-Dasl.erofs.large=$(rootpath //framework/foundation/rust/jni:erofs_fixture_large)",
-        "-Dasl.erofs.small=$(rootpath //framework/foundation/rust/jni:erofs_fixture_small)",
-    ],
-    target_compatible_with = ["@platforms//os:linux"],
-    test_class = "com.github.asl.foundation.io.ErofsArchiveJvmTest",
-    # Desktop JNA JAR bundles host libjnidispatch.so and must precede the Android AAR classes.
-    # do not sort
-    runtime_deps = [
-        "@build_tools_maven//:net_java_dev_jna_jna",
-        ":unit_tests_lib",
-    ],
-)
-
-java_test(
     name = "shared_byte_channel_native_jvm_test",
     data = [
         "//framework/foundation/rust/jni:asl_foundation_jni_host_so",

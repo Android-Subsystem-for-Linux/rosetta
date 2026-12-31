@@ -211,20 +211,7 @@ class MainFragment : Fragment() {
     }
 
     private fun installWebContainerImeInsets(webContainer: FrameLayout) {
-        val controller = ImePaddingController(
-            applyBottomPadding = { targetBottom ->
-                if (webContainer.paddingBottom != targetBottom) {
-                    webContainer.updatePadding(bottom = targetBottom)
-                }
-            },
-            postApi30PrepareTimeout = { runnable ->
-                webContainer.removeCallbacks(runnable)
-                webContainer.post(runnable)
-            },
-            cancelApi30PrepareTimeout = { runnable ->
-                webContainer.removeCallbacks(runnable)
-            },
-        )
+        val controller = ImePaddingController(webContainer)
         imeController = controller
         ViewCompat.setOnApplyWindowInsetsListener(webContainer) { _, insets ->
             controller.onApplyImeBottom(insets.getInsets(WindowInsetsCompat.Type.ime()).bottom)
@@ -267,96 +254,54 @@ class MainFragment : Fragment() {
         return RosettaTheme.tokensFor(dark = dark, oled = oled).page.toArgb()
     }
 
-    /**
-     * Holds `webContainer` bottom padding steady across active IME slide animations (`onPrepare`
-     * to `onEnd`) and applies the settled IME height once when the animation finishes (or
-     * immediately on non-animated dispatches), while clearing padding whenever native Display is
-     * visible.
-     */
-    internal class ImePaddingController(
-        private val applyBottomPadding: (Int) -> Unit,
-        private val postApi30PrepareTimeout: (Runnable) -> Unit = {},
-        private val cancelApi30PrepareTimeout: (Runnable) -> Unit = {},
-        private val sdkInt: Int = Build.VERSION.SDK_INT,
-    ) {
-        private var imeBottomPx = 0
-        private var showingDisplay = false
-        private var imePrepared = false
-        private var runningImeAnimations = 0
-        private var appliedBottomPx = 0
+    private class ImePaddingController(private val webContainer: FrameLayout) {
+        private val state = ImePaddingState()
 
         // API 30 can dispatch onPrepare without a matching onStart/onEnd; recover on next frame.
         private val api30Fallback = Runnable {
-            if (imePrepared) {
-                imePrepared = false
-                if (runningImeAnimations == 0) {
-                    sync()
-                }
-            }
+            applyIfChanged(state.onPrepareFallbackTimeout())
         }
-
-        val isImeAnimating: Boolean
-            get() = imePrepared || runningImeAnimations > 0
 
         fun onPrepare(typeMask: Int) {
             if (typeMask and WindowInsetsCompat.Type.ime() == 0) return
-            imePrepared = true
+            state.onImePrepare()
         }
 
         fun onStart(typeMask: Int, durationMillis: Long) {
             if (typeMask and WindowInsetsCompat.Type.ime() == 0) return
-            imePrepared = false
-            cancelApi30PrepareTimeout(api30Fallback)
-            if (durationMillis != 0L) {
-                runningImeAnimations++
-            }
+            webContainer.removeCallbacks(api30Fallback)
+            state.onImeStart(durationMillis)
         }
 
         fun onEnd(typeMask: Int) {
             if (typeMask and WindowInsetsCompat.Type.ime() == 0) return
-            imePrepared = false
-            cancelApi30PrepareTimeout(api30Fallback)
-            if (runningImeAnimations > 0) {
-                runningImeAnimations--
-            }
-            if (runningImeAnimations == 0) {
-                sync()
-            }
+            webContainer.removeCallbacks(api30Fallback)
+            applyIfChanged(state.onImeEnd())
         }
 
         fun onApplyImeBottom(bottomPx: Int) {
-            imeBottomPx = bottomPx.coerceAtLeast(0)
-            if (imePrepared && sdkInt == Build.VERSION_CODES.R) {
-                postApi30PrepareTimeout(api30Fallback)
+            val wasPrepared = state.isImePrepared
+            val target = state.onApplyImeBottom(bottomPx)
+            if (wasPrepared && Build.VERSION.SDK_INT == Build.VERSION_CODES.R) {
+                webContainer.removeCallbacks(api30Fallback)
+                webContainer.post(api30Fallback)
                 return
             }
-            if (!isImeAnimating) {
-                sync()
-            }
+            applyIfChanged(target)
         }
 
         fun setShowingDisplay(showing: Boolean) {
-            if (showingDisplay == showing) return
-            showingDisplay = showing
-            if (showing || !isImeAnimating) {
-                sync()
-            }
+            applyIfChanged(state.setShowingDisplay(showing))
         }
 
         fun reset() {
-            cancelApi30PrepareTimeout(api30Fallback)
-            imeBottomPx = 0
-            showingDisplay = false
-            imePrepared = false
-            runningImeAnimations = 0
-            appliedBottomPx = 0
+            webContainer.removeCallbacks(api30Fallback)
+            state.reset()
         }
 
-        private fun sync() {
-            val targetBottom = if (!showingDisplay && imeBottomPx > 0) imeBottomPx else 0
-            if (appliedBottomPx != targetBottom) {
-                appliedBottomPx = targetBottom
-                applyBottomPadding(targetBottom)
+        private fun applyIfChanged(targetBottom: Int?) {
+            if (targetBottom != null && webContainer.paddingBottom != targetBottom) {
+                webContainer.updatePadding(bottom = targetBottom)
             }
         }
     }

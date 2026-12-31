@@ -3,6 +3,7 @@ package com.github.asl.foundation.io
 import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
+import android.system.OsConstants
 import com.github.asl.foundation.bindings.ErofsEntryType
 import com.github.asl.foundation.bindings.ErofsException
 import com.github.asl.foundation.bindings.NativeErofsArchive
@@ -36,8 +37,6 @@ class ErofsArchive private constructor(
 
     data class EntryStat(val type: EntryType, val size: Long, val mode: Int)
 
-    data class DirEntry(val name: String, val type: EntryType, val size: Long, val mode: Int)
-
     /** Exception surfacing POSIX [errno] from native EROFS I/O. */
     class ErofsIoException(val errno: Int, message: String, cause: Throwable? = null) :
         IOException(message, cause)
@@ -52,7 +51,7 @@ class ErofsArchive private constructor(
     } catch (_: FileNotFoundException) {
         false
     } catch (error: ErofsIoException) {
-        if (error.errno == ENOTDIR) false else throw error
+        if (error.errno == OsConstants.ENOTDIR) false else throw error
     }
 
     @Throws(IOException::class)
@@ -64,19 +63,6 @@ class ErofsArchive private constructor(
             size = raw.size.toLong(),
             mode = raw.mode.toInt(),
         )
-    }
-
-    @Throws(IOException::class)
-    fun listDir(path: String): List<DirEntry> {
-        ensureOpen("listDir($path)")
-        return callActive("listDir($path)") { native.listDir(path) }.map { entry ->
-            DirEntry(
-                name = entry.name,
-                type = mapEntryType(entry.entryType),
-                size = entry.size.toLong(),
-                mode = entry.mode.toInt(),
-            )
-        }
     }
 
     /** Opens a sequential [InputStream] over a regular file entry. */
@@ -131,13 +117,15 @@ class ErofsArchive private constructor(
     }
 
     private fun ensureOpen(op: String) {
-        if (closed.get()) throw ErofsIoException(EBADF, "$op: archive is closed")
+        if (closed.get()) throw ErofsIoException(OsConstants.EBADF, "$op: archive is closed")
     }
 
     private inline fun <T> callActive(op: String, block: () -> T): T = try {
         callNative(op, block)
     } catch (error: IllegalStateException) {
-        if (closed.get()) throw ErofsIoException(EBADF, "$op: archive is closed", error)
+        if (closed.get()) {
+            throw ErofsIoException(OsConstants.EBADF, "$op: archive is closed", error)
+        }
         throw error
     }
 
@@ -184,7 +172,9 @@ class ErofsArchive private constructor(
             require(off >= 0 && len >= 0 && off <= b.size - len) {
                 "Invalid offset=$off len=$len for buffer size=${b.size}"
             }
-            if (closed.get()) throw ErofsIoException(EBADF, "read($entryPath): stream closed")
+            if (closed.get()) {
+                throw ErofsIoException(OsConstants.EBADF, "read($entryPath): stream closed")
+            }
             if (len == 0) return 0
             if (position >= totalSize) return -1
             val chunk = minOf(len, STREAM_BUFFER_BYTES)
@@ -205,7 +195,9 @@ class ErofsArchive private constructor(
         }
 
         override fun skip(n: Long): Long {
-            if (closed.get()) throw ErofsIoException(EBADF, "skip($entryPath): stream closed")
+            if (closed.get()) {
+                throw ErofsIoException(OsConstants.EBADF, "skip($entryPath): stream closed")
+            }
             if (n <= 0L || position >= totalSize) return 0L
             val delta = minOf(n, totalSize - position)
             position += delta
@@ -225,12 +217,6 @@ class ErofsArchive private constructor(
 
     companion object {
         private const val STREAM_BUFFER_BYTES = 64 * 1024
-
-        // Literal POSIX errno constants keep host JVM unit tests independent of mockable_android_jar.
-        private const val EIO = 5
-        private const val EBADF = 9
-        private const val ENOTDIR = 20
-        private const val EISDIR = 21
 
         /** Opens logical EROFS image [imageName] resolved via [AssetSlices]. */
         @Throws(IOException::class)
@@ -303,11 +289,19 @@ class ErofsArchive private constructor(
         } catch (error: ErofsException.NotFound) {
             throw FileNotFoundException("$op: ${error.path}").apply { initCause(error) }
         } catch (error: ErofsException.NotAFile) {
-            throw ErofsIoException(EISDIR, "$op: ${error.path} is not a regular file", error)
+            throw ErofsIoException(
+                OsConstants.EISDIR,
+                "$op: ${error.path} is not a regular file",
+                error,
+            )
         } catch (error: ErofsException.NotADirectory) {
-            throw ErofsIoException(ENOTDIR, "$op: ${error.path} is not a directory", error)
+            throw ErofsIoException(
+                OsConstants.ENOTDIR,
+                "$op: ${error.path} is not a directory",
+                error,
+            )
         } catch (error: ErofsException.Corrupt) {
-            throw ErofsIoException(EIO, "$op: ${error.detail}", error)
+            throw ErofsIoException(OsConstants.EIO, "$op: ${error.detail}", error)
         } catch (error: ErofsException.Io) {
             throw ErofsIoException(error.errno, "$op: ${error.detail}", error)
         }

@@ -27,16 +27,8 @@ import kotlinx.coroutines.withContext
  * 输出去重且确定性排序的 RFC 7468 纯 LF PEM 证书束，并监听
  * [KeyChain.ACTION_TRUST_STORE_CHANGED] 广播推送变更。
  */
-class AndroidCaCertStore internal constructor(
-    private val certLoader: () -> List<ByteArray>,
-    private val registrar: ((() -> Unit) -> AutoCloseable),
-) {
-    constructor() : this(
-        certLoader = ::loadAndroidCaStoreCertificates,
-        registrar = ::registerTrustStoreReceiver,
-    )
-
-    fun loadPemBundle(): ByteArray = encodePemBundle(certLoader())
+class AndroidCaCertStore {
+    fun loadPemBundle(): ByteArray = encodePemBundle(loadAndroidCaStoreCertificates())
 
     /**
      * 先注册信任库变更广播再加载首包，确保首包读取窗口内发生的变更不会丢失；
@@ -44,7 +36,7 @@ class AndroidCaCertStore internal constructor(
      */
     suspend fun open(): Session {
         val updates = Channel<Unit>(Channel.CONFLATED)
-        val registration = registrar { updates.trySend(Unit) }
+        val registration = registerTrustStoreReceiver { updates.trySend(Unit) }
         val initialPem = try {
             withContext(Dispatchers.IO) { loadPemBundle() }
         } catch (error: Throwable) {

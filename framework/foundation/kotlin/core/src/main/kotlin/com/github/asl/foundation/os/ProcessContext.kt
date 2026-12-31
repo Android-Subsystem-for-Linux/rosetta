@@ -31,11 +31,7 @@ object ProcessContext {
         resolveApplication()
     }
 
-    private val packageCache = PackageContextCache(
-        // Short-circuit on `it is Application` so non-Application test wrappers never trigger
-        // ActivityThread reflection.
-        isProcessApplication = { it is Application && it === application },
-    )
+    private val packageCache = PackageContextCache()
 
     /** Queries [PackageManager] for live [ApplicationInfo], falling back to in-memory info. */
     fun liveApplicationInfo(context: Context = application): ApplicationInfo? {
@@ -129,10 +125,7 @@ object ProcessContext {
         return (listOf(source) + splits.sorted()).joinToString("\u0000")
     }
 
-    internal class PackageContextCache(
-        private val isProcessApplication: (Context) -> Boolean,
-        private val liveInfo: (Context) -> ApplicationInfo? = ::liveApplicationInfo,
-    ) {
+    private class PackageContextCache {
         private class CachedEntry(
             val inMemoryFingerprint: String,
             val liveFingerprint: String,
@@ -156,7 +149,7 @@ object ProcessContext {
         fun freshPackageContext(context: Context): Context {
             if (isProcessApplication(context)) return freshProcessContext(context)
             val inMem = formatFingerprint(context.applicationInfo)
-            val live = formatFingerprint(liveInfo(context))
+            val live = formatFingerprint(liveApplicationInfo(context))
             return if (inMem == live) context else createFresh(context)
         }
 
@@ -175,9 +168,12 @@ object ProcessContext {
             }
         }
 
+        private fun isProcessApplication(context: Context): Boolean =
+            context is Application && context === application
+
         private fun freshProcessContext(app: Context): Context = synchronized(refreshLock) {
             val inMem = formatFingerprint(app.applicationInfo)
-            val live = formatFingerprint(liveInfo(app))
+            val live = formatFingerprint(liveApplicationInfo(app))
             if (inMem == live) {
                 cached.set(null)
                 return@synchronized app

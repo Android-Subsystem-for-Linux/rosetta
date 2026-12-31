@@ -367,7 +367,7 @@
   "moduleExtensions": {
     "//bazel/lint:starlark_repo.bzl%starlark_sources": {
       "general": {
-        "bzlTransitiveDigest": "3fudgp75ocvmqc8FKXcfJQVnCquO8BvBv0vHqaZp1wE=",
+        "bzlTransitiveDigest": "W+fLqnk8N5Kugo4EogVbwdDFCCE+33PIOJNTmAVg3Ng=",
         "usagesDigest": "iub9yfpzNSYek15Y77niGqI8h4UL7AGq/67JpnGEg3k=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
