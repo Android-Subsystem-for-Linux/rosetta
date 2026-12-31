@@ -1,2 +1,0 @@
-<?xml version='1.0' encoding='utf-8'?>
-<objectAnimator xmlns:android="http://schemas.android.com/apk/res/android" android:propertyName="pathData" android:valueType="pathType" android:valueFrom="M723 736l0 3 -7 -1 2.9 -2.7Z" android:valueTo="M723 735.7l0 3.1 -7 -1.2 2.9 -2.8Z" android:startOffset="220" android:duration="250" android:interpolator="@android:interpolator/fast_out_slow_in" android:repeatCount="0" />
