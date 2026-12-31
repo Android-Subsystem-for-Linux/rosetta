@@ -166,7 +166,7 @@ parse_winetest_module() {
         (
             if $clean_pass then "pass"
             elif $known_only_pass then "pass_known_failures"
-            elif ($is_blocked and ($timed_out | not)) then "known_blocked_upstream"
+            elif ($is_blocked and ($timed_out | not) and ($rc == $blocked_entry.expected_rc)) then "known_blocked_upstream"
             else "fail"
             end
         ) as $status |

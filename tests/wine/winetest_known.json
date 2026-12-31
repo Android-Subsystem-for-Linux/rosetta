@@ -8,12 +8,21 @@
   ],
   "timeout_sec": 120,
   "known_blocked_upstream": {
+    "exception": {
+      "arches": [
+        "x64",
+        "x86"
+      ],
+      "expected_rc": 5,
+      "reason": "Wine 11.16 dlls/ntdll/unix/signal_arm64.c:797 (call_user_apc_dispatcher) leaves QUEUE_USER_APC_CALLBACK_DATA_CONTEXT unimplemented (FIXME), crashing test_KiUserApcDispatcher (exception.c:13148,5468) with STATUS_ACCESS_VIOLATION (rc=5) on both x64 and x86; x86 also hits Wine 11.16 signal_arm64.c:553,1372-1418 missing WOW64_CPURESERVED_FLAG_RESET_STATE on remote usr1_handler in test_set_live_context (exception.c:12402, rc=5)"
+    },
     "virtual": {
       "arches": [
         "x64",
         "x86"
       ],
-      "reason": "readonly 3rdparty/gvisor pkg/sentry/arch/signal_arm64.go omits ARM64 ESR_MAGIC in ucontext, causing Wine signal_arm64.c get_fault_esr() to report 0 (read fault) and crash MEM_WRITE_WATCH at virtual.c:496"
+      "expected_rc": 5,
+      "reason": "readonly 3rdparty/gvisor pkg/sentry/arch/signal_arm64.go omits ARM64 ESR_MAGIC in ucontext, causing Wine signal_arm64.c get_fault_esr() to report 0 (read fault) and crash MEM_WRITE_WATCH at virtual.c:496 (rc=5)"
     }
   },
   "known_skip_patterns": {

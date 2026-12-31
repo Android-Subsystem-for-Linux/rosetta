@@ -145,11 +145,16 @@ def _audit_known_manifest(known_path: Path) -> None:
         if mod not in _EXPECTED_MODULES or not isinstance(entry, dict):
             raise AssertionError(f"{known_path}: invalid known_blocked_upstream[{mod!r}]")
         arches = entry.get("arches")
+        expected_rc = entry.get("expected_rc")
         reason = entry.get("reason")
         if (
             not isinstance(arches, list)
             or not arches
             or not set(arches).issubset({"x64", "x86"})
+            or not isinstance(expected_rc, int)
+            or isinstance(expected_rc, bool)
+            or not (1 <= expected_rc <= 255)
+            or expected_rc == 124
             or not isinstance(reason, str)
             or not reason.strip()
         ):
