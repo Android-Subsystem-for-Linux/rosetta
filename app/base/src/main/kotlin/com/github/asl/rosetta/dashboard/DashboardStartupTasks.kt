@@ -30,7 +30,6 @@ object DashboardStartupTasks {
     const val TASK_DASHBOARD_BROWSER = "dashboard_browser"
     const val TASK_WEBUI_CONNECT = "webui_connect"
     const val TASK_SUPERVISOR_ENGINE = "supervisor_engine"
-    const val TASK_LOOPBACK_DEFAULT_IP = "loopback_default_ip"
     const val TASK_WEBUI_READY = "webui_ready"
     const val TASK_DASHBOARD_LOAD = "dashboard_load"
 
@@ -64,19 +63,6 @@ object DashboardStartupTasks {
     ): DashboardHost.EngineConnection = withContext(Dispatchers.IO) {
         launchState.stage(R.string.status_starting_engine)
         host.connectEngine()
-    }
-
-    @Task(
-        name = TASK_LOOPBACK_DEFAULT_IP,
-        failurePolicy = FailurePolicy.ISOLATE,
-        retryOnFailure = true,
-    )
-    @Trigger(Triggers.STARTUP, processes = [Processes.MAIN])
-    suspend fun ensureLoopbackDefaultIp(
-        @Task(TASK_SUPERVISOR_ENGINE) connection: DashboardHost.EngineConnection,
-        host: DashboardHost,
-    ) = withContext(Dispatchers.IO) {
-        host.ensureLoopbackDefaultIp(connection.engine)
     }
 
     @Task(name = TASK_WEBUI_READY, retryOnFailure = true)

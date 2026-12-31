@@ -14,6 +14,7 @@ import type { RosettaDaemonConfig, RosettaEngineStatus } from '../../../rosetta/
 
 interface DockerDaemonStateLike {
 	readonly bridgeAvailable: boolean;
+	readonly configReady: boolean;
 	loading: boolean;
 	saving: boolean;
 	status: RosettaEngineStatus | null;
@@ -22,8 +23,11 @@ interface DockerDaemonStateLike {
 	newInsecure: string;
 	readonly hasChanges: boolean;
 	loadAll(): Promise<void>;
+	refreshStatus(): Promise<void>;
 	addMirror(): void;
 	removeMirror(mirror: string): void;
+	addInsecure(): void;
+	removeInsecure(entry: string): void;
 	setBindIp(ip: string): void;
 	reset(): void;
 	save(): Promise<{ ipChanged: boolean }>;
@@ -52,6 +56,7 @@ const compiledModule = compileModule(strippedSource, {
 const bridgeShimSource = `
 const b = globalThis[Symbol.for('rosetta.daemon-config-test.bridge')];
 export const {
+	DEFAULT_BIND_IP,
 	getRosettaDaemonConfig,
 	getRosettaEngineStatus,
 	isRosettaBridgeAvailable,
@@ -137,7 +142,7 @@ function withMockBridge<T>(channel: GrpcJsbChannel, fn: () => Promise<T>): Promi
 	});
 }
 
-function respondEngineStatus(callbacks: GrpcJsbStreamCallbacks): void {
+function respondEngineStatus(callbacks: GrpcJsbStreamCallbacks, containersRunning = 0): void {
 	queueMicrotask(() => {
 		callbacks.onMessage(
 			EngineStatus.toBinary({
@@ -147,7 +152,7 @@ function respondEngineStatus(callbacks: GrpcJsbStreamCallbacks): void {
 				apiVersion: '1.48',
 				os: 'linux',
 				arch: 'arm64',
-				containersRunning: 0,
+				containersRunning,
 				containersPaused: 0,
 				containersStopped: 0,
 				images: 0
@@ -175,14 +180,69 @@ function finishOrDeferRpc(
 	}
 }
 
+interface MockDaemonState {
+	storedJson: string;
+	readCount: number;
+	updateCount: number;
+	nextContainersRunning: number;
+	deferNextRead: boolean;
+	deferNextUpdate: boolean;
+	failNextRead: boolean;
+	pendingReads: DeferredRpc<string>[];
+	pendingUpdates: DeferredRpc<string>[];
+}
+
+function dispatchMockDaemonRpc(
+	state: MockDaemonState,
+	method: string,
+	requestBytes: Uint8Array,
+	callbacks: GrpcJsbStreamCallbacks
+): void {
+	if (method === 'asl.dashboard.DashboardService/GetStatus') {
+		respondEngineStatus(callbacks, state.nextContainersRunning);
+		return;
+	}
+	if (method === 'asl.dashboard.DashboardService/ReadConfig') {
+		state.readCount += 1;
+		if (state.failNextRead) {
+			state.failNextRead = false;
+			queueMicrotask(() => callbacks.onClose({ code: 'INTERNAL', detail: 'read failed' }, {}));
+			return;
+		}
+		const snapshotJson = state.storedJson;
+		const defer = state.deferNextRead;
+		state.deferNextRead = false;
+		finishOrDeferRpc(callbacks, defer, state.pendingReads, snapshotJson, () => {
+			callbacks.onMessage(ConfigPayload.toBinary({ configJson: snapshotJson }));
+			callbacks.onClose({ code: 'OK', detail: '' }, {});
+		});
+		return;
+	}
+	if (method === 'asl.dashboard.DashboardService/UpdateConfig') {
+		state.updateCount += 1;
+		const nextJson = ConfigPayload.fromBinary(requestBytes).configJson;
+		const defer = state.deferNextUpdate;
+		state.deferNextUpdate = false;
+		finishOrDeferRpc(callbacks, defer, state.pendingUpdates, nextJson, () => {
+			state.storedJson = nextJson;
+			callbacks.onMessage(new Uint8Array(0));
+			callbacks.onClose({ code: 'OK', detail: '' }, {});
+		});
+	}
+}
+
 function createMockDaemonChannel(initialConfig: Record<string, unknown>) {
-	let storedJson = JSON.stringify(initialConfig);
-	let readCount = 0;
-	let updateCount = 0;
-	let deferNextRead = false;
-	let deferNextUpdate = false;
-	const pendingReads: DeferredRpc<string>[] = [];
-	const pendingUpdates: DeferredRpc<string>[] = [];
+	const state: MockDaemonState = {
+		storedJson: JSON.stringify(initialConfig),
+		readCount: 0,
+		updateCount: 0,
+		nextContainersRunning: 0,
+		deferNextRead: false,
+		deferNextUpdate: false,
+		failNextRead: false,
+		pendingReads: [],
+		pendingUpdates: []
+	};
 
 	const channel: GrpcJsbChannel = {
 		openStream(method, _headers, _timeoutMs, callbacks) {
@@ -192,32 +252,7 @@ function createMockDaemonChannel(initialConfig: Record<string, unknown>) {
 					requestBytes = payload;
 				},
 				halfClose() {
-					if (method === 'asl.dashboard.DashboardService/GetStatus') {
-						respondEngineStatus(callbacks);
-						return;
-					}
-					if (method === 'asl.dashboard.DashboardService/ReadConfig') {
-						readCount += 1;
-						const snapshotJson = storedJson;
-						const defer = deferNextRead;
-						deferNextRead = false;
-						finishOrDeferRpc(callbacks, defer, pendingReads, snapshotJson, () => {
-							callbacks.onMessage(ConfigPayload.toBinary({ configJson: snapshotJson }));
-							callbacks.onClose({ code: 'OK', detail: '' }, {});
-						});
-						return;
-					}
-					if (method === 'asl.dashboard.DashboardService/UpdateConfig') {
-						updateCount += 1;
-						const nextJson = ConfigPayload.fromBinary(requestBytes).configJson;
-						const defer = deferNextUpdate;
-						deferNextUpdate = false;
-						finishOrDeferRpc(callbacks, defer, pendingUpdates, nextJson, () => {
-							storedJson = nextJson;
-							callbacks.onMessage(new Uint8Array(0));
-							callbacks.onClose({ code: 'OK', detail: '' }, {});
-						});
-					}
+					dispatchMockDaemonRpc(state, method, requestBytes, callbacks);
 				},
 				cancel() {}
 			};
@@ -227,22 +262,28 @@ function createMockDaemonChannel(initialConfig: Record<string, unknown>) {
 	return {
 		channel,
 		get stored() {
-			return JSON.parse(storedJson) as Record<string, unknown>;
+			return JSON.parse(state.storedJson) as Record<string, unknown>;
 		},
 		get readCount() {
-			return readCount;
+			return state.readCount;
 		},
 		get updateCount() {
-			return updateCount;
+			return state.updateCount;
+		},
+		setContainersRunning(n: number) {
+			state.nextContainersRunning = n;
 		},
 		deferNextRead() {
-			deferNextRead = true;
+			state.deferNextRead = true;
 		},
 		deferNextUpdate() {
-			deferNextUpdate = true;
+			state.deferNextUpdate = true;
 		},
-		pendingReads,
-		pendingUpdates
+		failNextRead() {
+			state.failNextRead = true;
+		},
+		pendingReads: state.pendingReads,
+		pendingUpdates: state.pendingUpdates
 	};
 }
 
@@ -349,5 +390,113 @@ test('DockerDaemonState.loadAll resolving after save starts does not clobber con
 		assert.equal(daemon.saving, false);
 		assert.equal(daemon.config.ip, '0.0.0.0');
 		assert.equal(daemon.hasChanges, false);
+	});
+});
+
+test('DockerDaemonState.refreshStatus refreshes status without clobbering edits and recovers failed initial load', async () => {
+	const DockerDaemonState = await loadDockerDaemonState();
+	const mock = createMockDaemonChannel({ ip: '127.0.0.1' });
+
+	await withMockBridge(mock.channel, async () => {
+		const daemon = new DockerDaemonState();
+		assert.equal(daemon.configReady, false);
+
+		mock.failNextRead();
+		await daemon.loadAll();
+		assert.equal(daemon.configReady, false);
+
+		// First refresh recovers missing config baseline.
+		mock.setContainersRunning(2);
+		await daemon.refreshStatus();
+		assert.equal(daemon.configReady, true);
+		assert.equal(daemon.status?.containersRunning, 2);
+		const readsAfterInit = mock.readCount;
+
+		// Subsequent refreshes only fetch status and preserve unsaved edits.
+		daemon.setBindIp('0.0.0.0');
+		daemon.newMirror = 'https://m.example';
+		daemon.addMirror();
+		mock.setContainersRunning(5);
+		await daemon.refreshStatus();
+		assert.equal(mock.readCount, readsAfterInit);
+		assert.equal(daemon.status?.containersRunning, 5);
+		assert.equal(daemon.config.ip, '0.0.0.0');
+		assert.deepEqual(daemon.config.registryMirrors, ['https://m.example']);
+		assert.equal(daemon.hasChanges, true);
+	});
+});
+
+test('DockerDaemonState.loadAll preserves pre-existing dirty edits and edits made while ReadConfig is in flight', async () => {
+	const DockerDaemonState = await loadDockerDaemonState();
+	const mock = createMockDaemonChannel({ ip: '127.0.0.1' });
+
+	await withMockBridge(mock.channel, async () => {
+		const daemon = new DockerDaemonState();
+		await daemon.loadAll();
+
+		// Pre-existing dirty edit survives loadAll while status still updates.
+		daemon.setBindIp('0.0.0.0');
+		daemon.newMirror = 'https://m1.example';
+		daemon.addMirror();
+		mock.setContainersRunning(3);
+		await daemon.loadAll();
+		assert.equal(daemon.status?.containersRunning, 3);
+		assert.equal(daemon.config.ip, '0.0.0.0');
+		assert.deepEqual(daemon.config.registryMirrors, ['https://m1.example']);
+		assert.equal(daemon.hasChanges, true);
+
+		// Mid-flight edit during ReadConfig survives loadAll while status still updates.
+		daemon.reset();
+		assert.equal(daemon.hasChanges, false);
+		mock.deferNextRead();
+		mock.setContainersRunning(4);
+		const inflight = daemon.loadAll();
+		daemon.setBindIp('0.0.0.0');
+		daemon.newMirror = 'https://m2.example';
+		daemon.addMirror();
+		mock.pendingReads.shift()!.resolve();
+		await inflight;
+		assert.equal(daemon.status?.containersRunning, 4);
+		assert.equal(daemon.config.ip, '0.0.0.0');
+		assert.deepEqual(daemon.config.registryMirrors, ['https://m2.example']);
+		assert.equal(daemon.hasChanges, true);
+	});
+});
+
+test('DockerDaemonState canonicalizes empty IP to 127.0.0.1 on save and parses absent IP as 0.0.0.0', async () => {
+	assert.equal(bridge.parseDaemonConfig('{}').ip, '0.0.0.0');
+	assert.equal(bridge.parseDaemonConfig('{"ip":""}').ip, '0.0.0.0');
+
+	const DockerDaemonState = await loadDockerDaemonState();
+	const mock = createMockDaemonChannel({ ip: '127.0.0.1' });
+
+	await withMockBridge(mock.channel, async () => {
+		const daemon = new DockerDaemonState();
+		await daemon.loadAll();
+
+		// Clearing IP alongside a mirror edit keeps explicit ip=127.0.0.1 instead of deleting ip.
+		daemon.setBindIp('');
+		daemon.newMirror = 'https://mirror.example';
+		daemon.addMirror();
+		const res = await daemon.save();
+		assert.equal(res.ipChanged, false);
+		assert.equal(mock.stored['ip'], '127.0.0.1');
+		assert.deepEqual(mock.stored['registry-mirrors'], ['https://mirror.example']);
+		assert.equal(daemon.config.ip, '127.0.0.1');
+		assert.equal(daemon.hasChanges, false);
+	});
+
+	// Absent ip in daemon.json reflects Moby default 0.0.0.0; clearing input writes 127.0.0.1.
+	const missingIpMock = createMockDaemonChannel({});
+	await withMockBridge(missingIpMock.channel, async () => {
+		const daemon = new DockerDaemonState();
+		await daemon.loadAll();
+		assert.equal(daemon.config.ip, '0.0.0.0');
+		daemon.setBindIp('');
+		assert.equal(daemon.hasChanges, true);
+		const res = await daemon.save();
+		assert.equal(res.ipChanged, true);
+		assert.equal(missingIpMock.stored['ip'], '127.0.0.1');
+		assert.equal(daemon.config.ip, '127.0.0.1');
 	});
 });

@@ -14,12 +14,52 @@ import (
 	"testing"
 )
 
-func TestWriteDaemonConfigAtomically(t *testing.T) {
+func TestWriteConfigDefaultsToLoopbackIP(t *testing.T) {
+	dir := t.TempDir()
+	sockPath := filepath.Join(dir, "run", "docker.sock")
+
+	cfgPath, err := writeConfig(dir)
+	if err != nil {
+		t.Fatalf("writeConfig: %v", err)
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("Unmarshal initial daemon.json: %v", err)
+	}
+	if parsed["ip"] != "127.0.0.1" {
+		t.Fatalf("initial daemon.json ip = %v, want 127.0.0.1", parsed["ip"])
+	}
+	if err := validateDaemonConfig(context.Background(), cfgPath, dir, dir, sockPath, raw); err != nil {
+		t.Fatalf("initial daemon.json failed validation: %v", err)
+	}
+
+	// Re-running writeConfig must not overwrite an existing user daemon.json.
+	custom := "{\n  \"ip\": \"0.0.0.0\"\n}\n"
+	if err := os.WriteFile(cfgPath, []byte(custom), 0o600); err != nil {
+		t.Fatalf("WriteFile custom: %v", err)
+	}
+	if _, err := writeConfig(dir); err != nil {
+		t.Fatalf("second writeConfig: %v", err)
+	}
+	after, err := os.ReadFile(cfgPath)
+	if err != nil || string(after) != custom {
+		t.Fatalf("existing daemon.json changed: got %q, want %q", after, custom)
+	}
+}
+
+func TestWriteValidatedDaemonConfig(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "daemon.json")
+	sockPath := filepath.Join(dir, "run", "docker.sock")
+	ctx := context.Background()
 
-	if err := writeDaemonConfigAtomically(cfgPath, `{"registry-mirrors":["https://mirror.example"],"ip":"127.0.0.1"}`); err != nil {
-		t.Fatalf("writeDaemonConfigAtomically valid: %v", err)
+	valid := `{"registry-mirrors":["https://mirror.example"],"insecure-registries":["192.168.1.10:5000"],"ip":"127.0.0.1"}`
+	if err := writeValidatedDaemonConfig(ctx, cfgPath, dir, dir, sockPath, valid); err != nil {
+		t.Fatalf("writeValidatedDaemonConfig valid: %v", err)
 	}
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
@@ -33,13 +73,55 @@ func TestWriteDaemonConfigAtomically(t *testing.T) {
 		t.Fatalf("unexpected ip: %v", parsed["ip"])
 	}
 
-	// Invalid JSON must be rejected without corrupting daemon.json.
-	if err := writeDaemonConfigAtomically(cfgPath, "{broken"); err == nil {
-		t.Fatal("expected error for invalid daemon.json")
+	invalidCases := []struct {
+		name string
+		raw  string
+	}{
+		{name: "broken_json", raw: "{broken"},
+		{name: "invalid_ip", raw: `{"ip":"127.0.0.256"}`},
+		{name: "schemeless_mirror", raw: `{"registry-mirrors":["mirror.example"],"ip":"127.0.0.1"}`},
+		{name: "invalid_insecure_scheme", raw: `{"insecure-registries":["ftp://bad"],"ip":"127.0.0.1"}`},
+		{name: "invalid_insecure_host", raw: `{"insecure-registries":["bad host"],"ip":"127.0.0.1"}`},
+		{name: "invalid_insecure_port", raw: `{"insecure-registries":["192.168.1.10:99999"],"ip":"127.0.0.1"}`},
+		{name: "unknown_key", raw: `{"ip-typo":"127.0.0.1"}`},
+		{name: "flag_conflict", raw: `{"userland-proxy":true,"ip":"127.0.0.1"}`},
+	}
+	for _, tc := range invalidCases {
+		if err := writeValidatedDaemonConfig(ctx, cfgPath, dir, dir, sockPath, tc.raw); err == nil {
+			t.Fatalf("%s: expected validation error", tc.name)
+		}
+		after, err := os.ReadFile(cfgPath)
+		if err != nil || string(after) != string(raw) {
+			t.Fatalf("%s: daemon.json changed after rejected write: %q vs %q", tc.name, after, raw)
+		}
+	}
+}
+
+func TestUpdateConfigRejectsStoppedDaemonWithoutWriting(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "daemon.json")
+	sockPath := filepath.Join(dir, "run", "docker.sock")
+	initial := "{\n  \"ip\": \"127.0.0.1\"\n}\n"
+	if err := os.WriteFile(cfgPath, []byte(initial), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	done := make(chan struct{})
+	close(done)
+	d := &Daemon{
+		root:       dir,
+		dataDir:    dir,
+		configFile: cfgPath,
+		socketPath: sockPath,
+		done:       done,
+	}
+	err := d.UpdateConfig(context.Background(), `{"ip":"0.0.0.0"}`)
+	if err == nil || !strings.Contains(err.Error(), "stopped") {
+		t.Fatalf("UpdateConfig on stopped daemon = %v, want stopped error", err)
 	}
 	after, err := os.ReadFile(cfgPath)
-	if err != nil || string(after) != string(raw) {
-		t.Fatalf("daemon.json changed after rejected writes: %q vs %q", after, raw)
+	if err != nil || string(after) != initial {
+		t.Fatalf("stopped daemon UpdateConfig mutated daemon.json: %q vs %q", after, initial)
 	}
 }
 

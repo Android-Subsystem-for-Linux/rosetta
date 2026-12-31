@@ -17,7 +17,6 @@ import com.github.asl.dashboard.proto.ViewportUpdate
 import com.github.asl.foundation.os.ProcessContext
 import com.github.asl.grpcjsb.webview.WebViewOriginPolicy
 import com.github.asl.process.Supervisor
-import com.github.asl.rosetta.di.ProcessScope
 import com.github.asl.rosetta.webui.WebUiClient
 import com.github.asl.rosetta.webui.WebUiControl
 import com.github.asl.startup.StartupEngine
@@ -27,7 +26,6 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,10 +44,7 @@ import kotlinx.coroutines.withContext
  * `WebUiClient`, `SupervisorClient`).
  */
 @Singleton
-class DashboardHost @Inject constructor(
-    private val startupEngine: StartupEngine,
-    @ProcessScope private val processScope: CoroutineScope,
-) {
+class DashboardHost @Inject constructor(private val startupEngine: StartupEngine) {
     /** Live Binder connection to `:supervisor` and the persistent Docker engine employee. */
     class EngineConnection(
         val supervisor: Supervisor,
@@ -201,9 +196,6 @@ class DashboardHost @Inject constructor(
     fun isSameOrigin(uri: Uri): Boolean = activeOriginPolicy?.matches(uri) == true
 
     internal suspend fun connectEngine(): EngineConnection = engineConnector.connect()
-
-    internal suspend fun ensureLoopbackDefaultIp(engine: EngineControl) =
-        engineConnector.ensureLoopbackDefaultIp(engine)
 
     internal suspend fun startWebUi(webUi: WebUiControl, connection: EngineConnection): Session {
         val port = webUi.ensureStarted(connection.socketPath)
@@ -384,15 +376,6 @@ class DashboardHost @Inject constructor(
             if (needsReset) {
                 freshSessionPending = true
                 resetBackend(forceReconnect = false)
-            }
-        }
-        processScope.launch {
-            try {
-                startupEngine.awaitTask<Unit>(DashboardStartupTasks.TASK_LOOPBACK_DEFAULT_IP)
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Throwable) {
-                Log.w(TAG, "Unable to set default daemon ip", error)
             }
         }
         val activeBridge = startupEngine.awaitTask<DashboardBridge>(

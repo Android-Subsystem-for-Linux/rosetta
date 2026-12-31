@@ -30,7 +30,7 @@ flowchart TB
 |---|---|
 | 进程与模块隔离 | `runtime/engine/go` 构建 `libasl.engine.so`（不引入 gVisor、`libbinder_ndk` 与 `libc++_shared.so`）。`EngineService` 为常驻（`Persistent`）Employee，首次 `onHostAttached` 调 [`engine.Start`](../ipc/native-bindings.md#enginestart) 启动，Supervisor 重启认养时只替换 host。因 dockerd 与 containerd 含进程级全局状态，同一进程不能二次启动；进程显示名设为 `dockerd`，日志直写 logcat |
 | 平台与目录边界 | containerd 报告支持 `linux/arm64`、`linux/amd64` 与 `linux/386`（x86/x64 镜像经 [xta64](../execution/x64-compat.md) 运行）。状态位于 `<dataDir>/engine/`（`daemon.json`、`containerd.d/00-asl.toml`、`docker/` 与 `run/`，完整目录归属见[存储布局](../../architecture/storage-layout.md)）。启动前先解析真实路径（`/data/user/0 -> /data/data`）并按需触发 `decorfs.NeedsScrub(24h)` 全量 [`Host.Scrub`](../decorfs/internals.md#最终一致性与-scrub-修复)；删除 local 卷走 `decorfs.RemoveAll` |
-| 固定参数与热重载 | 固定启用 `--feature embedded-containerd=true`、`--experimental`、`--userland-proxy=false` 与 `--init-path <dataDir>/assets/opt/init/tini`，排除所有依赖宿主 `mount(2)` 的 graphdriver。`EngineControl` 提供 `socketPath`、`readConfig`、`updateConfig`（先校验、再原子落盘并 `SIGHUP` 热重载 `daemon.json`）与 `probeRegistry` |
+| 固定参数与热重载 | 首次启动默认写出 `{"ip": "127.0.0.1"}` 的 `daemon.json`（不覆盖既有配置），固定启用 `--feature embedded-containerd=true`、`--experimental`、`--userland-proxy=false` 与 `--init-path <dataDir>/assets/opt/init/tini`，排除所有依赖宿主 `mount(2)` 的 graphdriver。`EngineControl` 提供 `socketPath`、`readConfig`、`updateConfig`（先按 Moby 配置/参数冲突与 `registry.Service` 规则校验，确认引擎运行中再原子落盘并 `SIGHUP` 热重载 `daemon.json`）与 `probeRegistry` |
 | 引擎 CA 信任快照 | 首次启动从 `AndroidCaCertStore` 导出系统与用户根证书，原子写入 `run/ca-certificates.crt`（`0600`），同时设置 `SSL_CERT_FILE` 和一个不存在的 `SSL_CERT_DIR`，阻止 Go `crypto/x509` 回扫已停用的系统 CA，保证 `docker pull`、BuildKit 与 `probeRegistry` 和宿主信任库一致。运行期间变更手机 CA 需重启引擎才生效；BuildKit `RUN` 容器不自动注入 `dev.asl.ca-certs=true` |
 
 ---
@@ -109,7 +109,7 @@ flowchart TB
 
 - **二层交换与策略快照**：每个 Docker 网络对应一个 `virtualBridge` 和网关栈上的逻辑 NIC。发往其他容器 IP 的 ARP 和 NDP NS 报文不送往网关 NIC，防止网关误做代理劫持。`bridgePolicy` 原子快照在 O(1) 查表中统一执行跨网桥隔离、`internal` 网桥阻断外网与外部 DNS、`enable_ip_masquerade=false` 阻断出网以及 `ipBindings` 多网络出口绑定。删除 endpoint 时同步清理 FDB 与网关邻居表项，消除 IPAM 复用地址后的邻居不可达检测（NUD）失效窗口。
 - **未实现的网桥选项**：因为同网桥二层直接转发不经过三层防火墙，且 NAT 网关无回程路由，以下选项都会直接报错（未实现）：`enable_icc=false`、`routed` / `isolated`、`inhibit_ipv4`、`trusted_host_interfaces` 与 `host_ipv4` / `host_ipv6`。
-- **端口发布（`-p` / `-P`）**：在 Android 宿主侧监听并通过 `gateway` 栈直连容器（`-P` 端口范围 49153–65535，默认 `host_binding_ipv4=0.0.0.0` 同时发布 `[::]`）。TCP 用 128 KiB 池化缓冲转发，UDP 空闲 90 s 回收，网关变更时自动重发监听。Android 禁止普通 App 监听 `<1024` 特权端口（返回 `permission denied`），也不支持 SCTP（返回未实现错误）。
+- **端口发布（`-p` / `-P`）**：在 Android 宿主侧监听并通过 `gateway` 栈直连容器（`-P` 端口范围 49153–65535；引擎首次初始化 `daemon.json` 将默认绑定地址设为 `127.0.0.1`，若未设或设为 `0.0.0.0` 则同时发布 `[::]`）。TCP 用 128 KiB 池化缓冲转发，UDP 空闲 90 s 回收，网关变更时自动重发监听。Android 禁止普通 App 监听 `<1024` 特权端口（返回 `permission denied`），也不支持 SCTP（返回未实现错误）。
 
 ### 内嵌 DNS
 

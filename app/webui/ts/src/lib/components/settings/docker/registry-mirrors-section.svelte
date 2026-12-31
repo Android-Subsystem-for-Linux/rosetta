@@ -11,6 +11,7 @@
 	import type { DockerDaemonState } from './daemon-config.svelte.js';
 
 	let { daemon }: { daemon: DockerDaemonState } = $props();
+	const configDisabled = $derived(!daemon.bridgeAvailable || !daemon.configReady);
 </script>
 
 <SettingsSection title={m.rosetta_mirrors_title()} description={m.rosetta_mirrors_description()}>
@@ -29,7 +30,7 @@
 						mono
 						placeholder="https://mirror.example.com"
 						bind:value={daemon.newMirror}
-						disabled={!daemon.bridgeAvailable}
+						disabled={configDisabled}
 						aria-describedby={describedBy}
 						onkeydown={(e) => e.key === 'Enter' && (e.preventDefault(), daemon.addMirror())}
 					/>
@@ -37,7 +38,7 @@
 						type="button"
 						variant="secondary"
 						class="shrink-0"
-						disabled={!daemon.bridgeAvailable}
+						disabled={configDisabled}
 						onclick={() => daemon.addMirror()}
 					>
 						<span>{m.common_add()}</span>
@@ -67,7 +68,7 @@
 										variant="ghost"
 										size="sm"
 										class="touch-hit relative"
-										disabled={!daemon.bridgeAvailable}
+										disabled={configDisabled}
 										onclick={() => daemon.removeMirror(mirror)}
 									>
 										<span>{m.common_remove()}</span>
@@ -92,7 +93,7 @@
 						mono
 						placeholder="192.168.1.10:5000"
 						bind:value={daemon.newInsecure}
-						disabled={!daemon.bridgeAvailable}
+						disabled={configDisabled}
 						aria-describedby={describedBy}
 						onkeydown={(e) => e.key === 'Enter' && (e.preventDefault(), daemon.addInsecure())}
 					/>
@@ -100,7 +101,7 @@
 						type="button"
 						variant="secondary"
 						class="shrink-0"
-						disabled={!daemon.bridgeAvailable}
+						disabled={configDisabled}
 						onclick={() => daemon.addInsecure()}
 					>
 						<span>{m.common_add()}</span>
@@ -117,7 +118,7 @@
 									variant="ghost"
 									size="sm"
 									class="touch-hit relative shrink-0"
-									disabled={!daemon.bridgeAvailable}
+									disabled={configDisabled}
 									onclick={() => daemon.removeInsecure(entry)}
 								>
 									<span>{m.common_remove()}</span>

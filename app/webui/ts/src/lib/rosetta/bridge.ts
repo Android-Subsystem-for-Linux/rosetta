@@ -113,6 +113,9 @@ export type RosettaImportCustomVulkanDriverResult =
 	| { cancelled: true }
 	| { cancelled: false; driver?: RosettaVulkanDriverOption; catalog: RosettaVulkanDriverCatalog };
 
+export const DEFAULT_BIND_IP = '127.0.0.1';
+const MOBY_DEFAULT_BIND_IP = '0.0.0.0';
+
 export const ROSETTA_GRAPHICS_LABEL = 'dev.asl.graphics';
 export const ROSETTA_VULKAN_DRIVER_LABEL = 'dev.asl.graphics.vulkan-driver';
 export const ROSETTA_AUDIO_LABEL = 'dev.asl.audio';
@@ -206,11 +209,7 @@ export async function updateRosettaDaemonConfig(config: RosettaDaemonConfig): Pr
 		delete payload['insecure-registries'];
 	}
 	const trimmedIp = config.ip.trim();
-	if (trimmedIp) {
-		payload['ip'] = trimmedIp;
-	} else {
-		delete payload['ip'];
-	}
+	payload['ip'] = trimmedIp || DEFAULT_BIND_IP;
 	await getDashboardClient().updateConfig({ configJson: JSON.stringify(payload, null, 2) }).response;
 }
 
@@ -393,7 +392,9 @@ export function parseDaemonConfig(raw: string): RosettaDaemonConfig {
 	const insecureRegistries = Array.isArray(obj['insecure-registries'])
 		? obj['insecure-registries'].filter((v): v is string => typeof v === 'string')
 		: [];
-	const ip = typeof obj['ip'] === 'string' ? obj['ip'] : '';
+	const rawIp = typeof obj['ip'] === 'string' ? obj['ip'].trim() : '';
+	// When daemon.json omits ip (or sets ""), Moby defaults to 0.0.0.0.
+	const ip = rawIp || MOBY_DEFAULT_BIND_IP;
 	const extra = { ...obj };
 	delete extra['registry-mirrors'];
 	delete extra['insecure-registries'];

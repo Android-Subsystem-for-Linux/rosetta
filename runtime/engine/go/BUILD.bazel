@@ -114,6 +114,7 @@ go_library(
         "@com_github_moby_moby_v2//daemon/libnetwork",
         "@com_github_moby_moby_v2//daemon/libnetwork/osl",
         "@com_github_moby_moby_v2//daemon/libnetwork/resolvconf",
+        "@com_github_moby_moby_v2//daemon/pkg/registry",
         "@com_github_moby_moby_v2//daemon/snapshotter",
         "@com_github_moby_moby_v2//daemon/volume/local",
         "@com_github_moby_patternmatcher//:patternmatcher",

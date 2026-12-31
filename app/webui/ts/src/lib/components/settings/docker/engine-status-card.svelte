@@ -36,7 +36,7 @@
 				size="sm"
 				class="touch-hit relative"
 				disabled={daemon.loading || daemon.saving}
-				onclick={() => void daemon.loadAll()}
+				onclick={() => void daemon.refreshStatus()}
 			>
 				<span>{daemon.loading ? m.common_loading() : m.common_refresh()}</span>
 			</Button>

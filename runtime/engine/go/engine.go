@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -41,6 +42,7 @@ import (
 	"github.com/moby/sys/atomicwriter"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sirupsen/logrus"
+	"golang.org/x/sys/unix"
 )
 
 // Host runs the ASL containers that back containerd tasks. Container IDs
@@ -135,6 +137,8 @@ type Daemon struct {
 	files       *decorfs.Host
 	network     *network.Host
 	tunnel      *apiTunnel
+	root        string
+	dataDir     string
 	configFile  string
 	socketPath  string
 	cancel      context.CancelFunc
@@ -208,16 +212,18 @@ func start(root, dataDir, apiSocket, platformList string, caCertsPEM []byte, hos
 			started.Store(false)
 		}
 	}()
-	configFile, err := writeConfig(root)
-	if err != nil {
+	if _, err := writeConfig(root); err != nil {
 		return nil, err
 	}
 	// dockerd resolves symlinks in its data-root only when the directory
 	// already exists, but the local volume driver compares resolved volume
 	// paths with it; the app's /data/user/0 is a symlink to /data/data.
-	if root, err = filepath.EvalSymlinks(root); err != nil {
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
 		return nil, err
 	}
+	root = resolvedRoot
+	configFile := filepath.Join(root, "daemon.json")
 	files, err := decorfs.OpenHost(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("engine: opening decorfs state in %s: %w", dataDir, err)
@@ -276,23 +282,7 @@ func start(root, dataDir, apiSocket, platformList string, caCertsPEM []byte, hos
 		return nil, fmt.Errorf("engine: listening on @%s: %w", apiSocket, err)
 	}
 	// The daemon command reads its arguments from os.Args unless they are set.
-	runner.(interface{ SetArgs([]string) }).SetArgs([]string{
-		"--config-file", configFile,
-		"--data-root", filepath.Join(root, "docker"),
-		"--exec-root", run,
-		"--pidfile", filepath.Join(run, "docker.pid"),
-		"--host", "unix://" + socketPath,
-		// An app cannot run a separate containerd.
-		"--feature", "embedded-containerd=true",
-		// Enables the checkpoint API routes backed by Sentry checkpoint/restore.
-		"--experimental",
-		// There is no docker-proxy binary: the bridge driver publishes ports
-		// itself.
-		"--userland-proxy=false",
-		// tini is packaged in the APK EROFS image under opt/init/tini and
-		// bind-mounted read-only by Sentry from the mounted image when --init is used.
-		"--init-path", filepath.Join(mountspec.SourcePath(dataDir), mountspec.InitResourcePath),
-	})
+	runner.(interface{ SetArgs([]string) }).SetArgs(daemonArgs(configFile, root, dataDir, socketPath))
 
 	runtime := newTaskRuntime(host, dataDir)
 	net, err := network.New(containerNetworks{host: host, runtime: runtime})
@@ -336,12 +326,17 @@ func start(root, dataDir, apiSocket, platformList string, caCertsPEM []byte, hos
 		files:       files,
 		network:     net,
 		tunnel:      tunnel,
+		root:        root,
+		dataDir:     dataDir,
 		configFile:  configFile,
 		socketPath:  socketPath,
 		cancel:      cancel,
 		done:        make(chan struct{}),
 		watcherDone: make(chan struct{}),
 	}
+	// Ignore SIGHUP until dockerd's setupConfigReloadTrap installs signal.Notify,
+	// so an early UpdateConfig cannot terminate the engine process during boot.
+	signal.Ignore(unix.SIGHUP)
 	go func() {
 		defer close(d.watcherDone)
 		watchContainerDestroys(ctx, socketPath, host.DestroyContainer)
@@ -368,6 +363,31 @@ func (d *Daemon) Stop(_ context.Context) error {
 		d.stopErr = errors.Join(tunnelErr, d.err, d.files.Close())
 	})
 	return d.stopErr
+}
+
+// defaultDaemonConfig initializes a brand-new daemon.json so published ports
+// default to loopback 127.0.0.1 instead of Moby's 0.0.0.0 before dockerd boots.
+const defaultDaemonConfig = "{\n  \"ip\": \"127.0.0.1\"\n}\n"
+
+func daemonArgs(configFile, root, dataDir, socketPath string) []string {
+	run := filepath.Join(root, "run")
+	return []string{
+		"--config-file", configFile,
+		"--data-root", filepath.Join(root, "docker"),
+		"--exec-root", run,
+		"--pidfile", filepath.Join(run, "docker.pid"),
+		"--host", "unix://" + socketPath,
+		// An app cannot run a separate containerd.
+		"--feature", "embedded-containerd=true",
+		// Enables the checkpoint API routes backed by Sentry checkpoint/restore.
+		"--experimental",
+		// There is no docker-proxy binary: the bridge driver publishes ports
+		// itself.
+		"--userland-proxy=false",
+		// tini is packaged in the APK EROFS image under opt/init/tini and
+		// bind-mounted read-only by Sentry from the mounted image when --init is used.
+		"--init-path", filepath.Join(mountspec.SourcePath(dataDir), mountspec.InitResourcePath),
+	}
 }
 
 // containerdConfig selects the engine's plugins in the embedded containerd, in
@@ -415,9 +435,9 @@ func configureEngineCACerts(run string, caCertsPEM []byte) error {
 	return nil
 }
 
-// writeConfig creates an empty daemon.json in root unless one exists, and
-// writes the containerd drop-in next to it, where dockerd reads drop-ins. It
-// returns the path of daemon.json.
+// writeConfig creates a default loopback-bound daemon.json in root unless one
+// exists, and writes the containerd drop-in next to it, where dockerd reads
+// drop-ins. It returns the path of daemon.json.
 func writeConfig(root string) (string, error) {
 	dropIns := filepath.Join(root, "containerd.d")
 	if err := os.MkdirAll(dropIns, 0o700); err != nil {
@@ -434,7 +454,7 @@ func writeConfig(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, err = f.WriteString("{}\n")
+	_, err = f.WriteString(defaultDaemonConfig)
 	return configFile, errors.Join(err, f.Close())
 }
 
