@@ -98,6 +98,7 @@
 	});
 
 	async function onSubmit() {
+		if (isLoading) return;
 		const invalid = changedProviders.find((provider) => providerFormRefs[provider]?.isValid() === false);
 		if (invalid) {
 			providerTab = invalid;
@@ -107,22 +108,26 @@
 
 		isLoading = true;
 		const errors: string[] = [];
-		for (const provider of changedProviders) {
-			const settings = notificationProviderFormValuesToSettings(provider, providerValues[provider]);
-			const result = await tryCatch(notificationService.updateSettings(settings));
-			if (result.error !== null) {
-				errors.push(
-					m.notifications_saved_failed({
-						provider: getNotificationProviderDefinition(provider).label(),
-						error: extractApiErrorMessage(result.error)
-					})
-				);
-				continue;
+		try {
+			for (const provider of changedProviders) {
+				const submitted = $state.snapshot(providerValues[provider]);
+				const settings = notificationProviderFormValuesToSettings(provider, submitted);
+				const result = await tryCatch(notificationService.updateSettings(settings));
+				if (result.error !== null) {
+					errors.push(
+						m.notifications_saved_failed({
+							provider: getNotificationProviderDefinition(provider).label(),
+							error: extractApiErrorMessage(result.error)
+						})
+					);
+					continue;
+				}
+				savedSettings = { ...savedSettings, [provider]: result.data };
+				providerBaselines = updateNotificationProviderFormState(providerBaselines, provider, submitted);
 			}
-			savedSettings = { ...savedSettings, [provider]: result.data };
-			providerBaselines = updateNotificationProviderFormState(providerBaselines, provider, providerValues[provider]);
+		} finally {
+			isLoading = false;
 		}
-		isLoading = false;
 
 		if (errors.length === 0) {
 			hasSaved = true;

@@ -64,6 +64,7 @@ filegroup(
             ".svelte-kit/**",
             "build/**",
             "messages/*.json",
+            "src/lib/components/settings/docker/daemon-config.test.ts",
             "src/lib/paraglide/**",
             "src/lib/rosetta/shell.test.ts",
             "project.inlang/cache/**",
@@ -163,6 +164,79 @@ js_test(
         ":shell_typecheck",
     ],
     entry_point = ":shell_test.mjs",
+    node_options = ["--test"],
+)
+
+ts_project(
+    name = "daemon_config_typecheck",
+    testonly = True,
+    srcs = [
+        "src/lib/components/settings/docker/daemon-config.test.ts",
+        "src/lib/rosetta/bridge.ts",
+        ":gen",
+    ],
+    no_emit = True,
+    tsconfig = {
+        "compilerOptions": {
+            "lib": [
+                "ES2020",
+                "DOM",
+                "DOM.Iterable",
+            ],
+            "module": "ESNext",
+            "moduleResolution": "bundler",
+            "noEmit": True,
+            "noUncheckedIndexedAccess": True,
+            "skipLibCheck": True,
+            "strict": True,
+            "target": "ES2020",
+            "verbatimModuleSyntax": True,
+        },
+    },
+    validate = False,
+    deps = [
+        ":node_modules/@asl/grpcjsb",
+        ":node_modules/@protobuf-ts/runtime",
+        ":node_modules/@protobuf-ts/runtime-rpc",
+        ":node_modules/@types/node",
+        ":node_modules/svelte",
+    ],
+)
+
+esbuild(
+    name = "daemon_config_test_bundle",
+    testonly = True,
+    srcs = [
+        "src/lib/components/settings/docker/daemon-config.test.ts",
+        "src/lib/rosetta/bridge.ts",
+        ":gen",
+    ],
+    entry_point = "src/lib/components/settings/docker/daemon-config.test.ts",
+    external = [
+        "svelte",
+        "svelte/*",
+    ],
+    format = "esm",
+    output = "daemon_config_test.mjs",
+    platform = "node",
+    sourcemap = False,
+    target = "node22",
+    visibility = ["//visibility:private"],
+    deps = [
+        ":node_modules/@asl/grpcjsb",
+        ":node_modules/@protobuf-ts/runtime",
+        ":node_modules/@protobuf-ts/runtime-rpc",
+    ],
+)
+
+js_test(
+    name = "daemon_config_test",
+    data = [
+        "src/lib/components/settings/docker/daemon-config.svelte.ts",
+        ":daemon_config_typecheck",
+        ":node_modules/svelte",
+    ],
+    entry_point = ":daemon_config_test.mjs",
     node_options = ["--test"],
 )
 

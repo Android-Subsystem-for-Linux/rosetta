@@ -38,6 +38,8 @@ export class DockerDaemonState {
 	});
 
 	private saved = $state.raw<RosettaDaemonConfig | null>(null);
+	private configEpoch = 0;
+	private activeLoad = 0;
 
 	newMirror = $state('');
 	newInsecure = $state('');
@@ -51,20 +53,27 @@ export class DockerDaemonState {
 	);
 
 	async loadAll(): Promise<void> {
-		if (!this.bridgeAvailable) return;
+		if (!this.bridgeAvailable || this.saving) return;
+		const loadToken = ++this.activeLoad;
+		const epoch = ++this.configEpoch;
 		this.loading = true;
 		try {
 			const [st, cfg] = await Promise.all([getRosettaEngineStatus(), getRosettaDaemonConfig()]);
+			if (epoch !== this.configEpoch) return;
 			this.status = st;
 			this.config = cfg;
-			this.saved = $state.snapshot(cfg);
+			this.saved = $state.snapshot(this.config);
 			if (cfg.registryMirrors.length > 0 && this.probeTarget === DEFAULT_PROBE_TARGET) {
 				this.probeTarget = cfg.registryMirrors[0] ?? this.probeTarget;
 			}
 		} catch (err) {
-			toast.error(err instanceof Error ? err.message : m.rosetta_load_failed());
+			if (epoch === this.configEpoch) {
+				toast.error(err instanceof Error ? err.message : m.rosetta_load_failed());
+			}
 		} finally {
-			this.loading = false;
+			if (loadToken === this.activeLoad) {
+				this.loading = false;
+			}
 		}
 	}
 
@@ -111,14 +120,16 @@ export class DockerDaemonState {
 	}
 
 	async save(): Promise<{ ipChanged: boolean }> {
-		if (!this.bridgeAvailable || !this.saved || !this.hasChanges) {
+		if (this.saving || !this.bridgeAvailable || !this.saved || !this.hasChanges) {
 			return { ipChanged: false };
 		}
 		this.saving = true;
+		this.configEpoch += 1;
+		const snapshot = $state.snapshot(this.config);
+		const ipChanged = normalizeIp(snapshot.ip) !== normalizeIp(this.saved.ip);
 		try {
-			const ipChanged = normalizeIp(this.config.ip) !== normalizeIp(this.saved.ip);
-			await updateRosettaDaemonConfig(this.config);
-			this.saved = $state.snapshot(this.config);
+			await updateRosettaDaemonConfig(snapshot);
+			this.saved = snapshot;
 			return { ipChanged };
 		} finally {
 			this.saving = false;
