@@ -13,7 +13,7 @@ use crate::abi::{
 };
 use asl_abi_shim::{
     EXECUTION_SEG_CS, EXECUTION_SEG_DS, EXECUTION_SEG_ES, EXECUTION_SEG_FS, EXECUTION_SEG_GS,
-    EXECUTION_SEG_SS, ExecutionFloatingPoint, ExecutionRegisters,
+    EXECUTION_SEG_SS, ExecutionFloatingPoint, ExecutionRegisters, decode_segment_load,
 };
 use core::{mem::size_of, ptr};
 
@@ -305,6 +305,16 @@ pub fn state_to_arm64_context(state: &Arm64EcThreadState, teb: u64, out: &mut Ar
     out.sp = g[4]; // RSP
     out.pc = state.registers.pc;
     out.v[..16].copy_from_slice(&state.registers.vectors[..16]);
+}
+
+/// 处理 64 位 ARM64EC 的 `ExecutionExit::SegmentLoad`（如 `mov %eax, %es/%ds/%gs`）：
+/// 记录新段选择子并始终保持 `segments.gs` 指向当前线程 TEB（绝不清零）。
+pub fn apply_arm64ec_segment_load(state: &mut Arm64EcThreadState, detail: u64, teb: u64) {
+    let (seg, sel) = decode_segment_load(detail);
+    if let Some(slot) = state.segments.selectors.get_mut(usize::from(seg)) {
+        *slot = sel;
+    }
+    state.segments.gs = teb;
 }
 
 /// 当故障恰落在 `ExitFunctionEC` 受保护访存窗口内时，从实时 `native_ctx` 重建 `state.registers`。

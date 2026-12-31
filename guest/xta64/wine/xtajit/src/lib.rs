@@ -214,6 +214,12 @@ unsafe fn handle_segment_load(
         let rollback =
             wow64_ss_fault_rollback(next_pc, state.registers.gpr[4] as u32, &prev[..count]);
         state.registers.gpr[4] = u64::from(rollback.rollback_esp);
+        // `shim`（`runtime/execution.rs:357`）退出前已把 `selectors[SS]` 覆写为非法选择子，
+        // 须恢复故障前 `*ctx` 中的合法 `seg_ss`（如 `0x2b`），避免 Wine `dlls/wow64/syscall.c:242`
+        // 误判 16 位栈而访问 `SystemReserved1[0] == 0` 引发无限嵌套 `SIGSEGV`。
+        // SAFETY: `cpu` 指向当前线程有效的 `WOW64_CPURESERVED`，其后紧邻合法 `WOW64_CONTEXT`。
+        state.segments.selectors[EXECUTION_SEG_SS as usize] =
+            unsafe { (*cpu_context(cpu)).seg_ss as u16 };
         let mut rec = ExceptionRecord::default();
         rec.exception_code = STATUS_ACCESS_VIOLATION;
         rec.exception_address = rollback.fault_eip as usize as *mut c_void;
@@ -233,6 +239,10 @@ unsafe fn handle_segment_load(
         return;
     }
     state.segments.selectors[seg as usize] = sel;
+    if seg == EXECUTION_SEG_SS {
+        // SAFETY: 同步最新合法 `SS` 选择子至 `WOW64_CONTEXT`，确保后续拒绝非法 `SS` 时回退值准确。
+        unsafe { (*cpu_context(cpu)).seg_ss = u32::from(sel) };
+    }
     if seg == EXECUTION_SEG_FS {
         // SAFETY: 当前线程 TEB 与 `Wow64ThreadState` 有效。
         unsafe { sync_fs_base(state, u32::from(sel)) };

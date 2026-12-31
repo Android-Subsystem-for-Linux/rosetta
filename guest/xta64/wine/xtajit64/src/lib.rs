@@ -19,12 +19,12 @@ use xta64_wine::{
         TEB_CHPE_V2_OFFSET, TEB_PEB_OFFSET,
     },
     convert::{
-        arm64_exit_fault_to_state, export_amd64_xstate, import_amd64_xstate,
-        is_processor_feature_present, load_arm64ec_entry_context, state_to_arm64_context,
-        state_to_context_amd64, update_processor_information,
+        apply_arm64ec_segment_load, arm64_exit_fault_to_state, export_amd64_xstate,
+        import_amd64_xstate, is_processor_feature_present, load_arm64ec_entry_context,
+        state_to_arm64_context, state_to_context_amd64, update_processor_information,
     },
     env,
-    exception::{Arm64EcColdAction, arm64ec_cold_exit_action},
+    exception::{Arm64EcColdAction, Arm64EcExceptionDesc, arm64ec_cold_exit_action},
     ffi, pe, xta64,
 };
 
@@ -145,6 +145,44 @@ extern "C" fn arm64ec_yield_via_ntcontinue(state: *const Arm64EcThreadState) -> 
     }
 }
 
+unsafe fn raise_arm64ec_exception(
+    state: *mut Arm64EcThreadState,
+    chpe: *mut ChpeV2CpuAreaInfo,
+    debug_pc: u64,
+    seh_pc: u64,
+    rec_pc: u64,
+    desc: Arm64EcExceptionDesc,
+) -> ! {
+    // SAFETY: `(*state)` 保留 `seh_pc`（供 `ResetToConsistentState` 无损导出给 VEH/SEH），
+    // `ctx.rip` 填 `debug_pc`（供 `NtRaiseException -> send_debug_event`/`DBG_CONTINUE`）。
+    // 对全部 `first_chance` 保持 `InSimulation = 1`：调试器 `DBG_CONTINUE` 经 `NtContinue ->
+    // usr2_handler -> BeginSimulation` 从 `debug_pc` 续跑；`DBG_EXCEPTION_NOT_HANDLED` 或无调试器
+    // 经 `prepare_exception_arm64ec -> ResetToConsistentState` 完整导出 `EFLAGS.DF`/x87/YMM 与 `seh_pc`。
+    unsafe {
+        let mut rec = ExceptionRecord::default();
+        rec.exception_code = desc.code;
+        rec.exception_flags = desc.flags;
+        rec.exception_address = rec_pc as usize as *mut c_void;
+        rec.number_parameters = desc.num_params;
+        rec.exception_information[0] = desc.params[0];
+        rec.exception_information[1] = desc.params[1];
+
+        (*state).registers.pc = seh_pc;
+        let mut ctx = ContextAmd64::default();
+        state_to_context_amd64(&*state, &mut ctx);
+        ctx.rip = debug_pc;
+        if desc.first_chance {
+            ffi::NtRaiseException(ptr::addr_of!(rec).cast(), ptr::addr_of!(ctx).cast(), 1);
+            (*chpe).in_simulation.store(0, Ordering::Release);
+        } else {
+            (*chpe).in_simulation.store(0, Ordering::Release);
+            ffi::NtRaiseException(ptr::addr_of!(rec).cast(), ptr::addr_of!(ctx).cast(), 0);
+        }
+        ffi::RtlRaiseException(ptr::addr_of!(rec).cast());
+        core::arch::asm!("brk #0xf005", options(noreturn, nostack));
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn arm64ec_handle_cold_exit(
     state: *mut Arm64EcThreadState,
@@ -163,6 +201,11 @@ extern "C" fn arm64ec_handle_cold_exit(
             (*chpe).in_simulation.store(0, Ordering::Release);
             ffi::NtContinue(ptr::addr_of!(ctx).cast(), 0);
             core::arch::asm!("brk #0xf004", options(noreturn, nostack));
+        }
+
+        if exit_raw == ExecutionExit::SegmentLoad as u64 {
+            apply_arm64ec_segment_load(&mut *state, detail, xta64::current_teb() as u64);
+            reenter_packed(state, (*chpe).emulator_stack_base);
         }
 
         if exit_raw == ExecutionExit::Syscall as u64
@@ -190,36 +233,7 @@ extern "C" fn arm64ec_handle_cold_exit(
                 seh_pc,
                 rec_pc,
                 desc,
-            } => {
-                let mut rec = ExceptionRecord::default();
-                rec.exception_code = desc.code;
-                rec.exception_flags = desc.flags;
-                rec.exception_address = rec_pc as usize as *mut c_void;
-                rec.number_parameters = desc.num_params;
-                rec.exception_information[0] = desc.params[0];
-                rec.exception_information[1] = desc.params[1];
-
-                // `(*state)` 保留 `seh_pc`（供 `ResetToConsistentState` 无损导出给 VEH/SEH），
-                // `ctx.rip` 填 `debug_pc`（供 `NtRaiseException -> send_debug_event`/`DBG_CONTINUE`）。
-                // 对全部 `first_chance` 保持 `InSimulation = 1`：若调试器 `DBG_CONTINUE` 则经
-                // `NtContinue -> usr2_handler -> BeginSimulation` 从 `debug_pc` 续跑；若
-                // `DBG_EXCEPTION_NOT_HANDLED` 或无调试器（含伪造 `PEB.BeingDebugged` 用例），
-                // 则经 `prepare_exception_arm64ec -> ResetToConsistentState` 完整导出
-                // `EFLAGS.DF (0x400)`/x87/YMM 与 `seh_pc` 并清零 `InSimulation`。
-                (*state).registers.pc = seh_pc;
-                let mut ctx = ContextAmd64::default();
-                state_to_context_amd64(&*state, &mut ctx);
-                ctx.rip = debug_pc;
-                if desc.first_chance {
-                    ffi::NtRaiseException(ptr::addr_of!(rec).cast(), ptr::addr_of!(ctx).cast(), 1);
-                    (*chpe).in_simulation.store(0, Ordering::Release);
-                } else {
-                    (*chpe).in_simulation.store(0, Ordering::Release);
-                    ffi::NtRaiseException(ptr::addr_of!(rec).cast(), ptr::addr_of!(ctx).cast(), 0);
-                }
-                ffi::RtlRaiseException(ptr::addr_of!(rec).cast());
-                core::arch::asm!("brk #0xf005", options(noreturn, nostack));
-            }
+            } => raise_arm64ec_exception(state, chpe, debug_pc, seh_pc, rec_pc, desc),
         }
     }
 }

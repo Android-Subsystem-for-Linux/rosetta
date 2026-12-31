@@ -31,6 +31,7 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
 #[cfg(test)]
 mod tests {
     use super::{abi::*, convert::*};
+    use asl_abi_shim::{EXECUTION_SEG_ES, EXECUTION_SEG_GS, encode_segment_load};
     use core::mem::size_of;
 
     #[test]
@@ -220,6 +221,22 @@ mod tests {
         context_amd64_to_state(&wrong_arch, &mut state);
         assert_eq!(state.registers.gpr[0], 0x9999);
         assert_eq!(state.registers.pc, 0x1400_0000);
+    }
+
+    #[test]
+    fn arm64ec_segment_load_updates_selector_and_preserves_teb_gs() {
+        let mut state = Arm64EcThreadState::default();
+        let teb = 0x0000_7ffe_1000u64;
+        state.init(teb, 0);
+        state.segments.selectors[EXECUTION_SEG_ES as usize] = 0x2b;
+        state.segments.selectors[EXECUTION_SEG_GS as usize] = 0x2b;
+
+        apply_arm64ec_segment_load(&mut state, encode_segment_load(EXECUTION_SEG_ES, 0), teb);
+        apply_arm64ec_segment_load(&mut state, encode_segment_load(EXECUTION_SEG_GS, 0), teb);
+        apply_arm64ec_segment_load(&mut state, encode_segment_load(7, 0x1234), teb);
+        assert_eq!(state.segments.selectors[EXECUTION_SEG_ES as usize], 0);
+        assert_eq!(state.segments.selectors[EXECUTION_SEG_GS as usize], 0);
+        assert_eq!(state.segments.gs, teb);
     }
 
     #[test]
