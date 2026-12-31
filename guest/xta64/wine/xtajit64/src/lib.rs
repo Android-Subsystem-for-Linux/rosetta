@@ -223,6 +223,7 @@ extern "C" fn arm64ec_handle_cold_exit(
             (*state).registers.pc,
             (*state).registers.gpr[0],
             (*state).registers.gpr[1],
+            (*state).floating_point.status,
         ) {
             Arm64EcColdAction::ResumeAt(next_pc) => {
                 (*state).registers.pc = next_pc;

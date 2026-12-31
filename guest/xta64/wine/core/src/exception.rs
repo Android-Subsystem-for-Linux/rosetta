@@ -34,7 +34,12 @@ pub struct Wow64ExceptionPlan {
 
 /// 按 Wine 11.16 `Wow64RaiseException(int code, EXCEPTION_RECORD *rec)` 协议构造 32 位异常投递计划。
 #[inline]
-pub const fn wow64_exception_plan(exit: ExecutionExit, detail: u64, pc: u32) -> Wow64ExceptionPlan {
+pub const fn wow64_exception_plan(
+    exit: ExecutionExit,
+    detail: u64,
+    pc: u32,
+    fp_status: u64,
+) -> Wow64ExceptionPlan {
     match exit {
         ExecutionExit::DivideError => Wow64ExceptionPlan {
             code: 0x00,
@@ -79,7 +84,7 @@ pub const fn wow64_exception_plan(exit: ExecutionExit, detail: u64, pc: u32) -> 
         ExecutionExit::FloatingPoint => Wow64ExceptionPlan {
             code: WOW64_RAISE_USE_RECORD,
             eip: pc,
-            ntstatus: linux_fpe_to_ntstatus(detail),
+            ntstatus: linux_fpe_to_ntstatus(detail, fp_status),
         },
         ExecutionExit::GeneralProtection => Wow64ExceptionPlan {
             code: 0x0d,
@@ -290,6 +295,7 @@ pub const fn arm64ec_cold_exit_action(
     pc: u64,
     rax: u64,
     rcx: u64,
+    fp_status: u64,
 ) -> Arm64EcColdAction {
     if exit_raw == ExecutionExit::Breakpoint as u64 {
         // 1 字节 `0xCC`（`shim` 已推进至 `orig + 1`）：调试器见 `orig + 1`（直接 `DBG_CONTINUE` 续行），
@@ -324,7 +330,7 @@ pub const fn arm64ec_cold_exit_action(
         return uniform_raise(
             pc,
             Arm64EcExceptionDesc {
-                code: linux_fpe_to_ntstatus(detail),
+                code: linux_fpe_to_ntstatus(detail, fp_status),
                 flags: 0,
                 num_params: 0,
                 params: [0, 0],
@@ -360,241 +366,5 @@ pub const fn arm64ec_cold_exit_action(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::abi::STATUS_FLOAT_DIVIDE_BY_ZERO;
-
-    const fn plan(code: i32, eip: u32, ntstatus: i32) -> Wow64ExceptionPlan {
-        Wow64ExceptionPlan {
-            code,
-            eip,
-            ntstatus,
-        }
-    }
-
-    #[test]
-    fn wow64_exception_plan_core_faults_and_breakpoints() {
-        assert_eq!(
-            wow64_exception_plan(ExecutionExit::DivideError, 0, 0x0040_1000),
-            plan(0x00, 0x0040_1000, 0)
-        );
-        // `0xCC` 断点：保持 `pc = int3_pc + 1` 交由 Wine `case 0x03:` + `WOW64_CPUFLAGS_SOFTWARE` 减 1。
-        assert_eq!(
-            wow64_exception_plan(ExecutionExit::Breakpoint, 0, 0x0038_0001),
-            plan(0x03, 0x0038_0001, 0)
-        );
-        // 2 字节 `CD 03`：`eip` 推进至 `pc + 2`，经 Wine `-1` 对齐到 `pc + 1`。
-        assert_eq!(
-            wow64_exception_plan(ExecutionExit::Interrupt, 0x03 | (2 << 8), 0x0038_0000),
-            plan(0x03, 0x0038_0002, 0)
-        );
-        assert_eq!(
-            wow64_exception_plan(ExecutionExit::GeneralProtection, 0, 0x0038_0060),
-            plan(0x0d, 0x0038_0060, 0)
-        );
-        assert_eq!(
-            wow64_exception_plan(ExecutionExit::Unsupported, 0, 0x0038_0070),
-            plan(0x06, 0x0038_0070, 0)
-        );
-    }
-
-    #[test]
-    fn wow64_exception_plan_interrupts_and_fpe() {
-        // `INT 0x2d` / `INT 0x29` / 非法 `INT 0xff` 直接传向量号。
-        assert_eq!(
-            wow64_exception_plan(ExecutionExit::Interrupt, 0x2d | (2 << 8), 0x0038_001a),
-            plan(0x2d, 0x0038_001a, 0)
-        );
-        assert_eq!(
-            wow64_exception_plan(ExecutionExit::Interrupt, 0x29 | (2 << 8), 0x0038_0020),
-            plan(0x29, 0x0038_0020, 0)
-        );
-        assert_eq!(
-            wow64_exception_plan(ExecutionExit::Interrupt, 0xff | (2 << 8), 0x0038_0030),
-            plan(0xff, 0x0038_0030, 0)
-        );
-        // `INT 0x2c` 与浮点异常传 `-1` 走自定义 `EXCEPTION_RECORD`。
-        assert_eq!(
-            wow64_exception_plan(ExecutionExit::Interrupt, 0x2c | (2 << 8), 0x0038_0040),
-            plan(
-                WOW64_RAISE_USE_RECORD,
-                0x0038_0040,
-                STATUS_ASSERTION_FAILURE
-            )
-        );
-        assert_eq!(
-            wow64_exception_plan(ExecutionExit::FloatingPoint, 3, 0x0038_0050),
-            plan(
-                WOW64_RAISE_USE_RECORD,
-                0x0038_0050,
-                STATUS_FLOAT_DIVIDE_BY_ZERO
-            )
-        );
-    }
-
-    #[test]
-    fn arm64ec_cold_exit_splits_debug_and_seh_pc_for_breakpoints_and_int2d() {
-        let int2d = 0x2du64 | (2 << 8);
-        // RAX ∈ {1, 3, 4, 5} 静默跳过 3 字节。
-        for service in [1u64, 3, 4, 5] {
-            assert_eq!(
-                arm64ec_cold_exit_action(
-                    ExecutionExit::Interrupt as u64,
-                    int2d,
-                    0x004c_8b88_002d,
-                    service,
-                    0,
-                ),
-                Arm64EcColdAction::ResumeAt(0x004c_8b88_0030)
-            );
-        }
-        // RAX ∉ {1, 3, 4, 5}：调试器见 `0x30`，VEH/SEH 见 `0x2f`。
-        for service in [0u64, 2, 6, 0xb8b8_b8b8] {
-            assert_eq!(
-                arm64ec_cold_exit_action(
-                    ExecutionExit::Interrupt as u64,
-                    int2d,
-                    0x004c_8b88_002d,
-                    service,
-                    0,
-                ),
-                Arm64EcColdAction::Raise {
-                    debug_pc: 0x004c_8b88_0030,
-                    seh_pc: 0x004c_8b88_002f,
-                    rec_pc: 0x004c_8b88_0030,
-                    desc: Arm64EcExceptionDesc {
-                        code: STATUS_BREAKPOINT,
-                        flags: 0,
-                        num_params: 1,
-                        params: [service, 0],
-                        first_chance: true,
-                    },
-                }
-            );
-        }
-        // 1 字节 `0xCC` 与 2 字节 `CD 03` 断点：调试器见指令末尾，VEH/SEH 见末尾 - 1。
-        let bp_desc = Arm64EcExceptionDesc {
-            code: STATUS_BREAKPOINT,
-            flags: 0,
-            num_params: 1,
-            params: [0, 0],
-            first_chance: true,
-        };
-        assert_eq!(
-            arm64ec_cold_exit_action(ExecutionExit::Breakpoint as u64, 0, 0x1400_2001, 0, 0),
-            Arm64EcColdAction::Raise {
-                debug_pc: 0x1400_2001,
-                seh_pc: 0x1400_2000,
-                rec_pc: 0x1400_2000,
-                desc: bp_desc,
-            }
-        );
-        assert_eq!(
-            arm64ec_cold_exit_action(
-                ExecutionExit::Interrupt as u64,
-                0x03 | (2 << 8),
-                0x1400_2000,
-                0,
-                0,
-            ),
-            Arm64EcColdAction::Raise {
-                debug_pc: 0x1400_2002,
-                seh_pc: 0x1400_2001,
-                rec_pc: 0x1400_2001,
-                desc: bp_desc,
-            }
-        );
-    }
-
-    #[test]
-    fn arm64ec_cold_exit_handles_fastfail_invalid_int_and_faults() {
-        // INT 0x29 (__fastfail)：不可继续、second-chance、参数为 RCX。
-        assert_eq!(
-            arm64ec_cold_exit_action(
-                ExecutionExit::Interrupt as u64,
-                0x29 | (2 << 8),
-                0x1400_1000,
-                0,
-                5,
-            ),
-            uniform_raise(
-                0x1400_1000,
-                Arm64EcExceptionDesc {
-                    code: STATUS_STACK_BUFFER_OVERRUN,
-                    flags: EXCEPTION_NONCONTINUABLE,
-                    num_params: 1,
-                    params: [5, 0],
-                    first_chance: false,
-                },
-            )
-        );
-        // 非法用户态 `INT 0xff`：`STATUS_ACCESS_VIOLATION` + `[0, u64::MAX]`。
-        assert_eq!(
-            arm64ec_cold_exit_action(
-                ExecutionExit::Interrupt as u64,
-                0xff | (2 << 8),
-                0x1400_3000,
-                0,
-                0,
-            ),
-            uniform_raise(
-                0x1400_3000,
-                Arm64EcExceptionDesc {
-                    code: STATUS_ACCESS_VIOLATION,
-                    flags: 0,
-                    num_params: 2,
-                    params: [0, u64::MAX],
-                    first_chance: true,
-                },
-            )
-        );
-    }
-
-    #[test]
-    fn wow64_ss_fault_rollback_distinguishes_pop_ss_and_mov_ss() {
-        assert!(is_invalid_wow64_ss_selector(0x00, 0x23));
-        assert!(is_invalid_wow64_ss_selector(0x03, 0x23));
-        assert!(is_invalid_wow64_ss_selector(0x23, 0x23));
-        assert!(is_invalid_wow64_ss_selector(0x20, 0x23));
-        assert!(!is_invalid_wow64_ss_selector(0x2b, 0x23));
-
-        // `exceptions[19]`：`push %cs (0x0e); pop %ss (0x17)` -> 回退 1 B EIP 与 4 B ESP。
-        assert_eq!(
-            wow64_ss_fault_rollback(0x0038_0002, 0x0019_ff00, &[0x0e, 0x17]),
-            Wow64SegmentFaultRollback {
-                fault_eip: 0x0038_0001,
-                rollback_esp: 0x0019_fefc,
-            }
-        );
-        // `data16 pop %ss (66 17)` -> 回退 2 B EIP 与 2 B ESP。
-        assert_eq!(
-            wow64_ss_fault_rollback(0x0038_0004, 0x0019_ff00, &[0x90, 0x66, 0x17]),
-            Wow64SegmentFaultRollback {
-                fault_eip: 0x0038_0002,
-                rollback_esp: 0x0019_fefe,
-            }
-        );
-        // `mov ss, [edi] (8e 17)` 与 `mov ss, [eax + 0x17] (8e 50 17)`：绝不误回退 ESP。
-        assert_eq!(
-            wow64_ss_fault_rollback(0x0038_0012, 0x0019_ff00, &[0x90, 0x8e, 0x17]),
-            Wow64SegmentFaultRollback {
-                fault_eip: 0x0038_0010,
-                rollback_esp: 0x0019_ff00,
-            }
-        );
-        assert_eq!(
-            wow64_ss_fault_rollback(0x0038_0013, 0x0019_ff00, &[0x8e, 0x50, 0x17]),
-            Wow64SegmentFaultRollback {
-                fault_eip: 0x0038_0010,
-                rollback_esp: 0x0019_ff00,
-            }
-        );
-        assert_eq!(
-            wow64_ss_fault_rollback(0x0038_0012, 0x0019_ff00, &[0x8e, 0xd0]),
-            Wow64SegmentFaultRollback {
-                fault_eip: 0x0038_0010,
-                rollback_esp: 0x0019_ff00,
-            }
-        );
-    }
-}
+#[path = "exception_tests.rs"]
+mod tests;

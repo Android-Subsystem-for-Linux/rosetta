@@ -397,7 +397,12 @@ pub extern "system" fn BTCpuSimulate() {
                     } else if vector == 0x2e && state.registers.pc == unxcode {
                         handle_bop_or_unix_call(state, cpu, entry_ctx_ptr, true);
                     } else {
-                        let plan = wow64_exception_plan(event.exit, event.detail, pc);
+                        let plan = wow64_exception_plan(
+                            event.exit,
+                            event.detail,
+                            pc,
+                            state.floating_point.status,
+                        );
                         raise_wow64_exception(state, cpu, entry_ctx_ptr, plan);
                     }
                 }
@@ -407,7 +412,12 @@ pub extern "system" fn BTCpuSimulate() {
                 | ExecutionExit::GeneralProtection
                 | ExecutionExit::Unsupported
                 | ExecutionExit::Syscall => {
-                    let plan = wow64_exception_plan(event.exit, event.detail, pc);
+                    let plan = wow64_exception_plan(
+                        event.exit,
+                        event.detail,
+                        pc,
+                        state.floating_point.status,
+                    );
                     raise_wow64_exception(state, cpu, entry_ctx_ptr, plan);
                 }
             }

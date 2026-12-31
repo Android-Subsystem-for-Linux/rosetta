@@ -18,11 +18,11 @@ use asl_abi_shim::{
 use core::{mem::size_of, ptr};
 
 const LINUX_FPE_INTDIV: u64 = 1;
-const LINUX_FPE_FLTDIV: u64 = 3;
+pub(crate) const LINUX_FPE_FLTDIV: u64 = 3;
 const LINUX_FPE_FLTOVF: u64 = 4;
 const LINUX_FPE_FLTUND: u64 = 5;
 const LINUX_FPE_FLTRES: u64 = 6;
-const LINUX_FPE_FLTINV: u64 = 7;
+pub(crate) const LINUX_FPE_FLTINV: u64 = 7;
 const LINUX_FPE_FLTSUB: u64 = 8;
 
 /// x64 `RFLAGS`（CF=0, ZF=6, SF=7, OF=11）-> ARM64 `CPSR/NZCV`（N=31, Z=30, C=29, V=28）。
@@ -458,15 +458,26 @@ pub fn wow64_fpu_to_state(ctx: &Wow64Context, state: &mut Wow64ThreadState) {
     }
 }
 
-/// 将 Linux `FPE_*` `si_code` 映射为 Win32 `STATUS_FLOAT_*`。
+const X87_FCW_IM: u16 = 0x0001;
+const X87_FSW_IE_SF: u16 = 0x0041;
+
+/// 将 Linux `FPE_*` `si_code` 与打包 x87 状态（低 16 位 FCW、次低 16 位 FSW）映射为 Win32 `STATUS_FLOAT_*`。
+///
+/// 对齐 Wine 11.16 `signal_i386.c:1782-1790` / `signal_x86_64.c:2450`：当 `FPE_FLTINV` 由未屏蔽
+/// x87 栈溢出/下溢触发（`FCW.IM == 0` 且 `FSW.IE | FSW.SF` 同时置位）时回报 `STATUS_FLOAT_STACK_CHECK`。
 #[inline]
-pub const fn linux_fpe_to_ntstatus(si_code: u64) -> i32 {
+pub const fn linux_fpe_to_ntstatus(si_code: u64, fp_status: u64) -> i32 {
+    let fcw = fp_status as u16;
+    let fsw = (fp_status >> 16) as u16;
     match si_code {
         LINUX_FPE_INTDIV => STATUS_INTEGER_DIVIDE_BY_ZERO,
         LINUX_FPE_FLTDIV => STATUS_FLOAT_DIVIDE_BY_ZERO,
         LINUX_FPE_FLTOVF => STATUS_FLOAT_OVERFLOW,
         LINUX_FPE_FLTUND => STATUS_FLOAT_UNDERFLOW,
         LINUX_FPE_FLTRES => STATUS_FLOAT_INEXACT_RESULT,
+        LINUX_FPE_FLTINV if (fcw & X87_FCW_IM) == 0 && (fsw & X87_FSW_IE_SF) == X87_FSW_IE_SF => {
+            STATUS_FLOAT_STACK_CHECK
+        }
         LINUX_FPE_FLTINV => STATUS_FLOAT_INVALID_OPERATION,
         LINUX_FPE_FLTSUB => STATUS_FLOAT_STACK_CHECK,
         _ => STATUS_FLOAT_DENORMAL_OPERAND,
