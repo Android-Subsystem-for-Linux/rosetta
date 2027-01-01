@@ -4,6 +4,7 @@ go_library(
     name = "proxy",
     srcs = [
         "asset_files.go",
+        "power_supply.go",
         "proxy.go",
         "usb_host.go",
     ],

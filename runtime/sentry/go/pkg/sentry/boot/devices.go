@@ -11,6 +11,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/bluetooth"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/internal/hostdev"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/powersupply"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/usb"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/v4l2"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/vinput"
@@ -38,6 +39,7 @@ type kernelDeviceSet struct {
 	tpm                *vtpm.Device
 	bt                 *bluetooth.Stack
 	usb                *usb.Hub
+	power              *powersupply.Hub
 	inferenceSocket    string
 	ensureInference    hostdev.EnsureHostFunc
 	inference          *inferenceSession
@@ -48,8 +50,12 @@ func (d *kernelDeviceSet) virtgpuEnabled() bool {
 	return d.gpu != nil
 }
 
-func (d *kernelDeviceSet) hasSysfsOrUdev() bool {
+func (d *kernelDeviceSet) requiresUdev() bool {
 	return d.virtgpuEnabled() || len(d.v4l2Nodes) > 0 || d.tpm != nil || d.bt != nil || d.usb != nil
+}
+
+func (d *kernelDeviceSet) hasOptionalPowerUdev() bool {
+	return d.power != nil && d.power.HasSupplies()
 }
 
 // parseBoolAnnotation parses an optional strict "true"/"false" OCI annotation.
@@ -83,6 +89,14 @@ func (r *Runtime) USBHub() *usb.Hub {
 		return nil
 	}
 	return r.devices.usb
+}
+
+// PowerSupplyHub returns the container's virtual power_supply Hub.
+func (r *Runtime) PowerSupplyHub() *powersupply.Hub {
+	if r == nil {
+		return nil
+	}
+	return r.devices.power
 }
 
 func installDevices(k *kernel.Kernel, opts kernelOptions, runtimeOpts RuntimeOptions) (kernelDeviceSet, error) {
@@ -160,6 +174,7 @@ func installDevices(k *kernel.Kernel, opts kernelOptions, runtimeOpts RuntimeOpt
 	if opts.usbEnabled {
 		out.usb = usb.NewHub(k, runtimeOpts.USBHost, runtimeOpts.InitialUSBDevices)
 	}
+	out.power = powersupply.NewHub(k, runtimeOpts.InitialPowerSupply)
 
 	ok = true
 	return out, nil
@@ -243,7 +258,29 @@ func (d *kernelDeviceSet) removeUSBMountNamespace(mns *vfs.MountNamespace) {
 	}
 }
 
+func (d *kernelDeviceSet) startPowerSupply(creds *auth.Credentials, mns *vfs.MountNamespace) {
+	if d.power != nil {
+		d.power.Start(creds, mns)
+	}
+}
+
+func (d *kernelDeviceSet) addPowerSupplyMountNamespace(mns *vfs.MountNamespace) {
+	if d.power != nil {
+		d.power.AddMountNamespace(mns)
+	}
+}
+
+func (d *kernelDeviceSet) removePowerSupplyMountNamespace(mns *vfs.MountNamespace) {
+	if d.power != nil {
+		d.power.RemoveMountNamespace(mns)
+	}
+}
+
 func (d *kernelDeviceSet) close(k *kernel.Kernel) {
+	if d.power != nil {
+		d.power.Close()
+		d.power = nil
+	}
 	if d.usb != nil {
 		d.usb.Close()
 		d.usb = nil
@@ -271,7 +308,7 @@ func (d *kernelDeviceSet) close(k *kernel.Kernel) {
 }
 
 func (d *kernelDeviceSet) buildCustomSysfs() *sys.CustomSysfs {
-	if !d.hasSysfsOrUdev() {
+	if !d.requiresUdev() && d.power == nil {
 		return nil
 	}
 	custom := &sys.CustomSysfs{}
@@ -290,6 +327,9 @@ func (d *kernelDeviceSet) buildCustomSysfs() *sys.CustomSysfs {
 	}
 	if d.usb != nil {
 		d.usb.PopulateSysfs(custom)
+	}
+	if d.power != nil {
+		d.power.PopulateSysfs(custom)
 	}
 	return custom
 }
@@ -324,6 +364,9 @@ func (d *kernelDeviceSet) udevEntries() map[string]string {
 	}
 	if d.usb != nil {
 		maps.Copy(entries, d.usb.UdevEntries())
+	}
+	if d.power != nil {
+		maps.Copy(entries, d.power.UdevEntries())
 	}
 	return entries
 }

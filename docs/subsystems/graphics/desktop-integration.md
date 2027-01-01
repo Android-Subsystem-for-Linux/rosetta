@@ -89,6 +89,7 @@ Sentry `virtgpu` 与宿主 `KmsServer` 共同暴露这套 Atomic KMS 平台设�
    - 当设置了 `ASL_SESSION_USER` 时，通过 `setpriv --reuid --regid --init-groups` 降权启动桌面会话；搭配 `--label dev.asl.allow-suid=true` 即可在容器内使用免密 `sudo`。
 
 - **无 systemd 边界**：`--session-broker` 只提供 DRM 与输入会话必需的最小 `login1` 接口，不模拟完整的 systemd 服务管理。
+- **电源与 `UPower` 集成**：桌面内 `org.freedesktop.UPower` 经容器 system D-Bus 按需激活，直接读取 Sentry 默认暴露的 `/sys/class/power_supply/{AC,BAT0,hid-bat-*}` 与 `/run/udev/data/+power_supply:*` 并订阅 `NETLINK_KOBJECT_UEVENT`；system D-Bus 激活辅助程序依赖 `dev.asl.allow-suid=true`（下方 Phosh 与 Plasma Mobile 参考镜像均已默认开启）。
 - **参考桌面镜像**（均基于未修改的 Debian Trixie ARM64，默认 UID 1000）：
   - **Phosh**：[`tests/images/desktop/phosh/Dockerfile`](../../../tests/images/desktop/phosh/Dockerfile)
   - **Plasma Mobile**：[`tests/images/desktop/plasma-mobile/Dockerfile`](../../../tests/images/desktop/plasma-mobile/Dockerfile)

@@ -19,7 +19,7 @@
 
 ## 二、输入与力反馈
 
-> 外设附带的**传感器**（陀螺仪）、**灯光**（RGB / 玩家灯）与**电量**分别归入对应专题的独立实现 Unit，不在本节混写。
+> 外设附带的**传感器**（陀螺仪）与**灯光**（RGB / 玩家灯）分别归入对应专题的独立实现 Unit（外设电量已随 `/sys/class/power_supply` 落地），不在本节混写。
 
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -42,7 +42,6 @@
 
 | 优先级 | 实现 Unit | 落地归属 | Android 接口（SDK / NDK） | Linux Guest 接口 | 核心场景与价值 | 权限 / 限制 / 风险 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **P0** | **电池与供电状态（机身 + 外设）** | `base` + `sentry`（`/sys/class/power_supply`）+ `graphics`（外设电量上报） | SDK `BatteryManager`（21+，循环次数 34+）、`InputDevice.getBatteryState()`（31+ 手柄/外设电量） | `/sys/class/power_supply/{BAT0,AC,<hid-bat>}/*` + uevent | 让 `UPower` / Phosh / Plasma 状态栏立刻显示真实的机身与手柄电量及充放电状态（落地后可直接移除 [`asl-desktop-session`](../../guest/graphics/assets/bin/asl-desktop-session#L279-L291) 里隐藏电池图标的 CSS hack）；开发成本极低 | 零危险权限；电量变化靠广播 + 限频轮询 |
 | **P0** | **功耗、热控与算力余量遥测** | `base` + `sentry`（`/sys/class/thermal` + `/sys/class/hwmon`） | NDK `<android/thermal.h>`（30+，阈值 35+）、`<android/system_health.h>`（CPU/GPU Headroom 36+）；SDK `SystemHealthManager`（`PowerMonitor` 硬件 ODPM 电源轨 35+）、`ActivityManager.getMemoryInfo` | `/sys/class/thermal/thermal_zone*`、`/sys/class/hwmon/*` | 让 `btop` / `MangoHud` 查看真实功耗、热节流与算力余量，辅助调优桌面与游戏负载 | 零危险权限；ODPM 电源轨与 Headroom 按 API 35+/36+ 及设备支持度渐进暴露 |
 
 ---
@@ -116,6 +115,6 @@
 
 ## 十一、推荐落地优先级
 
-1. **低成本基础补齐**：优先落地 `base` + `sentry` 内的「电源与热控遥测」两个 Unit（`/sys/class/power_supply` + `/sys/class/thermal` & `hwmon`，顺带清理 Phosh 隐藏电池的 CSS hack）。
+1. **低成本基础补齐**：继续落地 `base` + `sentry` 内的「功耗、热控与算力余量遥测」Unit（`/sys/class/thermal` + `/sys/class/hwmon`；电池与供电状态 `/sys/class/power_supply` 及 Phosh CSS hack 清理已落地）。
 2. **游戏与多屏扩展补齐**：在既有 `graphics` 内依次落地「动态 `vinput` 与手柄 → `EV_FF` 力反馈」和「真多头双 CRTC 扩展桌面」（单输出 `Presentation` 外接投屏、OLED 触控板/数位板、压感手写笔与 Pointer Capture 已完成）；外设陀螺仪随后并入「传感器与定位」。
 3. **桌面与宿主深度融合**：在 `base`（`asl-guest-agent` + `sentry`）落地「桌面门户与会话集成」核心 P1 套件（SAF `FileChooser`、`OpenURI`/`xdg-open`、通知、深浅色同步），并行推进 `NsdManager` mDNS 桥、NFC/OMAPI `pcscd` 智能卡桥与生物识别/StrongBox 私钥代理；P2 项（外设/闪光灯 LED、打印、MPRIS、录屏内录、Perfetto 联合追踪等）按需补充。

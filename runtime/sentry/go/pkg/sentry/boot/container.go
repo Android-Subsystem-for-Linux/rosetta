@@ -184,6 +184,7 @@ func (r *Runtime) Stage(id string, stdio [3]int) error {
 	r.staged = true
 	r.devices.startInference(r.Kernel, r.RootCreds, mns)
 	r.devices.startUSB(r.RootCreds, mns)
+	r.devices.startPowerSupply(r.RootCreds, mns)
 	return nil
 }
 

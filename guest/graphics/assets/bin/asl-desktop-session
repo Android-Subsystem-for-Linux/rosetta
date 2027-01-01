@@ -278,21 +278,8 @@ phosh-home .phosh-home-bar,
 phosh-home-bar {
   opacity: 0;
 }
+/* asl-shell-tweaks-end */
 EOF
-    if [ ! -d /sys/class/power_supply ] || [ -z "$(ls -A /sys/class/power_supply 2>/dev/null)" ]; then
-        cat >> "${GTK3_CSS}" << 'EOF'
-phosh-battery-info,
-phosh-battery-info *,
-phosh-batteryinfo,
-phosh-batteryinfo * {
-  opacity: 0;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-}
-EOF
-    fi
-    printf '/* asl-shell-tweaks-end */\n' >> "${GTK3_CSS}"
     if [ -n "${SESSION_USER}" ]; then
         chown -R "${SESSION_UID}:${SESSION_GID}" "${SESSION_CFG_DIR}" 2>/dev/null || true
     fi

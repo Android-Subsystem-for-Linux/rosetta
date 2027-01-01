@@ -31,6 +31,7 @@ import com.github.asl.proto.hosted.ExecutorUsageSnapshot
 import com.github.asl.sys.sentry.gobind.sentry.Sentry
 import com.github.asl.sys.sentry.gobind.sentry.StreamDescriptors
 import com.github.asl.sys.sentry.gobind.sentry.boot
+import com.github.asl.sys.sentry.power.PowerSupplySession
 import com.github.asl.sys.sentry.usb.UsbHostSession
 import com.google.auto.service.AutoService
 import java.util.concurrent.atomic.AtomicBoolean
@@ -76,6 +77,9 @@ class SentryService : EmployeeService<SentryArguments>() {
     private val usbSessionLock = Any()
     private var usbSession: UsbHostSession? = null
     private var usbSessionClosed = false
+    private val powerSupplyLock = Any()
+    private var powerSupplySession: PowerSupplySession? = null
+    private var powerSupplyClosed = false
     private val exitLock = Any()
     private var exited: Int? = null
     private var exitReportJob: Job? = null
@@ -120,6 +124,7 @@ class SentryService : EmployeeService<SentryArguments>() {
                 subcontainerDrivers.drainAll()
                 releaseUsbSession()
             }
+            releasePowerSupplySession()
             releaseCaCertsSession()
             releaseNetworkBinding()
             hostAdapter.getAndSet(null)?.close()
@@ -203,6 +208,7 @@ class SentryService : EmployeeService<SentryArguments>() {
             } else {
                 null
             }
+            val activePowerSession = openPowerSupplySessionForBoot()
             val runtime = boot(
                 arguments.containerId,
                 applicationContext.dataDir.absolutePath,
@@ -211,6 +217,7 @@ class SentryService : EmployeeService<SentryArguments>() {
                 fontImages.encodeJson(),
                 caSession?.initialPem ?: ByteArray(0),
                 activeUsbSession?.initialDevices.orEmpty(),
+                activePowerSession.initialSnapshot,
                 installAdapter(supervisorHost),
             )
             created = runtime
@@ -233,8 +240,12 @@ class SentryService : EmployeeService<SentryArguments>() {
                 onAttached = runtime::usbDeviceAttached,
                 onDetached = runtime::usbDeviceDetached,
             )
+            activePowerSession.startObserving(scope) { snap ->
+                runtime.updatePowerSupply(snap)
+            }
             scope.launch {
                 runtime.waitDone()
+                releasePowerSupplySession()
                 releaseUsbSession()
                 releaseCaCertsSession()
                 releaseNetworkBinding()
@@ -254,6 +265,7 @@ class SentryService : EmployeeService<SentryArguments>() {
         }.onFailure { error ->
             ready.completeExceptionally(error)
             withContext(NonCancellable) {
+                releasePowerSupplySession()
                 releaseUsbSession()
                 releaseCaCertsSession()
                 releaseNetworkBinding()
@@ -379,6 +391,31 @@ class SentryService : EmployeeService<SentryArguments>() {
         val session = synchronized(usbSessionLock) {
             usbSessionClosed = true
             usbSession.also { usbSession = null }
+        }
+        session?.close()
+    }
+
+    private suspend fun openPowerSupplySessionForBoot(): PowerSupplySession {
+        val session = PowerSupplySession.open(applicationContext)
+        val installed = synchronized(powerSupplyLock) {
+            if (powerSupplyClosed || closing.get()) {
+                false
+            } else {
+                powerSupplySession = session
+                true
+            }
+        }
+        if (!installed) {
+            session.close()
+            error("Sentry stopped while initializing power supply session")
+        }
+        return session
+    }
+
+    private fun releasePowerSupplySession() {
+        val session = synchronized(powerSupplyLock) {
+            powerSupplyClosed = true
+            powerSupplySession.also { powerSupplySession = null }
         }
         session?.close()
     }

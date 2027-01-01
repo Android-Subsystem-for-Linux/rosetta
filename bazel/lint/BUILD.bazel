@@ -270,6 +270,7 @@ golangci_lint_test(
         "//runtime/sentry/go/pkg/sentry/extensions/internal/hostdev",
         "//runtime/sentry/go/pkg/sentry/extensions/internal/hostdev/dbusmock",
         "//runtime/sentry/go/pkg/sentry/extensions/ntsync",
+        "//runtime/sentry/go/pkg/sentry/extensions/powersupply",
         "//runtime/sentry/go/pkg/sentry/extensions/usb",
         "//runtime/sentry/go/pkg/sentry/extensions/v4l2",
         "//runtime/sentry/go/pkg/sentry/extensions/vinput",

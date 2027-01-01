@@ -3,6 +3,7 @@
 package boot
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -13,7 +14,9 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
+	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
+	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/dev"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devpts"
@@ -321,12 +324,17 @@ func (r *Runtime) mountRootFor(
 		return nil, fmt.Errorf("boot: 只读化 %s: %w", mountspec.MountPath, err)
 	}
 	// Mount /run/udev/data AFTER spec.Mounts so container `--tmpfs /run` cannot
-	// shadow the pre-populated libudev device database entries.
-	if r.devices.hasSysfsOrUdev() {
+	// shadow the pre-populated libudev device database entries. When only passive
+	// power_supply requests /run/udev and the container mounted /run read-only,
+	// warn and continue rather than failing container boot.
+	if r.devices.requiresUdev() || r.devices.hasOptionalPowerUdev() {
 		if err := r.mountUdevData(ctx, mns); err != nil {
-			mns.DecRef(ctx)
-			closePreparedMounts(sources)
-			return nil, err
+			if r.devices.requiresUdev() || !isOptionalUdevMountError(err) {
+				mns.DecRef(ctx)
+				closePreparedMounts(sources)
+				return nil, err
+			}
+			log.Warningf("boot: 跳过可选电源 /run/udev 挂载: %v", err)
 		}
 	}
 	// As in runsc, a missing working directory is created, before the root
@@ -358,6 +366,12 @@ func (r *Runtime) mountRootFor(
 
 func pathOverlaps(a, b string) bool {
 	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
+func isOptionalUdevMountError(err error) bool {
+	return errors.Is(err, linuxerr.EROFS) ||
+		errors.Is(err, linuxerr.EACCES) ||
+		errors.Is(err, linuxerr.EPERM)
 }
 
 func (r *Runtime) mountUdevData(ctx context.Context, mns *vfs.MountNamespace) error {

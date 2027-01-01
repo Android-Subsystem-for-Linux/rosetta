@@ -16,6 +16,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/assets"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/powersupply"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/usb"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/fsimpl/decorfs"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/fsimpl/hostfonts"
@@ -79,6 +80,9 @@ type RuntimeOptions struct {
 	// InitialUSBDevices seeds the container USB Hub with devices attached before
 	// guest init starts.
 	InitialUSBDevices []usb.DeviceSnapshot
+	// InitialPowerSupply seeds the container power_supply Hub before guest init starts
+	// or across RestoreWithOptions.
+	InitialPowerSupply powersupply.Snapshot
 }
 
 var initGlobal struct {

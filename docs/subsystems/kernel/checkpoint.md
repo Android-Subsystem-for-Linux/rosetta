@@ -54,6 +54,7 @@ devtools runsc statefile --list ./checkpoint.img
 | init stdio 与 `exec` 会话 | init stdio 存为可替换宿主 FD（跨前台与分离模式保持管道类型一致）；旧 `exec` 会话已经没有原调用方连接，恢复后用 `SIGKILL` 终止 |
 | 网络栈与 [NAT 网关](network.md#资源与生命周期) | 容器内 socket 随内核保存，但 NAT 网关与发布端口不入镜像，按 restore bundle 重建。因此经 `eth0` 的 TCP 连接会被终止、UDP 映射会清空，保存前也会先停止 `Connect` 转发 |
 | `binfmt_misc`、`/dev/ntsync`、`/dev/xta64` | 随内核保存；恢复启动前重接 binfmt 处理器，并按保存下来的配置重建 `/dev/xta64` 对应的 `memfd` |
+| `/sys/class/power_supply`（`AC` · `BAT0` · `hid-bat-*`） | 保存前暂停窗口内经 `Hub.LockForCheckpoint()` 隔离异步宿主推送；恢复时通过 `fsimpl/sys` 通用 `WithRestoreCustomSysfs` 将动态 `sysfs` 重绑到新 Sentry 的实时电源快照，并对账 `/run/udev/data/+power_supply:*`（原镜像未挂 `/run/udev` 时静默跳过）。恢复后仍存活的已打开文件（如 `BAT0/capacity`）`lseek(0)` 读到最新宿主状态，跨恢复消失的外设旧 FD 返回 `ENODEV` |
 | [虚拟 TPM 2.0](../devices/tpm.md)（`/dev/tpm0` · `tpmrm0`） | 在暂停窗口内抓取 `TpmService` 的运行期状态和资源管理器（RM）句柄表，用本机 AndroidKeyStore 密钥 `asl.tpm.checkpoint.v1` 加密后嵌入镜像。恢复时先验签解密，再热装回 `libtpms` 并落盘 |
 | `executor` 与 DBT 翻译缓存 | 不进镜像。恢复后按需拉起新 `executor`，照常复用共享的 `SHC3` 持久化翻译缓存（x64 场景按 [x86/x64 兼容层](../execution/x64-compat.md)重建桥接状态页） |
 
@@ -67,7 +68,7 @@ devtools runsc statefile --list ./checkpoint.img
 | 宿主文件 | 保存快照后，容器依赖的宿主文件不可改名、删除或更换类型。恢复时不核对内容或大小变化，恢复后看到的是宿主当前内容 |
 | 逻辑地址容量 | 镜像记录了承诺的逻辑地址空间上限，如果恢复时新 `executor` 容量不足，restore 会直接失败 |
 | 4 KiB / 16 KiB 宿主页互通 | 客体虚拟页固定为 4 KiB，同一构建版本的镜像在 4 KiB 与 16 KiB 宿主页内核间完全互通（保存前排空不可变相位缓存，恢复时对账子页回收状态，机制见[双宿主页与子页虚拟化](../execution/subpage-virtualization.md#layer-1-sentry-与-gvisor-双页兼容)） |
-| 支持与不支持的扩展及模式 | 容器快照只支持普通容器或只开了虚拟 TPM（vTPM）的容器。以下场景一律不支持 checkpoint 与 restore：开启了其他硬件或资源扩展（`graphics`、`codec`、`camera`、`bluetooth`、`usb`、`inference`、`fonts`）；使用 `--network host`（`hostinet` 无法序列化）；存在已绑定的宿主 UDS（`host-uds`）；多容器共享沙箱（存在子容器） |
+| 支持与不支持的扩展及模式 | 容器快照支持普通容器（含默认开启的 `/sys/class/power_supply`）以及仅额外开启虚拟 TPM（vTPM）的容器。以下场景一律不支持 checkpoint 与 restore：开启了其他硬件或资源扩展（`graphics`、`codec`、`camera`、`bluetooth`、`usb`、`inference`、`fonts`）；使用 `--network host`（`hostinet` 无法序列化）；存在已绑定的宿主 UDS（`host-uds`）；多容器共享沙箱（存在子容器） |
 | CA 证书与 vTPM 匹配 | 镜像头中的 `asl.ca-certs` 必须与恢复 spec 一致。含 vTPM 状态的镜像只能恢复到开启 `dev.asl.tpm=true` 的容器，反之亦然；且 vTPM 密文绑定了本机 KeyStore 密钥，不可跨设备恢复 |
 | 构建版本、容器 ID 与选项 | 镜像绑定构建类型字段表，不可跨构建版本恢复。内核内部沿用原容器 ID，Supervisor 管理侧可改 ID；iptables 恢复为默认规则；CLI 会拒绝尚未实现的 `--compression`、`--direct` 与 `--exclude-committed-zero-pages` 选项 |
 

@@ -23,7 +23,7 @@ flowchart TB
 
 - **双层根装配**：创建 `MountNamespace` 时，Sentry 先挂一个只读且锁定（Locked）的空 `tmpfs` 作为不可更换的底层锚点，再通过 `MountDisconnected + ConnectMountAt` 把 `decorfs` 挂载为正式根目录（`MountNamespace.Root()` 返回顶层 `decorfs`）。这个空 `tmpfs` 不存放任何 rootfs 或资产数据，也不会触发写时复制（copy-up）；`PreparedMount` 直接把固定的宿主目录句柄交给根 inode，不需要额外的文件进程。
 - **统一替换 `/dev`**：无论 OCI 配置里给 `/dev` 声明了什么文件系统类型，Sentry 一律替换成 gVisor 内置的 `dev` 设备文件系统（忽略原挂载选项），提供已注册的设备节点、`fd`/`stdin`/`stdout`/`stderr`/`ptmx` 符号链接以及 `shm`/`pts` 目录。Sentry 不执行 OCI 配置中的 `linux.devices`。
-- **按需注入只读 `/run/udev`**：只要启用了任意依赖 udev 数据库的扩展设备（`virtgpu`/`vinput`、`v4l2` 摄像头/编解码、`vtpm`、`usb`），`boot/mounts.go` 就会在 `spec.Mounts` 处理完之后挂载一层只读 `tmpfs` 到 `/run/udev`，并预先填好 `/run/udev/{control,data/c*,tags/*}`。这样既不会被 `--tmpfs /run` 盖掉，也能让未修改的 `libudev`、`libusb`、`libinput`、`tpm2-tss` 自动枚举出设备节点。
+- **按需注入只读 `/run/udev`**：只要启用了任意依赖 udev 数据库的扩展设备（`virtgpu`/`vinput`、`v4l2` 摄像头/编解码、`vtpm`、`usb`），或宿主上报了电源快照（`power_supply`），`boot/mounts.go` 就会在 `spec.Mounts` 处理完之后挂载一层只读 `tmpfs` 到 `/run/udev`，并预先填好 `/run/udev/{control,data/*,tags/*}`（其中电源节点为 `/run/udev/data/+power_supply:*`）。这样既不会被 `--tmpfs /run` 盖掉，也能让未修改的 `libudev`、`libusb`、`libinput`、`tpm2-tss`、`UPower` 自动枚举出设备节点；当容器仅由被动 `power_supply` 触发 `/run/udev` 且用户挂载了只读 `/run`（如 `--tmpfs /run:ro`）时，仅记告警并跳过 `/run/udev`，不阻断容器启动。
 
 ---
 
@@ -74,6 +74,7 @@ Sentry 公共层 `extensions/internal/hostdev/` 统一提供扩展设备所需�
 |---|---|---|
 | `/dev/xta64` | 始终注册。ARM64 上运行 x86/x64 程序的执行映像设备，同时服务 Linux ELF（Box64/Box32）和原生 ARM64 Wine PE DLL | [`/dev/xta64` 接口](../execution/x64-compat.md#devxta64-执行接口) · [Wine 仿真器](../execution/wine-compat.md) |
 | `/dev/ntsync` | 始终注册。内置的 Linux NT 同步原语设备，供 Wine / Proton 使用 | [NT 同步设备](#nt-同步设备) |
+| `/sys/class/power_supply/{AC,BAT0,hid-bat-*}` | 始终注册。由宿主 `BatteryManager` 与 API 31+ `InputDevice.getBatteryState()` 单向 `gobind` 推送，暴露标准 `sysfs-class-power` 属性、`/run/udev/data/+power_supply:*` 与 `NETLINK_KOBJECT_UEVENT`（`add`/`change`/`remove`），支持 checkpoint/restore | [checkpoint 与 restore](checkpoint.md) |
 | `/dev/dri/card0` · `renderD128` | 开启 `dev.asl.virtgpu.socket` 时注册。VirtIO-GPU DRM 主节点（`226:0`）与渲染节点（`226:128`），支持 KMS、翻页（page-flip）、显示器信息（EDID）与热插拔 | [图形架构](../graphics/architecture.md) |
 | `/dev/input/event0..6` | 随 `dev.asl.virtgpu.socket` 注册。7 个 `evdev` 虚拟输入设备（触摸屏、键盘、相对鼠标、绝对鼠标、直触手写笔、外接数位板、虚拟触控板） | [输入与外接投屏](../graphics/input-and-external.md) |
 | `/dev/video0..N` | 开启 `dev.asl.camera.socket` 时注册。V4L2 Capture 虚拟摄像头（`81:0..N`，覆盖后摄、前摄与外接摄像头） | [摄像头子系统](../media/camera.md) |

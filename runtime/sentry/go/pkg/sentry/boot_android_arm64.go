@@ -32,13 +32,14 @@ func Boot(
 	hostFontImagesJSON string,
 	caCertsPEM []byte,
 	initialUSBDevices []proxy.USBDeviceSnapshot,
+	initialPowerSupply proxy.PowerSupplySnapshot,
 	session proxy.SentryHostProxy,
 ) (*Sentry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	s, err := bootWithHost(
-		containerID, dataDir, specJSON, rootfs, hostFontImagesJSON, caCertsPEM, initialUSBDevices,
+		containerID, dataDir, specJSON, rootfs, hostFontImagesJSON, caCertsPEM, initialUSBDevices, initialPowerSupply,
 		session, session, hostedhost.New(session, session, session),
 	)
 	if err != nil {
@@ -60,7 +61,7 @@ func BootWithTransport(
 	openTransport func(proxy.SpawnedExecutor) (hostedhost.ExecutorTransport, error),
 ) (*Sentry, error) {
 	return bootWithHost(
-		containerID, dataDir, specJSON, rootfs, "", nil, nil, process, apk,
+		containerID, dataDir, specJSON, rootfs, "", nil, nil, proxy.PowerSupplySnapshot{}, process, apk,
 		hostedhost.NewWithTransport(process, apk, openTransport),
 	)
 }
@@ -71,6 +72,7 @@ func bootWithHost(
 	hostFontImagesJSON string,
 	caCertsPEM []byte,
 	initialUSBDevices []proxy.USBDeviceSnapshot,
+	initialPowerSupply proxy.PowerSupplySnapshot,
 	process proxy.ProcessHost,
 	apk proxy.AssetFiles,
 	host *hostedhost.Host,
@@ -122,6 +124,7 @@ func bootWithHost(
 		spec: spec, sources: srcs, hostFontImages: hostFontImages, host: host, resources: assets.New(apk),
 		caCertsPEM: initialCACerts, caCertsGen: initialCACertsGen,
 		usbSnapshots: usbSnapshots,
+		power:        powerSupplyState{snapshot: clonePowerSupplySnapshot(initialPowerSupply)},
 		status:       hostedpb.ContainerStatus_CONTAINER_CREATED, done: done, finish: finish,
 	}, nil
 }

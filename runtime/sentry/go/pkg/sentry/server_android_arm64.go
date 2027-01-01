@@ -27,7 +27,6 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
-	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
 
@@ -76,6 +75,7 @@ type Sentry struct {
 	usbPending   []usbPendingEvent
 	usbHub       *usb.Hub
 	usbClosed    bool
+	power        powerSupplyState
 }
 
 func closeFDs(fds []int) {
@@ -140,18 +140,19 @@ func (s *Sentry) Start(ctx context.Context, stdinFD, stdoutFD, stderrFD int64) e
 		closeFDs(stdio[:])
 		return err
 	}
-	return s.launch(stdio, func(hosted *asl.Platform, memory *pgalloc.MemoryFile, stdio [3]int, initialPEM []byte, initialUSB []usb.DeviceSnapshot) (*boot.Runtime, error) {
-		runtime, err := boot.NewWithOptions(hosted, &s.spec, 0, memory, s.resources, s.dataDir, s.sources, boot.RuntimeOptions{
-			EnsureSingleton:   s.host.EnsureSingleton,
-			HostFontImages:    s.hostFontImages,
-			CACertsPEM:        initialPEM,
-			USBHost:           sentryUSBHost{host: s.host},
-			InitialUSBDevices: initialUSB,
+	return s.launch(stdio, func(in launchBuildInputs) (*boot.Runtime, error) {
+		runtime, err := boot.NewWithOptions(in.hosted, &s.spec, 0, in.memory, s.resources, s.dataDir, s.sources, boot.RuntimeOptions{
+			EnsureSingleton:    s.host.EnsureSingleton,
+			HostFontImages:     s.hostFontImages,
+			CACertsPEM:         in.initialPEM,
+			USBHost:            sentryUSBHost{host: s.host},
+			InitialUSBDevices:  in.initialUSB,
+			InitialPowerSupply: in.initialPower,
 		})
 		if err != nil {
 			return nil, err
 		}
-		if err := runtime.Stage(s.containerID, stdio); err != nil {
+		if err := runtime.Stage(s.containerID, in.stdio); err != nil {
 			runtime.Close()
 			return nil, err
 		}
@@ -186,10 +187,11 @@ func (s *Sentry) Restore(ctx context.Context, imageDir string, stdinFD, stdoutFD
 		closeFDs(stdio[:])
 		return fmt.Errorf("sentry: checkpoint 逻辑容量 %q: %w", image.Metadata[metadataCapacity], err)
 	}
-	return s.launch(stdio, func(hosted *asl.Platform, memory *pgalloc.MemoryFile, stdio [3]int, initialPEM []byte, _ []usb.DeviceSnapshot) (*boot.Runtime, error) {
-		runtime, err := boot.RestoreWithOptions(hosted, &s.spec, memory, s.resources, s.dataDir, s.sources, image, stdio, boot.RuntimeOptions{
-			HostFontImages: s.hostFontImages,
-			CACertsPEM:     initialPEM,
+	return s.launch(stdio, func(in launchBuildInputs) (*boot.Runtime, error) {
+		runtime, err := boot.RestoreWithOptions(in.hosted, &s.spec, in.memory, s.resources, s.dataDir, s.sources, image, in.stdio, boot.RuntimeOptions{
+			HostFontImages:     s.hostFontImages,
+			CACertsPEM:         in.initialPEM,
+			InitialPowerSupply: in.initialPower,
 		})
 		if err != nil {
 			// LoadFrom may leave a partial object graph that cannot be released.
@@ -202,7 +204,7 @@ func (s *Sentry) Restore(ctx context.Context, imageDir string, stdinFD, stdoutFD
 
 // launch 建立平台与 MemoryFile,由 build 装配 runtime,随后启动并跟踪 init。
 // build 拥有 memory,失败时负责释放。缺失(-1)的 stdio 由 detachStdio 补齐。
-func (s *Sentry) launch(stdio [3]int, build func(*asl.Platform, *pgalloc.MemoryFile, [3]int, []byte, []usb.DeviceSnapshot) (*boot.Runtime, error)) error {
+func (s *Sentry) launch(stdio [3]int, build func(launchBuildInputs) (*boot.Runtime, error)) error {
 	defer closeFDs(stdio[:])
 	s.mu.Lock()
 	if s.runtime != nil || s.stopping || s.starting {
@@ -239,13 +241,22 @@ func (s *Sentry) launch(stdio [3]int, build func(*asl.Platform, *pgalloc.MemoryF
 		return err
 	}
 	initialUSB := s.prepareUSBForBuild()
-	usbPublished := false
+	initialPower := s.preparePowerSupplyForBuild()
+	hubsPublished := false
 	defer func() {
-		if !usbPublished {
+		if !hubsPublished {
 			s.rollbackUSBBuild()
+			s.rollbackPowerSupplyBuild()
 		}
 	}()
-	runtime, err := build(hosted, memory, stdio, initialPEM, initialUSB)
+	runtime, err := build(launchBuildInputs{
+		hosted:       hosted,
+		memory:       memory,
+		stdio:        stdio,
+		initialPEM:   initialPEM,
+		initialUSB:   initialUSB,
+		initialPower: initialPower,
+	})
 	if err != nil {
 		return err
 	}
@@ -253,7 +264,8 @@ func (s *Sentry) launch(stdio [3]int, build func(*asl.Platform, *pgalloc.MemoryF
 		return err
 	}
 	s.publishUSBHub(runtime.USBHub())
-	usbPublished = true
+	s.publishPowerSupplyHub(runtime.PowerSupplyHub())
+	hubsPublished = true
 	if _, err := runtime.Start(); err != nil {
 		// Stage 已发布的 runtime 不能永远挂在 created。decorfs 连接
 		// 和地址空间在当前 sentry 生命周期内清理,由宿主观察终态。
@@ -517,6 +529,7 @@ func (s *Sentry) shutdown(runtime *boot.Runtime) {
 	s.network = nil
 	s.mu.Unlock()
 	s.closeUSBState()
+	s.closePowerSupplyState()
 	releaseNetwork(pending)
 	if hosted != nil {
 		hosted.BeginShutdown()

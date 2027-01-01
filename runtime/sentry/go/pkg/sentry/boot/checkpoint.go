@@ -18,6 +18,7 @@ import (
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/assets"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/binfmt"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/powersupply"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/vtpm"
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -28,6 +29,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/checkpoint"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/erofs"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/host"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
@@ -180,6 +182,8 @@ func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[stri
 	k.Pause()
 	k.ReceiveTaskStates()
 	defer k.Unpause()
+	r.devices.power.LockForCheckpoint()
+	defer r.devices.power.UnlockAfterCheckpoint()
 	if r.devices.tpm != nil {
 		if err := r.devices.tpm.PrepareCheckpoint(); err != nil {
 			return fmt.Errorf("boot: 保存 TPM 状态: %w", err)
@@ -323,9 +327,17 @@ func RestoreWithOptions(plat platform.Platform, spec *specs.Spec, memory *pgallo
 			opts.network.gateway.Close()
 		}
 	}()
+	powerHub := powersupply.NewHub(k, runtimeOpts.InitialPowerSupply)
+	defer func() {
+		if resultErr != nil {
+			powerHub.Close()
+		}
+	}()
+	restoreSysfs := &sys.CustomSysfs{}
+	powerHub.PopulateSysfs(restoreSysfs)
 	var decorfsType *decorfs.FilesystemType
 	var vtpmDev *vtpm.Device
-	if err := image.load(k, &opts.network, stdio, spec.Process.Terminal, dataDir, opts.tpmSocket, resources, resourceImages, &decorfsType, &vtpmDev); err != nil {
+	if err := image.load(k, &opts.network, stdio, spec.Process.Terminal, dataDir, opts.tpmSocket, resources, resourceImages, restoreSysfs, &decorfsType, &vtpmDev); err != nil {
 		return nil, err
 	}
 	defer func() {
@@ -376,23 +388,31 @@ func RestoreWithOptions(plat platform.Platform, spec *specs.Spec, memory *pgallo
 		restoredPIDNS.DecRef(ctx)
 		return nil, err
 	}
+	cleanupRestored := func() {
+		ctx := k.SupervisorContext()
+		for _, m := range coreSubmounts {
+			m.DecRef(ctx)
+		}
+		for _, m := range featureMounts {
+			m.DecRef(ctx)
+		}
+		if cgroupNS != nil {
+			cgroupNS.DecRef(ctx)
+		}
+		mns.DecRef(ctx)
+		restoredPIDNS.DecRef(ctx)
+	}
 	if opts.caCertsEnabled {
 		if err := refreshRestoredCACerts(k, rootCreds, mns, caCertsPEM); err != nil {
-			ctx := k.SupervisorContext()
-			for _, m := range coreSubmounts {
-				m.DecRef(ctx)
-			}
-			for _, m := range featureMounts {
-				m.DecRef(ctx)
-			}
-			if cgroupNS != nil {
-				cgroupNS.DecRef(ctx)
-			}
-			mns.DecRef(ctx)
-			restoredPIDNS.DecRef(ctx)
+			cleanupRestored()
 			return nil, err
 		}
 	}
+	if err := powerHub.ReconcileRestoredMountNamespace(rootCreds, mns); err != nil {
+		cleanupRestored()
+		return nil, fmt.Errorf("boot: 对账恢复后的电源 udev 条目: %w", err)
+	}
+	powerHub.Start(rootCreds, mns)
 	r := &Runtime{
 		containerState: containerState{
 			ID: id, Spec: spec, TaskCreds: taskCreds,
@@ -409,7 +429,7 @@ func RestoreWithOptions(plat platform.Platform, spec *specs.Spec, memory *pgallo
 		},
 		Kernel: k, RootCreds: rootCreds,
 		UserNS: userNS, multiContainer: opts.multiContainer,
-		devices:            kernelDeviceSet{tpm: vtpmDev},
+		devices:            kernelDeviceSet{tpm: vtpmDev, power: powerHub},
 		resources:          resources,
 		dataDir:            dataDir,
 		erofsMounts:        featureMounts,
@@ -447,7 +467,7 @@ func findContainerInit(root *kernel.PIDNamespace, id string) *kernel.ThreadGroup
 }
 
 // load reconnects process-local resources before starting restored tasks.
-func (i *Image) load(k *kernel.Kernel, network *networkConfig, stdio [3]int, terminal bool, dataDir, tpmSocket string, resources assets.Resources, resourceImages []string, decorfsType **decorfs.FilesystemType, vtpmDev **vtpm.Device) error {
+func (i *Image) load(k *kernel.Kernel, network *networkConfig, stdio [3]int, terminal bool, dataDir, tpmSocket string, resources assets.Resources, resourceImages []string, restoreSysfs *sys.CustomSysfs, decorfsType **decorfs.FilesystemType, vtpmDev **vtpm.Device) error {
 	id := i.Metadata[metadataContainer]
 	count := len(stdio)
 	if terminal {
@@ -492,6 +512,9 @@ func (i *Image) load(k *kernel.Kernel, network *networkConfig, stdio [3]int, ter
 	ctx = decorfs.WithRestore(ctx, dataDir, decorfsType)
 	ctx = binfmt.WithRestoredRegistry(ctx, &formats)
 	ctx = vtpm.WithRestore(ctx, tpmSocket, vtpmDev)
+	if restoreSysfs != nil {
+		ctx = sys.WithRestoreCustomSysfs(ctx, restoreSysfs)
+	}
 	clocks := sentrytime.NewCalibratedClocks(false)
 	if err := k.LoadFrom(ctx, i.reader, nil, nil, network, clocks, &vfs.CompleteRestoreOptions{}, nil); err != nil {
 		return fmt.Errorf("boot: 加载内核: %w", stateCause(err))

@@ -1,0 +1,53 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/rules:qemu_test.bzl", "qemu_aarch64_test")
+
+go_library(
+    name = "powersupply",
+    srcs = [
+        "format.go",
+        "hub.go",
+        "sysfs.go",
+        "types.go",
+        "udev.go",
+    ],
+    importpath = "github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/powersupply",
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [
+        "//runtime/sentry/go/pkg/hosted/proxy",
+        "//runtime/sentry/go/pkg/sentry/extensions/internal/hostdev",
+        "@dev_gvisor_gvisor//pkg/context",
+        "@dev_gvisor_gvisor//pkg/errors/linuxerr",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel",
+        "@dev_gvisor_gvisor//pkg/sentry/kernel/auth",
+        "@dev_gvisor_gvisor//pkg/sentry/vfs",
+    ],
+)
+
+go_test(
+    name = "powersupply_test",
+    srcs = ["powersupply_test.go"],
+    embed = [":powersupply"],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "@dev_gvisor_gvisor//pkg/context",
+        "@dev_gvisor_gvisor//pkg/errors/linuxerr",
+        "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
+    ],
+)
+
+qemu_aarch64_test(
+    name = "powersupply_qemu_test",
+    size = "small",
+    src = ":powersupply_test",
+    use_gnu_sysroot = True,
+)

@@ -13,6 +13,7 @@ _HOSTDEV_SRCS = [
     "shm_exporter.go",
     "syncfile.go",
     "sysfs.go",
+    "udev.go",
     "uevent.go",
 ]
 
