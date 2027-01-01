@@ -4,12 +4,13 @@ load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
 
+_MAIN_SRCS = glob(["src/main/kotlin/**/*.kt"])
+
+_TEST_SRCS = glob(["src/test/kotlin/**/*.kt"])
+
 kt_jvm_library(
     name = "zip_support",
-    srcs = [
-        "src/main/kotlin/buildtools/apk/ApkResignerMain.kt",
-        "src/main/kotlin/buildtools/apk/ApkZipSupport.kt",
-    ],
+    srcs = _MAIN_SRCS,
     deps = [
         "//tools/bridge-common:bridge_common",
         "@build_tools_maven//:com_android_tools_build_apksig",
@@ -19,7 +20,7 @@ kt_jvm_library(
 kt_jvm_library(
     name = "apk_zip_support_test_lib",
     testonly = True,
-    srcs = ["src/test/kotlin/buildtools/apk/ApkZipSupportTest.kt"],
+    srcs = _TEST_SRCS,
     associates = [":zip_support"],
     deps = [
         "//tools/bridge-common:bridge_common",
@@ -36,11 +37,7 @@ java_test(
 
 filegroup(
     name = "kt_srcs",
-    srcs = [
-        "src/main/kotlin/buildtools/apk/ApkResignerMain.kt",
-        "src/main/kotlin/buildtools/apk/ApkZipSupport.kt",
-        "src/test/kotlin/buildtools/apk/ApkZipSupportTest.kt",
-    ],
+    srcs = _MAIN_SRCS + _TEST_SRCS,
     visibility = ["//bazel/lint:__pkg__"],
 )
 

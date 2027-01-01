@@ -4,9 +4,11 @@ load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
 
+_MAIN_SRCS = glob(["src/main/kotlin/**/*.kt"])
+
 kt_jvm_library(
     name = "splash_portraits_lib",
-    srcs = ["src/main/kotlin/buildtools/apk/SplashPortraitsMain.kt"],
+    srcs = _MAIN_SRCS,
 )
 
 java_binary(
@@ -17,7 +19,7 @@ java_binary(
 
 filegroup(
     name = "kt_srcs",
-    srcs = ["src/main/kotlin/buildtools/apk/SplashPortraitsMain.kt"],
+    srcs = _MAIN_SRCS,
     visibility = ["//bazel/lint:__pkg__"],
 )
 

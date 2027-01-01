@@ -4,9 +4,11 @@ load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
 
+_MAIN_SRCS = glob(["src/main/kotlin/**/*.kt"])
+
 kt_jvm_library(
     name = "mockable_jar_lib",
-    srcs = ["src/main/kotlin/buildtools/lint/MockableJarMain.kt"],
+    srcs = _MAIN_SRCS,
     deps = [
         "@build_tools_maven//:com_android_tools_build_builder",
     ],
@@ -20,7 +22,7 @@ java_binary(
 
 filegroup(
     name = "kt_srcs",
-    srcs = ["src/main/kotlin/buildtools/lint/MockableJarMain.kt"],
+    srcs = _MAIN_SRCS,
     visibility = ["//bazel/lint:__pkg__"],
 )
 

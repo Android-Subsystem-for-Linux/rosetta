@@ -4,9 +4,11 @@ load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
 
+_MAIN_SRCS = glob(["src/main/kotlin/**/*.kt"])
+
 kt_jvm_library(
     name = "apk_packer_lib",
-    srcs = ["src/main/kotlin/buildtools/apk/ApkPackerMain.kt"],
+    srcs = _MAIN_SRCS,
     deps = [
         "//tools/apk-packer/zip-support:zip_support",
         "//tools/bridge-common:bridge_common",
@@ -22,7 +24,7 @@ java_binary(
 
 filegroup(
     name = "kt_srcs",
-    srcs = ["src/main/kotlin/buildtools/apk/ApkPackerMain.kt"],
+    srcs = _MAIN_SRCS,
     visibility = ["//bazel/lint:__pkg__"],
 )
 

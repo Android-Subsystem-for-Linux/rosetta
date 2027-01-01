@@ -4,20 +4,19 @@ load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
 
+_MAIN_SRCS = glob(["src/main/kotlin/**/*.kt"])
+
+_TEST_SRCS = glob(["src/test/kotlin/**/*.kt"])
+
 kt_jvm_library(
     name = "bridge_common",
-    srcs = [
-        "src/main/kotlin/buildtools/common/ArgParser.kt",
-        "src/main/kotlin/buildtools/common/BridgeSupport.kt",
-    ],
+    srcs = _MAIN_SRCS,
 )
 
 kt_jvm_library(
     name = "unit_tests_lib",
     testonly = True,
-    srcs = [
-        "src/test/kotlin/buildtools/common/BridgeSupportTest.kt",
-    ],
+    srcs = _TEST_SRCS,
     associates = [":bridge_common"],
     deps = [
         "@build_tools_maven//:junit_junit",
@@ -33,11 +32,7 @@ java_test(
 
 filegroup(
     name = "kt_srcs",
-    srcs = [
-        "src/main/kotlin/buildtools/common/ArgParser.kt",
-        "src/main/kotlin/buildtools/common/BridgeSupport.kt",
-        "src/test/kotlin/buildtools/common/BridgeSupportTest.kt",
-    ],
+    srcs = _MAIN_SRCS + _TEST_SRCS,
     visibility = ["//bazel/lint:__pkg__"],
 )
 

@@ -4,18 +4,9 @@ load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
 
-_MAIN_SRCS = [
-    "src/main/kotlin/buildtools/lint/unused/GeneratedBytecodeScanner.kt",
-    "src/main/kotlin/buildtools/lint/unused/KotlinReferenceCollector.kt",
-    "src/main/kotlin/buildtools/lint/unused/KotlinSymbolExtractor.kt",
-    "src/main/kotlin/buildtools/lint/unused/SymbolIndexFormat.kt",
-    "src/main/kotlin/buildtools/lint/unused/SymbolIndexerMain.kt",
-    "src/main/kotlin/buildtools/lint/unused/UnusedSymbolsAnalyzerMain.kt",
-]
+_MAIN_SRCS = glob(["src/main/kotlin/**/*.kt"])
 
-_TEST_SRCS = [
-    "src/test/kotlin/buildtools/lint/unused/UnusedSymbolsTest.kt",
-]
+_TEST_SRCS = glob(["src/test/kotlin/**/*.kt"])
 
 kt_jvm_library(
     name = "unused_symbols_lib",

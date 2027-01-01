@@ -4,9 +4,13 @@ load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
 
+_MAIN_SRCS = glob(["src/main/kotlin/**/*.kt"])
+
+_TEST_SRCS = glob(["src/test/kotlin/**/*.kt"])
+
 kt_jvm_library(
     name = "ksp2_bridge_lib",
-    srcs = ["src/main/kotlin/buildtools/ksp2/Ksp2BridgeMain.kt"],
+    srcs = _MAIN_SRCS,
     deps = [
         "//tools/bridge-common:bridge_common",
         "@build_tools_maven//:com_google_devtools_ksp_symbol_processing_aa_embeddable",
@@ -25,7 +29,7 @@ java_binary(
 kt_jvm_library(
     name = "unit_tests_lib",
     testonly = True,
-    srcs = ["src/test/kotlin/buildtools/ksp2/Ksp2BridgeMainTest.kt"],
+    srcs = _TEST_SRCS,
     associates = [":ksp2_bridge_lib"],
     deps = [
         "@build_tools_maven//:junit_junit",
@@ -41,10 +45,7 @@ java_test(
 
 filegroup(
     name = "kt_srcs",
-    srcs = [
-        "src/main/kotlin/buildtools/ksp2/Ksp2BridgeMain.kt",
-        "src/test/kotlin/buildtools/ksp2/Ksp2BridgeMainTest.kt",
-    ],
+    srcs = _MAIN_SRCS + _TEST_SRCS,
     visibility = ["//bazel/lint:__pkg__"],
 )
 

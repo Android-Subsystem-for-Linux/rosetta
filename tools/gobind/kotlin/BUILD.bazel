@@ -4,9 +4,13 @@ load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
 
+_MAIN_SRCS = glob(["src/main/kotlin/**/*.kt"])
+
+_TEST_SRCS = glob(["src/test/kotlin/**/*.kt"])
+
 kt_jvm_library(
     name = "codegen_lib",
-    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    srcs = _MAIN_SRCS,
     visibility = ["//visibility:private"],
     deps = [
         "//contracts/proto:gobind_ir_java",
@@ -24,10 +28,7 @@ java_binary(
 kt_jvm_library(
     name = "codegen_test_lib",
     testonly = True,
-    srcs = [
-        "src/test/kotlin/buildtools/gobind/codegen/IrTestFixtures.kt",
-        "src/test/kotlin/buildtools/gobind/codegen/KotlinPoetEmitterTest.kt",
-    ],
+    srcs = _TEST_SRCS,
     associates = [":codegen_lib"],
     visibility = ["//visibility:private"],
     deps = [
@@ -45,10 +46,7 @@ java_test(
 
 filegroup(
     name = "kt_srcs",
-    srcs = glob([
-        "src/main/kotlin/**/*.kt",
-        "src/test/kotlin/**/*.kt",
-    ]),
+    srcs = _MAIN_SRCS + _TEST_SRCS,
     visibility = ["//bazel/lint:__pkg__"],
 )
 

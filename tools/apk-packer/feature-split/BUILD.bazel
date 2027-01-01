@@ -4,13 +4,13 @@ load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 
 package(default_visibility = ["//visibility:public"])
 
+_MAIN_SRCS = glob(["src/main/kotlin/**/*.kt"])
+
+_TEST_SRCS = glob(["src/test/kotlin/**/*.kt"])
+
 kt_jvm_library(
     name = "feature_split_packer_lib",
-    srcs = [
-        "src/main/kotlin/buildtools/apk/FeatureSplitPackerMain.kt",
-        "src/main/kotlin/buildtools/apk/FeatureSplitResources.kt",
-        "src/main/kotlin/buildtools/apk/FeatureSplitResourcesMain.kt",
-    ],
+    srcs = _MAIN_SRCS,
     deps = [
         "//tools/apk-packer/zip-support:zip_support",
         "//tools/bridge-common:bridge_common",
@@ -33,7 +33,7 @@ java_binary(
 kt_jvm_library(
     name = "feature_split_packer_test_lib",
     testonly = True,
-    srcs = ["src/test/kotlin/buildtools/apk/FeatureSplitPackerTest.kt"],
+    srcs = _TEST_SRCS,
     associates = [":feature_split_packer_lib"],
     deps = [
         "//tools/apk-packer/zip-support:zip_support",
@@ -50,12 +50,7 @@ java_test(
 
 filegroup(
     name = "kt_srcs",
-    srcs = [
-        "src/main/kotlin/buildtools/apk/FeatureSplitPackerMain.kt",
-        "src/main/kotlin/buildtools/apk/FeatureSplitResources.kt",
-        "src/main/kotlin/buildtools/apk/FeatureSplitResourcesMain.kt",
-        "src/test/kotlin/buildtools/apk/FeatureSplitPackerTest.kt",
-    ],
+    srcs = _MAIN_SRCS + _TEST_SRCS,
     visibility = ["//bazel/lint:__pkg__"],
 )
 
