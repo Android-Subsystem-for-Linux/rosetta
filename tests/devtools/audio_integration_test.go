@@ -17,6 +17,8 @@ test "$PULSE_SERVER" = unix:/mnt/asl/run/pulse/native
 test -S /mnt/asl/run/pulse/native
 test -r /mnt/asl/opt/audio/alsa/pulse.conf
 test -r /mnt/asl/opt/audio/pipewire/pulse-tunnel.conf
+test -r /mnt/asl/opt/audio/pipewire/pulse-tunnel-mic.conf
+test -r /mnt/asl/opt/audio/wireplumber/disable-libcamera.conf
 pactl info
 paplay /tone.wav
 ALSA_CONFIG_PATH=/mnt/asl/opt/audio/alsa/pulse.conf aplay -q -D default /tone.wav
