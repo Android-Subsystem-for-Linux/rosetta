@@ -2,7 +2,7 @@ import { error } from '@sveltejs/kit';
 
 import { m } from '#lib/paraglide/messages.js';
 import { networkDetailQuery } from '#lib/query/networks.js';
-import { extractApiErrorStatus } from '#lib/utils/api.js';
+import { throwPageLoadError } from '#lib/utils/api.js';
 import { resolveDetailEnvironmentId } from '#lib/utils/environments.js';
 import { tryCatch } from '#lib/utils/try-catch.js';
 
@@ -17,10 +17,7 @@ export const load: PageLoad = async ({ params, parent, url }) => {
 	const network = await tryCatch(queryClient.query(networkDetailQuery(envId, networkId)));
 	if (network.error !== null) {
 		console.error('Failed to load network:', network.error);
-		if (extractApiErrorStatus(network.error) === 404) {
-			throw network.error;
-		}
-		throw error(500, network.error.message || m.failed_to_load_network_details());
+		throwPageLoadError(network.error, m.failed_to_load_network_details());
 	}
 	if (!network.data) {
 		throw error(404, 'Network not found');

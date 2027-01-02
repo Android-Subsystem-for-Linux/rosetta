@@ -4,7 +4,7 @@ import { m } from '#lib/paraglide/messages.js';
 import { imageDetailQuery } from '#lib/query/images.js';
 import { featureStore } from '#lib/stores/features.store.svelte.js';
 import type { ImageDetailSummary } from '#lib/types/image.js';
-import { extractApiErrorStatus } from '#lib/utils/api.js';
+import { throwPageLoadError } from '#lib/utils/api.js';
 import { resolveDetailEnvironmentId } from '#lib/utils/environments.js';
 import { tryCatch } from '#lib/utils/try-catch.js';
 
@@ -28,10 +28,7 @@ export const load: PageLoad = async ({ params, parent, url }): Promise<ImageDeta
 	);
 	if (imageLoad.error !== null) {
 		console.error('Failed to load image:', imageLoad.error);
-		if (extractApiErrorStatus(imageLoad.error) === 404) {
-			throw imageLoad.error;
-		}
-		throw error(500, imageLoad.error.message || m.failed_to_load_image_details());
+		throwPageLoadError(imageLoad.error, m.failed_to_load_image_details());
 	}
 
 	const [image] = imageLoad.data;

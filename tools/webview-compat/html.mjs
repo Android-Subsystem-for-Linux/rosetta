@@ -22,10 +22,15 @@ export function rewriteIndexHtml(html, { legacyCss, polyfills, themeColors, flex
 		if (!next) throw new Error(`legacy-webview: no legacy build of ${url}`);
 		return next;
 	};
+	// SvelteKit 3 requires `kit.init(payload)` to run before `import(app)` is evaluated so
+	// modules statically imported by `app` (e.g. `$app/environment` version, `$app/paths` base)
+	// read the populated payload instead of an empty `{}`.
 	const esmBoot =
-		`Promise.all([import(${start}),import(${app})]).then(function(m){` +
-		`m[0].init(window.${global});` +
-		`m[0].start(m[1],window.__webviewCompatMount);` +
+		`import(${start}).then(function(kit){` +
+		`kit.init(window.${global});` +
+		`return import(${app}).then(function(app){` +
+		`return kit.start(app,window.__webviewCompatMount);` +
+		`});` +
 		`});`;
 	const loader = `<script>
 			(function () {

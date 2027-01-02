@@ -3,9 +3,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import { lowerDynamicStyleCss, lowerRuntimeColorValue, lowerThemeStyleCss } from './css-color.mjs';
 import { legacyStylesheet, legacyStylesheets } from './css.mjs';
+import { rewriteIndexHtml } from './html.mjs';
 import { emitLegacyWebView } from './index.mjs';
 
 test('legacyStylesheet flattens layers, lowers color-mix, selectors, logical props, and flex gap', () => {
@@ -260,7 +262,7 @@ test('emitLegacyWebView emits lowered CSS, cross-sheet companions, polyfills, an
 		await fs.writeFile(path.join(dir, '_app', 'immutable', 'app.js'), 'export default {};');
 		await fs.writeFile(
 			path.join(dir, 'index.html'),
-			`<!doctype html><html><head><link href="/_app/immutable/assets/app.css" rel="stylesheet"></head><body><script>{__sveltekit_1={base:"",version:"1"};import("/_app/immutable/start.js");import("/_app/immutable/app.js");}</script></body></html>`
+			`<!doctype html><html><head><link href="/_app/immutable/assets/app.css" rel="stylesheet"></head><body><script>{__sveltekit_1={base:"",version:"1"};const element=document.currentScript.parentElement;import("/_app/immutable/start.js").then(async (kit)=>{kit.init(__sveltekit_1);const app=await import("/_app/immutable/app.js");kit.start(app,element);});}</script></body></html>`
 		);
 
 		await emitLegacyWebView(dir, { themeStyleId: 'test-theme' });
@@ -279,6 +281,73 @@ test('emitLegacyWebView emits lowered CSS, cross-sheet companions, polyfills, an
 		assert.match(appCss, /--border-a720:(?:#[0-9a-f]{8}|rgba\()/i);
 		assert.match(chunkCss, /border-color:var\(--border-a720\)/);
 	} finally {
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});
+
+test('rewriteIndexHtml calls kit.init(payload) before evaluating the app module', async () => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'webview-compat-boot-'));
+	const prevWindow = globalThis.window;
+	try {
+		const payloadPath = path.join(dir, 'payload.mjs');
+		const startPath = path.join(dir, 'start.mjs');
+		const appPath = path.join(dir, 'app.mjs');
+		const bootPath = path.join(dir, 'boot.mjs');
+
+		await fs.writeFile(payloadPath, 'export let payload = {}; export function setPayload(next) { payload = next; }\n');
+		await fs.writeFile(
+			startPath,
+			[
+				'import { setPayload } from "./payload.mjs";',
+				'export function init(payload) { setPayload(payload); }',
+				'export function start(app, mount) { window.__bootResult = { version: app.version, base: app.base, mount }; }'
+			].join('\n')
+		);
+		await fs.writeFile(
+			appPath,
+			'import { payload } from "./payload.mjs"; export const version = payload.version; export const base = payload.base;\n'
+		);
+
+		const startUrl = pathToFileURL(startPath).href;
+		const appUrl = pathToFileURL(appPath).href;
+		const rawHtml =
+			'<!doctype html><html><head></head><body><script>{' +
+			'__sveltekit_test = { base: "/sub", version: "1798876881293" };' +
+			'const element = document.currentScript.parentElement;' +
+			`import(${JSON.stringify(startUrl)}).then(async (kit) => {` +
+			'kit.init(__sveltekit_test);' +
+			`const app = await import(${JSON.stringify(appUrl)});` +
+			'kit.start(app, element);' +
+			'});' +
+			'}</script></body></html>';
+
+		const rewritten = rewriteIndexHtml(rawHtml, {
+			legacyCss: (url) => url,
+			polyfills: '/polyfills.js',
+			themeColors: '/theme.js',
+			flexGap: null
+		});
+		const bootMatch = rewritten.match(/el\.textContent = ("(?:\\.|[^"\\])*");/);
+		assert.ok(bootMatch, 'expected rewritten index.html to embed esmBoot');
+		const esmBoot = JSON.parse(bootMatch[1]);
+
+		const mountSentinel = { id: 'mount' };
+		globalThis.window = {
+			__sveltekit_test: { base: '/sub', version: '1798876881293' },
+			__webviewCompatMount: mountSentinel
+		};
+
+		await fs.writeFile(bootPath, `export default ${esmBoot}\n`);
+		await (await import(pathToFileURL(bootPath).href)).default;
+
+		assert.deepEqual(globalThis.window.__bootResult, {
+			version: '1798876881293',
+			base: '/sub',
+			mount: mountSentinel
+		});
+	} finally {
+		if (prevWindow === undefined) delete globalThis.window;
+		else globalThis.window = prevWindow;
 		await fs.rm(dir, { recursive: true, force: true });
 	}
 });

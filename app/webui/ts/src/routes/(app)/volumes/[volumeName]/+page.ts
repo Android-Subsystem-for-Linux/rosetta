@@ -1,9 +1,7 @@
-import { error } from '@sveltejs/kit';
-
 import { m } from '#lib/paraglide/messages.js';
 import { containerDetailQuery } from '#lib/query/containers.js';
 import { volumeDetailQuery } from '#lib/query/volumes.js';
-import { extractApiErrorStatus } from '#lib/utils/api.js';
+import { throwPageLoadError } from '#lib/utils/api.js';
 import { resolveDetailEnvironmentId } from '#lib/utils/environments.js';
 import { tryCatch } from '#lib/utils/try-catch.js';
 
@@ -18,8 +16,7 @@ export const load: PageLoad = async ({ params, parent, url }) => {
 	const volume = await tryCatch(queryClient.query(volumeDetailQuery(envId, volumeName)));
 	if (volume.error !== null) {
 		console.error('Failed to load volume:', volume.error);
-		if (extractApiErrorStatus(volume.error) === 404) throw volume.error;
-		throw error(500, volume.error.message || m.failed_to_load_volume_details());
+		throwPageLoadError(volume.error, m.failed_to_load_volume_details());
 	}
 
 	const containersDetailed = await Promise.all(

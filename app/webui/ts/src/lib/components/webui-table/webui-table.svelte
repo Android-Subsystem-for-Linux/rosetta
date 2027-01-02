@@ -855,7 +855,7 @@
 
 {#snippet PaginationSnippet()}
 	<WebuiTablePagination
-		shown={items.data.length}
+		shown={(items.data ?? []).length}
 		{currentPage}
 		{totalPages}
 		{totalItems}
