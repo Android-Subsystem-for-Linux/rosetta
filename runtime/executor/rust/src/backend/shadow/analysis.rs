@@ -445,6 +445,7 @@ pub(super) fn writes(isa: Isa, operation: &Operation, aliases: &Aliases) -> u32 
         } => operand(destination) | reg(source),
         Operation::X64Cmpxchg { destination, .. } => operand(destination) | RAX,
         Operation::X64Multiply { destination, .. } => destination.as_ref().map_or(RAX | RDX, reg),
+        Operation::X64FpStatus { destination, .. } => destination.as_ref().map_or(0, reg),
         Operation::X64Mulx { high, low, .. } => reg(high) | reg(low),
         Operation::X64Divide { .. }
         | Operation::X64Rdtsc

@@ -50,18 +50,39 @@ fn folded_memory_targets_are_constant_exits_without_a_load() {
         assert!(!slots(&dynamic).contains(&0x2_0000));
 
         let folded = compile(&bytes, slot(0x2_0000));
-        // 只剩 CALL 压栈的 store；常数出口在原地发射单条 B =>vacant，无 LDR/BR 或尾部数据槽。
+        // 只剩 CALL 压栈的 store；常数出口在原地发射单条 B（JMP）或 BL（CALL）=>vacant。
         assert_eq!(accesses(&folded), stores);
         assert!(slots(&folded).contains(&0x2_0000));
         let exit = folded
             .exit_slots()
             .iter()
             .find(|slot| slot.pc == 0x2_0000)
-            .expect("folded target must have a Branch exit slot");
-        let ExitSlotKind::Branch { vacant } = exit.kind else {
-            panic!("folded constant jump/call must use Branch slot: {exit:?}");
-        };
-        assert_eq!(branch_target(&folded, exit.offset), vacant);
+            .expect("folded target must have an exit slot");
+        if stores == 0 {
+            let ExitSlotKind::Branch { vacant } = exit.kind else {
+                panic!("folded constant jump must use Branch slot: {exit:?}");
+            };
+            assert_eq!(branch_target(&folded, exit.offset), vacant);
+        } else {
+            let ExitSlotKind::Call { vacant } = exit.kind else {
+                panic!("folded constant call must use Call slot: {exit:?}");
+            };
+            let call_word = word(&folded, exit.offset);
+            assert_eq!(call_word & 0xfc00_0000, 0x9400_0000);
+            let target_off: u32 = (i64::from(exit.offset)
+                + i64::from((call_word << 6) as i32 >> 6) * 4)
+                .try_into()
+                .unwrap();
+            assert_eq!(target_off, vacant);
+            // 返回垫必须紧跟 BL，且作为受跟踪 Branch 槽指向 PC + 6。
+            let ret_pad = folded
+                .exit_slots()
+                .iter()
+                .find(|slot| slot.pc == PC + 6)
+                .expect("RAS call must emit tracked ret_pad Branch slot");
+            assert_eq!(ret_pad.offset, exit.offset + 4);
+            assert!(matches!(ret_pad.kind, ExitSlotKind::Branch { .. }));
+        }
         let words = code_words(&folded);
         assert!(
             !words.iter().any(|&w| w & 0xff00_001f == 0x5800_0011),

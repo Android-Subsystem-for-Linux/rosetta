@@ -17,6 +17,8 @@ impl X64 {
     pub(super) fn mmx_operation(&self) -> Result<Operation, DecodeError> {
         match self.instruction.opcode() {
             Opcode::MOVD | Opcode::MOVQ => return self.mmx_move(),
+            Opcode::MOVNTQ => return self.mmx_movntq(),
+            Opcode::MASKMOVQ => return self.mmx_maskmovq(),
             Opcode::EMMS => return Ok(Operation::Mmx(MmxOperation::Empty)),
             Opcode::PSHUFW => {
                 let Value::Immediate(control) = self.value(2)? else {
@@ -87,6 +89,40 @@ impl X64 {
             destination: self.operand(0)?,
             source: self.mm(1)?,
             width,
+        }))
+    }
+
+    fn mmx_movntq(&self) -> Result<Operation, DecodeError> {
+        if !self.instruction.operand(0).is_memory() {
+            return Err(DecodeError::Invalid {
+                isa: self.isa,
+                pc: self.pc,
+            });
+        }
+        Ok(Operation::Mmx(MmxOperation::Store {
+            destination: self.operand(0)?,
+            source: self.mm(1)?,
+            width: Width::Double,
+        }))
+    }
+
+    fn mmx_maskmovq(&self) -> Result<Operation, DecodeError> {
+        if self.instruction.operand(0).is_memory() || self.instruction.operand(1).is_memory() {
+            return Err(DecodeError::Invalid {
+                isa: self.isa,
+                pc: self.pc,
+            });
+        }
+        Ok(Operation::Mmx(MmxOperation::MaskByteStore {
+            source: self.mm(0)?,
+            mask: self.mm(1)?,
+            address: Address {
+                base: Value::Register(Register::Gpr(7)),
+                index: None,
+                displacement: 0,
+                address_width: self.address_width(),
+                segment: self.segment(),
+            },
         }))
     }
 

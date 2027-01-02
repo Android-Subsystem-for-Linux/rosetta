@@ -310,6 +310,12 @@ impl Compiler {
         Ok(ExitTarget::Frame)
     }
 
+    fn exit_call(&mut self, length: u8, target: ExitTarget, call_next_pc: Option<u64>) {
+        self.leave_aliases();
+        self.checkpoint_exit(target.point());
+        self.native_exit(ExitKind::Call, length, target, None, call_next_pc);
+    }
+
     /// 可衔接出口按 [`ExitTarget`] 查表，目标已提交时按 Pc::Target 系列恢复；其余出口的
     /// 目标已在 Frame.pc，出口类型只在回 Rust 时写入。
     fn exit_saved(
@@ -323,7 +329,7 @@ impl Compiler {
         self.leave_aliases();
         if Self::chainable(kind) {
             self.checkpoint_exit(pending.map_or(target.point(), |pending| Pc::Guest(pending.pc)));
-            self.native_exit(kind, length, target, pending);
+            self.native_exit(kind, length, target, pending, None);
             return;
         }
         debug_assert_eq!(target, ExitTarget::Frame);

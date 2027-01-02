@@ -1,6 +1,5 @@
-//! 块内 x87 `f64` 寄存器缓存规划（`d20..d27`）、静态栈深追踪与慢路径回退队列。
-use super::*;
-use crate::recovery::X87CacheState;
+//! 块内 x87 `f64` 寄存器缓存规划（`d20..d27`）与慢路径回退队列。
+use super::{cache_sim::CacheSim, *};
 
 /// 缓存段入口守卫未命中时跳转的冷路径：按常规 Phase 1 逐条发射原指令区间再合流。
 pub(in crate::backend) struct X87SlowRun {
@@ -12,26 +11,6 @@ pub(in crate::backend) struct X87SlowRun {
     hoisted_shadows: u8,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SlotState {
-    Unknown,
-    InitialUnloaded,
-    CleanLoaded,
-    Dirty,
-    Empty,
-}
-
-#[derive(Clone)]
-pub(super) struct CacheSim {
-    push_delta: i8,
-    perm: [u8; 8],
-    slots: [SlotState; 8],
-    pub(super) need_empty_mask: u8,
-    pub(super) need_nonempty_mask: u8,
-    pub(super) need_load_mask: u8,
-    clear_c1: bool,
-}
-
 pub(super) struct X87RunPlan {
     pub(super) start: usize,
     pub(super) end: usize,
@@ -39,201 +18,10 @@ pub(super) struct X87RunPlan {
     pub(super) need_nonempty_mask: u8,
     pub(super) need_load_mask: u8,
     pub(super) hoisted_shadows: u8,
+    pub(super) need_clean_deferred: bool,
 }
 
 const MAX_RUN_INSTRUCTIONS: usize = 256;
-
-impl CacheSim {
-    pub(super) fn new() -> Self {
-        Self {
-            push_delta: 0,
-            perm: [20, 21, 22, 23, 24, 25, 26, 27],
-            slots: [SlotState::Unknown; 8],
-            need_empty_mask: 0,
-            need_nonempty_mask: 0,
-            need_load_mask: 0,
-            clear_c1: false,
-        }
-    }
-
-    pub(super) fn slot_of(&self, logical: i32) -> usize {
-        (logical - i32::from(self.push_delta)).rem_euclid(8) as usize
-    }
-
-    pub(super) fn reg_of_slot(&self, slot: usize) -> u8 {
-        self.perm[slot]
-    }
-
-    fn require_live(&mut self, slot: usize, need_value: bool) -> bool {
-        match self.slots[slot] {
-            SlotState::Empty => false,
-            SlotState::Unknown => {
-                self.need_nonempty_mask |= 1u8 << slot;
-                if need_value {
-                    self.need_load_mask |= 1u8 << slot;
-                    self.slots[slot] = SlotState::CleanLoaded;
-                } else {
-                    self.slots[slot] = SlotState::InitialUnloaded;
-                }
-                true
-            }
-            SlotState::InitialUnloaded => {
-                if need_value {
-                    self.need_load_mask |= 1u8 << slot;
-                    self.slots[slot] = SlotState::CleanLoaded;
-                }
-                true
-            }
-            SlotState::CleanLoaded | SlotState::Dirty => true,
-        }
-    }
-
-    fn require_empty_for_push(&mut self, slot: usize) -> bool {
-        match self.slots[slot] {
-            SlotState::Unknown => {
-                self.need_empty_mask |= 1u8 << slot;
-                self.slots[slot] = SlotState::Empty;
-                true
-            }
-            SlotState::Empty => true,
-            SlotState::InitialUnloaded | SlotState::CleanLoaded | SlotState::Dirty => false,
-        }
-    }
-
-    pub(super) fn snapshot(&self) -> X87CacheState {
-        let mut empty_mask = 0u8;
-        let mut dirty_regs = 0u32;
-        for r in 0..8usize {
-            match self.slots[r] {
-                SlotState::Empty => {
-                    if (self.need_empty_mask >> r) & 1 == 0 {
-                        empty_mask |= 1u8 << r;
-                    }
-                }
-                SlotState::Dirty => {
-                    let nibble = u32::from(self.perm[r] - 19);
-                    debug_assert!((1..=8).contains(&nibble));
-                    dirty_regs |= nibble << (r * 4);
-                }
-                SlotState::Unknown | SlotState::InitialUnloaded | SlotState::CleanLoaded => {}
-            }
-        }
-        X87CacheState {
-            push_delta: self.push_delta.rem_euclid(8),
-            empty_mask,
-            clear_c1: self.clear_c1,
-            dirty_regs,
-        }
-    }
-
-    /// 按单条可缓存 x87 指令更新逻辑栈与寄存器映射；遇到潜在栈溢出/下溢返回 false。
-    pub(super) fn step(&mut self, op: &X87Operation) -> bool {
-        if self.push_delta.abs() >= 64 {
-            return false;
-        }
-        match *op {
-            X87Operation::Load { source } => self.step_load(source),
-            X87Operation::Store { destination, pop } => self.step_store(destination, pop),
-            X87Operation::Binary {
-                destination,
-                source,
-                pop,
-                ..
-            } => self.step_binary(destination, source, pop),
-            X87Operation::Exchange { other } => self.step_exchange(other),
-            X87Operation::Sign { .. } => {
-                let top = self.slot_of(0);
-                if !self.require_live(top, true) {
-                    return false;
-                }
-                self.slots[top] = SlotState::Dirty;
-                true
-            }
-            X87Operation::Free { index, pop } => {
-                let target = self.slot_of(i32::from(index & 7));
-                self.slots[target] = SlotState::Empty;
-                if pop {
-                    self.push_delta -= 1;
-                }
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn step_load(&mut self, source: X87Source) -> bool {
-        if let X87Source::Stack(idx) = source
-            && !self.require_live(self.slot_of(i32::from(idx & 7)), true)
-        {
-            return false;
-        }
-        let dst = self.slot_of(-1);
-        if !self.require_empty_for_push(dst) {
-            return false;
-        }
-        self.push_delta += 1;
-        self.slots[dst] = SlotState::Dirty;
-        true
-    }
-
-    fn step_store(&mut self, destination: X87Destination, pop: bool) -> bool {
-        let top = self.slot_of(0);
-        let need_val = !matches!(destination, X87Destination::Stack(0));
-        if !self.require_live(top, need_val) {
-            return false;
-        }
-        if let X87Destination::Stack(idx) = destination
-            && (idx & 7) != 0
-        {
-            let dst = self.slot_of(i32::from(idx & 7));
-            self.slots[dst] = SlotState::Dirty;
-        }
-        if pop {
-            self.slots[top] = SlotState::Empty;
-            self.push_delta -= 1;
-        }
-        true
-    }
-
-    fn step_binary(&mut self, destination: u8, source: X87Source, pop: bool) -> bool {
-        let dst = self.slot_of(i32::from(destination & 7));
-        if !self.require_live(dst, true) {
-            return false;
-        }
-        if let X87Source::Stack(src_idx) = source
-            && !self.require_live(self.slot_of(i32::from(src_idx & 7)), true)
-        {
-            return false;
-        }
-        let top = self.slot_of(0);
-        if pop && !self.require_live(top, false) {
-            return false;
-        }
-        self.slots[dst] = SlotState::Dirty;
-        self.clear_c1 = true;
-        if pop {
-            self.slots[top] = SlotState::Empty;
-            self.push_delta -= 1;
-        }
-        true
-    }
-
-    fn step_exchange(&mut self, other: u8) -> bool {
-        let r0 = self.slot_of(0);
-        let idx = other & 7;
-        if idx == 0 {
-            return self.require_live(r0, false);
-        }
-        let r1 = self.slot_of(i32::from(idx));
-        if !self.require_live(r0, true) || !self.require_live(r1, true) {
-            return false;
-        }
-        self.perm.swap(r0, r1);
-        self.slots[r0] = SlotState::Dirty;
-        self.slots[r1] = SlotState::Dirty;
-        true
-    }
-}
 
 fn address_is_canonical(
     isa: Isa,
@@ -294,6 +82,15 @@ fn is_cacheable_x87(
     width: Option<crate::target::X64AddressWidth>,
     op: &Operation,
 ) -> bool {
+    if matches!(
+        op,
+        Operation::X64FpStatus {
+            destination: Some(Register::Gpr(0)),
+            address: None,
+        }
+    ) {
+        return true;
+    }
     let Operation::X87(x87) = op else {
         return false;
     };
@@ -315,10 +112,31 @@ fn is_cacheable_x87(
                 ..
             } => false,
         },
+        X87Operation::StoreInteger {
+            address,
+            width: w @ (Width::Half | Width::Word),
+            ..
+        } => address_is_canonical(isa, width, address, u16::from(w.bits() / 8)),
         X87Operation::Binary { source, .. } => x87_source_cacheable(isa, width, source, false),
-        X87Operation::Exchange { .. } | X87Operation::Sign { .. } | X87Operation::Free { .. } => {
-            true
+        X87Operation::Compare { other, .. } => {
+            matches!(
+                other,
+                X87Source::Stack(_)
+                    | X87Source::Constant(X87Constant::Zero)
+                    | X87Source::Memory {
+                        width: X87Width::Single | X87Width::Double,
+                        ..
+                    }
+                    | X87Source::IntegerMemory {
+                        width: Width::Half | Width::Word,
+                        ..
+                    }
+            ) && x87_source_cacheable(isa, width, other, true)
         }
+        X87Operation::SquareRoot
+        | X87Operation::Exchange { .. }
+        | X87Operation::Sign { .. }
+        | X87Operation::Free { .. } => true,
         _ => false,
     }
 }
@@ -405,6 +223,7 @@ impl Compiler {
         &self,
         instructions: &[Instruction],
         start: usize,
+        dead_flags: &[bool],
         fused_flags: &[Option<usize>],
         fast_forwards: &[(usize, u64)],
     ) -> Option<X87RunPlan> {
@@ -430,6 +249,9 @@ impl Compiler {
         let mut written_gprs = 0u32;
         let mut hoisted_shadows = self.shadows.guarded_load_at(start);
         let mut best_hoisted = hoisted_shadows;
+        let mut deferred_dirty = false;
+        let mut need_clean_deferred = false;
+        let mut best_need_clean_deferred = false;
         let limit = (start + MAX_RUN_INSTRUCTIONS).min(instructions.len());
         for pos in start..limit {
             let insn = &instructions[pos];
@@ -454,19 +276,40 @@ impl Compiler {
                 break;
             }
             if is_cacheable_x87(self.isa, self.x64_address_width, &insn.operation) {
-                let Operation::X87(x87_op) = &insn.operation else {
-                    unreachable!("checked cacheable x87");
-                };
-                let mut trial = sim.clone();
-                if !trial.step(x87_op) {
-                    break;
+                match &insn.operation {
+                    Operation::X87(x87_op) => {
+                        if matches!(
+                            x87_op,
+                            X87Operation::Compare {
+                                result: X87CompareResult::Rflags,
+                                ..
+                            }
+                        ) {
+                            if deferred_dirty {
+                                break;
+                            }
+                            need_clean_deferred = true;
+                        }
+                        let mut trial = sim.clone();
+                        if !trial.step(x87_op) {
+                            break;
+                        }
+                        sim = trial;
+                    }
+                    Operation::X64FpStatus { .. } => {}
+                    _ => unreachable!("checked cacheable x87"),
                 }
-                sim = trial;
                 x87_count += 1;
                 last_x87_end = pos + 1;
                 best_sim = sim.clone();
                 best_hoisted = hoisted_shadows;
-            } else if !is_cacheable_interleaved(self.isa, self.x64_address_width, &insn.operation) {
+                best_need_clean_deferred = need_clean_deferred;
+            } else if is_cacheable_interleaved(self.isa, self.x64_address_width, &insn.operation) {
+                let dead = dead_flags.get(pos).copied().unwrap_or(false);
+                if !dead && !Self::x64_keeps_deferred(&insn.operation) {
+                    deferred_dirty = true;
+                }
+            } else {
                 break;
             }
             written_gprs |= self.shadows.x86_writes(&insn.operation, &self.aliases);
@@ -478,6 +321,7 @@ impl Compiler {
             need_nonempty_mask: best_sim.need_nonempty_mask,
             need_load_mask: best_sim.need_load_mask,
             hoisted_shadows: best_hoisted,
+            need_clean_deferred: best_need_clean_deferred,
         })
     }
 
@@ -491,7 +335,9 @@ impl Compiler {
         fused_flags: &[Option<usize>],
         fast_forwards: &[(usize, u64)],
     ) -> Result<Option<usize>, CompileError> {
-        let Some(plan) = self.plan_x87_run(instructions, start, fused_flags, fast_forwards) else {
+        let Some(plan) =
+            self.plan_x87_run(instructions, start, dead_flags, fused_flags, fast_forwards)
+        else {
             return Ok(None);
         };
         let slow_label = self.code.new_dynamic_label();
@@ -520,10 +366,18 @@ impl Compiler {
             self.current_pc = insn.pc;
             self.checkpoint(Pc::Guest(insn.pc), 0, false);
             self.shadow_load_except(pos, plan.hoisted_shadows);
-            if let Operation::X87(x87_op) = insn.operation {
-                self.x87_cache_emit_op(insn, x87_op, &mut sim)?;
-            } else {
-                self.x87_emit_interleaved_op(insn, dead_flags.get(pos).copied().unwrap_or(false))?;
+            match insn.operation {
+                Operation::X87(x87_op) => self.x87_cache_emit_op(insn, x87_op, &mut sim)?,
+                Operation::X64FpStatus {
+                    destination: Some(destination),
+                    address: None,
+                } => self.x87_cache_emit_fp_status(insn, destination, &sim)?,
+                _ => {
+                    self.x87_emit_interleaved_op(
+                        insn,
+                        dead_flags.get(pos).copied().unwrap_or(false),
+                    )?;
+                }
             }
         }
         let final_state = sim.snapshot();

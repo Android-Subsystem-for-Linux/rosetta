@@ -3,7 +3,7 @@
 //! 末尾 8 字节数据槽）。
 use super::range::ConditionalBranch;
 use crate::{
-    backend::{CompileError, Compiler, ExitSlot, artifact::ExitSlotKind},
+    backend::{CompileError, Compiler},
     ir::ExitKind,
     recovery::Pc,
     state::{Frame, JumpLayout},
@@ -11,8 +11,12 @@ use crate::{
 use dynasm::dynasm;
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, VecAssembler, aarch64::Aarch64Relocation};
 
+mod ras;
+mod slots;
 #[cfg(test)]
 mod tests;
+
+pub(in crate::backend) use slots::SlotLabels;
 
 /// 跳转表指向产物入口本身：查表命中与 Rust 入场看到同一规范现场。生成码中
 /// 的每个 PC 都在某个产物内，控制通知总能按该产物的恢复点精确离场，入口
@@ -59,32 +63,13 @@ impl ExitTarget {
     }
 }
 
-enum SlotKind {
-    Branch {
-        offset: u32,
-        vacant: DynamicLabel,
-        emit_stub: bool,
-    },
-    Data(DynamicLabel),
-}
-
-/// 一个常数出口槽：
-/// - `Branch`：出口原地的 4 字节 `B` 指令，未准入时跳向产物末尾离场桩（同 `(isa, pc, kind, length)` 共用同一离场桩）；
-/// - `Data`：产物末尾 8 字节数据槽（跨 ISA `ldr x24, =>slot` 读取），未准入时写 0，不发射离场桩。
-pub(in crate::backend) struct SlotLabels {
-    isa: crate::source::Isa,
-    pc: u64,
-    kind: ExitKind,
-    length: u8,
-    slot: SlotKind,
-}
-
 /// 出口留在产物末尾的部分：常数目标只有未命中离场；动态目标还有查表与写回。
 pub(in crate::backend) struct ColdExit {
     label: DynamicLabel,
     point: crate::backend::ActivePoint,
     target: ExitTarget,
     pending: Option<PendingTransfer>,
+    call_blr: Option<DynamicLabel>,
     kind: ExitKind,
     length: u8,
 }
@@ -119,6 +104,7 @@ impl Compiler {
         length: u8,
         target: ExitTarget,
         pending: Option<PendingTransfer>,
+        call_next_pc: Option<u64>,
     ) {
         if self.native.is_none() {
             self.finish_transfer(target, pending);
@@ -127,12 +113,26 @@ impl Compiler {
         }
         match target {
             ExitTarget::Constant(pc) if pc >> JumpLayout::GUEST_BITS == 0 && pending.is_none() => {
-                self.emit_branch_exit(pc, kind, length);
+                if let Some(next_pc) = call_next_pc {
+                    self.emit_ras_direct_call(pc, length, next_pc);
+                } else {
+                    self.emit_branch_exit(pc, kind, length);
+                }
                 return;
             }
             ExitTarget::Register(_) | ExitTarget::Frame | ExitTarget::Home(_) => {
-                let miss = self.code.new_dynamic_label();
-                self.cached_exit(miss, target, pending, kind, length);
+                if kind == ExitKind::Return
+                    && self.isa.is_x86_family()
+                    && let Some(pending) = pending
+                {
+                    self.emit_ras_return(target, pending);
+                }
+                if let Some(next_pc) = call_next_pc {
+                    self.emit_ras_indirect_call(target, length, next_pc);
+                } else {
+                    let miss = self.code.new_dynamic_label();
+                    self.cached_exit(miss, target, pending, kind, length, None);
+                }
                 return;
             }
             ExitTarget::Constant(_) => {}
@@ -148,6 +148,7 @@ impl Compiler {
         condition: ConditionalBranch,
         target: ExitTarget,
         pending: Option<PendingTransfer>,
+        call_blr: Option<DynamicLabel>,
         (kind, length): (ExitKind, u8),
     ) {
         self.cold_exits.push(ColdExit {
@@ -155,6 +156,7 @@ impl Compiler {
             point: self.active_point(),
             target,
             pending,
+            call_blr,
             kind,
             length,
         });
@@ -162,14 +164,16 @@ impl Compiler {
     }
 
     /// 动态目标先比对本线程查找缓存的一项：命中直接跳转；不中在产物末尾查表。
-    fn cached_exit(
+    pub(super) fn cached_exit(
         &mut self,
         walk: DynamicLabel,
         target: ExitTarget,
         pending: Option<PendingTransfer>,
         kind: ExitKind,
         length: u8,
+        ras_call: Option<(DynamicLabel, u64)>,
     ) {
+        let call_blr = ras_call.map(|_| self.code.new_dynamic_label());
         let pc = self.exit_pc(target);
         self.lookup_slot(pc);
         dynasm!(self.code; .arch aarch64; ldp x16, x17, [x17]);
@@ -184,6 +188,7 @@ impl Compiler {
                 },
                 target,
                 pending,
+                call_blr,
                 (kind, length),
             );
         } else {
@@ -200,6 +205,7 @@ impl Compiler {
                 },
                 target,
                 pending,
+                call_blr,
                 (kind, length),
             );
             self.load64(17, scratch);
@@ -207,7 +213,14 @@ impl Compiler {
         if let Some(pending) = pending {
             self.commit_transfer(target, pending);
         }
-        dynasm!(self.code; .arch aarch64; br x17);
+        if let Some((ret_pad, next_pc)) = ras_call {
+            let inline_blr = call_blr.expect("ras_call allocates inline_blr label");
+            self.code.dynamic_label(inline_blr);
+            dynasm!(self.code; .arch aarch64; blr x17);
+            self.emit_ras_ret_pad(ret_pad, next_pc);
+        } else {
+            dynasm!(self.code; .arch aarch64; br x17);
+        }
     }
 
     /// 两级查表，查到后写回本线程查找缓存；x17 = 入口。
@@ -304,130 +317,6 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; cbz x17, =>miss);
     }
 
-    fn emit_branch_exit(&mut self, pc: u64, kind: ExitKind, length: u8) {
-        let existing = self.exit_slots.iter().find_map(|labels| match labels.slot {
-            SlotKind::Branch { vacant, .. }
-                if (labels.isa, labels.pc, labels.kind, labels.length)
-                    == (self.isa, pc, kind, length) =>
-            {
-                Some(vacant)
-            }
-            _ => None,
-        });
-        let (vacant, emit_stub) = match existing {
-            Some(vacant) => (vacant, false),
-            None => (self.code.new_dynamic_label(), true),
-        };
-        let offset = self.offset();
-        dynasm!(self.code; .arch aarch64; b =>vacant);
-        self.exit_slots.push(SlotLabels {
-            isa: self.isa,
-            pc,
-            kind,
-            length,
-            slot: SlotKind::Branch {
-                offset,
-                vacant,
-                emit_stub,
-            },
-        });
-    }
-
-    /// 跨 ISA 直连用的原始数据出口槽：不发射离场桩，目标未准入时由代码区填 0。
-    pub(super) fn raw_exit_slot(&mut self, isa: crate::source::Isa, pc: u64) -> DynamicLabel {
-        if let Some(slot) = self.exit_slots.iter().find_map(|labels| match labels.slot {
-            SlotKind::Data(slot) if (labels.isa, labels.pc) == (isa, pc) => Some(slot),
-            _ => None,
-        }) {
-            return slot;
-        }
-        let slot = self.code.new_dynamic_label();
-        self.exit_slots.push(SlotLabels {
-            isa,
-            pc,
-            kind: ExitKind::Jump,
-            length: 0,
-            slot: SlotKind::Data(slot),
-        });
-        slot
-    }
-
-    /// 每个分支出口槽的离场桩：转移已经提交，按常数目标写 Frame.pc 与出口类型后回 Rust。
-    pub(in crate::backend) fn finish_exit_stubs(&mut self) {
-        for index in 0..self.exit_slots.len() {
-            let SlotLabels {
-                pc,
-                kind,
-                length,
-                slot:
-                    SlotKind::Branch {
-                        vacant,
-                        emit_stub: true,
-                        ..
-                    },
-                ..
-            } = self.exit_slots[index]
-            else {
-                continue;
-            };
-            self.checkpoint_raw(Pc::TargetConstant(pc), 0, false);
-            self.code.dynamic_label(vacant);
-            self.finish_transfer(ExitTarget::Constant(pc), None);
-            self.leave_chainable(kind, length);
-        }
-    }
-
-    /// 原始数据出口槽在全部代码与恢复点之后，按 8 字节对齐，产物里为 0。
-    pub(in crate::backend) fn finish_exit_slots(&mut self) {
-        let labels: Vec<_> = self
-            .exit_slots
-            .iter()
-            .filter_map(|labels| match labels.slot {
-                SlotKind::Data(slot) => Some(slot),
-                SlotKind::Branch { .. } => None,
-            })
-            .collect();
-        if labels.is_empty() {
-            return;
-        }
-        if !self.offset().is_multiple_of(8) {
-            dynasm!(self.code; .arch aarch64; .u32 0);
-        }
-        for label in labels {
-            dynasm!(self.code; .arch aarch64; =>label; .u64 0);
-        }
-    }
-
-    pub(in crate::backend) fn exit_slot_offsets(&self) -> Result<Vec<ExitSlot>, CompileError> {
-        let resolve = |label| {
-            self.code
-                .labels()
-                .resolve_dynamic(label)
-                .map(|offset| offset.0 as u32)
-                .map_err(|error| CompileError::Relocation(error.to_string()))
-        };
-        self.exit_slots
-            .iter()
-            .map(|labels| {
-                let (offset, kind) = match labels.slot {
-                    SlotKind::Branch { offset, vacant, .. } => (
-                        offset,
-                        ExitSlotKind::Branch {
-                            vacant: resolve(vacant)?,
-                        },
-                    ),
-                    SlotKind::Data(slot) => (resolve(slot)?, ExitSlotKind::Data),
-                };
-                Ok(ExitSlot {
-                    offset,
-                    pc: labels.pc,
-                    kind,
-                    isa: labels.isa,
-                })
-            })
-            .collect()
-    }
-
     /// x16 = pc 的一级索引，x17 = 该级表项；表项为 0 时转 miss。
     fn table_level(&mut self, pc: u8, shift: u32, bits: u32, miss: DynamicLabel) {
         dynasm!(self.code; .arch aarch64;
@@ -436,7 +325,7 @@ impl Compiler {
             cbz x17, =>miss);
     }
 
-    fn commit_transfer(&mut self, target: ExitTarget, pending: PendingTransfer) {
+    pub(super) fn commit_transfer(&mut self, target: ExitTarget, pending: PendingTransfer) {
         // 一条 ADD 提交弹栈；RET imm16 的大位移先装入 x16（此时只剩 x17 有用）。
         if pending.pop >= 4096 {
             self.constant(16, u64::from(pending.pop));
@@ -456,7 +345,7 @@ impl Compiler {
     }
 
     /// 回 Rust 前完成转移：规范地址检查、弹栈，再把寄存器或常数目标写入 Frame.pc。
-    fn finish_transfer(&mut self, target: ExitTarget, pending: Option<PendingTransfer>) {
+    pub(super) fn finish_transfer(&mut self, target: ExitTarget, pending: Option<PendingTransfer>) {
         if let Some(pending) = pending {
             let ExitTarget::Register(register) = target else {
                 unreachable!("pending x64 transfer has a register target");
@@ -493,14 +382,18 @@ impl Compiler {
                 if let Some(pending) = exit.pending {
                     self.commit_transfer(exit.target, pending);
                 }
-                dynasm!(self.code; .arch aarch64; br x17; =>miss);
+                if let Some(inline_blr) = exit.call_blr {
+                    dynasm!(self.code; .arch aarch64; b =>inline_blr; =>miss);
+                } else {
+                    dynasm!(self.code; .arch aarch64; br x17; =>miss);
+                }
             }
             self.finish_transfer(exit.target, exit.pending);
             self.leave_chainable(exit.kind, exit.length);
         }
     }
 
-    fn leave_chainable(&mut self, kind: ExitKind, length: u8) {
+    pub(super) fn leave_chainable(&mut self, kind: ExitKind, length: u8) {
         self.constant(17, kind.encode(length));
         self.store64(17, Frame::EXIT);
         let target = self

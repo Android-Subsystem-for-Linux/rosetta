@@ -17,6 +17,7 @@ struct CompactRelocation {
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 enum CompactExitSlotKind {
     Branch { vacant: u32 },
+    Call { vacant: u32 },
     Data,
 }
 
@@ -120,6 +121,7 @@ impl CachedPackage {
             .map(|slot| {
                 let kind = match slot.kind {
                     ExitSlotKind::Branch { vacant } => CompactExitSlotKind::Branch { vacant },
+                    ExitSlotKind::Call { vacant } => CompactExitSlotKind::Call { vacant },
                     ExitSlotKind::Data => CompactExitSlotKind::Data,
                 };
                 Some(CompactExitSlot {
@@ -283,6 +285,7 @@ impl CachedPackage {
                 .ok_or("cached exit slot overflow")?;
             let kind = match slot.kind {
                 CompactExitSlotKind::Branch { vacant } => ExitSlotKind::Branch { vacant },
+                CompactExitSlotKind::Call { vacant } => ExitSlotKind::Call { vacant },
                 CompactExitSlotKind::Data => ExitSlotKind::Data,
             };
             let exit_slot = ExitSlot {

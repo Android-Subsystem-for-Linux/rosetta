@@ -112,11 +112,12 @@ flowchart TB
 
 | 环节 | 做法与成本 |
 |---|---|
-| 常数出口槽 | 编译期已知的常数目标在原地发射一条 4 B `B` 指令，未准入前指向产物末尾的共用离场桩（Arena 上限 128 MiB 完整落在 `B` 的 ±128 MiB 跳程内）。准入与撤下按 ARMv8 B2.2.5 规则用 `AtomicU32(Release)` 原地改写并合并缓存屏障；跨 ISA 折叠 A64 入口则保留 8 B 数据槽。非 DIT 模式下 `EXECUTION_RETURN` 直接准入为 `shim_interwork_bridge_return` |
+| 常数出口槽 | 编译期已知的常数目标在原地发射一条 4 B `B` 指令（x86/x64 参与硬件 RSB 的直接 `CALL` 发射 4 B `BL` 指令），未准入前指向产物末尾的共用离场桩（Arena 上限 128 MiB 完整落在 `B`/`BL` 的 ±128 MiB 跳程内）。准入与撤下按 ARMv8 B2.2.5 规则用 `AtomicU32(Release)` 原地改写并合并缓存屏障；跨 ISA 折叠 A64 入口则保留 8 B 数据槽。非 DIT 模式下 `EXECUTION_RETURN` 直接准入为 `shim_interwork_bridge_return` |
+| x86/x64 硬件 RSB 返回栈 | 每线程在 `LookupCache` 内维护 64 B 对齐的 32 项环槽（512 B，空槽标签 `1 << 63`）。x86/x64 直接 `CALL`（`BL`）与间接 `CALL`（`BLR x17`，含冷查表命中跳回内联 `BLR`）在压栈后写入 `(next_pc, &ret_pad)`；`RET` 先比对栈顶（x64 同步校验 `< 2^GUEST_BITS` 防止非规范地址误配），命中则弹栈并执行 ARM64 `RET` 利用硬件 RSB 零失误预测落入 `.Lret_pad`（受跟踪的 `B` 出口槽），失配落回 `LookupCache`。`call $+5` 跳过压栈；原生退回 Rust 或任意 x86/x64 `LookupCache::forget`/`invalidate`/`clear` 时清空全部活跃线程环槽 |
 | 动态查找缓存 | 动态间接目标先查每线程每 ISA 的 16,384 项直接映射 `LookupCache`（每项 16 B：取反 guest PC + 原生入口，256 KiB 对齐；A64 仅 7 条指令，x64/x86 仅 6 条且含单条 `BFI`）；未命中再查两级跳转表并通过 `DMB` 写回（只有所属线程会写，其他线程只负责清 PC） |
 | bridge 返回缓存 | [bridge 直接调用](x64-compat.md#bridge-直接调用)的返回路径另配每线程 64 B 对齐的 16 项 L1D 返回缓存（256 B，以 `0` 为空哨兵），在 `LookupCache::forget(Isa::X64, pc)`、`invalidate` 与 `clear` 时同步失效 |
 | 准入与重入快路 | 扫描、L2 查询、编译与恢复表编码全部在 `Code` 锁外完成；`Code` 锁内只重新校验 `Code.revision` 并写入代码区与跳转表，新建叶表清零后 Release 发布。跳转表项非空时，Rust 入场直接通过代码区登记表复用产物，免拿 AS 锁和 Code 锁 |
-| 撤销与回收 | 先 CAS 清零跳转表项，再批量把指向它的 `B` 槽改回离场桩（数据槽写 0）并合并缓存屏障；全屏障之后清除各线程查找缓存与 x64 返回缓存的对应项，将产物移入 `retired` 列表，等执行线程排空后再释放。满额回收用 `MADV_DONTNEED` 清叶表，整窗 `munmap` 清根表并解除全部叶映射 |
+| 撤销与回收 | 先 CAS 清零跳转表项，再批量把指向它的 `B`/`BL` 槽改回离场桩（数据槽写 0）并合并缓存屏障；全屏障之后清除各线程查找缓存、x64 返回缓存与 x86/x64 硬件 RSB 返回栈，将产物移入 `retired` 列表，等执行线程排空后再释放。满额回收用 `MADV_DONTNEED` 清叶表，整窗 `munmap` 清根表并解除全部叶映射 |
 | 宿主 PC 定位 | 代码区登记表按起始地址升序存放产物，配每 4 KiB 逻辑页 16 B 的 rank 目录（前序起点计数 + 64 槽位图），可在常数时间内由宿主 PC 反查到所属产物，供信号恢复与 x86/x64 原子续点使用 |
 
 每次发布机器码（`asm::publish`）都会按序执行 `DC CVAU(write_va) → DSB ISH → IC IVAU(execute_va) → DSB ISH + ISB` 并推进 `Mapping.code_epoch`。回收复用代码区前同样先等执行线程安全退出并推进 `code_epoch`；执行线程只有在 `shim_enter` 看到 `code_epoch != seen_code_epoch` 时才执行 `ISB`，稳态复用期间零流水线冲刷。

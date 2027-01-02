@@ -217,3 +217,97 @@ fn mmx_writes_set_architectural_ffff_upper_bytes_on_destination_slot() {
     assert_eq!(&actual.x87[0][10..], &[0; 6]);
     assert_eq!(actual.x87[2], [0x22; 16]);
 }
+
+#[test]
+fn movntq_and_maskmovq_respect_bit7_fault_suppression_and_mmx_transition() {
+    let mut fixture = Fixture::new(CAPACITY);
+
+    // 1. MOVNTQ [rbx+1], mm1（0F E7 4B 01）：非对齐 8 字节写入并置 FTW=0、TOP=0。
+    let value: u64 = 0x1122_3344_5566_7788;
+    let mut before = state(&fixture);
+    before.gpr[3] = SLOT;
+    set_mm(&mut before, 1, value);
+    let actual = execute(&mut fixture, &[0x0f, 0xe7, 0x4b, 0x01], &before);
+    assert_eq!(actual, after(&before, 4, false));
+    assert_eq!(fixture.read(SLOT + 1), value);
+
+    // 2. MASKMOVQ mm0, mm1（0F F7 C1）：仅写 bit 7 == 1 的字节，保持其余字节不变并置 FTW=0、TOP=0。
+    fixture.write_bytes(SLOT as usize, &[0xaa; 8]);
+    let mut before = state(&fixture);
+    before.gpr[7] = SLOT; // rdi
+    set_mm(&mut before, 0, u64::from_le_bytes([1, 2, 3, 4, 5, 6, 7, 8]));
+    set_mm(
+        &mut before,
+        1,
+        u64::from_le_bytes([0x80, 0x7f, 0xff, 0x00, 0x81, 0x01, 0xfe, 0x40]),
+    );
+    let actual = execute(&mut fixture, &[0x0f, 0xf7, 0xc1], &before);
+    assert_eq!(actual, after(&before, 3, false));
+    assert_eq!(
+        fixture.read(SLOT).to_le_bytes(),
+        [1, 0xaa, 3, 0xaa, 5, 0xaa, 7, 0xaa]
+    );
+
+    // 3. MASKMOVQ 全零 bit 7 掩码指向未映射保护页（CAPACITY）：零缺页、零 SIGSEGV，且完成 MMX 状态转换！
+    let mut before = state(&fixture);
+    before.gpr[7] = CAPACITY as u64; // 窗口上端 PROT_NONE 保护页
+    set_mm(&mut before, 0, 0xdead_beef_cafe_babe);
+    set_mm(&mut before, 1, 0x7f7f_7f7f_7f7f_7f7f); // 所有字节 bit 7 == 0
+    let actual = execute(&mut fixture, &[0x0f, 0xf7, 0xc1], &before);
+    assert_eq!(actual, after(&before, 3, false));
+
+    // 4. MASKMOVQ 跨保护页边界：前 4 字节在可写页（bit 7 == 1）、后 4 字节在 PROT_NONE（bit 7 == 0）无故障。
+    let boundary = CAPACITY as u64 - 4;
+    fixture.write_bytes(boundary as usize, &[0x55; 4]);
+    let mut before = state(&fixture);
+    before.gpr[7] = boundary;
+    set_mm(
+        &mut before,
+        0,
+        u64::from_le_bytes([0x10, 0x20, 0x30, 0x40, 0x99, 0x99, 0x99, 0x99]),
+    );
+    set_mm(
+        &mut before,
+        1,
+        u64::from_le_bytes([0x80, 0x00, 0xff, 0x80, 0x7f, 0x00, 0x00, 0x00]),
+    );
+    let actual = execute(&mut fixture, &[0x0f, 0xf7, 0xc1], &before);
+    assert_eq!(actual, after(&before, 3, false));
+    assert_eq!(
+        &fixture.bytes()[boundary as usize..CAPACITY],
+        &[0x10, 0x55, 0x30, 0x40]
+    );
+
+    // 5. 32 位 Isa::X86 MASKMOVQ 全零 bit 7 掩码指向未映射 [EDI] 同样零故障并完成 MMX 状态转换。
+    let x86_code = fixture.publish(
+        Compiler::compile(
+            Source::new(Isa::X86, PC, &[0x0f, 0xf7, 0xc1][..]).unwrap(),
+            target(),
+        )
+        .unwrap(),
+    );
+    let mut x86_state = Frame::new(Isa::X86);
+    x86_state.pc = PC;
+    x86_state.gpr[4] = 0x8000;
+    x86_state.gpr[7] = CAPACITY as u64;
+    x86_state.window_base = fixture.memory.base();
+    x86_state.x87_status = 0x037f | (5u64 << 27) | (0xffff_u64 << 32);
+    set_mm(&mut x86_state, 0, 0x1234_5678_9abc_def0);
+    set_mm(&mut x86_state, 1, 0x7f00_7f00_7f00_7f00);
+    assert_eq!(
+        fixture.execute(&x86_code, &mut x86_state),
+        Stop::Boundary(ExitKind::Fallthrough)
+    );
+    assert_eq!((x86_state.x87_status >> 27) & 7, 0);
+    assert_eq!((x86_state.x87_status >> 32) & 0xffff, 0);
+
+    // 6. 非法操作数形态（MOVNTQ 寄存器目的 / MASKMOVQ 内存操作数）报 DecodeError::Invalid（#UD）。
+    for bad in [&[0x0f, 0xe7, 0xc1][..], &[0x0f, 0xf7, 0x00][..]] {
+        assert!(matches!(
+            Compiler::compile(Source::new(Isa::X64, PC, bad).unwrap(), target()),
+            Err(crate::backend::CompileError::Decode(
+                crate::frontend::DecodeError::Invalid { .. }
+            ))
+        ));
+    }
+}

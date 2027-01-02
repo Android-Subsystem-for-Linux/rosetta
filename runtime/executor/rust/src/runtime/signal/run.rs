@@ -40,12 +40,15 @@ impl Registration {
         static CONSERVATIVE_X64_FEATURES: AtomicU32 =
             AtomicU32::new((Frame::X64_FEATURE_YMM | Frame::X64_FEATURE_X87) as u32);
         let forget_before = tables.map(|_| super::super::native::LookupCache::forget_epoch());
-        let (lookup, return_cache) = match tables {
+        let bases = match tables {
             Some(tables) => self.lookup.bases(tables.id())?,
             None => super::super::native::LookupCache::empty(),
         };
-        frame.lookup = lookup;
-        frame.return_cache = return_cache;
+        frame.lookup = bases.lookup;
+        frame.return_cache = bases.return_cache;
+        // 返回地址栈始终使用本线程私有缓冲，即使 `tables == None` 也不写共享静态 EMPTY。
+        frame.call_stack = self.lookup.call_stack_base();
+        frame.call_stack_top = 0;
         let original_x64_features = frame.x64_features;
         if original_x64_features == 0 {
             frame.x64_features = std::ptr::from_ref(&CONSERVATIVE_X64_FEATURES) as u64;
@@ -93,6 +96,8 @@ impl Registration {
             self.atomic.release();
         }
         slot.active.store(std::ptr::null_mut(), Ordering::Release);
+        self.lookup.clear_call_stack();
+        frame.call_stack_top = 0;
         frame.x64_features = original_x64_features;
         // SAFETY: native已返回且active已撤下，同线程handler不再改写本次结果。
         if let Some(error) = unsafe { *active.failed.get() } {

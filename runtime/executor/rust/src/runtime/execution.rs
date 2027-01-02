@@ -222,6 +222,8 @@ impl ExecutionThread {
         frame.lookup = [0; crate::source::Isa::COUNT];
         frame.lookup_scratch = [0; 2];
         frame.return_cache = 0;
+        frame.call_stack = 0;
+        frame.call_stack_top = 0;
         frame.interwork = 0;
         frame.helpers = [0; 2];
         frame.page_table = 0;

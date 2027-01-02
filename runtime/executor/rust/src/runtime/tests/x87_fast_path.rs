@@ -1,4 +1,6 @@
 //! x87 内联 A64 快路径（Tier 1 整数/栈/比较 + Tier 2 53 位硬件算术）的正确性、回退守卫与逐字异步原子恢复验证。
+mod phase25;
+
 use super::x64_fixture::{
     Fixture,
     boundary::TrapConfig,
@@ -444,7 +446,7 @@ fn x87_cached_run_slow_fallbacks_preserve_exact_80bit_semantics() {
     let sig = u64::from_le_bytes(actual.x87[phys][..8].try_into().unwrap());
     assert_ne!(sig & 0x7ff, 0, "PC=3 slow run must retain 64-bit mantissa");
 
-    // 2. FCW=0x007f (PC=0, 24-bit) 必须走冷运行体，按 24 位舍入。
+    // 2. FCW=0x007f (PC=0, 24-bit) 命中缓存段 `fcvt s` 路径并按 24 位舍入。
     let before = with_pc2(input(&fixture), 0x007f);
     let actual = execute(&mut fixture, bytes, &before);
     let phys = ((actual.x87_status >> 27) & 7) as usize;

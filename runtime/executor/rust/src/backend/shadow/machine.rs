@@ -96,7 +96,10 @@ fn branch(word: u32, regs: &[Option<u8>], effect: &mut Effect) {
         effect.reads = shadow(rd, regs);
     } else if word & 0xfe00_0000 == 0xd600_0000 {
         // BR/BLR/RET：目标在产物外或未知；BLR 返回后继续。
-        effect.reads = shadow((word >> 5) & 31, regs);
+        // RET x30（0xd65f_03c0）用于 x86/x64 硬件 RSB 返回栈，x30 承载宿主返回垫地址，不读基址影子。
+        if word != 0xd65f_03c0 {
+            effect.reads = shadow((word >> 5) & 31, regs);
+        }
         if (word >> 21) & 15 == 1 {
             effect.writes = gpr(30);
         } else {

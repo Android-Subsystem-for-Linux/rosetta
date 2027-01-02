@@ -2,6 +2,8 @@
 mod arithmetic;
 mod cache;
 mod cache_emit;
+mod cache_ops;
+mod cache_sim;
 mod compare;
 mod load;
 mod stack;

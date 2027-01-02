@@ -24,13 +24,55 @@ pub(in crate::runtime) struct LookupCache {
     /// 64 字节对齐的 16 项 `bridge_return` 返回缓存（256 B = 4 缓存行），每项为 `(!pc, entry)`；
     /// `bridge_return` 保证 `pc < 2^47`，`!pc` 高 17 位全 1，`0` 永不匹配合法 `!pc`。
     return_cache: ReturnCache,
+    /// 64 字节对齐的 32 项 x86/x64 `CALL`/`RET` 返回地址栈（512 B = 8 缓存行），每项为
+    /// `(expected_guest_pc, host_ret_pad)`；空槽标签恒为 [`CALL_STACK_VACANT`]（最高位为 1），
+    /// 合法 `expected_guest_pc < 2^GUEST_BITS` 高位全 0，永不误配。
+    call_stack: CallStack,
     /// 缓存里的入口属于哪一组跳转表（[`super::JumpTables`] 的 id）；0 表示没有。
     /// 只由所属线程在入场前改写。
     tables: AtomicU64,
 }
 
+/// 写入 `Frame` 的查找与返回缓存基址集合。
+#[derive(Clone, Copy, Debug)]
+pub(in crate::runtime) struct LookupBases {
+    pub lookup: [u64; Isa::COUNT],
+    pub return_cache: u64,
+}
+
 const ENTRIES: usize = 1 << JumpLayout::LOOKUP_BITS;
 const RETURN_ENTRIES: usize = 16;
+const CALL_STACK_ENTRIES: usize = 32;
+/// 空返回地址栈槽标签（bit 63 = 1）；`CALL` 仅压入 `< 2^GUEST_BITS` 的规范返回地址，永不冲突。
+const CALL_STACK_VACANT: u64 = 1u64 << 63;
+
+#[repr(C, align(64))]
+struct CallStack([AtomicU64; CALL_STACK_ENTRIES * 2]);
+
+impl CallStack {
+    fn new() -> Self {
+        Self(core::array::from_fn(|index| {
+            AtomicU64::new(if index.is_multiple_of(2) {
+                CALL_STACK_VACANT
+            } else {
+                0
+            })
+        }))
+    }
+
+    fn base(&self) -> u64 {
+        self.0.as_ptr() as u64
+    }
+
+    fn clear(&self) {
+        for index in 0..CALL_STACK_ENTRIES {
+            self.0[index * 2].store(CALL_STACK_VACANT, Ordering::Relaxed);
+        }
+    }
+}
+
+const _: () = assert!(core::mem::align_of::<CallStack>() == 64);
+const _: () = assert!(core::mem::size_of::<CallStack>() == 512);
 
 #[repr(C, align(64))]
 struct ReturnCache([AtomicU64; RETURN_ENTRIES * 2]);
@@ -77,6 +119,7 @@ impl LookupCache {
             // 每段按自身大小（256 KiB）对齐：x64/x86 生成码用 BFI 把 PC 低位直接插入基址。
             region: Region::aligned(2 * Isa::COUNT * ENTRIES, 16 * ENTRIES)?,
             return_cache: ReturnCache::new(),
+            call_stack: CallStack::new(),
             tables: AtomicU64::new(0),
         };
         cache.reset_vacant();
@@ -120,32 +163,52 @@ impl LookupCache {
         Frame::isa_index(isa)
     }
 
-    /// 所属线程入场前调用：缓存里是另一组表的入口时整体清空。返回写入 `Frame.lookup` 与
-    /// `Frame.return_cache` 的基址。
-    pub(in crate::runtime) fn bases(&self, tables: u64) -> io::Result<([u64; Isa::COUNT], u64)> {
+    /// 所属线程入场前调用：缓存里是另一组表的入口时整体清空。返回写入 `Frame` 的各缓存基址。
+    pub(in crate::runtime) fn bases(&self, tables: u64) -> io::Result<LookupBases> {
         if self.tables.load(Ordering::Relaxed) != tables {
             // SAFETY: 所属线程尚未进入生成码，不读取 region；并发 forget 仅向保持映射的匿名页写空值。
             unsafe { self.region.clear() }?;
             self.reset_vacant();
             self.return_cache.clear();
+            self.call_stack.clear();
             self.tables.store(tables, Ordering::Relaxed);
         }
-        Ok((ALL_ISAS.map(|isa| self.base(isa)), self.return_cache.base()))
+        Ok(LookupBases {
+            lookup: ALL_ISAS.map(|isa| self.base(isa)),
+            return_cache: self.return_cache.base(),
+        })
+    }
+
+    pub(in crate::runtime) fn call_stack_base(&self) -> u64 {
+        self.call_stack.base()
+    }
+
+    pub(in crate::runtime) fn clear_call_stack(&self) {
+        self.call_stack.clear();
     }
 
     fn base(&self, isa: Isa) -> u64 {
         self.region.base() + (Self::section(isa) * ENTRIES * 16) as u64
     }
 
+    fn empty_cache() -> &'static LookupCache {
+        static EMPTY: OnceLock<LookupCache> = OnceLock::new();
+        EMPTY.get_or_init(|| Self::new().expect("empty lookup cache"))
+    }
+
     /// 没有跳转表的执行使用的缓存：生成码只在查表命中后写回，没有表就不会写，
     /// 全部项保持为空。
-    pub(in crate::runtime) fn empty() -> ([u64; Isa::COUNT], u64) {
-        static EMPTY: OnceLock<LookupCache> = OnceLock::new();
-        let cache = EMPTY.get_or_init(|| Self::new().expect("empty lookup cache"));
-        (
-            ALL_ISAS.map(|isa| cache.base(isa)),
-            cache.return_cache.base(),
-        )
+    pub(in crate::runtime) fn empty() -> LookupBases {
+        let cache = Self::empty_cache();
+        LookupBases {
+            lookup: ALL_ISAS.map(|isa| cache.base(isa)),
+            return_cache: cache.return_cache.base(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime) fn empty_call_stack() -> u64 {
+        Self::empty_cache().call_stack.base()
     }
 
     /// 跳转表中 pc 的表项已经撤下或换成新入口之后调用，清空每个线程缓存的对应项。
@@ -153,11 +216,13 @@ impl LookupCache {
     /// 在改写跳转表与清空之间以 SeqCst 递增 FORGET_EPOCH（提供全屏障并通知中断恢复）。
     /// 两侧都有屏障，写回方要么重读到新表项，要么写回落在这次清空之前，被打断时则在
     /// 恢复路径清空整张缓存，不会留下指向已撤销产物的项。属于其他表的缓存也一并清空，
-    /// 只多一次未命中。
+    /// 只多一次未命中。x86/x64 撤销同时清空全部活跃线程的 32 项返回地址栈，确保不会
+    /// 经陈旧调用点落入已撤下的返回垫。
     pub(in crate::runtime) fn forget(isa: Isa, pc: u64) {
         FORGET_EPOCH.fetch_add(1, Ordering::SeqCst);
         let index = JumpLayout::lookup_index(isa, pc);
         let return_index = (isa == Isa::X64).then(|| ReturnCache::index(pc));
+        let clear_call_stack = isa.is_x86_family();
         for cache in Self::live() {
             cache
                 .pc(isa, index)
@@ -167,6 +232,9 @@ impl LookupCache {
                     .return_cache
                     .pc(return_index)
                     .store(0, Ordering::Relaxed);
+            }
+            if clear_call_stack {
+                cache.call_stack.clear();
             }
         }
     }
@@ -180,6 +248,7 @@ impl LookupCache {
         unsafe { self.region.clear() }?;
         self.reset_vacant();
         self.return_cache.clear();
+        self.call_stack.clear();
         Ok(())
     }
 
@@ -194,6 +263,7 @@ impl LookupCache {
                 unsafe { cache.region.clear() }?;
                 cache.reset_vacant();
                 cache.return_cache.clear();
+                cache.call_stack.clear();
             }
         }
         Ok(())

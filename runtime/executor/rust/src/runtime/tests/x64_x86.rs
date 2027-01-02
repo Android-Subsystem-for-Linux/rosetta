@@ -3,6 +3,7 @@
 use super::x64_fixture::Fixture;
 use super::*;
 
+mod ras;
 mod segments;
 mod shadows;
 

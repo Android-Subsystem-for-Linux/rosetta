@@ -71,8 +71,9 @@ impl GuestPcRelocation {
     }
 }
 
-/// ARM64 无条件分支 `B imm26` 的操作码（bits 31:26 = 0b000101）。
+/// ARM64 无条件分支 `B imm26` 与带链接调用 `BL imm26` 的操作码。
 const BRANCH_OPCODE: u32 = 0x1400_0000;
+const CALL_OPCODE: u32 = 0x9400_0000;
 const BRANCH_MASK: u32 = 0xfc00_0000;
 
 /// 常数目标出口槽的形态。
@@ -81,6 +82,10 @@ pub enum ExitSlotKind {
     /// 出口原地的 4 字节 ARM64 `B` 指令；产物内初始指向偏移 `vacant` 处的离场桩，
     /// 准入后原地改写为直接跳向目标入口的 `B target`，撤销时改回 `B vacant`。
     Branch { vacant: u32 },
+    /// x86/x64 `CALL` 出口原地的 4 字节 ARM64 `BL` 指令；产物内初始指向偏移 `vacant`
+    /// 处的离场桩，准入后原地改写为 `BL target`（压入硬件 RSB 并令 `x30` 指向返回垫），
+    /// 撤销时改回 `BL vacant`。
+    Call { vacant: u32 },
     /// 产物末尾 8 字节对齐数据槽（跨 ISA `ldr x24, =>slot` 读取）；产物内恒为 0，
     /// 准入时写入目标入口地址，未准入时写 0（供跨 ISA 互调路径按 `cbz` 退回查找缓存）。
     Data,
@@ -105,22 +110,39 @@ impl ExitSlot {
         word & BRANCH_MASK == BRANCH_OPCODE
     }
 
-    /// 编码从 `site_va` 跳往 `target_va` 的 ARM64 `B` 指令；未按 4 字节对齐或超出 ±128 MiB 返回 `None`。
+    /// 是否为带链接直接调用 `BL imm26` 指令字。
     #[inline]
-    pub(crate) fn encode_branch(site_va: u64, target_va: u64) -> Option<u32> {
+    pub(crate) const fn is_call_word(word: u32) -> bool {
+        word & BRANCH_MASK == CALL_OPCODE
+    }
+
+    #[inline]
+    fn encode_jump(opcode: u32, site_va: u64, target_va: u64) -> Option<u32> {
         let delta = target_va.wrapping_sub(site_va) as i64;
         let limit = Self::MAX_BRANCH_SPAN as i64;
         if delta & 3 != 0 || !(-limit..limit).contains(&delta) {
             return None;
         }
-        Some(BRANCH_OPCODE | (((delta >> 2) as u32) & 0x03ff_ffff))
+        Some(opcode | (((delta >> 2) as u32) & 0x03ff_ffff))
     }
 
-    /// 若为分支槽，返回离场桩在产物内的字节偏移；数据槽返回 `None`。
+    /// 编码从 `site_va` 跳往 `target_va` 的 ARM64 `B` 指令；未按 4 字节对齐或超出 ±128 MiB 返回 `None`。
+    #[inline]
+    pub(crate) fn encode_branch(site_va: u64, target_va: u64) -> Option<u32> {
+        Self::encode_jump(BRANCH_OPCODE, site_va, target_va)
+    }
+
+    /// 编码从 `site_va` 调往 `target_va` 的 ARM64 `BL` 指令；未按 4 字节对齐或超出 ±128 MiB 返回 `None`。
+    #[inline]
+    pub(crate) fn encode_call(site_va: u64, target_va: u64) -> Option<u32> {
+        Self::encode_jump(CALL_OPCODE, site_va, target_va)
+    }
+
+    /// 若为分支或调用槽，返回离场桩在产物内的字节偏移；数据槽返回 `None`。
     #[inline]
     pub const fn branch_vacant(&self) -> Option<u32> {
         match self.kind {
-            ExitSlotKind::Branch { vacant } => Some(vacant),
+            ExitSlotKind::Branch { vacant } | ExitSlotKind::Call { vacant } => Some(vacant),
             ExitSlotKind::Data => None,
         }
     }
@@ -128,7 +150,7 @@ impl ExitSlot {
     pub(super) fn validate(&self, code: &[u8]) -> bool {
         let offset = self.offset as usize;
         match self.kind {
-            ExitSlotKind::Branch { vacant } => {
+            ExitSlotKind::Branch { vacant } | ExitSlotKind::Call { vacant } => {
                 if !self.offset.is_multiple_of(4)
                     || !vacant.is_multiple_of(4)
                     || self.offset == vacant
@@ -140,8 +162,19 @@ impl ExitSlot {
                     return false;
                 };
                 let word = u32::from_le_bytes(bytes.try_into().expect("four bytes"));
-                Self::encode_branch(u64::from(self.offset), u64::from(vacant))
-                    .is_some_and(|expected| Self::is_branch_word(word) && word == expected)
+                let is_call = matches!(self.kind, ExitSlotKind::Call { .. });
+                let expected = if is_call {
+                    Self::encode_call(u64::from(self.offset), u64::from(vacant))
+                } else {
+                    Self::encode_branch(u64::from(self.offset), u64::from(vacant))
+                };
+                expected.is_some_and(|expected| {
+                    (if is_call {
+                        Self::is_call_word(word)
+                    } else {
+                        Self::is_branch_word(word)
+                    }) && word == expected
+                })
             }
             ExitSlotKind::Data => {
                 offset.is_multiple_of(8)

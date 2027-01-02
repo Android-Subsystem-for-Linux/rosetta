@@ -135,9 +135,15 @@ impl Compiler {
             }
         };
         let bytes = if x86 { 4u32 } else { 8u32 };
+        let next_pc = instruction.next_pc_for(self.isa);
+        // `call $+5`（`target == next_pc`）为 x86 PIC 获取 PC 惯用法，不配对 `RET`，跳过 RAS 避免污染硬件 RSB。
+        let ras_next_pc = (self.native.is_some()
+            && next_pc >> crate::state::JumpLayout::GUEST_BITS == 0
+            && target != ExitTarget::Constant(next_pc))
+        .then_some(next_pc);
         if self.is_soft_mmu(instruction.pc) {
             // x23 可能承载目标寄存器，返回地址存入 x24（避让 Soft-MMU 占用的 x16/x17）。
-            self.guest_constant(24, instruction.next_pc_for(self.isa));
+            self.guest_constant(24, next_pc);
             if x86 {
                 dynasm!(self.code; .arch aarch64; sub w16, w4, bytes);
             } else {
@@ -193,15 +199,18 @@ impl Compiler {
             self.emit_x64_store(instruction.pc, width, 24, 16);
             self.code.dynamic_label(done);
             self.restore_point(done_point);
-            self.exit_saved(ExitKind::Call, instruction.length, target, None);
+            if ras_next_pc.is_some() {
+                dynasm!(self.code; .arch aarch64; mov x17, x24);
+            }
+            self.exit_call(instruction.length, target, ras_next_pc);
             return Ok(());
         }
         let width = if x86 { Width::Word } else { Width::Double };
-        self.guest_constant(17, instruction.next_pc_for(self.isa));
+        self.guest_constant(17, next_pc);
         // 压栈 store 是 CALL 的提交点；之后按转移目标恢复。
         self.x64_stack_push_direct(instruction, width, 17);
         self.checkpoint(target.point(), 0, false);
-        self.exit_saved(ExitKind::Call, instruction.length, target, None);
+        self.exit_call(instruction.length, target, ras_next_pc);
         Ok(())
     }
 

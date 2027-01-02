@@ -30,6 +30,11 @@ impl Compiler {
                 source,
                 width,
             } => self.mmx_store(instruction, destination, source, width),
+            MmxOperation::MaskByteStore {
+                source,
+                mask,
+                address,
+            } => self.mmx_mask_byte_store(instruction, source, mask, address),
             MmxOperation::Move {
                 destination,
                 source,
@@ -191,6 +196,65 @@ impl Compiler {
                 Err(CompileError::Unsupported("MMX immediate destination"))
             }
         }
+    }
+
+    /// `MASKMOVQ`：按 `mask` 每字节最高位（bit 7）选择性写 `[rDI + lane]`，屏蔽字节不访存、
+    /// 不触发缺页（全零掩码即使 `[rDI]` 未映射也不故障），随后完成 MMX 状态转换（`FTW=0, TOP=0`）。
+    fn mmx_mask_byte_store(
+        &mut self,
+        instruction: &Instruction,
+        source: u8,
+        mask: u8,
+        address: Address,
+    ) -> Result<(), CompileError> {
+        if source >= 8 || mask >= 8 {
+            return Err(CompileError::Register);
+        }
+        self.mmx_load_registers((1 << source) | (1 << mask));
+        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+        for lane in 0u8..8 {
+            // UMOV W17, V(24 + mask).B[lane]
+            self.code
+                .push_u32(0x0e01_3c00 | (u32::from(lane) << 17) | (u32::from(24 + mask) << 5) | 17);
+            let skip = self.code.new_dynamic_label();
+            dynasm!(self.code; .arch aarch64; tbz w17, 7, =>skip);
+            let mut lane_address = address;
+            lane_address.displacement = lane_address.displacement.wrapping_add(i64::from(lane));
+            if self.is_soft_mmu(instruction.pc) {
+                if !self.x64_guest_address(instruction, lane_address, 1)? {
+                    self.code.dynamic_label(skip);
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+                    continue;
+                }
+                // UMOV W23, V(24 + source).B[lane]
+                self.code.push_u32(
+                    0x0e01_3c00 | (u32::from(lane) << 17) | (u32::from(24 + source) << 5) | 23,
+                );
+                self.x64_soft_mmu_store_ea(
+                    instruction,
+                    Width::Byte,
+                    23,
+                    0,
+                    Pc::Guest(instruction.pc),
+                    0,
+                );
+            } else {
+                if !self.x64_memory_address(instruction, lane_address, 1)? {
+                    self.code.dynamic_label(skip);
+                    self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+                    continue;
+                }
+                // UMOV W23, V(24 + source).B[lane]
+                self.code.push_u32(
+                    0x0e01_3c00 | (u32::from(lane) << 17) | (u32::from(24 + source) << 5) | 23,
+                );
+                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                self.emit_x64_store(instruction.pc, Width::Byte, 23, 16);
+                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+            }
+            self.code.dynamic_label(skip);
+        }
+        self.mmx_publish(instruction, None, false, Vec::new())
     }
 
     fn mmx_vector(

@@ -312,26 +312,44 @@ fn far_operand_size_and_lock_forms_do_not_silently_become_near_transfers() {
 }
 
 #[test]
-fn call_and_return_emit_recoverable_guest_memory_effects_without_native_bl() {
+fn call_and_return_emit_recoverable_guest_memory_effects_and_ras_links() {
     for lse in [false, true] {
         let features = A64Features::new(false, lse);
         let target = Target::new(features, features)
             .unwrap()
             .with_x64_address_width(X64AddressWidth::Bits48);
-        for (bytes, accesses, call) in [
-            (&[0xe8, 0x10, 0, 0, 0][..], 1, true),
-            (&[0xff, 0xd4][..], 1, true),
-            (&[0xff, 0x54, 0x24, 0xf8][..], 2, true),
-            (&[0xc3][..], 1, false),
-            (&[0xc2, 0xff, 0xff][..], 1, false),
+        for (bytes, accesses, call, direct_call) in [
+            (&[0xe8, 0x10, 0, 0, 0][..], 1, true, true),
+            (&[0xff, 0xd4][..], 1, true, false),
+            (&[0xff, 0x54, 0x24, 0xf8][..], 2, true, false),
+            (&[0xc3][..], 1, false, false),
+            (&[0xc2, 0xff, 0xff][..], 1, false, false),
         ] {
             let artifact =
                 Compiler::compile(Source::new(Isa::X64, PC, bytes).unwrap(), target).unwrap();
             inspect_memory(&artifact, accesses, call);
-            for word in artifact.code().as_chunks::<4>().0 {
-                let word = u32::from_le_bytes(*word);
-                assert_ne!(word & 0xfc00_0000, 0x9400_0000, "native BL {word:08x}");
-                assert_ne!(word & 0xffff_fc1f, 0xd63f_0000, "native BLR {word:08x}");
+            let words: Vec<u32> = artifact
+                .code()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| u32::from_le_bytes(*word))
+                .collect();
+            let has_bl = words.iter().any(|&w| w & 0xfc00_0000 == 0x9400_0000);
+            let has_blr = words.iter().any(|&w| w == 0xd63f_0220);
+            let has_ret = words.iter().any(|&w| w == 0xd65f_03c0);
+            if call && direct_call {
+                assert!(has_bl && !has_blr, "direct CALL must emit BL: {words:08x?}");
+            } else if call {
+                assert!(
+                    has_blr && !has_bl,
+                    "indirect CALL must emit BLR x17: {words:08x?}"
+                );
+            } else {
+                assert!(
+                    has_ret && !has_bl && !has_blr,
+                    "RET must emit RET without BL/BLR: {words:08x?}"
+                );
             }
         }
     }

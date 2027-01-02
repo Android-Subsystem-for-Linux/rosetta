@@ -3,8 +3,14 @@ use super::*;
 #[test]
 fn return_cache_is_aligned_and_tracks_forget_invalidate_bases_and_clear() {
     let cache = LookupCache::register().unwrap();
-    let (_, base) = cache.bases(77).unwrap();
+    let bases = cache.bases(77).unwrap();
+    let base = bases.return_cache;
     assert_eq!(base % 64, 0, "return cache must be 64-byte aligned");
+    assert_eq!(
+        cache.call_stack_base() % 64,
+        0,
+        "call stack must be 64-byte aligned"
+    );
 
     let pc_a = 0x0040_1234u64;
     let pc_b = 0x0040_1255u64;
@@ -54,17 +60,60 @@ fn return_cache_is_aligned_and_tracks_forget_invalidate_bases_and_clear() {
 
     // bases() 切换 tables 时整体清零返回缓存；同表重复调用保留内容。
     write_slot(pc_a, 0xaaaa_1000);
-    let (_, same_base) = cache.bases(77).unwrap();
+    let same_base = cache.bases(77).unwrap().return_cache;
     assert_eq!(same_base, base);
     assert_eq!(read_tag(pc_a), !pc_a);
-    let (_, next_base) = cache.bases(79).unwrap();
+    let next_base = cache.bases(79).unwrap().return_cache;
     assert_eq!(next_base, base);
     assert_eq!(read_tag(pc_a), 0);
 
     // empty() 返回 64 字节对齐且全零的静态返回缓存。
-    let (_, empty_base) = LookupCache::empty();
+    let empty = LookupCache::empty();
+    let empty_base = empty.return_cache;
     assert_eq!(empty_base % 64, 0);
     // SAFETY: empty_base 指向进程生命周期内只读全零的静态 ReturnCache。
     let words = unsafe { std::slice::from_raw_parts(empty_base as *const u64, RETURN_ENTRIES * 2) };
     assert!(words.iter().all(|&word| word == 0));
+
+    // call_stack 初始空槽为 CALL_STACK_VACANT；仅 x86/x64 forget、invalidate、bases 切表与 clear 清空。
+    let write_ras = |slot: usize, pc: u64, pad: u64| {
+        cache.call_stack.0[slot * 2 + 1].store(pad, Ordering::Relaxed);
+        cache.call_stack.0[slot * 2].store(pc, Ordering::Relaxed);
+    };
+    let read_ras = |slot: usize| cache.call_stack.0[slot * 2].load(Ordering::Relaxed);
+
+    assert_eq!(read_ras(0), CALL_STACK_VACANT);
+    write_ras(0, 0x401000, 0x7000_1000);
+    write_ras(3, 0x402000, 0x7000_2000);
+    LookupCache::forget(Isa::A64, 0x401000);
+    assert_eq!(read_ras(0), 0x401000);
+    LookupCache::forget(Isa::X86, 0x409000);
+    assert_eq!(read_ras(0), CALL_STACK_VACANT);
+    assert_eq!(read_ras(3), CALL_STACK_VACANT);
+
+    write_ras(1, 0x401000, 0x7000_1000);
+    LookupCache::forget(Isa::X64, 0x409000);
+    assert_eq!(read_ras(1), CALL_STACK_VACANT);
+
+    write_ras(2, 0x401000, 0x7000_1000);
+    cache.clear_call_stack();
+    assert_eq!(read_ras(2), CALL_STACK_VACANT);
+
+    write_ras(2, 0x401000, 0x7000_1000);
+    cache.invalidate().unwrap();
+    assert_eq!(read_ras(2), CALL_STACK_VACANT);
+
+    write_ras(2, 0x401000, 0x7000_1000);
+    // SAFETY: 测试独占该 tables id，没有执行线程正在读取本缓存。
+    unsafe { LookupCache::clear(79) }.unwrap();
+    assert_eq!(read_ras(2), CALL_STACK_VACANT);
+
+    let empty_ras_base = LookupCache::empty_call_stack();
+    assert_eq!(empty_ras_base % 64, 0);
+    // SAFETY: empty_ras_base 指向进程生命周期内只读的静态 CallStack。
+    let empty_ras =
+        unsafe { std::slice::from_raw_parts(empty_ras_base as *const u64, CALL_STACK_ENTRIES * 2) };
+    for index in 0..CALL_STACK_ENTRIES {
+        assert_eq!(empty_ras[index * 2], CALL_STACK_VACANT);
+    }
 }

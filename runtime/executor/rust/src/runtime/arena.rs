@@ -40,6 +40,8 @@ pub struct Arena {
 pub(super) enum LinkSite {
     /// 出口原地的 4 字节 ARM64 `B` 指令；撤销时恢复跳往离场桩执行地址 `vacant`。
     Branch { offset: usize, vacant: u64 },
+    /// x86/x64 `CALL` 出口原地的 4 字节 ARM64 `BL` 指令；撤销时恢复调往离场桩执行地址 `vacant`。
+    Call { offset: usize, vacant: u64 },
     /// 产物末尾 8 字节对齐数据槽（跨 ISA `ldr x24, =>slot`）；撤销时写回 0。
     Data { offset: usize },
 }
@@ -47,7 +49,9 @@ pub(super) enum LinkSite {
 impl LinkSite {
     const fn offset(self) -> usize {
         match self {
-            Self::Branch { offset, .. } | Self::Data { offset } => offset,
+            Self::Branch { offset, .. } | Self::Call { offset, .. } | Self::Data { offset } => {
+                offset
+            }
         }
     }
 }
@@ -228,8 +232,8 @@ impl Arena {
     pub(super) fn read_branch_target(&self, offset: usize) -> u64 {
         let word = self.read_word(offset);
         assert!(
-            ExitSlot::is_branch_word(word),
-            "expected ARM64 B instruction at offset {offset:#x}, got {word:#010x}"
+            ExitSlot::is_branch_word(word) || ExitSlot::is_call_word(word),
+            "expected ARM64 B/BL instruction at offset {offset:#x}, got {word:#010x}"
         );
         let site_va = self.mapping.execute.as_ptr() as u64 + offset as u64;
         site_va.wrapping_add_signed(i64::from((word << 6) as i32 >> 6) * 4)
@@ -363,22 +367,26 @@ impl Arena {
     }
 
     fn store_branch_word(mapping: &Mapping, slot: usize, word: u32) {
-        // SAFETY: 位点在已发布产物内、4 字节对齐；ARMv8 B2.2.5 允许并发下原子改写 `B` 指令。
+        // SAFETY: 位点在已发布产物内、4 字节对齐；ARMv8 B2.2.5 允许并发下原子改写 `B`/`BL` 指令。
         unsafe { AtomicU32::from_ptr(mapping.write_ptr(slot)).store(word, Ordering::Release) };
     }
 
     fn patch_site(mapping: &Mapping, site: LinkSite, target: Option<u64>) -> Option<u64> {
         match site {
-            LinkSite::Branch { offset, vacant } => {
+            LinkSite::Branch { offset, vacant } | LinkSite::Call { offset, vacant } => {
                 let write_va = mapping.write.as_ptr() as u64 + offset as u64;
                 let execute_va = mapping.execute.as_ptr() as u64 + offset as u64;
+                let encode = if matches!(site, LinkSite::Call { .. }) {
+                    ExitSlot::encode_call
+                } else {
+                    ExitSlot::encode_branch
+                };
                 // 目标落在 Arena ±128 MiB 之外（如 libasl.executor.so 的 shim_interwork_bridge_return）
                 // 时回退离场桩，由 JumpTables 动态跳转。
                 let word = target
-                    .and_then(|target| ExitSlot::encode_branch(execute_va, target))
+                    .and_then(|target| encode(execute_va, target))
                     .unwrap_or_else(|| {
-                        ExitSlot::encode_branch(execute_va, vacant)
-                            .expect("arena budget fits ARM64 B reach")
+                        encode(execute_va, vacant).expect("arena budget fits ARM64 B/BL reach")
                     });
                 Self::store_branch_word(mapping, offset, word);
                 // SAFETY: `write_va` 指向本 Arena 有效写映射内刚写入的 4 字节指令。
@@ -406,7 +414,9 @@ impl Arena {
         if any_branch {
             let execute_base = mapping.execute.as_ptr() as u64;
             Self::finish_branch_icache(sites.filter_map(|site| match site {
-                LinkSite::Branch { offset, .. } => Some(execute_base + offset as u64),
+                LinkSite::Branch { offset, .. } | LinkSite::Call { offset, .. } => {
+                    Some(execute_base + offset as u64)
+                }
                 LinkSite::Data { .. } => None,
             }));
         }
@@ -517,29 +527,51 @@ impl Arena {
             let entry = links
                 .as_ref()
                 .map_or(0, |links| links.tables.get(slot.isa, slot.pc));
-            let site = if let Some(vacant) = slot.branch_vacant() {
-                let initial = u32::from_le_bytes(
-                    data.code[slot.offset as usize..slot.offset as usize + 4]
-                        .try_into()
-                        .expect("validated branch exit slot"),
-                );
-                if !ExitSlot::is_branch_word(initial) {
-                    continue;
+            let site = match slot.kind {
+                crate::backend::ExitSlotKind::Branch { vacant }
+                | crate::backend::ExitSlotKind::Call { vacant } => {
+                    let is_call = matches!(slot.kind, crate::backend::ExitSlotKind::Call { .. });
+                    let initial = u32::from_le_bytes(
+                        data.code[slot.offset as usize..slot.offset as usize + 4]
+                            .try_into()
+                            .expect("validated branch/call exit slot"),
+                    );
+                    let valid = if is_call {
+                        ExitSlot::is_call_word(initial)
+                    } else {
+                        ExitSlot::is_branch_word(initial)
+                    };
+                    if !valid {
+                        continue;
+                    }
+                    let site_va = execute_base + u64::from(slot.offset);
+                    let vacant_va = execute_base + u64::from(vacant);
+                    let encoded = if is_call {
+                        ExitSlot::encode_call(site_va, entry)
+                    } else {
+                        ExitSlot::encode_branch(site_va, entry)
+                    };
+                    if entry != 0
+                        && let Some(word) = encoded
+                    {
+                        Self::store_branch_word(&self.mapping, at, word);
+                    }
+                    if is_call {
+                        LinkSite::Call {
+                            offset: at,
+                            vacant: vacant_va,
+                        }
+                    } else {
+                        LinkSite::Branch {
+                            offset: at,
+                            vacant: vacant_va,
+                        }
+                    }
                 }
-                let site_va = execute_base + u64::from(slot.offset);
-                let vacant_va = execute_base + u64::from(vacant);
-                if entry != 0
-                    && let Some(word) = ExitSlot::encode_branch(site_va, entry)
-                {
-                    Self::store_branch_word(&self.mapping, at, word);
+                crate::backend::ExitSlotKind::Data => {
+                    Self::store_data_slot(&self.mapping, at, entry);
+                    LinkSite::Data { offset: at }
                 }
-                LinkSite::Branch {
-                    offset: at,
-                    vacant: vacant_va,
-                }
-            } else {
-                Self::store_data_slot(&self.mapping, at, entry);
-                LinkSite::Data { offset: at }
             };
             if let Some(links) = &mut links {
                 links

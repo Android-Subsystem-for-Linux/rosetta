@@ -1,6 +1,5 @@
 //! 块内 x87 `f64` 寄存器缓存（`d20..d27`）的入口守卫、热点指令发射与规范 80 位刷回。
-use super::cache::{CacheSim, X87RunPlan};
-use super::*;
+use super::{cache::X87RunPlan, cache_sim::CacheSim, *};
 use crate::recovery::X87CacheState;
 
 /// 将 8 位槽掩码展开为 16 位 2-bit FTW 掩码（位 `r` 为 1 -> 位 `2r, 2r+1` 均为 1）。
@@ -46,19 +45,22 @@ impl Compiler {
         }
     }
 
-    /// 缓存段入口守卫：单次校验 FCW(PC=2/RC=0/全屏蔽)、MXCSR.RC=0、全段所需槽位 FTW，
+    /// 缓存段入口守卫：单次校验 FCW(PC=0/2, RC=0, 全屏蔽)、MXCSR.RC=0、可选 `x22==0`、全段所需槽位 FTW，
     /// 并将段内初读槽精确转 `f64` 载入 `d20..d27`。任一条件不满足则直跳 `slow_run`。
     pub(super) fn x87_cache_emit_entry_guard(&mut self, plan: &X87RunPlan, slow_run: DynamicLabel) {
         self.load64(25, Frame::X87_STATUS);
         dynasm!(self.code; .arch aarch64
-            ; mov w17, 0x0f3f
+            ; mov w17, 0x0d3f
             ; and w16, w25, w17
-            ; cmp w16, 0x023f
+            ; cmp w16, 0x003f
         );
         self.x87_b_cond(1, slow_run);
         self.load64(16, Frame::MXCSR);
         dynasm!(self.code; .arch aarch64; tst w16, 0x6000);
         self.x87_b_cond(1, slow_run);
+        if plan.need_clean_deferred {
+            self.x87_cbnz(22, true, slow_run);
+        }
         if (plan.need_empty_mask | plan.need_nonempty_mask | plan.need_load_mask) == 0 {
             return;
         }
@@ -125,12 +127,26 @@ impl Compiler {
             X87Operation::Store { destination, .. } => {
                 self.x87_cache_emit_store(instruction, destination, sim)?;
             }
+            X87Operation::StoreInteger {
+                address,
+                width,
+                truncate,
+                ..
+            } => self.x87_cache_emit_store_integer(instruction, address, width, truncate, sim)?,
             X87Operation::Binary {
                 kind,
                 destination,
                 source,
                 ..
             } => self.x87_cache_emit_binary(instruction, kind, destination, source, sim)?,
+            X87Operation::SquareRoot => {
+                let d = sim.reg_of_slot(sim.slot_of(0));
+                dynasm!(self.code; .arch aarch64; fsqrt d16, D(d));
+                self.x87_cache_commit_pc0(d);
+            }
+            X87Operation::Compare { other, result, .. } => {
+                self.x87_cache_emit_compare(instruction, other, result, sim)?;
+            }
             X87Operation::Exchange { .. } | X87Operation::Free { .. } => {}
             X87Operation::Sign { absolute } => {
                 let d = sim.reg_of_slot(sim.slot_of(0));
@@ -272,16 +288,13 @@ impl Compiler {
         Ok(())
     }
 
-    fn x87_cache_emit_binary(
+    pub(super) fn x87_cache_load_src_reg(
         &mut self,
         instruction: &Instruction,
-        kind: X87Binary,
-        destination: u8,
         source: X87Source,
         sim: &CacheSim,
-    ) -> Result<(), CompileError> {
-        let dst_d = sim.reg_of_slot(sim.slot_of(i32::from(destination & 7)));
-        let src_d = match source {
+    ) -> Result<u8, CompileError> {
+        Ok(match source {
             X87Source::Stack(idx) => sim.reg_of_slot(sim.slot_of(i32::from(idx & 7))),
             X87Source::Memory {
                 address,
@@ -308,25 +321,38 @@ impl Compiler {
                 17
             }
             _ => unreachable!("filtered by is_cacheable_x87"),
-        };
+        })
+    }
+
+    fn x87_cache_emit_binary(
+        &mut self,
+        instruction: &Instruction,
+        kind: X87Binary,
+        destination: u8,
+        source: X87Source,
+        sim: &CacheSim,
+    ) -> Result<(), CompileError> {
+        let dst_d = sim.reg_of_slot(sim.slot_of(i32::from(destination & 7)));
+        let src_d = self.x87_cache_load_src_reg(instruction, source, sim)?;
         match kind {
-            X87Binary::Add => dynasm!(self.code; .arch aarch64; fadd D(dst_d), D(dst_d), D(src_d)),
+            X87Binary::Add => dynasm!(self.code; .arch aarch64; fadd d16, D(dst_d), D(src_d)),
             X87Binary::Subtract => {
-                dynasm!(self.code; .arch aarch64; fsub D(dst_d), D(dst_d), D(src_d));
+                dynasm!(self.code; .arch aarch64; fsub d16, D(dst_d), D(src_d));
             }
             X87Binary::ReverseSubtract => {
-                dynasm!(self.code; .arch aarch64; fsub D(dst_d), D(src_d), D(dst_d));
+                dynasm!(self.code; .arch aarch64; fsub d16, D(src_d), D(dst_d));
             }
             X87Binary::Multiply => {
-                dynasm!(self.code; .arch aarch64; fmul D(dst_d), D(dst_d), D(src_d));
+                dynasm!(self.code; .arch aarch64; fmul d16, D(dst_d), D(src_d));
             }
             X87Binary::Divide => {
-                dynasm!(self.code; .arch aarch64; fdiv D(dst_d), D(dst_d), D(src_d));
+                dynasm!(self.code; .arch aarch64; fdiv d16, D(dst_d), D(src_d));
             }
             X87Binary::ReverseDivide => {
-                dynasm!(self.code; .arch aarch64; fdiv D(dst_d), D(src_d), D(dst_d));
+                dynasm!(self.code; .arch aarch64; fdiv d16, D(src_d), D(dst_d));
             }
         }
+        self.x87_cache_commit_pc0(dst_d);
         Ok(())
     }
 

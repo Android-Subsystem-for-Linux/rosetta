@@ -218,6 +218,65 @@ fn compact_branch_exit_slots_round_trip_and_validate() {
 }
 
 #[test]
+fn compact_call_exit_slots_round_trip_rebase_and_validate() {
+    // 8 NOP + x86 CALL +0x1000（length=5），产出 Call 目标槽与紧随其后的 ret_pad Branch 槽。
+    let mut bytes = vec![0x90u8; 8];
+    bytes.extend_from_slice(&[0xe8, 0x00, 0x10, 0x00, 0x00]);
+    let artifact = Compiler::compile(
+        Source::new(Isa::X86, 0x1000, bytes.clone()).unwrap(),
+        target(),
+    )
+    .unwrap();
+    let call_idx = artifact
+        .exit_slots()
+        .iter()
+        .position(|slot| matches!(slot.kind, ExitSlotKind::Call { .. }))
+        .expect("x86 direct CALL must emit Call exit slot");
+    let call_slot = artifact.exit_slots()[call_idx];
+    let ExitSlotKind::Call { vacant } = call_slot.kind else {
+        unreachable!()
+    };
+
+    let encoded = package_from(&artifact).to_bytes().unwrap();
+    let shifted = Source::new(Isa::X86, 0x9000, bytes.clone()).unwrap();
+    let materialized = CachedPackage::from_bytes(&encoded)
+        .unwrap()
+        .materialize(0x9000, shifted.clone(), Vec::new(), target())
+        .unwrap();
+    let fresh = Compiler::compile(shifted, target()).unwrap();
+    assert_eq!(materialized.code, fresh.code());
+    assert_eq!(materialized.exit_slots, fresh.exit_slots());
+
+    let pkg = package_from(&artifact);
+    let src = artifact.source().clone();
+    let reject = |bad: CachedPackage| {
+        assert_eq!(
+            bad.materialize(0x1000, src.clone(), Vec::new(), target())
+                .err(),
+            Some("invalid cached exit slot")
+        );
+    };
+    // 非 BL（替换为 B 同偏移）必须拒绝。
+    let mut bad_opcode = pkg.clone();
+    let off = call_slot.offset as usize;
+    let b_word = ExitSlot::encode_branch(u64::from(call_slot.offset), u64::from(vacant)).unwrap();
+    bad_opcode.code[off..off + 4].copy_from_slice(&b_word.to_le_bytes());
+    reject(bad_opcode);
+
+    let mut bad_vacant = pkg.clone();
+    bad_vacant.exit_slots[call_idx].kind = CompactExitSlotKind::Call {
+        vacant: vacant.saturating_sub(4),
+    };
+    reject(bad_vacant);
+
+    let mut bad_oob = pkg;
+    bad_oob.exit_slots[call_idx].kind = CompactExitSlotKind::Call {
+        vacant: bad_oob.code.len() as u32,
+    };
+    reject(bad_oob);
+}
+
+#[test]
 fn compact_data_exit_slots_round_trip_and_validate() {
     let bridge = crate::source::Bridge {
         pc: 0x1000,

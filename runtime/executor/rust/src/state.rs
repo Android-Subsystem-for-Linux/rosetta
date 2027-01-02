@@ -105,6 +105,10 @@ pub struct Frame {
     pub(crate) lookup_scratch: [u64; 2],
     /// 本执行线程 16 项 L1D 驻留 `bridge_return` 返回缓存基址；入场写入。
     pub(crate) return_cache: u64,
+    /// 本执行线程 32 项 L1D 驻留 x86/x64 `CALL`/`RET` 返回地址栈基址（512 B，64 字节对齐）；入场写入。
+    pub(crate) call_stack: u64,
+    /// `call_stack` 栈顶字节偏移（`0..=496`，步长 16，按 `& 0x1f0` 回绕）；入场与离场清零。
+    pub(crate) call_stack_top: u64,
     /// 本 Frame 中 x86/x64 高半部 YMM（bit 0）与 x87/MMX（bit 1）是否可能非零。
     pub(crate) x64_dirty: u32,
     /// 当前地址空间执行映像授权的 ISA 位掩码（`EXECUTION_ISA_X64` | `EXECUTION_ISA_X86`）。
@@ -179,6 +183,8 @@ impl Frame {
             lookup: [0; Isa::COUNT],
             lookup_scratch: [0; 2],
             return_cache: 0,
+            call_stack: 0,
+            call_stack_top: 0,
             x64_dirty: if x86 {
                 0
             } else {
@@ -208,6 +214,7 @@ impl Frame {
         self.exit = 0;
         self.exit_code = 0;
         self.ic_count = 0;
+        self.call_stack_top = 0;
         self.execution.state.registers = 0;
         self.x64_dirty = u32::from(Self::X64_DIRTY_ALL);
         self.allowed_isa = 0;
@@ -290,6 +297,8 @@ impl Frame {
     pub const LOOKUP: u32 = core::mem::offset_of!(Self, lookup) as u32;
     pub const LOOKUP_SCRATCH: u32 = core::mem::offset_of!(Self, lookup_scratch) as u32;
     pub const RETURN_CACHE: u32 = core::mem::offset_of!(Self, return_cache) as u32;
+    pub const CALL_STACK: u32 = core::mem::offset_of!(Self, call_stack) as u32;
+    pub const CALL_STACK_TOP: u32 = core::mem::offset_of!(Self, call_stack_top) as u32;
     pub const X64_DIRTY: u32 = core::mem::offset_of!(Self, x64_dirty) as u32;
     pub const ALLOWED_ISA: u32 = core::mem::offset_of!(Self, allowed_isa) as u32;
     pub const HELPERS: u32 = core::mem::offset_of!(Self, helpers) as u32;
@@ -305,7 +314,7 @@ impl Frame {
     pub const IC_LINES: usize = 16;
 }
 
-const _: () = assert!(core::mem::size_of::<Frame>() == 1760);
+const _: () = assert!(core::mem::size_of::<Frame>() == 1776);
 const _: () = assert!(Frame::IC_LINES.is_power_of_two());
 // 生成码以 LDR/STR 的 12 位缩放立即数或 ADD 12 位无符号立即数直接寻址这些字段。
 const _: () = assert!((Frame::IC_LINES_OFFSET as usize + Frame::IC_LINES * 8) < 4096 * 8);
@@ -317,6 +326,10 @@ const _: () = assert!((Frame::SEG_SELECTORS as usize) < 4096);
 const _: () = assert!((Frame::SEG_SELECTORS as usize + 16) < 4096 * 2);
 const _: () = assert!(Frame::X64_FEATURES.is_multiple_of(8));
 const _: () = assert!(Frame::RETURN_CACHE.is_multiple_of(8));
+const _: () = assert!(Frame::CALL_STACK.is_multiple_of(8));
+const _: () = assert!((Frame::CALL_STACK as usize + 8) < 4096 * 8);
+const _: () = assert!(Frame::CALL_STACK_TOP.is_multiple_of(8));
+const _: () = assert!((Frame::CALL_STACK_TOP as usize + 8) < 4096 * 8);
 const _: () = assert!(Frame::X64_DIRTY.is_multiple_of(4));
 const _: () = assert!(Frame::ALLOWED_ISA.is_multiple_of(4));
 const _: () = assert!(Frame::HELPERS.is_multiple_of(8));
