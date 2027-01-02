@@ -237,7 +237,6 @@
     "https://bcr.bazel.build/modules/rules_cc/0.2.25/MODULE.bazel": "4a3d4f3606d3b3190be495dbc497acca552807d1d5540661ef0d1658472882e3",
     "https://bcr.bazel.build/modules/rules_cc/0.2.26/MODULE.bazel": "a9f7b7f4a52747910965bddb1f58fc1fef50604ed1980ebdd16ea6f446d92249",
     "https://bcr.bazel.build/modules/rules_cc/0.2.28/MODULE.bazel": "4b8e2e7400997a38717b943cb5aadc0137c2986cc079502a269d2e600ff0e557",
-    "https://bcr.bazel.build/modules/rules_cc/0.2.29/MODULE.bazel": "181fc347b772916b7e93a5e9bdf1a5e6d76040d24d3a56a117009771b63dd589",
     "https://bcr.bazel.build/modules/rules_cc/0.2.31/MODULE.bazel": "1854c71cb1d93e543694b4f0feb734a3681cb5f7f2017b5eff14815b93fd59c1",
     "https://bcr.bazel.build/modules/rules_cc/0.2.31/source.json": "366c10422a849234fc0ed4e45f1a9797a63c94108664a7e0a3a78a4919007a17",
     "https://bcr.bazel.build/modules/rules_cc/0.2.4/MODULE.bazel": "1ff1223dfd24f3ecf8f028446d4a27608aa43c3f41e346d22838a4223980b8cc",
@@ -315,7 +314,6 @@
     "https://bcr.bazel.build/modules/rules_python/1.6.0/MODULE.bazel": "7e04ad8f8d5bea40451cf80b1bd8262552aa73f841415d20db96b7241bd027d8",
     "https://bcr.bazel.build/modules/rules_python/1.6.3/MODULE.bazel": "a7b80c42cb3de5ee2a5fa1abc119684593704fcd2fec83165ebe615dec76574f",
     "https://bcr.bazel.build/modules/rules_python/1.7.0/MODULE.bazel": "d01f995ecd137abf30238ad9ce97f8fc3ac57289c8b24bd0bf53324d937a14f8",
-    "https://bcr.bazel.build/modules/rules_python/1.9.3/MODULE.bazel": "3d69b3b436a973f3319277831985f5d58e492c9cc77ddee755ae9908e8accb79",
     "https://bcr.bazel.build/modules/rules_python/2.3.0/MODULE.bazel": "45379a115e826bdd98f1b959d181acccedce8de70d9448ecc0b26640c8e49ec4",
     "https://bcr.bazel.build/modules/rules_python/2.5.2/MODULE.bazel": "d43ec206b31b69ddeef80ae2f89d17290bef80025400b925f2ea49df462e8119",
     "https://bcr.bazel.build/modules/rules_python/2.5.2/source.json": "1ceb1b6f9dcbce772a0574267351f9c97f0a39703ecad31efd9673f22b383be3",
@@ -1205,6 +1203,11 @@
           "importpath": "github.com/containerd/log",
           "sha256": "18c74be23856a317e32a9e00667508cf9e26cda9b8f566616ee5e9fba747060b",
           "version": "v0.2.0"
+        },
+        {
+          "importpath": "github.com/containerd/platforms",
+          "sha256": "f6503bc7b49bea9a945c022494d2ace4eb1b2af34c3379b05b15e9b3bea80190",
+          "version": "v1.0.0-rc.5"
         },
         {
           "importpath": "github.com/containerd/plugin",
@@ -2265,6 +2268,11 @@
           "importpath": "github.com/moby/sys/capability",
           "sha256": "faffd8fd441ee0da85166199dcb25907215e339ba2708244a2bc50a6ec0193ea",
           "version": "v0.4.0"
+        },
+        {
+          "importpath": "github.com/moby/sys/mount",
+          "sha256": "c1f3df0a1ff4d787194cb179a48d4ea13643788a37d894f2355b7d81e4aeb46e",
+          "version": "v0.3.5"
         },
         {
           "importpath": "github.com/moby/sys/mountinfo",

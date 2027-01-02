@@ -129,6 +129,6 @@ flowchart TB
 
 | 能力域 | 现行支持与明确限制 |
 |---|---|
-| 生命周期与监控 | 常用命令 `version`、`info`、`pull`、`images`、`run`、`stop`、`rm`、`logs`、`attach`、`exec`、`-it`、`top`、`stats`、`update`、`checkpoint`、`restore`、`commit`、`export`、`diff` 与 `cp` 均可用。特殊说明：`info` 中 runc/init 显示 `N/A`（不调 `os/exec` 以避开 Android 10 `pidfd_open` seccomp 限制）；`top` 仅支持默认 `-ef`；`stats` 用“开机时钟 × 在线核数”替代不可读的 `/proc/stat` 计算整机 CPU；运行中的 `cp` 通过 `SentryControl` 实时读写 VFS |
-| BuildKit（`docker build`） | 支持多阶段构建、`RUN`、`COPY`/`ADD`（含 `--chmod`/`--chown`/`--from`/heredoc/自动解压/硬链接/whiteout）、内容哈希缓存、`--mount=type=tmpfs\|cache\|bind\|secret` 与 `asl` differ 导出；多层 overlay 源的 `--mount=type=bind,rw` 报 `ErrNotImplemented` |
-| 宿主 `mount` 限制 | `--ipc shareable`、带 mount 选项的 local 卷、`volume-subpath` 与卷插件均报 `EPERM`；只读 bind 不递归，`bind-recursive=readonly` 直接报错 |
+| 生命周期与监控 | 常用命令 `version`、`info`、`pull`、`images`、`run`、`stop`、`rm`、`logs`、`attach`、`exec`、`-it`、`top`、`stats`、`update`、`checkpoint`、`restore`、`commit`、`export`、`diff` 与 `cp` 均可用。特殊说明：`info` 中 runc/init 显示 `N/A`（不调 `os/exec` 以避开 Android 10 `pidfd_open` seccomp 限制）；`top` 仅支持默认 `-ef`；`stats` 用“开机时钟 × 在线核数”替代不可读的 `/proc/stat` 计算整机 CPU（读取 sysfs 失败时回退到 `runtime.NumCPU()`）；运行中的 `cp` 与 `exec -u` 经 `SentryControl` 实时访问 VFS；`/dev/shm` 始终为容器内原生 `tmpfs`（遵守 `--shm-size` 且随重启清空，同沙箱 `--ipc=container:<donor>` 共享 donor 的实时 `/dev/shm` `tmpfs`） |
+| BuildKit（`docker build`） | 支持多阶段构建、`RUN`、`COPY`/`ADD`（含 `--chmod`/`--chown`/`--from`/heredoc/自动解压/硬链接/whiteout）、内容哈希缓存、`--mount=type=tmpfs\|cache\|bind\|secret\|ssh`（非 root `uid`/`gid` 经 `decorfs` 记录虚拟属主，secret 清理前清零）、`--output type=local\|tar` 多层级导出与 `asl` differ 导出；多层 overlay 源的 `--mount=type=bind,rw` 报 `ErrNotImplemented` |
+| 宿主 `mount` 限制 | 带 mount 选项的 local 卷、`volume-subpath` 与卷插件均报 `EPERM`；只读 bind 不递归，`bind-recursive=readonly` 直接报错 |

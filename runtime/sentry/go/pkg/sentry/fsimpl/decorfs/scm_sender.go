@@ -5,14 +5,18 @@ package decorfs
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fdnotifier"
+	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/eventfd"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
@@ -58,22 +62,91 @@ func (c hostPeerCreds) Credentials(t *kernel.Task) (kernel.ThreadID, auth.UID, a
 	return 0, c.kuid.In(t.UserNamespace()).OrOverflow(), c.kgid.In(t.UserNamespace()).OrOverflow()
 }
 
-// hostPeerCredsEndpoint wraps an SCMSender connected to a same-UID host service
-// so guest SO_PASSCRED observes the connecting task's guest UID/GID instead of
-// gVisor's default nobody (65534) credentials.
+// hostUDSEndpoint wraps a decorfs host-uds=open SCMSender to enforce the
+// non-blocking host eventfd import boundary and, when connected to a same-UID
+// host service, expose the connecting task's guest UID/GID to SO_PASSCRED
+// instead of gVisor's default nobody (65534) credentials.
 //
 // +stateify savable
-type hostPeerCredsEndpoint struct {
+type hostUDSEndpoint struct {
 	*transport.SCMSender
-	creds hostPeerCreds
+	hasCreds bool
+	creds    hostPeerCreds
 }
 
-func (e *hostPeerCredsEndpoint) Recv(ctx context.Context, data [][]byte, args transport.RecvArgs) (transport.RecvOutput, bool, *syserr.Error) {
+func (e *hostUDSEndpoint) Recv(ctx context.Context, data [][]byte, args transport.RecvArgs) (transport.RecvOutput, bool, *syserr.Error) {
 	out, notify, err := e.SCMSender.Recv(ctx, data, args)
-	if err == nil && args.Creds && out.Control.Credentials == nil {
+	if err != nil {
+		return out, notify, err
+	}
+	if rights, ok := out.Control.Rights.(*transport.SCMRights); ok {
+		if rejectErr := validateImportedHostRights(rights.FDs); rejectErr != nil {
+			out.Control.Release(ctx)
+			log.Warningf("decorfs: rejecting imported host SCM_RIGHTS: %v", rejectErr)
+			return transport.RecvOutput{}, false, syserr.ErrInvalidArgument
+		}
+	}
+	if e.hasCreds && args.Creds && out.Control.Credentials == nil {
 		out.Control.Credentials = e.creds
 	}
-	return out, notify, err
+	return out, notify, nil
+}
+
+var (
+	hostAnonInodeDevOnce sync.Once
+	hostAnonInodeDev     uint64
+	hostAnonInodeDevOK   bool
+)
+
+func anonInodeDev() (uint64, bool) {
+	hostAnonInodeDevOnce.Do(func() {
+		efd, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
+		if err != nil {
+			return
+		}
+		defer func() { _ = unix.Close(efd) }()
+		var st unix.Stat_t
+		if err := unix.Fstat(efd, &st); err != nil {
+			return
+		}
+		hostAnonInodeDev = st.Dev
+		hostAnonInodeDevOK = true
+	})
+	return hostAnonInodeDev, hostAnonInodeDevOK
+}
+
+// validateImportedHostRights ensures that any imported host eventfd has
+// O_NONBLOCK set. Upstream gVisor's eventfd.NewFromHost relies on non-blocking
+// host eventfds; importing a blocking host eventfd would stall Sentry goroutines.
+func validateImportedHostRights(fds []int) error {
+	anonDev, haveAnonDev := anonInodeDev()
+	for _, fd := range fds {
+		var st unix.Stat_t
+		if err := unix.Fstat(fd, &st); err != nil {
+			continue
+		}
+		if linux.FileMode(st.Mode).FileType() != 0 {
+			continue
+		}
+		if haveAnonDev && st.Dev != anonDev {
+			continue
+		}
+		flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+		if err != nil {
+			return fmt.Errorf("F_GETFL on imported anon_inode fd %d: %w", fd, err)
+		}
+		if flags&unix.O_NONBLOCK != 0 {
+			continue
+		}
+		// Confirm whether this blocking anon_inode FD is an eventfd (or fail
+		// closed if /proc/self/fd cannot be read, since host.NewFD maps all
+		// anon_inodefs FDs to eventfd.NewFromHost).
+		target, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", fd))
+		if err != nil || target == "anon_inode:[eventfd]" {
+			return fmt.Errorf("blocking host eventfd (fd=%d, flags=%#x) requires EFD_NONBLOCK", fd, flags)
+		}
+	}
+	return nil
 }
 
 func sameHostUIDPeerCreds(ctx context.Context, hostSockFD int) *hostPeerCreds {

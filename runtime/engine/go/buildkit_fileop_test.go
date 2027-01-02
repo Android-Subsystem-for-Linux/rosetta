@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	gofs "io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,6 +16,8 @@ import (
 	"github.com/containerd/containerd/v2/core/mount"
 	cacheutil "github.com/moby/buildkit/cache/util"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+	fstypes "github.com/tonistiigi/fsutil/types"
+	"golang.org/x/sys/unix"
 )
 
 func buildTestLayerTar(t testing.TB, entries []struct {
@@ -261,4 +265,180 @@ func TestBuildkitFSScratchMountReader(t *testing.T) {
 	if _, err := bk.ReadFile(ctx, nil, cacheutil.ReadRequest{Filename: "/missing"}, 64); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("ReadFile(/missing) = %v, want os.ErrNotExist", err)
 	}
+}
+
+func TestBuildkitFSOpenFS(t *testing.T) {
+	dataDir := t.TempDir()
+	host, err := decorfs.OpenHost(dataDir)
+	if err != nil {
+		t.Fatalf("OpenHost: %v", err)
+	}
+	t.Cleanup(func() { _ = host.Close() })
+
+	lower := filepath.Join(dataDir, "lower")
+	upper := filepath.Join(dataDir, "upper")
+	t.Cleanup(func() {
+		_ = host.RemoveAll(lower)
+		_ = host.RemoveAll(upper)
+	})
+	for _, d := range []string{lower, upper} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := layer.Apply(host, lower, bytes.NewReader(buildTestLayerTar(t, []struct {
+		hdr  tar.Header
+		body string
+	}{
+		{tar.Header{Name: "out/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
+		{tar.Header{Name: "out/keep.txt", Typeflag: tar.TypeReg, Mode: 0o640, Uid: 1000, Gid: 1001}, "lower-keep"},
+		{tar.Header{Name: "out/drop.txt", Typeflag: tar.TypeReg, Mode: 0o644}, "gone"},
+		{tar.Header{Name: "out/skipdir/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
+		{tar.Header{Name: "out/skipdir/hidden.txt", Typeflag: tar.TypeReg, Mode: 0o644}, "skip-me"},
+		{tar.Header{Name: "out/skipfile/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
+		{tar.Header{Name: "out/skipfile/1.txt", Typeflag: tar.TypeReg, Mode: 0o644}, "one"},
+		{tar.Header{Name: "out/skipfile/2.txt", Typeflag: tar.TypeReg, Mode: 0o644}, "two"},
+		{tar.Header{Name: "out/zsibling/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
+		{tar.Header{Name: "out/zsibling/after.txt", Typeflag: tar.TypeReg, Mode: 0o644}, "after"},
+	}))); err != nil {
+		t.Fatalf("Apply lower: %v", err)
+	}
+	if err := layer.Apply(host, upper, bytes.NewReader(buildTestLayerTar(t, []struct {
+		hdr  tar.Header
+		body string
+	}{
+		{tar.Header{Name: "out/", Typeflag: tar.TypeDir, Mode: 0o755}, ""},
+		{tar.Header{Name: "out/.wh.drop.txt", Typeflag: tar.TypeReg, Mode: 0o000}, ""},
+		{tar.Header{Name: "out/a.txt", Typeflag: tar.TypeReg, Mode: 0o600, Uid: 2000, Gid: 2001}, "shared-body"},
+		{tar.Header{Name: "out/b.txt", Typeflag: tar.TypeLink, Linkname: "out/a.txt"}, ""},
+		{tar.Header{Name: "out/sym", Typeflag: tar.TypeSymlink, Linkname: "a.txt"}, ""},
+	}))); err != nil {
+		t.Fatalf("Apply upper: %v", err)
+	}
+
+	mounts := []mount.Mount{{
+		Type:    "overlay",
+		Options: []string{"upperdir=" + upper, "lowerdir=" + lower},
+	}}
+	bk := &buildkitFS{host: host}
+
+	fsys, release, err := bk.OpenFS(mounts, "/out")
+	if err != nil {
+		t.Fatalf("OpenFS(/out): %v", err)
+	}
+	defer func() {
+		_ = release()
+		_ = release() // idempotent release
+	}()
+
+	got := make(map[string]*fstypes.Stat)
+	err = fsys.Walk(context.Background(), "", func(p string, d gofs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		st, ok := info.Sys().(*fstypes.Stat)
+		if !ok {
+			t.Fatalf("entry %s Sys() = %T, want *fstypes.Stat", p, info.Sys())
+		}
+		got[p] = st
+		if p == "skipdir" || p == "skipfile/1.txt" {
+			return gofs.SkipDir
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+
+	if _, ok := got["drop.txt"]; ok {
+		t.Fatalf("whiteout entry drop.txt leaked into OpenFS Walk")
+	}
+	if _, ok := got["skipdir/hidden.txt"]; ok {
+		t.Fatalf("SkipDir did not skip skipdir children")
+	}
+	if _, ok := got["skipfile/2.txt"]; ok {
+		t.Fatalf("SkipDir on non-directory did not skip remaining parent entries")
+	}
+	if _, ok := got["zsibling/after.txt"]; !ok {
+		t.Fatalf("SkipDir on non-directory truncated subsequent sibling directories")
+	}
+	if st := got["keep.txt"]; st == nil || st.Uid != 1000 || st.Gid != 1001 || st.Size != int64(len("lower-keep")) {
+		t.Fatalf("keep.txt stat = %+v", st)
+	}
+	if st := got["a.txt"]; st == nil || st.Uid != 2000 || st.Gid != 2001 || st.Linkname != "" || st.Size != int64(len("shared-body")) {
+		t.Fatalf("a.txt stat = %+v", st)
+	}
+	if st := got["b.txt"]; st == nil || st.Linkname != "a.txt" || st.Size != 0 {
+		t.Fatalf("b.txt hardlink stat = %+v, want Linkname=a.txt Size=0", st)
+	}
+	if st := got["sym"]; st == nil || st.Linkname != "a.txt" || os.FileMode(st.Mode)&os.ModeSymlink == 0 {
+		t.Fatalf("sym stat = %+v", st)
+	}
+
+	rc, err := fsys.Open("keep.txt")
+	if err != nil {
+		t.Fatalf("Open(keep.txt): %v", err)
+	}
+	body, readErr := io.ReadAll(rc)
+	_ = rc.Close()
+	if readErr != nil || string(body) != "lower-keep" {
+		t.Fatalf("Open(keep.txt) = (%q, %v)", body, readErr)
+	}
+
+	// Non-directory source is rejected with ENOTDIR.
+	if _, _, err := bk.OpenFS(mounts, "/out/keep.txt"); err == nil {
+		t.Fatalf("OpenFS on regular file expected error")
+	}
+}
+
+func TestDecorfsChown(t *testing.T) {
+	dataDir := t.TempDir()
+	host, err := decorfs.OpenHost(dataDir)
+	if err != nil {
+		t.Fatalf("OpenHost: %v", err)
+	}
+	t.Cleanup(func() { _ = host.Close() })
+
+	fp := filepath.Join(dataDir, "secret.txt")
+	if err := os.WriteFile(fp, []byte("top-secret"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = host.RemoveAll(fp) })
+
+	chown := decorfsChown(host)
+	if err := chown(fp, 1000, 1001); err != nil {
+		t.Fatalf("decorfsChown(1000, 1001): %v", err)
+	}
+	checkOwner := func(wantUID, wantGID uint32) {
+		t.Helper()
+		f, err := host.Resolve(fp, true)
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		defer f.Close()
+		var st unix.Statx_t
+		if err := f.Stat(0, &st); err != nil {
+			t.Fatalf("Stat: %v", err)
+		}
+		if st.Uid != wantUID || st.Gid != wantGID {
+			t.Fatalf("virtual owner = %d:%d, want %d:%d", st.Uid, st.Gid, wantUID, wantGID)
+		}
+	}
+	checkOwner(1000, 1001)
+
+	// POSIX -1 sentinel leaves the corresponding ID unchanged.
+	if err := chown(fp, -1, 2002); err != nil {
+		t.Fatalf("decorfsChown(-1, 2002): %v", err)
+	}
+	checkOwner(1000, 2002)
+
+	// Resetting back to 0:0 clears virtual ownership cleanly.
+	if err := chown(fp, 0, 0); err != nil {
+		t.Fatalf("decorfsChown(0, 0): %v", err)
+	}
+	checkOwner(0, 0)
 }

@@ -2,6 +2,7 @@ package layer
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path"
 
@@ -62,6 +63,9 @@ func (v *View) OpenNoFollow(cleanPath string) (*os.File, error) {
 	}
 	if node.isSymlink() {
 		return nil, &os.PathError{Op: "open", Path: clean, Err: unix.ELOOP}
+	}
+	if !node.isRegular() {
+		return nil, &os.PathError{Op: "open", Path: clean, Err: unix.EINVAL}
 	}
 	fd, err := node.file.Open(unix.O_RDONLY)
 	if err != nil {
@@ -163,6 +167,69 @@ func (v *View) emitAndDescend(child *resolvedNode, fn func(rel string, mode os.F
 	}
 	if child.isDir() {
 		return v.walkDirNode(child, fn)
+	}
+	return nil
+}
+
+// WalkEntries visits rootPath and all descendants in lexical order without
+// following symlinks, passing full decorfs EntryInfo for every entry. Missing
+// rootPath returns nil. Returning fs.SkipDir skips descending into the current
+// directory; returning fs.SkipAll stops the walk and returns nil.
+func (v *View) WalkEntries(rootPath string, fn func(info *EntryInfo) error) error {
+	cleanRoot := path.Clean("/" + rootPath)
+	rootNode, err := v.lookupNoFollow(cleanRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	err = v.emitEntryAndDescend(rootNode, fn)
+	if errors.Is(err, fs.SkipAll) || errors.Is(err, fs.SkipDir) {
+		return nil
+	}
+	return err
+}
+
+func (v *View) emitEntryAndDescend(node *resolvedNode, fn func(info *EntryInfo) error) error {
+	defer node.close()
+	info, err := entryFromNode(node)
+	if err != nil {
+		return err
+	}
+	if err := fn(info); err != nil {
+		if errors.Is(err, fs.SkipDir) && node.isDir() {
+			return nil
+		}
+		return err
+	}
+	if !node.isDir() || (len(v.layers) == 0 && len(v.mounts) == 0) {
+		return nil
+	}
+	return v.walkDirEntries(node, fn)
+}
+
+func (v *View) walkDirEntries(dirNode *resolvedNode, fn func(info *EntryInfo) error) error {
+	children, err := v.mergedDirChildren(dirNode)
+	if err != nil {
+		return err
+	}
+	for _, mc := range children {
+		child, err := v.lookupMergedChild(dirNode, mc)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := v.emitEntryAndDescend(child, fn); err != nil {
+			if errors.Is(err, fs.SkipDir) {
+				// Per io/fs.WalkDir, returning fs.SkipDir on a non-directory
+				// skips the remaining entries of the enclosing directory.
+				return nil
+			}
+			return err
+		}
 	}
 	return nil
 }

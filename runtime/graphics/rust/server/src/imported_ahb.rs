@@ -2,6 +2,8 @@
 //! active `AhbPoolReceiver` leases for zero-copy KMS overlay scanout, `NativeEglPresenter`, and
 //! gfxstream GLES `EGLImage` import.
 
+#[path = "imported_ahb_blitter.rs"]
+mod blitter;
 #[path = "imported_ahb_lease.rs"]
 mod lease;
 
@@ -20,6 +22,10 @@ use asl_media::ahb_pool::{AhbPoolReceiver, AhbTransport, ReceivedAhbFrame};
 
 use crate::util::{CondvarUnpoisonExt, MutexUnpoisonExt};
 
+pub use self::blitter::{
+    AcquiredRgbaSlot, MAX_POOL_SLOTS_PER_RES, MAX_TOTAL_POOLED_SLOTS, MAX_TRANSIENT_OVERFLOW_SLOTS,
+    PooledRgbaSlot, RgbaBlitPool, RgbaSlotLease, is_yuv_fourcc,
+};
 pub(crate) use self::lease::ahb_format_to_drm_fourcc;
 pub use self::lease::{AcquiredLease, LeasePin};
 use self::lease::{LeaseInner, LeaseKey, merge_optional_fences};
@@ -52,6 +58,9 @@ struct ImportedEntry<T: AhbTransport> {
     refs: usize,
     imported_to_gl: bool,
     gl_teardown_in_progress: bool,
+    /// Checked-out pooled RGBA8 slot when this external handle's YUV AHB was lazily blitted for
+    /// gfxstream GLES import (`None` for direct RGB imports such as camera upright AHBs).
+    gl_rgba_slot: Option<RgbaSlotLease<T::Handle>>,
 }
 
 struct StoreState<T: AhbTransport> {
@@ -168,6 +177,7 @@ impl<T: AhbTransport> ImportedAhbStore<T> {
                     refs: 1,
                     imported_to_gl: false,
                     gl_teardown_in_progress: false,
+                    gl_rgba_slot: None,
                 },
             );
             Ok(id)
@@ -260,15 +270,7 @@ impl<T: AhbTransport> ImportedAhbStore<T> {
     /// Resolves a live external handle for lazy gfxstream `EGLImage` import.
     /// Never blocks on GL teardown so gfxstream's `FrameBuffer` lock cannot deadlock.
     pub fn resolve_for_gfxstream(&self, handle: u32) -> Option<ResolvedGfxstreamAhb<T::Handle>> {
-        let lease = {
-            let mut guard = self.inner.state.lock_unpoison();
-            let entry = guard.entries.get_mut(&handle)?;
-            if entry.refs == 0 || entry.gl_teardown_in_progress {
-                return None;
-            }
-            entry.imported_to_gl = true;
-            Arc::clone(&entry.active)
-        };
+        let lease = self.begin_gfxstream_resolve(handle)?;
         Some((
             lease.handle.clone(),
             lease.dup_acquire_fence(),
@@ -278,18 +280,66 @@ impl<T: AhbTransport> ImportedAhbStore<T> {
         ))
     }
 
+    fn begin_gfxstream_resolve(&self, handle: u32) -> Option<Arc<LeaseInner<T>>> {
+        let mut guard = self.inner.state.lock_unpoison();
+        let entry = guard.entries.get_mut(&handle)?;
+        if entry.refs == 0 || entry.gl_teardown_in_progress {
+            return None;
+        }
+        entry.imported_to_gl = true;
+        Some(Arc::clone(&entry.active))
+    }
+
+    #[cfg(all(target_os = "android", feature = "android-graphics"))]
+    fn abort_gfxstream_resolve(&self, handle: u32, lease: &Arc<LeaseInner<T>>) {
+        let mut guard = self.inner.state.lock_unpoison();
+        if let Some(entry) = guard.entries.get_mut(&handle)
+            && !entry.gl_teardown_in_progress
+            && Arc::ptr_eq(&entry.active, lease)
+        {
+            entry.imported_to_gl = false;
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "android-graphics")))]
+    fn attach_gl_rgba_slot(
+        &self,
+        handle: u32,
+        lease: &Arc<LeaseInner<T>>,
+        slot: RgbaSlotLease<T::Handle>,
+    ) -> Result<(), RgbaSlotLease<T::Handle>> {
+        let mut guard = self.inner.state.lock_unpoison();
+        let Some(entry) = guard.entries.get_mut(&handle) else {
+            return Err(slot);
+        };
+        if entry.refs == 0 || entry.gl_teardown_in_progress || !Arc::ptr_eq(&entry.active, lease) {
+            return Err(slot);
+        }
+        let prev = entry.gl_rgba_slot.replace(slot);
+        drop(guard);
+        drop(prev);
+        Ok(())
+    }
+
     /// Records a release fence for `handle`, including entries currently in two-phase GL teardown
-    /// (`refs == 0`) so late blit fences from gfxstream attach before releasing the AHB lease.
+    /// (`refs == 0`) so late GLES read fences from gfxstream attach before releasing either the
+    /// pooled RGBA8 blit slot (for YUV handles) or the underlying external AHB lease (for direct
+    /// RGB handles such as camera upright frames).
     pub fn record_release_fence(&self, handle: u32, fence: OwnedFd) {
-        let lease = self
-            .inner
-            .state
-            .lock_unpoison()
-            .entries
-            .get(&handle)
-            .map(|e| Arc::clone(&e.active));
-        if let Some(lease) = lease {
-            lease.record_release_fence(fence);
+        let target = {
+            let guard = self.inner.state.lock_unpoison();
+            guard.entries.get(&handle).map(|e| {
+                if let Some(ref slot) = e.gl_rgba_slot {
+                    Err(slot.fence_sink())
+                } else {
+                    Ok(Arc::clone(&e.active))
+                }
+            })
+        };
+        match target {
+            Some(Ok(lease)) => lease.record_release_fence(fence),
+            Some(Err(slot_sink)) => slot_sink.record_read_fence(fence),
+            None => {}
         }
     }
 
@@ -430,9 +480,13 @@ impl<T: AhbTransport> ImportedAhbStore<T> {
                     let res = match guard.entries.get_mut(&handle) {
                         Some(entry) => {
                             entry.gl_teardown_in_progress = false;
-                            (entry.refs > 0)
-                                .then(|| std::mem::replace(&mut entry.active, new_lease))
-                                .ok_or(libc::ENOENT)
+                            let old_slot = entry.gl_rgba_slot.take();
+                            if entry.refs > 0 {
+                                Ok((std::mem::replace(&mut entry.active, new_lease), old_slot))
+                            } else {
+                                drop(old_slot);
+                                Err(libc::ENOENT)
+                            }
                         }
                         None => Err(libc::ENOENT),
                     };
@@ -505,54 +559,8 @@ fn alloc_external_id<T: AhbTransport>(state: &mut StoreState<T>) -> u32 {
 }
 
 #[cfg(all(target_os = "android", feature = "android-graphics"))]
-mod android_impl {
-    use std::os::fd::OwnedFd;
-    use std::sync::Arc;
-
-    use asl_media::ahb_pool::AndroidAhbTransport;
-    use asl_ndk_compat::ahb::OwnedAhb;
-
-    use crate::bridge;
-    use crate::presenter::ahb_2d::ARect;
-
-    use super::{ImportedAhbStore, LeasePin};
-
-    pub type AndroidImportedAhbStore = ImportedAhbStore<AndroidAhbTransport>;
-    pub type ExternalLeasePin = LeasePin<AndroidAhbTransport>;
-
-    pub struct AcquiredAndroidAhb {
-        pub ahb: OwnedAhb,
-        pub acquire_fence: Option<OwnedFd>,
-        pub dataspace: i32,
-        pub crop: ARect,
-        pub generation: u64,
-        pub pin: ExternalLeasePin,
-    }
-
-    impl AndroidImportedAhbStore {
-        pub fn new_android() -> Self {
-            Self::with_transport(Arc::new(AndroidAhbTransport), bridge::close_color_buffer)
-        }
-
-        pub fn acquire_ahb_meta_pinned(&self, handle: u32) -> Option<AcquiredAndroidAhb> {
-            let acquired = self.acquire_lease_meta(handle)?;
-            let crop = ARect {
-                left: acquired.crop[0],
-                top: acquired.crop[1],
-                right: acquired.crop[2],
-                bottom: acquired.crop[3],
-            };
-            Some(AcquiredAndroidAhb {
-                ahb: acquired.handle,
-                acquire_fence: acquired.acquire_fence,
-                dataspace: acquired.dataspace,
-                crop,
-                generation: acquired.display_generation,
-                pin: acquired.pin,
-            })
-        }
-    }
-}
+#[path = "imported_ahb_android.rs"]
+mod android_impl;
 
 #[cfg(all(target_os = "android", feature = "android-graphics"))]
 pub use android_impl::{AcquiredAndroidAhb, AndroidImportedAhbStore, ExternalLeasePin};

@@ -68,6 +68,11 @@ go_deps.module_override(
 )
 go_deps.module_override(
     patch_strip = 1,
+    patches = ["//bazel/patches:containerd_platforms_android_default_os.patch"],
+    path = "github.com/containerd/platforms",
+)
+go_deps.module_override(
+    patch_strip = 1,
     patches = ["//bazel/patches:godbus_unix_fd_array.patch"],
     path = "github.com/godbus/dbus/v5",
 )
@@ -80,6 +85,11 @@ go_deps.module_override(
     patch_strip = 1,
     patches = ["//bazel/patches:go_sqlite3_shared_lib.patch"],
     path = "github.com/mattn/go-sqlite3",
+)
+go_deps.module_override(
+    patch_strip = 1,
+    patches = ["//bazel/patches:moby_sys_mount_android.patch"],
+    path = "github.com/moby/sys/mount",
 )
 go_deps.module_override(
     patch_strip = 1,

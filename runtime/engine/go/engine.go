@@ -31,6 +31,7 @@ import (
 	"github.com/moby/buildkit/solver/pb"
 	"github.com/moby/buildkit/util/apicaps"
 	"github.com/moby/buildkit/util/archutil"
+	bksystem "github.com/moby/buildkit/util/system"
 	"github.com/moby/moby/v2/daemon"
 	"github.com/moby/moby/v2/daemon/builder"
 	"github.com/moby/moby/v2/daemon/command"
@@ -96,6 +97,8 @@ type Host interface {
 	// Redirect makes what the initial network namespace sends to
 	// guestAddress over network reach hostAddress on Android.
 	Redirect(ctx context.Context, containerID, network, guestAddress, hostAddress string) error
+	// Unredirect removes any redirect registered for guestAddress over network.
+	Unredirect(ctx context.Context, containerID, network, guestAddress string) error
 	// Exec starts a process in a running container from an encoded hosted
 	// ExecRequest with the given stdio. listener receives its exit code.
 	Exec(ctx context.Context, containerID string, request []byte, stdin, stdout, stderr int64, listener ExecSessionListener) (ExecSession, error)
@@ -105,6 +108,9 @@ type Host interface {
 	Stats(ctx context.Context, containerID string) ([]byte, error)
 	// StatPath returns an encoded hosted PathStat for path in a running container.
 	StatPath(ctx context.Context, containerID, path string) ([]byte, error)
+	// ReadPath returns an encoded hosted FileContent for path in a running
+	// container, bounded to maxBytes.
+	ReadPath(ctx context.Context, containerID, path string, maxBytes int64) ([]byte, error)
 	// ArchivePath writes an uncompressed tar of path in a running container
 	// to outputFD (owned by callee) and returns an encoded hosted FileOpResult.
 	ArchivePath(ctx context.Context, containerID, path string, outputFD int64) ([]byte, error)
@@ -248,8 +254,11 @@ func start(root, dataDir, apiSocket, platformList string, caCertsPEM []byte, hos
 	run := filepath.Join(root, "run")
 	// containerd's tasks service stages checkpoints under XDG_RUNTIME_DIR and
 	// moby creates temporary directories under TMPDIR; Android's default temp
-	// directory is not writable by an app.
+	// directory is not writable by an app. Clear stale temp files (such as
+	// BuildKit secret/SSH mount dirs from a crashed engine) via decorfs so
+	// virtual metadata slots are reclaimed before recreating TMPDIR.
 	tmpDir := filepath.Join(run, "tmp")
+	_ = files.RemoveAll(tmpDir)
 	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
 		_ = files.Close()
 		return nil, fmt.Errorf("engine: creating %s: %w", tmpDir, err)
@@ -299,6 +308,8 @@ func start(root, dataDir, apiSocket, platformList string, caCertsPEM []byte, hos
 	libnetwork.SetDrivers(net.RegisterDrivers)
 	osl.SetNetwork(net)
 	local.SetRemoveAll(files.RemoveAll)
+	bksystem.SetChown(decorfsChown(files))
+	bksystem.SetRemoveAll(files.RemoveAll)
 	snapshotter.SetContainerFS(&containerFS{host: files, runtime: runtime, sentry: host})
 	archutil.SetSupportedPlatforms(supported)
 	bkFS := &buildkitFS{host: files}
@@ -456,6 +467,37 @@ func writeConfig(root string) (string, error) {
 	}
 	_, err = f.WriteString(defaultDaemonConfig)
 	return configFile, errors.Join(err, f.Close())
+}
+
+// decorfsChown records virtual UID/GID ownership in decorfs for host-staged
+// BuildKit files (secrets, SSH sockets, HTTP/blob sources) that an unprivileged
+// Android app cannot chown(2) on the host filesystem.
+func decorfsChown(files *decorfs.Host) func(path string, uid, gid int) error {
+	return func(path string, uid, gid int) error {
+		if uid < 0 && gid < 0 {
+			return nil
+		}
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		f, err := files.Resolve(abs, false)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		var opts decorfs.SetStatOptions
+		if uid >= 0 {
+			opts.Mask |= decorfs.SetStatUID
+			opts.UID = uint32(uid)
+		}
+		if gid >= 0 {
+			opts.Mask |= decorfs.SetStatGID
+			opts.GID = uint32(gid)
+		}
+		_, err = f.SetStat(&opts, false)
+		return err
+	}
 }
 
 // ContainerExited reports that the init process of a container exited.

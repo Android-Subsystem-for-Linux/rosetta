@@ -191,6 +191,13 @@ message PathStat {
   }
 }
 
+message FileContent {
+  oneof result {
+    bytes data = 1;
+    FileOpResult error = 2;
+  }
+}
+
 message ExtractOptions {
   message Owner {
     uint32 uid = 1;

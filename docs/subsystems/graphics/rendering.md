@@ -114,7 +114,7 @@ flowchart LR
 - **MobileGlues 符号隔离与惰性激活**：
   - 编译时加上 `-DMG_NO_PUBLIC_EGL` 避免与 `libasl.graphics.egl.so` 符号冲突。MobileGlues 仅在应用显式调用 `eglBindAPI(EGL_OPENGL_API)`、请求 `EGL_OPENGL_BIT` 或调用 `glXGetProcAddress` 时才会激活；那些只是被动依赖 `DT_NEEDED: libGL.so.1` 的纯 GLES 或 Vulkan 程序保持零开销。
   - `lib/private/libGLESv3_CM.so` 保留为指向 `libGLESv2_emulation.so` 的符号链接，供 MobileGlues 动态加载底层 GLES 入口。
-  - 只读 `config.json` 放在 `/mnt/asl/opt/graphics/share/mobileglues`，可写着色器缓存默认上限 32 MiB，按每 4 条或 1 s 原子写入 `${XDG_CACHE_HOME:-$HOME/.cache}/mobileglues`。经过 SPIRV-Cross 转换后，还会自动还原 Qt 6 `qsb` 使用的 `_23`、`_m0` 等保留名 uniform 标识符。
+  - 只读 `config.json` 放在 `/mnt/asl/opt/graphics/share/mobileglues`，可写着色器缓存默认上限 32 MiB，按每 16 条或 5 s 追加并在超限时原子压缩写入 `glsl_cache.v2` 至 `${XDG_CACHE_HOME:-$HOME/.cache}/mobileglues`。经过 SPIRV-Cross 转换后，还会自动还原 Qt 6 `qsb` 使用的 `_23`、`_m0` 等保留名 uniform 标识符。
 
 ### Box64 x86_64 图形栈隔离
 

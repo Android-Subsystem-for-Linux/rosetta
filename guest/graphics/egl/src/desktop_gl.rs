@@ -6,6 +6,7 @@ use libloading::os::unix::Library;
 use std::{
     cell::Cell,
     ffi::{c_char, c_void},
+    mem::{align_of, offset_of, size_of},
     ptr,
     sync::{
         Mutex, OnceLock,
@@ -13,8 +14,21 @@ use std::{
     },
 };
 
+#[allow(
+    non_camel_case_types,
+    non_snake_case,
+    non_upper_case_globals,
+    dead_code,
+    reason = "bindgen preserves the upstream C header layout and constants from mg_egl_dispatch.h"
+)]
+mod sys {
+    include!(concat!(env!("OUT_DIR"), "/mg_egl_dispatch.rs"));
+}
+
 #[repr(C)]
 pub(crate) struct MgEglDispatch {
+    pub abi_version: u32,
+    pub struct_size: u32,
     pub get_error: unsafe extern "C" fn() -> EGLint,
     pub initialize: unsafe extern "C" fn(EGLDisplay, *mut EGLint, *mut EGLint) -> EGLBoolean,
     pub terminate: unsafe extern "C" fn(EGLDisplay) -> EGLBoolean,
@@ -46,7 +60,62 @@ pub(crate) struct MgEglDispatch {
     pub glx_get_proc_address: unsafe extern "C" fn(*const c_char) -> *mut c_void,
 }
 
-type DispatchQueryFn = unsafe extern "C" fn() -> *const MgEglDispatch;
+const _: () = {
+    assert!(size_of::<MgEglDispatch>() == size_of::<sys::MgEglDispatch>());
+    assert!(align_of::<MgEglDispatch>() == align_of::<sys::MgEglDispatch>());
+    assert!(offset_of!(MgEglDispatch, abi_version) == offset_of!(sys::MgEglDispatch, abi_version));
+    assert!(offset_of!(MgEglDispatch, struct_size) == offset_of!(sys::MgEglDispatch, struct_size));
+    assert!(offset_of!(MgEglDispatch, get_error) == offset_of!(sys::MgEglDispatch, eglGetError));
+    assert!(offset_of!(MgEglDispatch, initialize) == offset_of!(sys::MgEglDispatch, eglInitialize));
+    assert!(offset_of!(MgEglDispatch, terminate) == offset_of!(sys::MgEglDispatch, eglTerminate));
+    assert!(
+        offset_of!(MgEglDispatch, query_string) == offset_of!(sys::MgEglDispatch, eglQueryString)
+    );
+    assert!(
+        offset_of!(MgEglDispatch, choose_config) == offset_of!(sys::MgEglDispatch, eglChooseConfig)
+    );
+    assert!(
+        offset_of!(MgEglDispatch, get_config_attrib)
+            == offset_of!(sys::MgEglDispatch, eglGetConfigAttrib)
+    );
+    assert!(offset_of!(MgEglDispatch, bind_api) == offset_of!(sys::MgEglDispatch, eglBindAPI));
+    assert!(offset_of!(MgEglDispatch, query_api) == offset_of!(sys::MgEglDispatch, eglQueryAPI));
+    assert!(
+        offset_of!(MgEglDispatch, release_thread)
+            == offset_of!(sys::MgEglDispatch, eglReleaseThread)
+    );
+    assert!(
+        offset_of!(MgEglDispatch, create_context)
+            == offset_of!(sys::MgEglDispatch, eglCreateContext)
+    );
+    assert!(
+        offset_of!(MgEglDispatch, destroy_context)
+            == offset_of!(sys::MgEglDispatch, eglDestroyContext)
+    );
+    assert!(
+        offset_of!(MgEglDispatch, make_current) == offset_of!(sys::MgEglDispatch, eglMakeCurrent)
+    );
+    assert!(
+        offset_of!(MgEglDispatch, query_context) == offset_of!(sys::MgEglDispatch, eglQueryContext)
+    );
+    assert!(
+        offset_of!(MgEglDispatch, swap_buffers) == offset_of!(sys::MgEglDispatch, eglSwapBuffers)
+    );
+    assert!(
+        offset_of!(MgEglDispatch, swap_buffers_with_damage_khr)
+            == offset_of!(sys::MgEglDispatch, eglSwapBuffersWithDamageKHR)
+    );
+    assert!(
+        offset_of!(MgEglDispatch, swap_buffers_with_damage_ext)
+            == offset_of!(sys::MgEglDispatch, eglSwapBuffersWithDamageEXT)
+    );
+    assert!(
+        offset_of!(MgEglDispatch, glx_get_proc_address)
+            == offset_of!(sys::MgEglDispatch, glXGetProcAddress)
+    );
+};
+
+type DispatchQueryFn = unsafe extern "C" fn() -> *const sys::MgEglDispatch;
 
 static CACHED: AtomicPtr<MgEglDispatch> = AtomicPtr::new(ptr::null_mut());
 static LOAD_LOCK: Mutex<()> = Mutex::new(());
@@ -100,9 +169,39 @@ fn query_library(lib: &Library) -> Option<&'static MgEglDispatch> {
     if ptr.is_null() {
         return None;
     }
-    // SAFETY: non-null pointer references static storage inside `libmobileglues.so`.
-    let table = unsafe { &*ptr };
-    CACHED.store(ptr.cast_mut(), Ordering::Release);
+    // SAFETY: non-null pointer references static `struct MgEglDispatch` storage inside
+    // `libmobileglues.so`; `sys::MgEglDispatch` models function pointers as `Option<fn>`
+    // so reading header fields and checking non-null cannot trigger invalid-value UB.
+    let raw = unsafe { &*ptr };
+    if raw.abi_version != sys::MG_EGL_DISPATCH_ABI_VERSION
+        || raw.struct_size as usize != size_of::<sys::MgEglDispatch>()
+    {
+        return None;
+    }
+    if raw.eglGetError.is_none()
+        || raw.eglInitialize.is_none()
+        || raw.eglTerminate.is_none()
+        || raw.eglQueryString.is_none()
+        || raw.eglChooseConfig.is_none()
+        || raw.eglGetConfigAttrib.is_none()
+        || raw.eglBindAPI.is_none()
+        || raw.eglQueryAPI.is_none()
+        || raw.eglReleaseThread.is_none()
+        || raw.eglCreateContext.is_none()
+        || raw.eglDestroyContext.is_none()
+        || raw.eglMakeCurrent.is_none()
+        || raw.eglQueryContext.is_none()
+        || raw.eglSwapBuffers.is_none()
+        || raw.eglSwapBuffersWithDamageKHR.is_none()
+        || raw.eglSwapBuffersWithDamageEXT.is_none()
+        || raw.glXGetProcAddress.is_none()
+    {
+        return None;
+    }
+    // SAFETY: compile-time assertions guarantee layout identity between `sys::MgEglDispatch`
+    // and `MgEglDispatch`, and every function pointer field was verified non-null above.
+    let table = unsafe { &*ptr.cast::<MgEglDispatch>() };
+    CACHED.store(ptr.cast::<MgEglDispatch>().cast_mut(), Ordering::Release);
     Some(table)
 }
 

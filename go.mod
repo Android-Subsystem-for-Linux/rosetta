@@ -345,11 +345,9 @@ require (
 )
 
 replace (
-	github.com/containerd/platforms => ./3rdparty/platforms
 	github.com/moby/buildkit => ./3rdparty/buildkit
 	github.com/moby/moby/api => ./3rdparty/moby/api
 	github.com/moby/moby/client => ./3rdparty/moby/client
 	github.com/moby/moby/v2 => ./3rdparty/moby
-	github.com/moby/sys/mount => ./3rdparty/sys/mount
 	gvisor.dev/gvisor => ./3rdparty/gvisor
 )

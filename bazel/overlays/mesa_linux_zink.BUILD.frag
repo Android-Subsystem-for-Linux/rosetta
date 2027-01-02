@@ -138,23 +138,6 @@ py_binary(
 )
 
 bison(
-    name = "src/compiler/glsl/glcpp/glcpp-parse",
-    src = "src/compiler/glsl/glcpp/glcpp-parse.y",
-    bison_options = [
-        "-p",
-        "glcpp_parser_",
-        "-Wno-deprecated",
-    ],
-    language = "c",
-)
-
-flex(
-    name = "src/compiler/glsl/glcpp/glcpp-lex",
-    src = "src/compiler/glsl/glcpp/glcpp-lex.l",
-    language = "c",
-)
-
-bison(
     name = "src/compiler/glsl/glsl_parser",
     src = "src/compiler/glsl/glsl_parser.yy",
     bison_options = [
@@ -654,113 +637,6 @@ cc_library(
         ":mesa_util",
         ":mesa_util_c11",
         ":zink_mesa_hdrs",
-    ],
-)
-
-# Portable standalone Mesa GLSL preprocessor (no libdrm/zlib/Zink deps; works on
-# macOS host, Linux guest, and Android API 29 host with hidden symbol visibility).
-cc_library(
-    name = "mesa_glcpp_standalone",
-    srcs = [
-        "src/c11/impl/threads_posix.c",
-        "src/c11/impl/time.c",
-        "src/compiler/glsl/glcpp/pp.c",
-        "src/compiler/glsl/glcpp/pp_standalone_scaffolding.c",
-        "src/util/blob.c",
-        "src/util/futex.c",
-        "src/util/half_float.c",
-        "src/util/hash_table.c",
-        "src/util/log.c",
-        "src/util/os_file.c",
-        "src/util/os_misc.c",
-        "src/util/ralloc.c",
-        "src/util/simple_mtx.c",
-        "src/util/softfloat.c",
-        "src/util/string_buffer.c",
-        "src/util/u_call_once.c",
-        "src/util/u_cpu_detect.c",
-        "src/util/u_debug.c",
-        "src/util/u_printf.c",
-        "src/util/u_thread.c",
-        ":src/compiler/glsl/glcpp/glcpp-lex",
-        ":src/compiler/glsl/glcpp/glcpp-parse",
-    ],
-    hdrs = [
-        "src/compiler/glsl/glcpp/glcpp.h",
-        "src/mesa/main/mtypes.h",
-        "src/util/ralloc.h",
-    ],
-    copts = [
-        "-Wno-deprecated-declarations",
-        "-Wno-implicit-fallthrough",
-        "-Wno-initializer-overrides",
-        "-Wno-macro-redefined",
-        "-Wno-missing-field-initializers",
-        "-Wno-return-type",
-        "-Wno-sign-compare",
-        "-Wno-sometimes-uninitialized",
-        "-Wno-string-conversion",
-        "-Wno-unused-function",
-        "-Wno-unused-parameter",
-        "-Wno-unused-variable",
-        "-fvisibility=hidden",
-    ],
-    features = [
-        "-layering_check",
-        "-parse_headers",
-    ],
-    includes = [
-        "src/compiler/glsl/glcpp",
-        "src/mesa",
-        "src/mesa/glapi/glapi",
-        "src/mesa/main",
-    ],
-    linkstatic = True,
-    local_defines = [
-        "HAVE_FUNC_ATTRIBUTE_CONST",
-        "HAVE_FUNC_ATTRIBUTE_FLATTEN",
-        "HAVE_FUNC_ATTRIBUTE_FORMAT",
-        "HAVE_FUNC_ATTRIBUTE_MALLOC",
-        "HAVE_FUNC_ATTRIBUTE_PACKED",
-        "HAVE_FUNC_ATTRIBUTE_PURE",
-        "HAVE_FUNC_ATTRIBUTE_UNUSED",
-        "HAVE_FUNC_ATTRIBUTE_WARN_UNUSED_RESULT",
-        "HAVE_PTHREAD",
-        "HAVE_STRUCT_TIMESPEC",
-        "HAVE___BUILTIN_CLZ",
-        "HAVE___BUILTIN_CLZLL",
-        "HAVE___BUILTIN_CTZ",
-        "HAVE___BUILTIN_EXPECT",
-        "HAVE___BUILTIN_FFS",
-        "HAVE___BUILTIN_FFSLL",
-        "HAVE___BUILTIN_POPCOUNT",
-        "HAVE___BUILTIN_POPCOUNTLL",
-        "HAVE___BUILTIN_UNREACHABLE",
-        "MESA_DEBUG=0",
-        "USE_GCC_ATOMIC_BUILTINS",
-        "XXH_FORCE_ALIGN_CHECK=0",
-        "XXH_FORCE_MEMORY_ACCESS=0",
-    ] + select({
-        "@platforms//os:macos": [],
-        "//conditions:default": [
-            "HAVE_ENDIAN_H",
-            "HAVE_SC_PHYS_PAGES=1",
-            "HAVE_SYSCONF=1",
-            "_GNU_SOURCE",
-        ],
-    }),
-    textual_hdrs = [
-        ":gen_u_format_gen_h",
-        ":src/compiler/glsl/glcpp/glcpp-parse",
-    ],
-    visibility = ["//visibility:public"],
-    deps = [
-        ":include_directory_include",
-        ":include_directory_src",
-        ":include_directory_src_c11_impl",
-        ":include_directory_src_gallium_auxiliary",
-        ":include_directory_src_gallium_include",
-        ":include_directory_src_util",
     ],
 )
 

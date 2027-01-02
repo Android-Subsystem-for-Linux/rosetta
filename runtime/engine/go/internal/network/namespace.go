@@ -34,8 +34,9 @@ type Containers interface {
 	RemoveRoute(containerID string, route *hostedpb.Route) error
 	// Connect connects from the namespace and returns a socket FD that the
 	// caller owns: a stream for tcp, SOCK_SEQPACKET for udp.
-	Connect(containerID, network, address string) (int, error)
+	Connect(ctx context.Context, containerID, network, address string) (int, error)
 	Redirect(containerID, network, guestAddress, hostAddress string) error
+	Unredirect(containerID, network, guestAddress string) error
 	// Stats samples the container, including the counters of its
 	// interfaces.
 	Stats(containerID string) (*hostedpb.ContainerStats, error)
@@ -77,18 +78,36 @@ func (h *Host) Namespace(path string) (osl.NetworkNamespace, error) {
 // bounds one from a container.
 const dialTimeout = 5 * time.Second
 
-// Dial implements osl.Network: container bridge addresses and gateway DNS
+// DialContext implements osl.Network: container bridge addresses and gateway DNS
 // (10.0.2.3 / fd00::3) dial on the engine's gateway stack; external addresses
 // (such as custom --dns servers) dial directly via Android host sockets.
-func (h *Host) Dial(network, address string) (net.Conn, error) {
-	return h.dialWithBinding(network, address, gateway.NetworkBinding{})
+func (h *Host) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return h.dialWithBinding(ctx, network, address, gateway.NetworkBinding{})
 }
 
-func (h *Host) dialForContainer(containerID, network, address string) (net.Conn, error) {
-	return h.dialWithBinding(network, address, h.containerBinding(containerID))
+func (h *Host) dialForContainer(ctx context.Context, containerID, network, address string) (net.Conn, error) {
+	return h.dialWithBinding(ctx, network, address, h.containerBinding(containerID))
 }
 
-func (h *Host) dialWithBinding(network, address string, binding gateway.NetworkBinding) (net.Conn, error) {
+func (h *Host) dialContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
+	stop := context.AfterFunc(h.ctx, cancel)
+	return dialCtx, func() {
+		stop()
+		cancel()
+	}
+}
+
+func (h *Host) dialWithBinding(ctx context.Context, network, address string, binding gateway.NetworkBinding) (net.Conn, error) {
+	if ctx == nil {
+		ctx = h.ctx
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("network: dialing %s %s: %w", network, address, err)
+	}
+	if err := h.ctx.Err(); err != nil {
+		return nil, fmt.Errorf("network: dialing %s %s: %w", network, address, err)
+	}
 	remote, err := netip.ParseAddrPort(address)
 	if err != nil {
 		return nil, fmt.Errorf("network: dialing %s: %w", address, err)
@@ -113,9 +132,9 @@ func (h *Host) dialWithBinding(network, address string, binding gateway.NetworkB
 			}
 			dialer.Control = binding.DialControl()
 		}
-		ctx, cancel := context.WithTimeout(h.ctx, dialTimeout)
+		dialCtx, cancel := h.dialContext(ctx)
 		defer cancel()
-		conn, err := dialer.DialContext(ctx, network, address)
+		conn, err := dialer.DialContext(dialCtx, network, address)
 		if err != nil {
 			return nil, fmt.Errorf("network: dialing %s %s: %w", network, address, err)
 		}
@@ -124,9 +143,9 @@ func (h *Host) dialWithBinding(network, address string, binding gateway.NetworkB
 	target := tcpip.FullAddress{Addr: ip, Port: remote.Port()}
 	switch network {
 	case "tcp":
-		ctx, cancel := context.WithTimeout(h.ctx, dialTimeout)
+		dialCtx, cancel := h.dialContext(ctx)
 		defer cancel()
-		conn, _, err := gateway.DialTCP(ctx, h.stack, target)
+		conn, _, err := gateway.DialTCP(dialCtx, h.stack, target)
 		if err != nil {
 			return nil, fmt.Errorf("network: dialing tcp %s: %w", address, err)
 		}
@@ -190,10 +209,14 @@ func (n *namespace) Redirect(network string, from, to netip.AddrPort) error {
 	return n.host.containers.Redirect(n.container, network, from.String(), to.String())
 }
 
-// Dial returns the Sentry's socket as the connection: a SOCK_SEQPACKET
+func (n *namespace) Unredirect(network string, from netip.AddrPort) error {
+	return n.host.containers.Unredirect(n.container, network, from.String())
+}
+
+// DialContext returns the Sentry's socket as the connection: a SOCK_SEQPACKET
 // socket for udp keeps one datagram per message, as a UDP socket does.
-func (n *namespace) Dial(network, address string) (net.Conn, error) {
-	fd, err := n.host.containers.Connect(n.container, network, address)
+func (n *namespace) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	fd, err := n.host.containers.Connect(ctx, n.container, network, address)
 	if err != nil {
 		return nil, err
 	}
@@ -202,8 +225,8 @@ func (n *namespace) Dial(network, address string) (net.Conn, error) {
 	return net.FileConn(file)
 }
 
-func (n *namespace) DialHost(network, address string) (net.Conn, error) {
-	return n.host.dialForContainer(n.container, network, address)
+func (n *namespace) DialHostContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return n.host.dialForContainer(ctx, n.container, network, address)
 }
 
 // Statistics returns the counters that the Sentry keeps for the interface.

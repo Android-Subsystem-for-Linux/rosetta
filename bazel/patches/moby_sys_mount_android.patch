@@ -1,0 +1,67 @@
+diff --git a/mount_unix.go b/mount_unix.go
+--- a/mount_unix.go
++++ b/mount_unix.go
+@@ -4,6 +4,7 @@ package mount
+ 
+ import (
+ 	"fmt"
++	"runtime"
+ 	"sort"
+ 
+ 	"github.com/moby/sys/mountinfo"
+@@ -21,6 +22,12 @@ func Mount(device, target, mType, options string) error {
+ // Unmount lazily unmounts a filesystem on supported platforms, otherwise does
+ // a normal unmount. If target is not a mount point, no error is returned.
+ func Unmount(target string) error {
++	if runtime.GOOS == "android" {
++		// Android app seccomp kills the process on umount2(2) instead of
++		// returning EPERM; an app has no mounts of its own.
++		return nil
++	}
++
+ 	err := unix.Unmount(target, mntDetach)
+ 	if err == nil || err == unix.EINVAL {
+ 		// Ignore "not mounted" error here. Note the same error
+@@ -42,6 +49,10 @@ func Unmount(target string) error {
+ // with the deepest mount first. The argument does not have to be a mount
+ // point itself.
+ func RecursiveUnmount(target string) error {
++	if runtime.GOOS == "android" {
++		return nil
++	}
++
+ 	// Fast path, works if target is a mount point that can be unmounted.
+ 	// On Linux, mntDetach flag ensures a recursive unmount.  For other
+ 	// platforms, if there are submounts, we'll get EBUSY (and fall back
+diff --git a/mounter_linux.go b/mounter_linux.go
+--- a/mounter_linux.go
++++ b/mounter_linux.go
+@@ -1,6 +1,8 @@
+ package mount
+ 
+ import (
++	"runtime"
++
+ 	"golang.org/x/sys/unix"
+ )
+ 
+@@ -28,6 +30,19 @@ func isremount(device string, flags uintptr) bool {
+ }
+ 
+ func mount(device, target, mType string, flags uintptr, data string) error {
++	if runtime.GOOS == "android" {
++		// Android app seccomp kills the process on mount(2) instead of
++		// returning EPERM.
++		return &mountError{
++			op:     "mount",
++			source: device,
++			target: target,
++			flags:  flags,
++			data:   data,
++			err:    unix.EPERM,
++		}
++	}
++
+ 	oflags := flags &^ ptypes
+ 	if !isremount(device, flags) || data != "" {
+ 		// Initial call applying all non-propagation flags for mount

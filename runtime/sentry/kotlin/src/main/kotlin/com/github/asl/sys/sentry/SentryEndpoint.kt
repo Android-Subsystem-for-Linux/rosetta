@@ -177,6 +177,9 @@ internal class SentryEndpoint(private val service: SentryService) : SentryContro
     override suspend fun statPath(containerId: String, path: String): ByteArray =
         service.requireNative().statPath(containerId, path)
 
+    override suspend fun readPath(containerId: String, path: String, maxBytes: Long): ByteArray =
+        service.requireNative().readPath(containerId, path, maxBytes)
+
     override suspend fun archivePath(
         containerId: String,
         path: String,
@@ -204,6 +207,10 @@ internal class SentryEndpoint(private val service: SentryService) : SentryContro
 
     override suspend fun redirect(network: String, guestAddress: String, hostAddress: String) {
         service.requireNative().redirect(network, guestAddress, hostAddress)
+    }
+
+    override suspend fun unredirect(network: String, guestAddress: String) {
+        service.requireNative().unredirect(network, guestAddress)
     }
 
     override suspend fun addNetworkInterface(

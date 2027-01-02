@@ -268,7 +268,7 @@ func (r *Runtime) CreateSubcontainer(id string, spec *specs.Spec, sources Source
 		return err
 	}
 	ctx := r.Kernel.SupervisorContext()
-	pidNS, utsNS, ipcNS, err := r.subcontainerNamespacesLocked(ctx, spec, opts)
+	pidNS, utsNS, ipcNS, ipcTargetMount, err := r.subcontainerNamespacesLocked(ctx, spec, opts)
 	if err != nil {
 		return err
 	}
@@ -283,7 +283,7 @@ func (r *Runtime) CreateSubcontainer(id string, spec *specs.Spec, sources Source
 		fontsEnabled:   subFonts,
 		caCertsEnabled: subCACerts,
 	}
-	mns, err := r.mountRootFor(id, spec, sources, pidNS, utsNS, ipcNS)
+	mns, err := r.mountRootFor(id, spec, sources, pidNS, utsNS, ipcNS, ipcTargetMount)
 	if err != nil {
 		sub.release(ctx)
 		return err
@@ -302,12 +302,12 @@ func (r *Runtime) subcontainerNamespacesLocked(
 	ctx context.Context,
 	spec *specs.Spec,
 	opts SubcontainerOptions,
-) (*kernel.PIDNamespace, *kernel.UTSNamespace, *kernel.IPCNamespace, error) {
+) (*kernel.PIDNamespace, *kernel.UTSNamespace, *kernel.IPCNamespace, *vfs.MountNamespace, error) {
 	var pidNS *kernel.PIDNamespace
 	if opts.SharePID != "" {
 		target, err := r.containerLocked(opts.SharePID)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("boot: 共享 PID 命名空间目标 %q: %w", opts.SharePID, err)
+			return nil, nil, nil, nil, fmt.Errorf("boot: 共享 PID 命名空间目标 %q: %w", opts.SharePID, err)
 		}
 		pidNS = target.pidNS
 		pidNS.IncRef()
@@ -329,29 +329,31 @@ func (r *Runtime) subcontainerNamespacesLocked(
 	}
 
 	var ipcNS *kernel.IPCNamespace
+	var ipcTargetMount *vfs.MountNamespace
 	switch {
 	case opts.ShareIPC != "":
 		target, err := r.containerLocked(opts.ShareIPC)
 		if err != nil {
 			utsNS.DecRef(ctx)
 			pidNS.DecRef(ctx)
-			return nil, nil, nil, fmt.Errorf("boot: 共享 IPC 命名空间目标 %q: %w", opts.ShareIPC, err)
+			return nil, nil, nil, nil, fmt.Errorf("boot: 共享 IPC 命名空间目标 %q: %w", opts.ShareIPC, err)
 		}
 		ipcNS = target.ipcNS
 		ipcNS.IncRef()
+		ipcTargetMount = target.rootMount
 	case hasNamespaceType(spec, specs.IPCNamespace):
 		ipcNS = kernel.NewIPCNamespace(r.UserNS)
 		if err := ipcNS.InitPosixQueues(ctx, r.Kernel.VFS(), r.RootCreds); err != nil {
 			utsNS.DecRef(ctx)
 			pidNS.DecRef(ctx)
-			return nil, nil, nil, fmt.Errorf("boot: 初始化子容器 IPC 命名空间: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("boot: 初始化子容器 IPC 命名空间: %w", err)
 		}
 		ipcNS.SetInode(r.Kernel.GetNamespaceInode(ctx, ipcNS).(*nsfs.Inode))
 	default:
 		ipcNS = r.ipcNS
 		ipcNS.IncRef()
 	}
-	return pidNS, utsNS, ipcNS, nil
+	return pidNS, utsNS, ipcNS, ipcTargetMount, nil
 }
 
 // StartSubcontainer imports stdio, creates the subcontainer's init task inside

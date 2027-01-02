@@ -30,6 +30,23 @@ func (s *Sentry) StatPath(ctx context.Context, containerID, path string) ([]byte
 	return proto.Marshal(stat)
 }
 
+func (s *Sentry) ReadPath(ctx context.Context, containerID, path string, maxBytes int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	runtime, err := s.current()
+	if err != nil {
+		return nil, err
+	}
+	callCtx, cancel := s.callContext(ctx)
+	defer cancel()
+	content, err := runtime.ReadPathFor(callCtx, s.runtimeContainerID(runtime, containerID), path, maxBytes)
+	if err != nil {
+		return nil, s.wrapCallErr(ctx, err)
+	}
+	return proto.Marshal(content)
+}
+
 func (s *Sentry) ArchivePath(ctx context.Context, containerID, path string, outputFD int64) ([]byte, error) {
 	if outputFD < 0 {
 		return nil, fmt.Errorf("sentry: 无效的归档输出描述符 %d", outputFD)

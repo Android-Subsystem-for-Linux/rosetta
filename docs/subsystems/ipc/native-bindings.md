@@ -95,9 +95,9 @@ Android 侧业务的 Go 日志通过 `framework/foundation/go/logcat`（`Sentry`
 | 方法分组 | 调用模式与代表方法 | 载荷与语义契约 |
 |---|---|---|
 | 状态与容器生命周期 | `State`（同步）；`Start`、`Restore`、`Checkpoint`、`Pause`、`Resume`、`Stop`、`WaitDone`、`TrimIdleExecutors` 与子容器 `Create`/`Start`/`Wait`/`DestroySubcontainer`（`suspend`） | `State` 在同一把锁内按值返回 `//gobind:record` `StateSnapshot`；子容器接收独立的 `specJSON`、`Rootfs` bytes 与 stdio FD |
-| 进程、cgroup 与文件 | `Exec`、`Processes`、`Stats`、`MemoryUsage`、`Read`/`WriteCgroupControl`、`UpdatePidsLimit`、`StatPath`、`ArchivePath`、`ExtractToDir`（`suspend`）；`Signal`、`SignalForeground`（同步） | 复合结构走 `bindings.proto` 字节透传；文件操作移交管道 FD 与 `ExtractOptions` bytes |
+| 进程、cgroup 与文件 | `Exec`、`Processes`、`Stats`、`MemoryUsage`、`Read`/`WriteCgroupControl`、`UpdatePidsLimit`、`StatPath`、`ReadPath`、`ArchivePath`、`ExtractToDir`（`suspend`）；`Signal`、`SignalForeground`（同步） | 复合结构走 `bindings.proto` 字节透传；文件操作移交管道 FD 与 `ExtractOptions` bytes，`ReadPath` 有界直读普通文件（≤ 512 KiB）并返回结构化 `FileContent` |
 | 流式诊断与 trace | `ReadFile`、`DumpStacks`、`Profile`、`MetricMetadata`、`ExportMetrics`、`TraceMetadata`、`StreamTrace` 与 `Create`/`List`/`DeleteTrace`（同步） | 流式方法返回 `//gobind:record` `StreamDescriptors`，由 Kotlin 构造 [`SharedReadableChannel`](binder.md#共享内存字节通道sharedreadablechannel--sharedwritablechannel) |
-| 网络、USB、CA 与能力 | `Connect`、`Redirect`、`Add`/`RemoveNetworkInterface`、`Add`/`RemoveRoute`、`UpdateCACerts`（`suspend`）；`SwapHost`、`SetNetworkBinding`、`ExecutorUsage`、`CPUFeatures`、`SyscallCompatibility`、`SetLogLevel`、`USBDeviceAttached`、`USBDeviceDetached`（同步） | 网卡传入三枚 `netring` FD（出错时由 Go 全部关闭）；USB 热插拔传纯值 `USBDeviceSnapshot`；CA 热更新接收 PEM 字节 |
+| 网络、USB、CA 与能力 | `Connect`、`Redirect`、`Unredirect`、`Add`/`RemoveNetworkInterface`、`Add`/`RemoveRoute`、`UpdateCACerts`（`suspend`）；`SwapHost`、`SetNetworkBinding`、`ExecutorUsage`、`CPUFeatures`、`SyscallCompatibility`、`SetLogLevel`、`USBDeviceAttached`、`USBDeviceDetached`（同步） | 网卡传入三枚 `netring` FD（出错时由 Go 全部关闭）；USB 热插拔传纯值 `USBDeviceSnapshot`；CA 热更新接收 PEM 字节 |
 
 #### `engine.Start`
 

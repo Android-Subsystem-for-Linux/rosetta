@@ -41,7 +41,7 @@ flowchart TB
 | 工程基础设施 | `bazel/` | 项目无关命名的构建规则、工具链、第三方 overlay、补丁与静态门禁 | — |
 | 工程基础设施 | `tools/` | 20 个离线构建期代码生成、打包与 Android Studio 桥接工具 | 仅 `contracts/` |
 | 工程基础设施 | `tests/` | 15 个独立测试与真机编排套件（`tests/build/` 为被忽略报告目录） | 按需消费被测层 |
-| 外部与文档 | `3rdparty/` | 8 个只读组织 fork 子模块（分支 `rosetta`），构建期零写入 | — |
+| 外部与文档 | `3rdparty/` | 6 个只读组织 fork 子模块（分支 `rosetta`），构建期零写入 | — |
 | 外部与文档 | `docs/` | 六层读者文档、文档静态资产（`docs/assets/`）与临时 `todo/`，禁放 `BUILD.bazel` / `.bzl` | — |
 
 ### 2. 模块内语言目录与归属规则（Level 1 → Level 2）
@@ -91,7 +91,7 @@ flowchart TB
 | `runtime/sentry/` · `runtime/executor/` · `runtime/engine/` | Go、Kotlin、Rust | 容器内核与内置 USB（`libasl.sentry.so`）、动态二进制翻译执行端 `shim`（`libasl.executor.so`）与容器引擎（`libasl.engine.so`，Kotlin 侧拆为纯接口 `kotlin/api` 和实现 `kotlin/core`） |
 | `runtime/{graphics,audio,codec,camera,bluetooth,tpm,inference}/` | Kotlin、Rust（+C++） | 7 个可选扩展运行时域，域间双向零依赖。其中 `graphics/kotlin/` 拆为平级的 `api`/`server`/`client`，3 个 Vulkan 驱动分包为 `hasCode="false"` 纯原生分包；`inference/kotlin/` 拆为平级的 `api`/`core`，外加 `qnn`/`neuropilot` 厂商分包 |
 | `guest/` | Rust、C/C++、Assets | 7 项 ARM64 客体载荷（`audio`/`codec`/`glibc`/`graphics`/`inference`/`init`/`xta64`），打入 `libasl.erofs.{core,features.*}.so` 与 Wine PE DLL |
-| `bazel/` · `tools/` · `tests/` · `3rdparty/` | Starlark、多语言 | 通用构建规则与门禁、20 个离线工具、15 个测试与真机编排套件（[测试索引](../testing/overview.md)）及 8 个只读 fork 子模块（[Fork 补丁](../development/forks.md)） |
+| `bazel/` · `tools/` · `tests/` · `3rdparty/` | Starlark、多语言 | 通用构建规则与门禁、20 个离线工具、15 个测试与真机编排套件（[测试索引](../testing/overview.md)）及 6 个只读 fork 子模块（[Fork 补丁](../development/forks.md)） |
 
 运行时加载与调度遵守三条约束：
 

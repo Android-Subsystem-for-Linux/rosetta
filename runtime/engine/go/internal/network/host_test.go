@@ -1,6 +1,7 @@
 package network
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -504,10 +505,10 @@ func TestFlattenedFabricC2CHostGSOAndHostDial(t *testing.T) {
 		t.Fatalf("c2c 64K GSO transfer got %d bytes, want %d", got, total)
 	}
 
-	// Host.Dial reaches both embedded gateway DNS (10.0.2.3:53) and containers.
-	dnsConn, err := h.Dial("udp", "10.0.2.3:53")
+	// Host.DialContext reaches both embedded gateway DNS (10.0.2.3:53) and containers.
+	dnsConn, err := h.DialContext(context.Background(), "udp", "10.0.2.3:53")
 	if err != nil {
-		t.Fatalf("Host.Dial(udp, 10.0.2.3:53): %v", err)
+		t.Fatalf("Host.DialContext(udp, 10.0.2.3:53): %v", err)
 	}
 	_ = dnsConn.Close()
 }

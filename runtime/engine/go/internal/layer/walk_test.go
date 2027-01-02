@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -164,6 +165,72 @@ func TestViewWalkTree(t *testing.T) {
 	}
 	if !slices.Equal(got, []walkedItem{{path: "/", kind: "dir"}}) {
 		t.Fatalf("WalkTree scratch = %+v, want [/]", got)
+	}
+}
+
+func TestViewWalkEntriesSkipDirContract(t *testing.T) {
+	dataDir := t.TempDir()
+	host, err := decorfs.OpenHost(dataDir)
+	if err != nil {
+		t.Fatalf("OpenHost: %v", err)
+	}
+	t.Cleanup(func() { _ = host.Close() })
+
+	layerDir := filepath.Join(dataDir, "layer")
+	if err := os.MkdirAll(layerDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Apply(host, layerDir, bytes.NewReader(buildTar(t, []tarEntry{
+		{hdr: tar.Header{Name: "a/", Typeflag: tar.TypeDir, Mode: 0o755}},
+		{hdr: tar.Header{Name: "a/1.txt", Typeflag: tar.TypeReg, Mode: 0o644}, body: "one"},
+		{hdr: tar.Header{Name: "a/2.txt", Typeflag: tar.TypeReg, Mode: 0o644}, body: "two"},
+		{hdr: tar.Header{Name: "b/", Typeflag: tar.TypeDir, Mode: 0o755}},
+		{hdr: tar.Header{Name: "b/keep.txt", Typeflag: tar.TypeReg, Mode: 0o644}, body: "keep"},
+		{hdr: tar.Header{Name: "c/", Typeflag: tar.TypeDir, Mode: 0o755}},
+		{hdr: tar.Header{Name: "c/skipped.txt", Typeflag: tar.TypeReg, Mode: 0o644}, body: "skip"},
+		{hdr: tar.Header{Name: "d/", Typeflag: tar.TypeDir, Mode: 0o755}},
+		{hdr: tar.Header{Name: "d/after.txt", Typeflag: tar.TypeReg, Mode: 0o644}, body: "after"},
+	}))); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+
+	v, err := OpenView(host, []string{layerDir}, false, nil)
+	if err != nil {
+		t.Fatalf("OpenView: %v", err)
+	}
+	defer v.Close()
+
+	// Returning fs.SkipDir on a non-directory ("/a/1.txt") skips only the
+	// remaining entries in "/a" ("/a/2.txt") and continues to "/b", "/c", "/d";
+	// returning fs.SkipDir on a directory ("/c") skips only "/c"'s descendants.
+	var visited []string
+	if err := v.WalkEntries("/", func(info *EntryInfo) error {
+		visited = append(visited, info.Path)
+		if info.Path == "/a/1.txt" || info.Path == "/c" {
+			return fs.SkipDir
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WalkEntries SkipDir: %v", err)
+	}
+	want := []string{"/", "/a", "/a/1.txt", "/b", "/b/keep.txt", "/c", "/d", "/d/after.txt"}
+	if !slices.Equal(visited, want) {
+		t.Fatalf("WalkEntries SkipDir visited = %v, want %v", visited, want)
+	}
+
+	// Returning fs.SkipAll stops the entire walk immediately.
+	visited = nil
+	if err := v.WalkEntries("/", func(info *EntryInfo) error {
+		visited = append(visited, info.Path)
+		if info.Path == "/a/1.txt" {
+			return fs.SkipAll
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WalkEntries SkipAll: %v", err)
+	}
+	if !slices.Equal(visited, []string{"/", "/a", "/a/1.txt"}) {
+		t.Fatalf("WalkEntries SkipAll visited = %v, want [/ /a /a/1.txt]", visited)
 	}
 }
 

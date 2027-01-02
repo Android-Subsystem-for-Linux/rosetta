@@ -1,0 +1,65 @@
+diff --git a/database.go b/database.go
+--- a/database.go
++++ b/database.go
+@@ -17,7 +17,6 @@
+ package platforms
+ 
+ import (
+-	"runtime"
+ 	"strings"
+ )
+ 
+@@ -61,7 +60,7 @@ func isKnownArch(arch string) bool {
+ 
+ func normalizeOS(os string) string {
+ 	if os == "" {
+-		return runtime.GOOS
++		return defaultOS()
+ 	}
+ 	os = strings.ToLower(os)
+ 
+diff --git a/defaults.go b/defaults.go
+--- a/defaults.go
++++ b/defaults.go
+@@ -16,6 +16,17 @@
+ 
+ package platforms
+ 
++import "runtime"
++
++// defaultOS returns the container OS for this host. Containers running on
++// Android use Linux images; there is no Android container image OS.
++func defaultOS() string {
++	if runtime.GOOS == "android" {
++		return "linux"
++	}
++	return runtime.GOOS
++}
++
+ // DefaultString returns the default string specifier for the platform,
+ // with [PR#6](https://github.com/containerd/platforms/pull/6) the result
+ // may now also include the OSVersion from the provided platform specification.
+diff --git a/defaults_unix.go b/defaults_unix.go
+--- a/defaults_unix.go
++++ b/defaults_unix.go
+@@ -27,7 +27,7 @@ import (
+ // DefaultSpec returns the current platform's default platform specification.
+ func DefaultSpec() specs.Platform {
+ 	return specs.Platform{
+-		OS:           runtime.GOOS,
++		OS:           defaultOS(),
+ 		Architecture: runtime.GOARCH,
+ 		// The Variant field will be empty if arch != ARM.
+ 		Variant: cpuVariant(),
+diff --git a/platforms.go b/platforms.go
+--- a/platforms.go
++++ b/platforms.go
+@@ -321,7 +321,7 @@ func Parse(specifier string) (specs.Platform, error) {
+ 			p.Variant = ""
+ 		}
+ 		if isKnownArch(p.Architecture) {
+-			p.OS = runtime.GOOS
++			p.OS = defaultOS()
+ 			return p, nil
+ 		}
+ 

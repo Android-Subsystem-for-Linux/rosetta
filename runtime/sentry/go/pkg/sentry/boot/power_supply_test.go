@@ -10,6 +10,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -598,4 +599,184 @@ func mountExtraDynamicSysfs(t *testing.T, r *Runtime) func() {
 		t.Fatalf("mount /extra-sys: %v", err)
 	}
 	return nil
+}
+
+type raceDynamicDirProvider struct {
+	mu          sync.Mutex
+	entries     map[string]uint64
+	inList      chan struct{}
+	releaseList chan struct{}
+	listHooked  bool
+}
+
+func (p *raceDynamicDirProvider) List(_ context.Context) []sys.DynamicEntry {
+	p.mu.Lock()
+	var out []sys.DynamicEntry
+	for name, gen := range p.entries {
+		out = append(out, sys.DynamicEntry{
+			Name: name, Kind: sys.DynamicEntryFile, Gen: gen, Mode: 0o444,
+			Content: func(_ context.Context, buf *bytes.Buffer) error { return nil },
+		})
+	}
+	hook := p.listHooked
+	p.listHooked = false
+	p.mu.Unlock()
+	if hook {
+		close(p.inList)
+		<-p.releaseList
+	}
+	return out
+}
+
+func (p *raceDynamicDirProvider) Lookup(_ context.Context, name string) (sys.DynamicEntry, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	gen, ok := p.entries[name]
+	if !ok {
+		return sys.DynamicEntry{}, false
+	}
+	return sys.DynamicEntry{
+		Name: name, Kind: sys.DynamicEntryFile, Gen: gen, Mode: 0o444,
+		Content: func(_ context.Context, buf *bytes.Buffer) error { return nil },
+	}, true
+}
+
+func (p *raceDynamicDirProvider) EntryValid(name string, gen uint64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cur, ok := p.entries[name]
+	return ok && cur == gen
+}
+
+func TestDynamicSysfsIterDirentsConcurrentLookupAndLiveResume(t *testing.T) {
+	t.Run("iter_dirents_preserves_concurrent_lookup_ino", func(t *testing.T) {
+		r, ctx, root, _ := stagePowerRuntime(t, "sysfs-race", nil, nil, RuntimeOptions{})
+		if err := r.ensureMountTarget(r.rootMount, "/race-sys"); err != nil {
+			t.Fatal(err)
+		}
+		prov := &raceDynamicDirProvider{
+			entries:     map[string]uint64{"old": 1},
+			inList:      make(chan struct{}),
+			releaseList: make(chan struct{}),
+			listHooked:  true,
+		}
+		custom := &sys.CustomSysfs{
+			Devices: map[string]*sys.CustomDir{
+				"virtual": {Dirs: map[string]*sys.CustomDir{
+					"dyn": {DynamicProvider: prov},
+				}},
+			},
+		}
+		if _, err := r.Kernel.VFS().MountAt(ctx, r.RootCreds, "", &vfs.PathOperation{
+			Root: root, Start: root, Path: fspath.Parse("/race-sys"),
+		}, sys.Name, &vfs.MountOptions{
+			GetFilesystemOptions: vfs.GetFilesystemOptions{InternalMount: true, InternalData: &sys.InternalData{Custom: custom}},
+		}); err != nil {
+			t.Fatalf("mount /race-sys: %v", err)
+		}
+
+		var iterErr error
+		iterDone := make(chan struct{})
+		go func() {
+			defer close(iterDone)
+			fd, err := r.Kernel.VFS().OpenAt(ctx, r.RootCreds, &vfs.PathOperation{
+				Root: root, Start: root, Path: fspath.Parse("/race-sys/devices/virtual/dyn"),
+			}, &vfs.OpenOptions{Flags: linux.O_RDONLY | linux.O_DIRECTORY})
+			if err != nil {
+				iterErr = err
+				return
+			}
+			defer fd.DecRef(ctx)
+			iterErr = fd.IterDirents(ctx, vfs.IterDirentsCallbackFunc(func(vfs.Dirent) error { return nil }))
+		}()
+
+		// Wait until List() has snapshotted {"old"}, then add & lookup "new" before IterDirents commits.
+		<-prov.inList
+		prov.mu.Lock()
+		prov.entries["new"] = 1
+		prov.mu.Unlock()
+		stBefore, err := r.Kernel.VFS().StatAt(ctx, r.RootCreds, &vfs.PathOperation{
+			Root: root, Start: root, Path: fspath.Parse("/race-sys/devices/virtual/dyn/new"),
+		}, &vfs.StatOptions{Mask: linux.STATX_INO})
+		if err != nil {
+			close(prov.releaseList)
+			t.Fatalf("StatAt(new) before IterDirents commit: %v", err)
+		}
+		close(prov.releaseList)
+		<-iterDone
+		if iterErr != nil {
+			t.Fatalf("IterDirents: %v", iterErr)
+		}
+
+		// Second IterDirents must report the exact same inode allocated by concurrent Lookup.
+		got := listDirEntries(t, ctx, r, root, "/race-sys/devices/virtual/dyn")
+		d, ok := got["new"]
+		if !ok {
+			t.Fatalf("missing 'new' in second IterDirents: %v", got)
+		}
+		if d.Ino != stBefore.Ino {
+			t.Fatalf("concurrent Lookup ino clobbered by IterDirents: got %d, want %d", d.Ino, stBefore.Ino)
+		}
+	})
+
+	t.Run("leave_running_checkpoint_does_not_mutate_parentDir", func(t *testing.T) {
+		const fdTTF int32 = 45
+		dataDir, rootfs := t.TempDir(), t.TempDir()
+		spec := &specs.Spec{
+			Version: "1.0.2", Root: &specs.Root{Path: rootfs},
+			Process: &specs.Process{Args: []string{"/mnt/asl/opt/init/tini"}, Cwd: "/"},
+			Mounts:  []specs.Mount{{Destination: "/dev", Type: "tmpfs"}},
+		}
+		sources := Sources{Root: []decorfs.MountOptions{{Source: rootfs}}}
+		r, err := NewWithOptions(checkpointProbePlatform{}, spec, 1, nil, testCoreResources(t), dataDir, sources, RuntimeOptions{
+			InitialPowerSupply: samplePowerSnapshot(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		if err := r.Stage("ckpt-live-resume", bootProbeStdio(t)); err != nil {
+			t.Fatal(err)
+		}
+		installSavedReadFD(t, r, fdTTF, "/sys/class/power_supply/BAT0/time_to_full_now", linux.O_RDONLY, true)
+		createCheckpointTestInitProcess(t, r)
+		r.mu.Lock()
+		r.started = true
+		r.mu.Unlock()
+		defer func() {
+			r.mu.Lock()
+			r.started = false
+			r.mu.Unlock()
+		}()
+
+		// Checkpoint 1 while time_to_full_now is temporarily absent: saveParentDir
+		// writes nil to the stream without mutating live parentDir.
+		noTTF := samplePowerSnapshot()
+		noTTF.HasTimeToFull = false
+		r.PowerSupplyHub().Update(noTTF)
+		_ = saveCheckpointToFile(t, r)
+
+		// Entry becomes valid again on the still-running container; Checkpoint 2
+		// must still save its live parentDir and rebind cleanly on restore.
+		withTTF := samplePowerSnapshot()
+		withTTF.TimeToFullSec = 2400
+		r.PowerSupplyHub().Update(withTTF)
+		ckpt2 := saveCheckpointToFile(t, r)
+
+		restoredSnap := samplePowerSnapshot()
+		restoredSnap.TimeToFullSec = 3600
+		restored := restorePowerImage(t, ckpt2, dataDir, spec, sources, restoredSnap)
+		rCtx := restored.Kernel.SupervisorContext()
+		fd, _ := restored.initTG.Leader().FDTable().Get(fdTTF)
+		if fd == nil {
+			t.Fatal("missing restored BAT0/time_to_full_now FD")
+		}
+		defer fd.DecRef(rCtx)
+		if _, err := fd.Seek(rCtx, 0, linux.SEEK_SET); err != nil {
+			t.Fatalf("seek restored time_to_full_now: %v", err)
+		}
+		if got, err := readRemainingVFS(rCtx, fd); err != nil || got != "3600\n" {
+			t.Fatalf("restored time_to_full_now FD after prior leaveRunning ckpt = (%q, %v), want 3600", got, err)
+		}
+	})
 }

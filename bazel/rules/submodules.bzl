@@ -427,14 +427,16 @@ def _mesa_impl(rctx):
         rctx.symlink(entry, entry.basename)
 
     frag_path = rctx.path(rctx.attr._mesa_linux_vulkan_frag)
+    glcpp_frag_path = rctx.path(rctx.attr._mesa_glcpp_frag)
     zink_frag_path = rctx.path(rctx.attr._mesa_linux_zink_frag)
     rctx.watch(frag_path)
+    rctx.watch(glcpp_frag_path)
     rctx.watch(zink_frag_path)
     zink_frag = rctx.read(zink_frag_path).replace(
         "@@MESA_ZINK_DRIVER_DIR@@",
         rctx.attr.zink_driver_dir,
     )
-    append_text = rctx.read(frag_path) + "\n" + zink_frag
+    append_text = rctx.read(frag_path) + "\n" + rctx.read(glcpp_frag_path) + "\n" + zink_frag
     _rewrite_gfxstream_build(
         rctx,
         ws_root.get_child("3rdparty/gfxstream/third_party/mesa/BUILD.mesa.bazel"),
@@ -448,11 +450,43 @@ _mesa_repo = repository_rule(
     attrs = {
         "zink_driver_dir": attr.string(mandatory = True),
         "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
+        "_mesa_glcpp_frag": attr.label(
+            default = Label("//bazel/overlays:mesa_glcpp.BUILD.frag"),
+        ),
         "_mesa_linux_vulkan_frag": attr.label(
             default = Label("//bazel/overlays:mesa_linux_vulkan.BUILD.frag"),
         ),
         "_mesa_linux_zink_frag": attr.label(
             default = Label("//bazel/overlays:mesa_linux_zink.BUILD.frag"),
+        ),
+    },
+)
+
+def _mobileglues_impl(rctx):
+    ws_root = rctx.path(rctx.attr._root_marker).dirname
+    mg = ws_root.get_child("3rdparty/mobileglues")
+
+    skip_top = {
+        ".git": True,
+        "BUILD.bazel": True,
+        "MODULE.bazel": True,
+        "REPO.bazel": True,
+    }
+    for entry in mg.readdir():
+        if entry.basename in skip_top:
+            continue
+        rctx.symlink(entry, entry.basename)
+
+    build_path = rctx.path(rctx.attr._build_file)
+    rctx.watch(build_path)
+    rctx.file("BUILD.bazel", rctx.read(build_path), executable = False)
+
+_mobileglues_repo = repository_rule(
+    implementation = _mobileglues_impl,
+    attrs = {
+        "_root_marker": attr.label(default = Label("//:MODULE.bazel")),
+        "_build_file": attr.label(
+            default = Label("//bazel/overlays:mobileglues.BUILD.bazel"),
         ),
     },
 )
@@ -479,6 +513,7 @@ def _submodules_ext_impl(mctx):
         name = "mesa",
         zink_driver_dir = zink_driver_dir,
     )
+    _mobileglues_repo(name = "mobileglues")
     for name, tag in git_metadata_tags.items():
         _git_metadata_repo(
             name = name,

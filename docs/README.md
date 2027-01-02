@@ -115,7 +115,7 @@ flowchart LR
 | [构建指南](development/building.md) | 全仓单一 Bazel 9 + RBE 构建、Android Studio 扁平桥接、产物路径与分包分发边界 |
 | [质量检查与门禁](development/quality.md) | **权威质量门**（`bazel test --build_tests_only //...`）、域聚合静态检查、二进制/APK 审计与 CI |
 | [第三方依赖管理](development/third-party.md) | 外部依赖单一来源铁律、三层锁文件索引与 AGPL §7 / LGPL / BSD 许可隔离 |
-| [上游子模块分支与补丁维护](development/forks.md) | 8 个只读 fork 子模块的树内接缝主题、树外边界与升级流程 |
+| [上游子模块分支与补丁维护](development/forks.md) | 6 个只读 fork 子模块的树内接缝主题、树外边界与升级流程 |
 
 ### 5. 测试与验证（`testing/`）
 

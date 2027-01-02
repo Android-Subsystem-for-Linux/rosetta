@@ -73,14 +73,12 @@ func (e *endpoint) BidirectionalConnect(ctx context.Context, ce transport.Connec
 		return err
 	}
 
-	var recv transport.Receiver = c
-	var send transport.Sender = c
+	ep := &hostUDSEndpoint{SCMSender: c}
 	if peerCreds != nil {
-		ep := &hostPeerCredsEndpoint{SCMSender: c, creds: *peerCreds}
-		recv = ep
-		send = ep
+		ep.hasCreds = true
+		ep.creds = *peerCreds
 	}
-	returnConnect(recv, send)
+	returnConnect(ep, ep)
 	ce.Unlock()
 	if err := c.Init(); err != nil {
 		return syserr.FromError(err)

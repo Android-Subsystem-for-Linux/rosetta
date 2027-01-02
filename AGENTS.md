@@ -19,7 +19,7 @@
 | [guest/xta64/AGENTS.md](guest/xta64/AGENTS.md) | x86/x64 兼容层（Box64/Box32）与原生 ARM64 Wine PE 仿真器 |
 | [devtools/AGENTS.md](devtools/AGENTS.md) | 宿主共享层、Fat APE CLI 与 `:supervisor` `DevToolsProvider` |
 | [app/webui/AGENTS.md](app/webui/AGENTS.md) | 宿主管理 UI：`:webui` `LifecycleService`、`libasl.webui.so` 与 SvelteKit |
-| [3rdparty/AGENTS.md](3rdparty/AGENTS.md) | 8 个只读 fork 子模块（`rosetta` 分支）：gVisor/Docker/图形栈 |
+| [3rdparty/AGENTS.md](3rdparty/AGENTS.md) | 6 个只读 fork 子模块（`rosetta` 分支）：gVisor/Docker/图形栈 |
 
 ## 按读者提示
 

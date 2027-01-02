@@ -52,13 +52,17 @@ func (c containerNetworks) RemoveRoute(containerID string, route *hostedpb.Route
 	return c.host.RemoveRoute(context.Background(), containerID, encoded)
 }
 
-func (c containerNetworks) Connect(containerID, network, address string) (int, error) {
-	fd, err := c.host.Connect(context.Background(), containerID, network, address)
+func (c containerNetworks) Connect(ctx context.Context, containerID, network, address string) (int, error) {
+	fd, err := c.host.Connect(ctx, containerID, network, address)
 	return int(fd), err
 }
 
 func (c containerNetworks) Redirect(containerID, network, guestAddress, hostAddress string) error {
 	return c.host.Redirect(context.Background(), containerID, network, guestAddress, hostAddress)
+}
+
+func (c containerNetworks) Unredirect(containerID, network, guestAddress string) error {
+	return c.host.Unredirect(context.Background(), containerID, network, guestAddress)
 }
 
 func (c containerNetworks) Stats(containerID string) (*hostedpb.ContainerStats, error) {

@@ -1,6 +1,7 @@
 package network
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -8,14 +9,16 @@ import (
 	"testing"
 	"time"
 
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
+	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/netring"
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/sys/unix"
 )
 
 func roundTripContainerDNS(t *testing.T, h *Host, containerID, name string) dnsmessage.Message {
 	t.Helper()
-	conn, err := h.dialForContainer(containerID, "udp", "10.0.2.3:53")
+	conn, err := h.dialForContainer(context.Background(), containerID, "udp", "10.0.2.3:53")
 	if err != nil {
 		t.Fatalf("dialForContainer(%s, 10.0.2.3:53): %v", containerID, err)
 	}
@@ -80,8 +83,15 @@ func TestContainerNetworkBindingIsolationAndDialHost(t *testing.T) {
 	}
 
 	// Host-loopback external upstream fails closed with ENETUNREACH when Handle == 0.
-	if _, err := h.dialForContainer("cid-a", "udp", "8.8.8.8:53"); !errors.Is(err, unix.ENETUNREACH) {
+	if _, err := h.dialForContainer(context.Background(), "cid-a", "udp", "8.8.8.8:53"); !errors.Is(err, unix.ENETUNREACH) {
 		t.Fatalf("fail-closed external upstream err = %v, want ENETUNREACH", err)
+	}
+
+	// Pre-canceled context aborts DialContext immediately without dialing.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := h.DialContext(canceled, "udp", "10.0.2.3:53"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("DialContext(canceled) err = %v, want context.Canceled", err)
 	}
 
 	// Removing interface and clearing binding purges policy entries.
@@ -113,5 +123,65 @@ func TestParseProcNamespacePID(t *testing.T) {
 		if pid, ok := ParseProcNamespacePID(tc.path, tc.kind); ok {
 			t.Fatalf("ParseProcNamespacePID(%q, %q) = (%d, true), want false", tc.path, tc.kind, pid)
 		}
+	}
+}
+
+type stubContainers struct {
+	connectCtx   context.Context
+	unredirects  [][3]string
+	connectError error
+}
+
+func (s *stubContainers) ContainerByPID(pid int) (string, bool) {
+	if pid == 4242 {
+		return "cid-ns", true
+	}
+	return "", false
+}
+func (*stubContainers) AddNetworkInterface(string, netring.RingFDs, *hostedpb.NetworkInterface) error {
+	return nil
+}
+func (*stubContainers) RemoveNetworkInterface(string, string) error    { return nil }
+func (*stubContainers) AddRoute(string, *hostedpb.Route) error         { return nil }
+func (*stubContainers) RemoveRoute(string, *hostedpb.Route) error      { return nil }
+func (*stubContainers) Redirect(string, string, string, string) error  { return nil }
+func (*stubContainers) Stats(string) (*hostedpb.ContainerStats, error) { return nil, nil }
+func (s *stubContainers) Connect(ctx context.Context, _, _, _ string) (int, error) {
+	s.connectCtx = ctx
+	return -1, s.connectError
+}
+func (s *stubContainers) Unredirect(containerID, network, guestAddress string) error {
+	s.unredirects = append(s.unredirects, [3]string{containerID, network, guestAddress})
+	return nil
+}
+
+func TestNamespaceDialContextAndUnredirect(t *testing.T) {
+	stub := &stubContainers{connectError: context.DeadlineExceeded}
+	h, err := New(stub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Close)
+
+	ns, err := h.Namespace("/proc/4242/ns/net")
+	if err != nil {
+		t.Fatalf("Namespace: %v", err)
+	}
+	dialCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := ns.DialContext(dialCtx, "udp", "8.8.8.8:53"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("DialContext err = %v, want DeadlineExceeded", err)
+	}
+	if stub.connectCtx != dialCtx {
+		t.Fatalf("DialContext did not forward caller context to Containers.Connect")
+	}
+
+	from := netip.MustParseAddrPort("127.0.0.11:53")
+	if err := ns.Unredirect("udp", from); err != nil {
+		t.Fatalf("Unredirect: %v", err)
+	}
+	want := [3]string{"cid-ns", "udp", "127.0.0.11:53"}
+	if len(stub.unredirects) != 1 || stub.unredirects[0] != want {
+		t.Fatalf("unredirects = %v, want [%v]", stub.unredirects, want)
 	}
 }

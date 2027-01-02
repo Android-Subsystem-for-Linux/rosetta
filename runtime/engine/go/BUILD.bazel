@@ -124,6 +124,7 @@ go_library(
         "@com_github_opencontainers_image_spec//specs-go/v1:specs-go",
         "@com_github_opencontainers_runtime_spec//specs-go",
         "@com_github_sirupsen_logrus//:logrus",
+        "@com_github_tonistiigi_fsutil//:fsutil",
         "@com_github_tonistiigi_fsutil//types",
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_protobuf//proto",

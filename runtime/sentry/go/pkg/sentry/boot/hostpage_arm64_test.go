@@ -271,46 +271,54 @@ func TestHostPageMMProtectAndFork(t *testing.T) {
 	ar := hostarch.AddrRange{Start: addr, End: addr + 4096}
 
 	// Pure downgrade RW -> R uses ProtectIfMapped.
-	if err := m.MProtect(addr, 4096, hostarch.Read, false); err != nil {
+	if err := m.MProtect(ctx, addr, 4096, hostarch.Read, false); err != nil {
 		t.Fatalf("MProtect RW->R: %v", err)
 	}
 	assertEvents(t, "RW->R", as.takeEvents(), []asEvent{{op: "protect", ar: ar, perms: hostarch.Read}})
 
-	// Upgrade R -> RW uses eager MapFile.
-	if err := m.MProtect(addr, 4096, hostarch.ReadWrite, false); err != nil {
+	// Pure upgrade R -> RW is lazy (0 AS IPCs); subsequent write fault maps RW.
+	if err := m.MProtect(ctx, addr, 4096, hostarch.ReadWrite, false); err != nil {
 		t.Fatalf("MProtect R->RW: %v", err)
 	}
-	assertEvents(t, "R->RW", as.takeEvents(), []asEvent{{op: "map", ar: ar, perms: hostarch.ReadWrite}})
+	assertEvents(t, "R->RW lazy", as.takeEvents(), nil)
+	if err := m.HandleUserFault(ctx, addr, hostarch.Write, 0); err != nil {
+		t.Fatalf("HandleUserFault after R->RW: %v", err)
+	}
+	assertEvents(t, "R->RW demand fault", as.takeEvents(), []asEvent{{op: "map", ar: ar, perms: hostarch.ReadWrite}})
 
 	// Mixed transition RW -> RX (W^X JIT) uses eager MapFile.
-	if err := m.MProtect(addr, 4096, hostarch.AccessType{Read: true, Execute: true}, false); err != nil {
+	if err := m.MProtect(ctx, addr, 4096, hostarch.AccessType{Read: true, Execute: true}, false); err != nil {
 		t.Fatalf("MProtect RW->RX: %v", err)
 	}
 	assertEvents(t, "RW->RX", as.takeEvents(), []asEvent{{op: "map", ar: ar, perms: hostarch.AccessType{Read: true, Execute: true}}})
 
-	// Upgrade RX -> RWX then pure downgrade RWX -> RX.
-	if err := m.MProtect(addr, 4096, hostarch.AnyAccess, false); err != nil {
+	// Pure upgrade RX -> RWX is lazy (0 AS IPCs); pure downgrade RWX -> RX uses ProtectIfMapped.
+	if err := m.MProtect(ctx, addr, 4096, hostarch.AnyAccess, false); err != nil {
 		t.Fatalf("MProtect RX->RWX: %v", err)
 	}
-	as.takeEvents()
-	if err := m.MProtect(addr, 4096, hostarch.AccessType{Read: true, Execute: true}, false); err != nil {
+	assertEvents(t, "RX->RWX lazy", as.takeEvents(), nil)
+	if err := m.MProtect(ctx, addr, 4096, hostarch.AccessType{Read: true, Execute: true}, false); err != nil {
 		t.Fatalf("MProtect RWX->RX: %v", err)
 	}
 	assertEvents(t, "RWX->RX", as.takeEvents(), []asEvent{{op: "protect", ar: ar, perms: hostarch.AccessType{Read: true, Execute: true}}})
 
 	// Downgrade to PROT_NONE must call Unmap, never ProtectIfMapped.
-	if err := m.MProtect(addr, 4096, hostarch.NoAccess, false); err != nil {
+	if err := m.MProtect(ctx, addr, 4096, hostarch.NoAccess, false); err != nil {
 		t.Fatalf("MProtect RX->NONE: %v", err)
 	}
 	assertEvents(t, "RX->NONE", as.takeEvents(), []asEvent{{op: "unmap", ar: ar}})
 
-	// MapFile failure on upgrade falls back to Unmap so stale perms never remain.
-	as.mapFileErr = unix.EIO
-	if err := m.MProtect(addr, 4096, hostarch.Read, false); err != nil {
-		t.Fatalf("MProtect NONE->R (err fallback): %v", err)
+	// MapFile failure on mixed transition (RX -> RW) falls back to Unmap so stale perms never remain.
+	if err := m.MProtect(ctx, addr, 4096, hostarch.AccessType{Read: true, Execute: true}, false); err != nil {
+		t.Fatalf("MProtect NONE->RX: %v", err)
 	}
-	assertEvents(t, "NONE->R fallback", as.takeEvents(), []asEvent{
-		{op: "map", ar: ar, perms: hostarch.Read},
+	assertEvents(t, "NONE->RX lazy", as.takeEvents(), nil)
+	as.mapFileErr = unix.EIO
+	if err := m.MProtect(ctx, addr, 4096, hostarch.ReadWrite, false); err != nil {
+		t.Fatalf("MProtect RX->RW (err fallback): %v", err)
+	}
+	assertEvents(t, "RX->RW fallback", as.takeEvents(), []asEvent{
+		{op: "map", ar: ar, perms: hostarch.ReadWrite},
 		{op: "unmap", ar: ar},
 	})
 	as.mapFileErr = nil
@@ -329,7 +337,7 @@ func TestHostPageMMForkCoalescingAndCOW(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MMap: %v", err)
 	}
-	if err := m.MProtect(base+2*4096, 4096, hostarch.AnyAccess, false); err != nil {
+	if err := m.MProtect(ctx, base+2*4096, 4096, hostarch.AnyAccess, false); err != nil {
 		t.Fatalf("MProtect page 2 RWX: %v", err)
 	}
 	for i := range 3 {
@@ -351,7 +359,7 @@ func TestHostPageMMForkCoalescingAndCOW(t *testing.T) {
 	})
 
 	// MProtect(RW) on a forked needCOW page must stay read-only (no-op in AS).
-	if err := m.MProtect(base, 4096, hostarch.ReadWrite, false); err != nil {
+	if err := m.MProtect(ctx, base, 4096, hostarch.ReadWrite, false); err != nil {
 		t.Fatalf("MProtect post-fork RW: %v", err)
 	}
 	assertEvents(t, "post-fork MProtect(RW) preserves needCOW", as.takeEvents(), nil)

@@ -28,8 +28,8 @@ func TestDecorfsHostUDSPeerCredsEventFD(t *testing.T) {
 	r, _, _, task, sock, hostConnFD := connectHostStreamUDS(t, "scm-peer-test", "s", "/host/sock", nil, nil)
 	sock.Endpoint().SocketOptions().SetPassCred(true)
 
-	// Host creates a writable memfd and a blocking eventfd (no EFD_NONBLOCK)
-	// matching PulseAudio's srbchannel setup, then sends both over the socket.
+	// Host creates a writable memfd and a non-blocking eventfd (EFD_NONBLOCK,
+	// matching PulseAudio's patched srbchannel setup), then sends both over the socket.
 	rwMemFD, err := memutil.CreateMemFD("host-rw-shm", linux.MFD_CLOEXEC|linux.MFD_ALLOW_SEALING)
 	if err != nil {
 		t.Fatalf("CreateMemFD: %v", err)
@@ -45,7 +45,7 @@ func TestDecorfsHostUDSPeerCredsEventFD(t *testing.T) {
 	defer func() { _ = unix.Munmap(hostMap) }()
 	copy(hostMap[:4], []byte("ring"))
 
-	hostEfd, err := unix.Eventfd(0, unix.EFD_CLOEXEC)
+	hostEfd, err := unix.Eventfd(0, unix.EFD_CLOEXEC|unix.EFD_NONBLOCK)
 	if err != nil {
 		t.Fatalf("Eventfd: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestDecorfsHostUDSPeerCredsEventFD(t *testing.T) {
 		t.Fatalf("host memfd after guest write = %q, want pong", hostMap[:4])
 	}
 
-	// 3. Imported blocking host eventfd keeps host O_NONBLOCK clear, returns
+	// 3. Imported non-blocking host eventfd preserves O_NONBLOCK, returns
 	// ErrWouldBlock when empty instead of blocking in the sentry, and transfers
 	// signals bidirectionally.
 	guestEfd, err := host.NewFD(task, r.Kernel.HostMount(), importedEfd, &host.NewFDOptions{})
@@ -146,8 +146,8 @@ func TestDecorfsHostUDSPeerCredsEventFD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("F_GETFL host eventfd: %v", err)
 	}
-	if hostFlags&unix.O_NONBLOCK != 0 {
-		t.Fatalf("host eventfd flags = %#x, must not set O_NONBLOCK on shared open file description", hostFlags)
+	if hostFlags&unix.O_NONBLOCK == 0 {
+		t.Fatalf("host eventfd flags = %#x, want O_NONBLOCK set", hostFlags)
 	}
 
 	var efdBuf [8]byte
@@ -175,5 +175,37 @@ func TestDecorfsHostUDSPeerCredsEventFD(t *testing.T) {
 	}
 	if got := binary.LittleEndian.Uint64(efdBuf[:]); got != 2 {
 		t.Fatalf("host eventfd val = %d, want 2", got)
+	}
+}
+
+func TestDecorfsHostUDSRejectsBlockingEventFD(t *testing.T) {
+	_, _, _, task, sock, hostConnFD := connectHostStreamUDS(t, "scm-block-efd", "s", "/host/sock", nil, nil)
+
+	blockingEfd, err := unix.Eventfd(0, unix.EFD_CLOEXEC)
+	if err != nil {
+		t.Fatalf("Eventfd: %v", err)
+	}
+	defer func() { _ = unix.Close(blockingEfd) }()
+
+	if err := unix.Sendmsg(hostConnFD, []byte("no"), unix.UnixRights(blockingEfd), nil, 0); err != nil {
+		t.Fatalf("host Sendmsg: %v", err)
+	}
+
+	recvBuf := make([]byte, 16)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		_, _, _, _, cmsgs, serr := sock.RecvMsg(task, usermem.BytesIOSequence(recvBuf), linux.MSG_DONTWAIT, false, ktime.Time{}, false, 128)
+		if serr == nil {
+			cmsgs.Release(task)
+			t.Fatal("guest RecvMsg accepted blocking host eventfd, want EINVAL")
+		}
+		if serr.ToError() == unix.EAGAIN && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		if serr.ToError() != unix.EINVAL {
+			t.Fatalf("guest RecvMsg err = %v, want EINVAL", serr)
+		}
+		return
 	}
 }

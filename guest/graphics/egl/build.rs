@@ -230,6 +230,37 @@ fn generate_cxx_bridge(out: &Path) -> io::Result<()> {
         .generate_comments(false);
     rust_build_support::write_bindings(builder, "formats.rs", "asl-egl formats");
 
+    let mg_dispatch_hdr = rust_build_support::env_path("ASL_MOBILEGLUES_DISPATCH_HDR");
+    let mg_builder = bindgen::Builder::default()
+        .header(
+            mg_dispatch_hdr
+                .to_str()
+                .expect("UTF-8 dispatch header path"),
+        )
+        .clang_args([
+            format!("--target={target}"),
+            format!("--sysroot={}", sysroot.display()),
+            format!(
+                "-isystem{}",
+                sysroot.join("usr/include").join(multiarch).display()
+            ),
+            format!("-isystem{}", sysroot.join("usr/include").display()),
+            format!(
+                "-I{}",
+                upstream.join("third_party/opengl/include").display()
+            ),
+        ])
+        .allowlist_type("MgEglDispatch")
+        .allowlist_var("MG_EGL_DISPATCH_ABI_VERSION")
+        .layout_tests(false)
+        .generate_comments(false);
+    rust_build_support::write_bindings(
+        mg_builder,
+        "mg_egl_dispatch.rs",
+        "asl-egl mobileglues dispatch",
+    );
+    println!("cargo:rerun-if-changed={}", mg_dispatch_hdr.display());
+
     let mut cxx = cxx_build::bridge(&bridge);
     cxx.includes(includes)
         .std("c++17")

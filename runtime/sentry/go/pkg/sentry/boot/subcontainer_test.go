@@ -3,13 +3,16 @@
 package boot
 
 import (
+	stdcontext "context"
 	"os"
 	"path/filepath"
 	"testing"
 
+	hostedpb "github.com/Android-Subsystem-for-Linux/rosetta/contracts/proto/asl/hosted"
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/container/go/mountspec"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
@@ -192,4 +195,137 @@ func TestMultiContainerSubcontainerNamespacesAndMounts(t *testing.T) {
 	r.mu.Lock()
 	r.started = false
 	r.mu.Unlock()
+}
+
+func TestMultiContainerSharedShmAndReadPathFor(t *testing.T) {
+	dataDir := t.TempDir()
+	rootA := t.TempDir()
+	rootB := t.TempDir()
+	rootC := t.TempDir()
+	rootRO := t.TempDir()
+	if err := os.WriteFile(filepath.Join(rootA, "etc_passwd"), []byte("root:x:0:0::/root:/bin/sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc_passwd", filepath.Join(rootA, "passwd_link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootC, "sub_only"), []byte("hello-sub-c"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	shmMount := specs.Mount{Type: "tmpfs", Source: "shm", Destination: "/dev/shm", Options: []string{"rw", "size=67108864"}}
+	shmROMount := specs.Mount{Type: "tmpfs", Source: "shm", Destination: "/dev/shm", Options: []string{"ro", "size=67108864"}}
+
+	specA := multiContainerSpec(rootA, "host-a", shmMount)
+	sourcesA, err := SourcesForSpec(specA, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(bootProbePlatform{}, specA, 1, nil, testCoreResources(t), dataDir, sourcesA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.Stage("root-a", bootProbeStdio(t)); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	r.started = true
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.started = false
+		r.mu.Unlock()
+	}()
+
+	// Isolated sub-b gets its own /dev/shm tmpfs.
+	specB := multiContainerSpec(rootB, "host-b", shmMount)
+	sourcesB, err := SourcesForSpec(specB, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CreateSubcontainer("sub-b", specB, sourcesB, SubcontainerOptions{}); err != nil {
+		t.Fatalf("CreateSubcontainer sub-b: %v", err)
+	}
+	// Shared-IPC sub-c connects to root-a's native /dev/shm tmpfs.
+	specC := multiContainerSpec(rootC, "host-c", shmMount)
+	sourcesC, err := SourcesForSpec(specC, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CreateSubcontainer("sub-c", specC, sourcesC, SubcontainerOptions{ShareIPC: "root-a"}); err != nil {
+		t.Fatalf("CreateSubcontainer sub-c: %v", err)
+	}
+	// Shared-IPC sub-ro connects to root-a's /dev/shm read-only.
+	specRO := multiContainerSpec(rootRO, "host-ro", shmROMount)
+	sourcesRO, err := SourcesForSpec(specRO, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CreateSubcontainer("sub-ro", specRO, sourcesRO, SubcontainerOptions{ShareIPC: "root-a"}); err != nil {
+		t.Fatalf("CreateSubcontainer sub-ro: %v", err)
+	}
+
+	ctx := r.Kernel.SupervisorContext()
+	rootAView := r.rootMount.Root(ctx)
+	defer rootAView.DecRef(ctx)
+	if err := r.writeVFSFile(ctx, rootAView, "/dev/shm/token", "shared-shm-42", 0o644); err != nil {
+		t.Fatalf("write root-a /dev/shm/token: %v", err)
+	}
+
+	// Mark subcontainers started so ReadPathFor exercises container lookup.
+	r.mu.Lock()
+	r.subs["sub-b"].started = true
+	r.subs["sub-c"].started = true
+	r.subs["sub-ro"].started = true
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		for _, sub := range r.subs {
+			sub.started = false
+		}
+		r.mu.Unlock()
+	}()
+
+	// sub-c and sub-ro observe root-a's /dev/shm/token; isolated sub-b does not.
+	gotC, err := r.ReadPathFor(stdcontext.Background(), "sub-c", "/dev/shm/token", 64)
+	if err != nil || string(gotC.GetData()) != "shared-shm-42" {
+		t.Fatalf("sub-c /dev/shm/token = (%v, %v), want shared-shm-42", gotC, err)
+	}
+	gotRO, err := r.ReadPathFor(stdcontext.Background(), "sub-ro", "/dev/shm/token", 64)
+	if err != nil || string(gotRO.GetData()) != "shared-shm-42" {
+		t.Fatalf("sub-ro /dev/shm/token = (%v, %v), want shared-shm-42", gotRO, err)
+	}
+	gotB, err := r.ReadPathFor(stdcontext.Background(), "sub-b", "/dev/shm/token", 64)
+	if err != nil || gotB.GetError().GetStatus() != hostedpb.FileStatus_FILE_STATUS_NOT_FOUND {
+		t.Fatalf("isolated sub-b /dev/shm/token = (%v, %v), want NOT_FOUND", gotB, err)
+	}
+	// sub-ro honors read-only mount options independently of root-a's rw mount.
+	subRORoot := r.subs["sub-ro"].rootMount.Root(ctx)
+	defer subRORoot.DecRef(ctx)
+	if err := r.writeVFSFile(ctx, subRORoot, "/dev/shm/ro-fail", "x", 0o644); !linuxerr.Equals(linuxerr.EROFS, err) {
+		t.Fatalf("write sub-ro /dev/shm/ro-fail err = %v, want EROFS", err)
+	}
+
+	// ReadPathFor edge cases: symlink follow, subcontainer rootfs, size cap, non-regular file.
+	gotLink, err := r.ReadPathFor(stdcontext.Background(), "root-a", "/passwd_link", 64)
+	if err != nil || string(gotLink.GetData()) != "root:x:0:0::/root:/bin/sh\n" {
+		t.Fatalf("ReadPathFor(/passwd_link) = (%v, %v)", gotLink, err)
+	}
+	gotSub, err := r.ReadPathFor(stdcontext.Background(), "sub-c", "/sub_only", 64)
+	if err != nil || string(gotSub.GetData()) != "hello-sub-c" {
+		t.Fatalf("ReadPathFor(sub-c, /sub_only) = (%v, %v)", gotSub, err)
+	}
+	tooSmall, err := r.ReadPathFor(stdcontext.Background(), "sub-c", "/sub_only", 4)
+	if err != nil || tooSmall.GetError().GetStatus() != hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT {
+		t.Fatalf("ReadPathFor exceeding maxBytes = (%v, %v), want INVALID_ARGUMENT", tooSmall, err)
+	}
+	overCap, err := r.ReadPathFor(stdcontext.Background(), "sub-c", "/sub_only", maxReadPathBytes+1)
+	if err != nil || overCap.GetError().GetStatus() != hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT {
+		t.Fatalf("ReadPathFor > 512KiB = (%v, %v), want INVALID_ARGUMENT", overCap, err)
+	}
+	dirRes, err := r.ReadPathFor(stdcontext.Background(), "root-a", "/dev/shm", 64)
+	if err != nil || dirRes.GetError().GetStatus() != hostedpb.FileStatus_FILE_STATUS_INVALID_ARGUMENT {
+		t.Fatalf("ReadPathFor(dir) = (%v, %v), want INVALID_ARGUMENT", dirRes, err)
+	}
 }

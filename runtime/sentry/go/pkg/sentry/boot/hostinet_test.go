@@ -5,15 +5,24 @@ package boot
 import (
 	"bytes"
 	stdcontext "context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/netstack/gateway"
+	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/atomicbitops"
+	"gvisor.dev/gvisor/pkg/sentry/ktime"
+	"gvisor.dev/gvisor/pkg/sentry/socket"
 	"gvisor.dev/gvisor/pkg/sentry/socket/hostinet"
+	"gvisor.dev/gvisor/pkg/sentry/vfs"
+	"gvisor.dev/gvisor/pkg/usermem"
 )
 
 func TestParseKernelOptionsHostMode(t *testing.T) {
@@ -140,5 +149,116 @@ func TestHostNetworkRuntimeOperations(t *testing.T) {
 	// Checkpoint rejects host mode.
 	if err := runtime.Checkpoint(nil, nil, nil, true); err == nil {
 		t.Fatal("Checkpoint in host mode must fail")
+	}
+}
+
+type recordingSocketBinder struct {
+	mu      sync.Mutex
+	calls   int
+	failErr error
+}
+
+func (b *recordingSocketBinder) BindOutbound(_ int, _ int, _ []byte, _ bool, _ *atomicbitops.Uint64) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.calls++
+	return b.failErr
+}
+
+func TestHostinetConnectedUDPDynamicRebind(t *testing.T) {
+	rootfs := t.TempDir()
+	spec := &specs.Spec{
+		Version:     "1.0.2",
+		Annotations: map[string]string{gateway.NetworkAnnotation: "host"},
+		Root:        &specs.Root{Path: rootfs},
+		Process:     &specs.Process{Args: []string{"/bin/true"}, Cwd: "/"},
+	}
+	runtime, err := New(bootProbePlatform{}, spec, 1, nil, testCoreResources(t), t.TempDir(), Sources{
+		Root: []decorfs.MountOptions{{Source: rootfs}},
+	})
+	if err != nil {
+		t.Fatalf("boot.New(host): %v", err)
+	}
+	defer runtime.Close()
+	if err := runtime.Stage("host-udp-rebind", bootProbeStdio(t)); err != nil {
+		t.Fatalf("Stage: %v", err)
+	}
+
+	binder := &recordingSocketBinder{}
+	stack := runtime.Kernel.RootNetworkNamespace().Stack().(*hostinet.Stack)
+	stack.SetSocketBinder(binder)
+
+	ctx := runtime.Kernel.SupervisorContext()
+	root := runtime.rootMount.Root(ctx)
+	defer root.DecRef(ctx)
+	task := newVirtgpuTestTask(t, runtime, ctx, root)
+
+	fd, serr := socket.New(task, linux.AF_INET, linux.SOCK_DGRAM, 0)
+	if serr != nil {
+		t.Fatalf("socket.New(AF_INET, SOCK_DGRAM): %v", serr)
+	}
+	defer fd.DecRef(task)
+	sock := fd.Impl().(socket.Socket)
+
+	// Connect to a local UDP listener on 127.0.0.1 so SYS_CONNECT + SYS_SENDTO succeed cleanly.
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pc.Close() }()
+	udpAddr := pc.LocalAddr().(*net.UDPAddr)
+	var sa [16]byte
+	binary.NativeEndian.PutUint16(sa[0:2], unix.AF_INET)
+	binary.BigEndian.PutUint16(sa[2:4], uint16(udpAddr.Port))
+	copy(sa[4:8], udpAddr.IP.To4())
+
+	if serr := sock.Connect(task, sa[:], false); serr != nil {
+		t.Fatalf("Connect(UDP): %v", serr)
+	}
+	if binder.calls != 1 {
+		t.Fatalf("binder calls after Connect = %d, want 1", binder.calls)
+	}
+
+	// SendMsg on connected UDP with nil destination re-invokes BindOutbound.
+	if _, serr := sock.SendMsg(task, usermem.BytesIOSequence([]byte("hi")), nil, 0, false, ktime.Time{}, socket.ControlMessages{}); serr != nil {
+		t.Fatalf("SendMsg(connected UDP): %v", serr)
+	}
+	if binder.calls != 2 {
+		t.Fatalf("binder calls after connected SendMsg = %d, want 2", binder.calls)
+	}
+
+	// Write(2) on connected UDP also re-invokes BindOutbound (bypassing SendMsg).
+	if _, err := fd.Write(task, usermem.BytesIOSequence([]byte("hi")), vfs.WriteOptions{}); err != nil {
+		t.Fatalf("Write(connected UDP): %v", err)
+	}
+	if binder.calls != 3 {
+		t.Fatalf("binder calls after connected Write = %d, want 3", binder.calls)
+	}
+
+	// Network loss (fail-closed ENETUNREACH) blocks both SendMsg and Write on the connected socket.
+	binder.mu.Lock()
+	binder.failErr = unix.ENETUNREACH
+	binder.mu.Unlock()
+	if _, serr := sock.SendMsg(task, usermem.BytesIOSequence([]byte("hi")), nil, 0, false, ktime.Time{}, socket.ControlMessages{}); serr == nil || serr.ToError() != unix.ENETUNREACH {
+		t.Fatalf("SendMsg(connected UDP, ENETUNREACH) = %v, want ENETUNREACH", serr)
+	}
+	if _, err := fd.Write(task, usermem.BytesIOSequence([]byte("hi")), vfs.WriteOptions{}); !errors.Is(err, unix.ENETUNREACH) {
+		t.Fatalf("Write(connected UDP, ENETUNREACH) = %v, want ENETUNREACH", err)
+	}
+
+	// Disconnecting via AF_UNSPEC clears the cached connectedTarget for both paths.
+	binder.mu.Lock()
+	binder.failErr = nil
+	binder.mu.Unlock()
+	var unspec [16]byte
+	binary.NativeEndian.PutUint16(unspec[0:2], unix.AF_UNSPEC)
+	if serr := sock.Connect(task, unspec[:], false); serr != nil {
+		t.Fatalf("Connect(AF_UNSPEC): %v", serr)
+	}
+	beforeCalls := binder.calls
+	_, _ = sock.SendMsg(task, usermem.BytesIOSequence([]byte("hi")), nil, 0, false, ktime.Time{}, socket.ControlMessages{})
+	_, _ = fd.Write(task, usermem.BytesIOSequence([]byte("hi")), vfs.WriteOptions{})
+	if binder.calls != beforeCalls {
+		t.Fatalf("binder called after AF_UNSPEC disconnect: %d -> %d", beforeCalls, binder.calls)
 	}
 }

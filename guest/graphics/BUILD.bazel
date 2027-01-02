@@ -276,6 +276,8 @@ test_suite(
     name = "mobileglues_tests",
     tests = [
         "@mobileglues//:framebuffer_shuffle_test",
+        "@mobileglues//:glsl_cache_test",
+        "@mobileglues//:glsl_lowering_test",
         "@mobileglues//:pixel_size_test",
         "@mobileglues//:reserved_identifiers_test",
         "@mobileglues//:uniform_declarations_test",

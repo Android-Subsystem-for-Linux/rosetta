@@ -65,6 +65,7 @@ go_test(
     ],
     deps = [
         "//contracts/abi/go/netring",
+        "//contracts/proto:hosted_go",
         "//framework/netstack/gateway",
         "//framework/netstack/netring",
         "@com_github_moby_moby_v2//daemon/libnetwork/portmapperapi",

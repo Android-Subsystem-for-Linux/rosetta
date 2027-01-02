@@ -127,12 +127,15 @@ func mountData(mount specs.Mount) string {
 	return strings.Join(options, ",")
 }
 
-func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount specs.Mount, source *decorfs.PreparedMount) error {
+func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount specs.Mount, source *decorfs.PreparedMount, ipcTargetMount *vfs.MountNamespace) error {
 	if err := r.ensureMountTarget(mns, mount.Destination); err != nil {
 		return fmt.Errorf("boot: 准备挂载点 %q: %w", mount.Destination, err)
 	}
 	if mount.Type == "bind" && source == nil {
 		return r.bindResourceLocked(mns, path.Clean(mount.Source), mount.Destination)
+	}
+	if ipcTargetMount != nil && mount.Type == "tmpfs" && path.Clean(mount.Destination) == "/dev/shm" {
+		return r.connectSharedShm(ctx, mns, ipcTargetMount, mount)
 	}
 	root := mns.Root(ctx)
 	defer root.DecRef(ctx)
@@ -180,6 +183,42 @@ func (r *Runtime) mountOne(ctx context.Context, mns *vfs.MountNamespace, mount s
 			&vfs.MountOptions{}); err != nil {
 			return fmt.Errorf("boot: 挂载 binfmt_misc: %w", err)
 		}
+	}
+	return nil
+}
+
+func (r *Runtime) connectSharedShm(
+	ctx context.Context,
+	mns, donorMNS *vfs.MountNamespace,
+	mount specs.Mount,
+) error {
+	vfsObj := r.Kernel.VFS()
+	donorRoot := donorMNS.Root(ctx)
+	defer donorRoot.DecRef(ctx)
+	donorVD, err := vfsObj.GetDentryAt(ctx, r.RootCreds, &vfs.PathOperation{
+		Root:  donorRoot,
+		Start: donorRoot,
+		Path:  fspath.Parse("/dev/shm"),
+	}, &vfs.GetDentryOptions{})
+	if err != nil {
+		return fmt.Errorf("boot: 查找共享 IPC 容器的 /dev/shm: %w", err)
+	}
+	defer donorVD.DecRef(ctx)
+	if fsName := donorVD.Mount().Filesystem().FilesystemType().Name(); fsName != tmpfs.Name {
+		return fmt.Errorf("boot: 共享 IPC 容器的 /dev/shm 文件系统为 %q，非 tmpfs", fsName)
+	}
+	nsRoot := mns.Root(ctx)
+	defer nsRoot.DecRef(ctx)
+	mnt := vfsObj.NewDisconnectedMount(donorVD.Mount().Filesystem(), donorVD.Dentry(), &vfs.MountOptions{
+		ReadOnly: readOnly(mount.Options),
+	})
+	defer mnt.DecRef(ctx)
+	if err := vfsObj.ConnectMountAt(ctx, r.RootCreds, mnt, &vfs.PathOperation{
+		Root:  nsRoot,
+		Start: nsRoot,
+		Path:  fspath.Parse(mount.Destination),
+	}); err != nil {
+		return fmt.Errorf("boot: 接入共享 /dev/shm: %w", err)
 	}
 	return nil
 }
@@ -234,7 +273,7 @@ func closePreparedMounts(sources []*decorfs.PreparedMount) {
 }
 
 func (r *Runtime) mountRoot(id string) (*vfs.MountNamespace, error) {
-	return r.mountRootFor(id, r.Spec, r.sources, r.pidNS, r.utsNS, r.ipcNS)
+	return r.mountRootFor(id, r.Spec, r.sources, r.pidNS, r.utsNS, r.ipcNS, nil)
 }
 
 func (r *Runtime) mountRootFor(
@@ -244,6 +283,7 @@ func (r *Runtime) mountRootFor(
 	pidNS *kernel.PIDNamespace,
 	utsNS *kernel.UTSNamespace,
 	ipcNS *kernel.IPCNamespace,
+	ipcTargetMount *vfs.MountNamespace,
 ) (*vfs.MountNamespace, error) {
 	caCertsOn, err := caCertsEnabled(spec)
 	if err != nil {
@@ -286,7 +326,7 @@ func (r *Runtime) mountRootFor(
 	// A default sysfs must precede children such as /sys/fs/cgroup; mounting it
 	// afterwards would hide the already assembled controller mounts.
 	if !hasSysfs {
-		if err := r.mountOne(ctx, mns, specs.Mount{Type: "sysfs", Destination: "/sys"}, nil); err != nil {
+		if err := r.mountOne(ctx, mns, specs.Mount{Type: "sysfs", Destination: "/sys"}, nil, nil); err != nil {
 			mns.DecRef(ctx)
 			closePreparedMounts(sources)
 			return nil, err
@@ -310,7 +350,7 @@ func (r *Runtime) mountRootFor(
 		if mount.Type == "cgroup" {
 			mountErr = r.mountCgroupsFor(mns, mount, id, spec)
 		} else {
-			mountErr = r.mountOne(ctx, mns, mount, source)
+			mountErr = r.mountOne(ctx, mns, mount, source, ipcTargetMount)
 		}
 		if mountErr != nil {
 			mns.DecRef(ctx)

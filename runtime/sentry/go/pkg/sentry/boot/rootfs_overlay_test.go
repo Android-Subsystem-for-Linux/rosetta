@@ -108,11 +108,15 @@ func hostExists(t *testing.T, path string) bool {
 // guest view and the OCI layer format written to the upper layer.
 func TestStageOverlayRootfs(t *testing.T) {
 	bottom := writeLayer(t, map[string]string{
-		"etc/a": "a1", "etc/b": "b1", "dir/x": "x", "dir/y": "y1", "opq/y": "y",
+		"etc/a": "a1", "etc/b": "b1", "etc/keep": "k1", "dir/x": "x", "dir/y": "y1", "opq/y": "y",
 	})
 	top := writeLayer(t, map[string]string{
 		"etc/a": "a2", "etc/.wh.b": "", "opq/z": "z",
 	})
+	// Non-regular .wh.<name> (directory) must NOT white out lower etc/keep.
+	if err := os.MkdirAll(filepath.Join(top, "etc/.wh.keep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	upper := t.TempDir()
 	spec := &specs.Spec{
 		Version: "1.0.2",
@@ -167,7 +171,10 @@ func TestStageOverlayRootfs(t *testing.T) {
 	if _, err := g.read("/etc/b"); !linuxerr.Equals(linuxerr.ENOENT, err) {
 		t.Fatalf("whiteout after negative lookups: %v", err)
 	}
-	if names := g.list("/etc"); !slices.Equal(names, []string{"a"}) {
+	if content, err := g.read("/etc/keep"); err != nil || content != "k1" {
+		t.Fatalf("non-regular .wh.keep hid lower /etc/keep: (%q, %v)", content, err)
+	}
+	if names := g.list("/etc"); !slices.Equal(names, []string{"a", "keep"}) {
 		t.Fatalf("readdir shows a whited-out or .wh. entry: %v", names)
 	}
 	if names := g.list("/opq"); !slices.Equal(names, []string{"z"}) {

@@ -1,0 +1,93 @@
+diff --git a/src/pulsecore/fdsem.c b/src/pulsecore/fdsem.c
+--- a/src/pulsecore/fdsem.c
++++ b/src/pulsecore/fdsem.c
+@@ -27,6 +27,9 @@
+ 
+ #include <unistd.h>
+ #include <errno.h>
++#ifdef HAVE_POLL_H
++#include <poll.h>
++#endif
+ 
+ #include <pulsecore/atomic.h>
+ #include <pulsecore/log.h>
+@@ -107,7 +110,7 @@ pa_fdsem *pa_fdsem_new_shm(pa_fdsem_data *data) {
+ 
+     f = pa_xnew0(pa_fdsem, 1);
+ 
+-    if ((f->efd = eventfd(0, EFD_CLOEXEC)) < 0) {
++    if ((f->efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) < 0) {
+         pa_xfree(f);
+         return NULL;
+     }
+@@ -136,6 +139,33 @@ void pa_fdsem_free(pa_fdsem *f) {
+     pa_xfree(f);
+ }
+ 
++#ifdef HAVE_SYS_EVENTFD_H
++static ssize_t read_eventfd(int efd, uint64_t *u, int timeout_ms) {
++    int waits = 0;
++
++    for (;;) {
++        ssize_t r = pa_read(efd, u, sizeof(*u), NULL);
++        if (r == sizeof(*u))
++            return r;
++        if (r < 0 && errno == EAGAIN) {
++            struct pollfd pfd = { .fd = efd, .events = POLLIN };
++            int pr;
++
++            if (timeout_ms >= 0 && ++waits > 4)
++                return -1;
++            do {
++                pr = poll(&pfd, 1, timeout_ms);
++            } while (pr < 0 && errno == EINTR);
++            if (pr > 0 && (pfd.revents & POLLIN))
++                continue;
++            return -1;
++        }
++        pa_log_error("Invalid read from eventfd: %s", r < 0 ? pa_cstrerror(errno) : "EOF");
++        pa_assert_not_reached();
++    }
++}
++#endif
++
+ static void flush(pa_fdsem *f) {
+     ssize_t r;
+     pa_assert(f);
+@@ -150,9 +180,10 @@ static void flush(pa_fdsem *f) {
+         if (f->efd >= 0) {
+             uint64_t u;
+ 
+-            if ((r = pa_read(f->efd, &u, sizeof(u), NULL)) != sizeof(u)) {
+-                pa_log_error("Invalid read from eventfd: %s", r < 0 ? pa_cstrerror(errno) : "EOF");
+-                pa_assert_not_reached();
++            if (read_eventfd(f->efd, &u, 100) < 0) {
++                pa_log_warn("Timed out draining non-blocking eventfd (in_pipe=%d)",
++                            pa_atomic_load(&f->data->in_pipe));
++                return;
+             }
+             r = (ssize_t) u;
+         } else
+@@ -184,6 +215,11 @@ void pa_fdsem_post(pa_fdsem *f) {
+                     uint64_t u = 1;
+ 
+                     if ((r = pa_write(f->efd, &u, sizeof(u), &f->write_type)) != sizeof(u)) {
++                        if (r < 0 && errno == EAGAIN) {
++                            pa_atomic_dec(&f->data->in_pipe);
++                            pa_log_warn("Eventfd write would block; dropping wakeup");
++                            break;
++                        }
+                         pa_log_error("Invalid write to eventfd: %s", r < 0 ? pa_cstrerror(errno) : "EOF");
+                         pa_assert_not_reached();
+                     }
+@@ -219,8 +255,8 @@ void pa_fdsem_wait(pa_fdsem *f) {
+         if (f->efd >= 0) {
+             uint64_t u;
+ 
+-            if ((r = pa_read(f->efd, &u, sizeof(u), NULL)) != sizeof(u)) {
+-                pa_log_error("Invalid read from eventfd: %s", r < 0 ? pa_cstrerror(errno) : "EOF");
++            if (read_eventfd(f->efd, &u, -1) < 0) {
++                pa_log_error("Invalid poll on eventfd: %s", pa_cstrerror(errno));
+                 pa_assert_not_reached();
+             }
+ 

@@ -23,11 +23,3 @@
 	path = 3rdparty/moby
 	url = https://github.com/Android-Subsystem-for-Linux/moby.git
 	branch = rosetta
-[submodule "3rdparty/platforms"]
-	path = 3rdparty/platforms
-	url = https://github.com/Android-Subsystem-for-Linux/platforms.git
-	branch = rosetta
-[submodule "3rdparty/sys"]
-	path = 3rdparty/sys
-	url = https://github.com/Android-Subsystem-for-Linux/sys.git
-	branch = rosetta

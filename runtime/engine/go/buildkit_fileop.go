@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	gofs "io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/framework/decorfs"
@@ -21,6 +24,7 @@ import (
 	"github.com/moby/buildkit/solver/pb"
 	"github.com/moby/patternmatcher"
 	"github.com/moby/sys/user"
+	"github.com/tonistiigi/fsutil"
 	fstypes "github.com/tonistiigi/fsutil/types"
 	"golang.org/x/sys/unix"
 )
@@ -398,6 +402,100 @@ func (b *buildkitFS) StatFile(_ context.Context, mounts []mount.Mount, p string)
 		return nil, &os.PathError{Op: "stat", Path: p, Err: err}
 	}
 	return entryToFSStat(info, strings.TrimPrefix(path.Clean("/"+p), "/")), nil
+}
+
+// OpenFS implements cacheutil.MountReader so BuildKit's local/tar exporters,
+// gateway context readers, and attestation readers walk multi-layer overlay
+// mounts directly through layer.View + decorfs without host mount(2).
+func (b *buildkitFS) OpenFS(mounts []mount.Mount, source string) (fsutil.FS, func() error, error) {
+	v, err := b.openRawView(mounts)
+	if err != nil {
+		return nil, nil, err
+	}
+	root := path.Clean("/" + filepath.ToSlash(source))
+	info, err := v.StatRaw(root, true)
+	if err != nil {
+		v.Close()
+		return nil, nil, &os.PathError{Op: "stat", Path: source, Err: err}
+	}
+	if !info.IsDir() {
+		v.Close()
+		return nil, nil, &os.PathError{Op: "stat", Path: source, Err: unix.ENOTDIR}
+	}
+	var closeOnce sync.Once
+	release := func() error {
+		closeOnce.Do(v.Close)
+		return nil
+	}
+	return &viewFS{view: v, baseRoot: info.Path}, release, nil
+}
+
+type viewFS struct {
+	view     *layer.View
+	baseRoot string
+}
+
+type hardlinkKey struct {
+	dev uint64
+	ino uint64
+}
+
+func relFromBase(baseRoot, entryPath string) string {
+	if entryPath == baseRoot {
+		return "."
+	}
+	if baseRoot == "/" {
+		return strings.TrimPrefix(entryPath, "/")
+	}
+	return strings.TrimPrefix(entryPath, baseRoot+"/")
+}
+
+func (f *viewFS) Walk(ctx context.Context, target string, fn gofs.WalkDirFunc) error {
+	cleanTarget := strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(target)), "/")
+	startPath := path.Join(f.baseRoot, cleanTarget)
+	seenFiles := make(map[hardlinkKey]string)
+
+	return f.view.WalkEntries(startPath, func(info *layer.EntryInfo) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rel := relFromBase(f.baseRoot, info.Path)
+		if rel == "." {
+			return nil
+		}
+		st := entryToFSStat(info, rel)
+		// Clear the socket bit since archive/tar.FileInfoHeader does not handle it
+		// (matching fsutil.mkstat).
+		st.Mode &^= uint32(os.ModeSocket)
+		if info.IsDir() {
+			st.Size = 0
+		} else {
+			ft := uint32(info.Stat.Mode) & unix.S_IFMT
+			if ft == unix.S_IFBLK || ft == unix.S_IFCHR {
+				st.Devmajor = int64(info.Stat.Rdev_major)
+				st.Devminor = int64(info.Stat.Rdev_minor)
+			}
+			if !info.IsSymlink() && info.Stat.Nlink > 1 {
+				key := hardlinkKey{
+					dev: unix.Mkdev(info.Stat.Dev_major, info.Stat.Dev_minor),
+					ino: info.Stat.Ino,
+				}
+				if first, ok := seenFiles[key]; ok {
+					st.Linkname = first
+					st.Size = 0
+				} else {
+					seenFiles[key] = rel
+				}
+			}
+		}
+		return fn(rel, &fsutil.DirEntryInfo{Stat: st}, nil)
+	})
+}
+
+func (f *viewFS) Open(p string) (io.ReadCloser, error) {
+	cleanRel := path.Clean("/" + filepath.ToSlash(p))
+	full := path.Join(f.baseRoot, cleanRel)
+	return f.view.OpenNoFollow(full)
 }
 
 func entryToFSStat(e *layer.EntryInfo, statPath string) *fstypes.Stat {

@@ -255,16 +255,11 @@ use_repo(
     "gfxstream",
     "gvisor_sandbox_options",
     "mesa",
+    "mobileglues",
     "moby_version",
 )
 
 include("//bazel/overlays:gfxstream.MODULE.bazel")
-
-bazel_dep(name = "mobileglues", version = "2.0.1")
-local_path_override(
-    module_name = "mobileglues",
-    path = "3rdparty/mobileglues",
-)
 
 # ---------------------------------------------------------------------------
 # 7. Android SDK (local + lazy RBE Linux x86_64), Kotlin 2.5.0, and Maven lockfiles

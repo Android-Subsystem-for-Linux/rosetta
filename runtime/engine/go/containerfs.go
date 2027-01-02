@@ -49,8 +49,15 @@ func (f *containerFS) openView(rootfs []mount.Mount, mounts []snapshotter.BindMo
 	return layer.OpenView(f.host, layers, writable, layerMounts)
 }
 
-func (f *containerFS) ReadFile(_ context.Context, rootfs []mount.Mount, p string) ([]byte, error) {
-	v, err := f.openView(rootfs, nil)
+// maxReadPathBytes bounds live container reads (e.g. /etc/passwd, /etc/group)
+// through SentryControl.readPath, matching Sentry's hard cap.
+const maxReadPathBytes = 512 << 10
+
+func (f *containerFS) ReadFile(ctx context.Context, id string, running bool, rootfs []mount.Mount, mounts []snapshotter.BindMount, p string) ([]byte, error) {
+	if running {
+		return f.readRunning(ctx, id, p)
+	}
+	v, err := f.openView(rootfs, mounts)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +160,32 @@ func (f *containerFS) runningContainer(taskID string) (string, error) {
 		return "", fmt.Errorf("container %s: no running task: %w", taskID, errdefs.ErrNotFound)
 	}
 	return cid, nil
+}
+
+func (f *containerFS) readRunning(ctx context.Context, taskID, p string) ([]byte, error) {
+	cid, err := f.runningContainer(taskID)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := f.sentry.ReadPath(ctx, cid, p, maxReadPathBytes)
+	if err != nil {
+		return nil, err
+	}
+	var content hostedpb.FileContent
+	if err := proto.Unmarshal(encoded, &content); err != nil {
+		return nil, fmt.Errorf("decoding FileContent for %s: %w", p, err)
+	}
+	switch res := content.Result.(type) {
+	case *hostedpb.FileContent_Data:
+		return res.Data, nil
+	case *hostedpb.FileContent_Error:
+		if err := fileStatusError("open", p, res.Error.GetStatus(), res.Error.GetError()); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("decoding FileContent for %s: empty error result", p)
+	default:
+		return nil, fmt.Errorf("decoding FileContent for %s: missing result", p)
+	}
 }
 
 func (f *containerFS) statRunning(ctx context.Context, taskID, p string) (*containertypes.PathStat, error) {

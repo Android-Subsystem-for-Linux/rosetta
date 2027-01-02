@@ -136,6 +136,10 @@ func (n *resolvedNode) isSymlink() bool {
 	return uint32(n.stat.Mode)&unix.S_IFMT == unix.S_IFLNK
 }
 
+func (n *resolvedNode) isRegular() bool {
+	return uint32(n.stat.Mode)&unix.S_IFMT == unix.S_IFREG
+}
+
 func (v *View) matchMount(cleanPath string) (*Mount, string) {
 	for i := range v.mounts {
 		m := &v.mounts[i]

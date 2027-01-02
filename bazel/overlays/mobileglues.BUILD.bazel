@@ -1,0 +1,486 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "LICENSE",
+    "MobileGlues-cpp/3rdparty/SPIRV-Cross/LICENSE",
+    "MobileGlues-cpp/3rdparty/glslang/LICENSE.txt",
+    "MobileGlues-cpp/3rdparty/xxhash/LICENSE",
+    "MobileGlues-cpp/egl/mg_egl_dispatch.h",
+    "MobileGlues-cpp/include/ska/LICENSE",
+])
+
+config_setting(
+    name = "is_android_clang_opt",
+    constraint_values = ["@platforms//os:android"],
+    flag_values = {"@rules_cc//cc/compiler:compiler": "clang"},
+    values = {"compilation_mode": "opt"},
+)
+
+config_setting(
+    name = "is_linux_clang_opt",
+    constraint_values = ["@platforms//os:linux"],
+    flag_values = {"@rules_cc//cc/compiler:compiler": "clang"},
+    values = {"compilation_mode": "opt"},
+)
+
+config_setting(
+    name = "is_opt",
+    values = {"compilation_mode": "opt"},
+)
+
+_ELF_OS = select({
+    "@platforms//os:android": [],
+    "@platforms//os:linux": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+_OPT_COPTS = select({
+    ":is_android_clang_opt": [
+        "-O3",
+        "-flto=thin",
+    ],
+    ":is_linux_clang_opt": [
+        "-O3",
+        "-flto=thin",
+    ],
+    ":is_opt": ["-O3"],
+    "//conditions:default": [],
+})
+
+_OPT_LINKOPTS = select({
+    ":is_android_clang_opt": ["-flto=thin"],
+    ":is_linux_clang_opt": ["-flto=thin"],
+    "//conditions:default": [],
+})
+
+_MACOS_MIN_FLAGS = select({
+    "@platforms//os:macos": ["-mmacosx-version-min=12.0"],
+    "//conditions:default": [],
+})
+
+py_binary(
+    name = "glslang_build_info_tool",
+    srcs = ["MobileGlues-cpp/3rdparty/glslang/build_info.py"],
+    main = "MobileGlues-cpp/3rdparty/glslang/build_info.py",
+)
+
+genrule(
+    name = "glslang_build_info_h",
+    srcs = [
+        "MobileGlues-cpp/3rdparty/glslang/CHANGES.md",
+        "MobileGlues-cpp/3rdparty/glslang/build_info.h.tmpl",
+    ],
+    outs = ["MobileGlues-cpp/3rdparty/glslang/generated/include/glslang/build_info.h"],
+    cmd = "$(execpath :glslang_build_info_tool) " +
+          "$$(dirname $(execpath MobileGlues-cpp/3rdparty/glslang/CHANGES.md)) " +
+          "-i $(execpath MobileGlues-cpp/3rdparty/glslang/build_info.h.tmpl) " +
+          "-o $@",
+    tools = [":glslang_build_info_tool"],
+)
+
+py_binary(
+    name = "glslang_gen_extension_headers_tool",
+    srcs = ["MobileGlues-cpp/3rdparty/glslang/gen_extension_headers.py"],
+    main = "MobileGlues-cpp/3rdparty/glslang/gen_extension_headers.py",
+)
+
+genrule(
+    name = "glslang_intrinsic_header_h",
+    srcs = glob(["MobileGlues-cpp/3rdparty/glslang/glslang/ExtensionHeaders/*.glsl"]),
+    outs = ["MobileGlues-cpp/3rdparty/glslang/generated/include/glslang/glsl_intrinsic_header.h"],
+    cmd = "$(execpath :glslang_gen_extension_headers_tool) " +
+          "-i $$(dirname $(execpath MobileGlues-cpp/3rdparty/glslang/glslang/ExtensionHeaders/GL_EXT_shader_realtime_clock.glsl)) " +
+          "-o $@",
+    tools = [":glslang_gen_extension_headers_tool"],
+)
+
+cc_library(
+    name = "glslang",
+    srcs = [
+        "MobileGlues-cpp/3rdparty/glslang/SPIRV/CInterface/spirv_c_interface.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/SPIRV/GlslangToSpv.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/SPIRV/InReadableOrder.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/SPIRV/Logger.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/SPIRV/SpvBuilder.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/SPIRV/SpvPostProcess.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/SPIRV/SpvTools.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/SPIRV/disassemble.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/SPIRV/doc.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/CInterface/glslang_c_interface.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/GenericCodeGen/CodeGen.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/GenericCodeGen/Link.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/Constant.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/InfoSink.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/Initialize.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/IntermTraverse.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/Intermediate.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/ParseContextBase.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/ParseHelper.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/PoolAlloc.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/RemoveTree.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/Scan.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/ShaderLang.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/SpirvIntrinsics.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/SymbolTable.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/Versions.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/attribute.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/glslang_tab.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/intermOut.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/iomapper.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/limits.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/linkValidate.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/parseConst.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/preprocessor/Pp.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/preprocessor/PpAtom.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/preprocessor/PpContext.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/preprocessor/PpScanner.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/preprocessor/PpTokens.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/propagateNoContraction.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/MachineIndependent/reflection.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/ResourceLimits/ResourceLimits.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/ResourceLimits/resource_limits_c.cpp",
+    ] + select({
+        "@platforms//os:windows": [
+            "MobileGlues-cpp/3rdparty/glslang/glslang/OSDependent/Windows/ossource.cpp",
+        ],
+        "//conditions:default": [
+            "MobileGlues-cpp/3rdparty/glslang/glslang/OSDependent/Unix/ossource.cpp",
+        ],
+    }),
+    hdrs = [
+        ":glslang_build_info_h",
+        ":glslang_intrinsic_header_h",
+    ] + glob([
+        "MobileGlues-cpp/3rdparty/glslang/SPIRV/**/*.h",
+        "MobileGlues-cpp/3rdparty/glslang/SPIRV/**/*.hpp11",
+        "MobileGlues-cpp/3rdparty/glslang/StandAlone/**/*.h",
+        "MobileGlues-cpp/3rdparty/glslang/glslang/**/*.h",
+    ]),
+    copts = [
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-fPIC",
+        "-fvisibility=hidden",
+        "-funwind-tables",
+        "-ffunction-sections",
+        "-fdata-sections",
+        "-DENABLE_SPIRV=1",
+    ] + select({
+        "@platforms//os:windows": ["-DGLSLANG_OSINCLUDE_WIN32=1"],
+        "//conditions:default": ["-DGLSLANG_OSINCLUDE_UNIX=1"],
+    }) + _OPT_COPTS + _MACOS_MIN_FLAGS,
+    includes = [
+        "MobileGlues-cpp/3rdparty/glslang",
+        "MobileGlues-cpp/3rdparty/glslang/generated/include",
+    ],
+    linkstatic = True,
+)
+
+cc_binary(
+    name = "glslangValidator",
+    srcs = [
+        "MobileGlues-cpp/3rdparty/glslang/StandAlone/StandAlone.cpp",
+        "MobileGlues-cpp/3rdparty/glslang/StandAlone/Worklist.h",
+    ],
+    copts = [
+        "-std=c++20",
+        "-w",
+        "-DENABLE_OPT=0",
+        "-DENABLE_SPIRV=1",
+    ] + select({
+        "@platforms//os:windows": ["-DGLSLANG_OSINCLUDE_WIN32=1"],
+        "//conditions:default": ["-DGLSLANG_OSINCLUDE_UNIX=1"],
+    }) + _OPT_COPTS + _MACOS_MIN_FLAGS,
+    linkopts = _OPT_LINKOPTS + _MACOS_MIN_FLAGS,
+    deps = [":glslang"],
+)
+
+cc_library(
+    name = "spirv_cross",
+    srcs = [
+        "MobileGlues-cpp/3rdparty/SPIRV-Cross/spirv_cfg.cpp",
+        "MobileGlues-cpp/3rdparty/SPIRV-Cross/spirv_cross.cpp",
+        "MobileGlues-cpp/3rdparty/SPIRV-Cross/spirv_cross_c.cpp",
+        "MobileGlues-cpp/3rdparty/SPIRV-Cross/spirv_cross_parsed_ir.cpp",
+        "MobileGlues-cpp/3rdparty/SPIRV-Cross/spirv_glsl.cpp",
+        "MobileGlues-cpp/3rdparty/SPIRV-Cross/spirv_parser.cpp",
+    ],
+    hdrs = glob([
+        "MobileGlues-cpp/3rdparty/SPIRV-Cross/*.h",
+        "MobileGlues-cpp/3rdparty/SPIRV-Cross/*.hpp",
+    ]),
+    copts = [
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-fPIC",
+        "-fvisibility=hidden",
+        "-funwind-tables",
+        "-ffunction-sections",
+        "-fdata-sections",
+        "-DSPIRV_CROSS_C_API_GLSL=1",
+    ] + _OPT_COPTS + _MACOS_MIN_FLAGS,
+    includes = ["MobileGlues-cpp/3rdparty/SPIRV-Cross"],
+    linkstatic = True,
+)
+
+cc_library(
+    name = "mobileglues_cjson",
+    srcs = ["MobileGlues-cpp/config/cJSON.c"],
+    hdrs = ["MobileGlues-cpp/config/cJSON.h"],
+    copts = [
+        "-std=gnu99",
+        "-w",
+        "-fPIC",
+        "-fvisibility=hidden",
+        "-funwind-tables",
+        "-ffunction-sections",
+        "-fdata-sections",
+    ] + _OPT_COPTS,
+    includes = ["MobileGlues-cpp/config"],
+)
+
+cc_library(
+    name = "mobileglues_headers",
+    hdrs = glob(
+        [
+            "MobileGlues-cpp/**/*.h",
+            "MobileGlues-cpp/**/*.hpp",
+        ],
+        exclude = [
+            "MobileGlues-cpp/3rdparty/SPIRV-Cross/**",
+            "MobileGlues-cpp/3rdparty/glslang/**",
+        ],
+    ),
+    # do not sort: MobileGlues-cpp/include must precede MobileGlues-cpp so
+    # <EGL/egl.h> and <GL/gl.h> do not match egl/egl.h and gl/gl.h on
+    # case-insensitive filesystems.
+    includes = [
+        "MobileGlues-cpp/include",
+        "MobileGlues-cpp/3rdparty/xxhash",
+        "MobileGlues-cpp",
+    ],
+)
+
+cc_library(
+    name = "mobileglues_core",
+    srcs = [
+        "MobileGlues-cpp/config/config.cpp",
+        "MobileGlues-cpp/config/gpu_utils.cpp",
+        "MobileGlues-cpp/config/settings.cpp",
+        "MobileGlues-cpp/config/stats.cpp",
+        "MobileGlues-cpp/egl/context.cpp",
+        "MobileGlues-cpp/egl/egl.cpp",
+        "MobileGlues-cpp/egl/loader.cpp",
+        "MobileGlues-cpp/gl/ExtWrappers/DSAWrapper.cpp",
+        "MobileGlues-cpp/gl/ExtWrappers/MultiBindWrapper.cpp",
+        "MobileGlues-cpp/gl/FSR1/FSR1.cpp",
+        "MobileGlues-cpp/gl/buffer.cpp",
+        "MobileGlues-cpp/gl/drawing.cpp",
+        "MobileGlues-cpp/gl/enable.cpp",
+        "MobileGlues-cpp/gl/envvars.cpp",
+        "MobileGlues-cpp/gl/framebuffer.cpp",
+        "MobileGlues-cpp/gl/getter.cpp",
+        "MobileGlues-cpp/gl/gl.cpp",
+        "MobileGlues-cpp/gl/gl_native.cpp",
+        "MobileGlues-cpp/gl/gl_stub.cpp",
+        "MobileGlues-cpp/gl/glsl/cache.cpp",
+        "MobileGlues-cpp/gl/glsl/glsl_analysis.cpp",
+        "MobileGlues-cpp/gl/glsl/glsl_for_es.cpp",
+        "MobileGlues-cpp/gl/glsl/reserved_identifiers.cpp",
+        "MobileGlues-cpp/gl/glsl/uniform_defaults.cpp",
+        "MobileGlues-cpp/gl/log.cpp",
+        "MobileGlues-cpp/gl/mg.cpp",
+        "MobileGlues-cpp/gl/multidraw.cpp",
+        "MobileGlues-cpp/gl/pixel.cpp",
+        "MobileGlues-cpp/gl/program.cpp",
+        "MobileGlues-cpp/gl/random_string_gen.cpp",
+        "MobileGlues-cpp/gl/restart.cpp",
+        "MobileGlues-cpp/gl/shader.cpp",
+        "MobileGlues-cpp/gl/texture.cpp",
+        "MobileGlues-cpp/gl/transfer.cpp",
+        "MobileGlues-cpp/gl/vertexattrib.cpp",
+        "MobileGlues-cpp/gles/loader.cpp",
+        "MobileGlues-cpp/glx/lookup.cpp",
+        "MobileGlues-cpp/init.cpp",
+        "MobileGlues-cpp/main.cpp",
+    ],
+    copts = [
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-fPIC",
+        "-fvisibility=hidden",
+        "-funwind-tables",
+        "-ffunction-sections",
+        "-fdata-sections",
+        "-D_THREAD_SAFE",
+    ] + select({
+        "@platforms//os:linux": [
+            "-DMG_NO_PUBLIC_EGL",
+            "-DEGLAPI=",
+        ],
+        "//conditions:default": [],
+    }) + _OPT_COPTS,
+    target_compatible_with = _ELF_OS,
+    deps = [
+        ":glslang",
+        ":mobileglues_cjson",
+        ":mobileglues_headers",
+        ":spirv_cross",
+    ],
+    alwayslink = True,
+)
+
+cc_library(
+    name = "mobileglues_bench",
+    testonly = True,
+    srcs = ["MobileGlues-cpp/bench/multidraw_bench.cpp"],
+    copts = [
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-fPIC",
+        "-fvisibility=hidden",
+        "-funwind-tables",
+        "-ffunction-sections",
+        "-fdata-sections",
+        "-D_THREAD_SAFE",
+    ] + _OPT_COPTS,
+    target_compatible_with = _ELF_OS,
+    deps = [
+        ":mobileglues_core",
+        ":mobileglues_headers",
+    ],
+)
+
+cc_binary(
+    name = "libmobileglues.so",
+    linkopts = [
+        "-Wl,-Bsymbolic-functions",
+        "-Wl,-soname,libmobileglues.so",
+        "-Wl,--gc-sections",
+    ] + select({
+        "@platforms//os:android": [
+            "-Wl,-z,max-page-size=16384",
+            "-landroid",
+            "-llog",
+            "-ldl",
+            "-lm",
+        ],
+        "@platforms//os:linux": [
+            "-ldl",
+            "-lm",
+            "-lpthread",
+        ],
+        "//conditions:default": [],
+    }) + _OPT_LINKOPTS,
+    linkshared = True,
+    target_compatible_with = _ELF_OS,
+    deps = [":mobileglues_core"],
+)
+
+cc_test(
+    name = "pixel_size_test",
+    size = "small",
+    srcs = [
+        "MobileGlues-cpp/gl/pixel.cpp",
+        "MobileGlues-cpp/tests/pixel_size_test.cpp",
+    ],
+    copts = [
+        "-std=gnu++20",
+        "-Wall",
+        "-Wextra",
+    ] + _MACOS_MIN_FLAGS,
+    linkopts = _MACOS_MIN_FLAGS,
+    deps = [":mobileglues_headers"],
+)
+
+cc_test(
+    name = "framebuffer_shuffle_test",
+    size = "small",
+    srcs = [
+        "MobileGlues-cpp/gl/framebuffer.cpp",
+        "MobileGlues-cpp/tests/framebuffer_shuffle_test.cpp",
+    ],
+    copts = [
+        "-std=gnu++20",
+        "-Wall",
+        "-Wextra",
+    ] + _MACOS_MIN_FLAGS,
+    linkopts = _MACOS_MIN_FLAGS,
+    deps = [":mobileglues_headers"],
+)
+
+cc_test(
+    name = "uniform_declarations_test",
+    size = "small",
+    srcs = [
+        "MobileGlues-cpp/gl/glsl/uniform_defaults.cpp",
+        "MobileGlues-cpp/tests/uniform_declarations_test.cpp",
+    ],
+    copts = [
+        "-std=gnu++20",
+        "-Wall",
+        "-Wextra",
+    ] + _MACOS_MIN_FLAGS,
+    linkopts = _MACOS_MIN_FLAGS,
+    deps = [":mobileglues_headers"],
+)
+
+cc_test(
+    name = "reserved_identifiers_test",
+    size = "small",
+    srcs = [
+        "MobileGlues-cpp/gl/glsl/reserved_identifiers.cpp",
+        "MobileGlues-cpp/tests/reserved_identifiers_test.cpp",
+    ],
+    copts = [
+        "-std=gnu++20",
+        "-Wall",
+        "-Wextra",
+    ] + _MACOS_MIN_FLAGS,
+    linkopts = _MACOS_MIN_FLAGS,
+    deps = [":mobileglues_headers"],
+)
+
+cc_test(
+    name = "glsl_cache_test",
+    size = "small",
+    srcs = [
+        "MobileGlues-cpp/gl/glsl/cache.cpp",
+        "MobileGlues-cpp/tests/glsl_cache_test.cpp",
+    ],
+    copts = [
+        "-std=gnu++20",
+        "-Wall",
+        "-Wextra",
+    ] + _MACOS_MIN_FLAGS,
+    linkopts = _MACOS_MIN_FLAGS,
+    deps = [":mobileglues_headers"],
+)
+
+cc_test(
+    name = "glsl_lowering_test",
+    size = "small",
+    srcs = [
+        "MobileGlues-cpp/gl/glsl/glsl_analysis.cpp",
+        "MobileGlues-cpp/tests/glsl_lowering_test.cpp",
+    ],
+    copts = [
+        "-std=gnu++20",
+        "-Wall",
+        "-Wextra",
+    ] + _MACOS_MIN_FLAGS,
+    linkopts = _MACOS_MIN_FLAGS,
+    linkstatic = True,
+    deps = [
+        ":glslang",
+        ":mobileglues_headers",
+        ":spirv_cross",
+    ],
+)

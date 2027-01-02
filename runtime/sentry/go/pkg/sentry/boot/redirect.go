@@ -47,6 +47,24 @@ func (r *Runtime) Redirect(network string, guest, host netip.AddrPort) error {
 	return nil
 }
 
+// Unredirect removes the active redirect for network and guest if present.
+func (r *Runtime) Unredirect(network string, guest netip.AddrPort) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed.Load() || r.Kernel == nil {
+		return fmt.Errorf("boot: 容器 %q 已关闭", r.ID)
+	}
+	if _, err := r.rootStack(); err != nil {
+		return err
+	}
+	key := redirectKey{network: network, guest: guest}
+	if old := r.redirects[key]; old != nil {
+		old.Close()
+		delete(r.redirects, key)
+	}
+	return nil
+}
+
 func (r *Runtime) removeRedirectsLocked() {
 	for key, redirect := range r.redirects {
 		redirect.Close()

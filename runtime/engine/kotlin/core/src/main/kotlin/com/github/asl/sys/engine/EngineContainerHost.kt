@@ -408,6 +408,10 @@ internal class EngineContainerHost(
         sentry(containerID).redirect(network, guestAddress, hostAddress)
     }
 
+    override suspend fun unredirect(containerID: String, network: String, guestAddress: String) {
+        sentry(containerID).unredirect(network, guestAddress)
+    }
+
     override suspend fun exec(
         containerID: String,
         request: ByteArray,
@@ -433,6 +437,9 @@ internal class EngineContainerHost(
 
     override suspend fun statPath(containerID: String, path: String): ByteArray =
         sentry(containerID).statPath(containerID, path)
+
+    override suspend fun readPath(containerID: String, path: String, maxBytes: Long): ByteArray =
+        sentry(containerID).readPath(containerID, path, maxBytes)
 
     override suspend fun archivePath(containerID: String, path: String, outputFD: Long): ByteArray {
         val pfd = ParcelFileDescriptor.adoptFd(outputFD.toInt())

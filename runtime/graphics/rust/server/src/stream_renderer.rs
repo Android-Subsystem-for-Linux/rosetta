@@ -371,9 +371,16 @@ impl GfxstreamRenderer {
                 magma.handle_type = MAGMA_GPU_HANDLE_TYPE_MEM_SHM;
                 Ok(magma)
             }
-            STREAM_HANDLE_TYPE_MEM_DMABUF | STREAM_HANDLE_TYPE_MEM_OPAQUE_FD => {
+            STREAM_HANDLE_TYPE_MEM_DMABUF => {
                 let mut magma = stream_handle_to_magma(handle)?;
                 magma.handle_type = MAGMA_GPU_HANDLE_TYPE_MEM_DMABUF;
+                Ok(magma)
+            }
+            STREAM_HANDLE_TYPE_MEM_OPAQUE_FD => {
+                // Preserve STREAM_HANDLE_TYPE_MEM_OPAQUE_FD (0x1) so Sentry virtgpu does not
+                // misclassify non-dmabuf opaque FDs as dmabuf and fail DMA_BUF_IOCTL_SYNC.
+                let mut magma = stream_handle_to_magma(handle)?;
+                magma.handle_type = STREAM_HANDLE_TYPE_MEM_OPAQUE_FD;
                 Ok(magma)
             }
             other => Err(format!(

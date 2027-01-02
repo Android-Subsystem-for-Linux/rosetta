@@ -109,6 +109,8 @@ interface SentryControl {
 
     suspend fun redirect(network: String, guestAddress: String, hostAddress: String)
 
+    suspend fun unredirect(network: String, guestAddress: String)
+
     /** config: asl.hosted.NetworkInterface */
     suspend fun addNetworkInterface(
         ringMemFd: ParcelFileDescriptor,
@@ -128,6 +130,9 @@ interface SentryControl {
 
     /** 返回 asl.hosted.PathStat */
     suspend fun statPath(containerId: String, path: String): ByteArray
+
+    /** 返回 asl.hosted.FileContent */
+    suspend fun readPath(containerId: String, path: String, maxBytes: Long): ByteArray
 
     /** 返回 asl.hosted.FileOpResult */
     suspend fun archivePath(

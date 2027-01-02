@@ -222,3 +222,157 @@ fn ahb_format_to_drm_fourcc_maps_known_formats_and_rejects_unknown() {
         assert_eq!(ahb_format_to_drm_fourcc(unsupported), Err(unsupported));
     }
 }
+
+#[test]
+fn attached_gl_rgba_slot_routes_gl_read_fence_to_slot_not_source_lease() {
+    let (rel_tx, rel_rx) = mpsc::channel::<(u64, u64, u64, bool)>();
+    let sender = AhbPoolSender::new(
+        Arc::new(MockAhbTransport::default()),
+        move |p, b, g, fence| {
+            let _ = rel_tx.send((p, b, g, fence.is_some()));
+        },
+    );
+    let store_slot: Arc<Mutex<Option<Arc<ImportedAhbStore<MockAhbTransport>>>>> =
+        Arc::new(Mutex::new(None));
+    let store_for_cb = Arc::clone(&store_slot);
+    let kept_writers: Arc<Mutex<Vec<OwnedFd>>> = Arc::new(Mutex::new(Vec::new()));
+    let writers_for_cb = Arc::clone(&kept_writers);
+    let store = Arc::new(ImportedAhbStore::with_config(
+        Arc::new(MockAhbTransport::default()),
+        Duration::from_millis(500),
+        move |handle| {
+            let (r, w) = pipe().expect("gl read fence pipe");
+            writers_for_cb.lock().unwrap().push(w);
+            if let Some(st) = store_for_cb.lock().unwrap().as_ref() {
+                st.record_release_fence(handle, r);
+            }
+        },
+    ));
+    *store_slot.lock().unwrap() = Some(Arc::clone(&store));
+
+    let ((s_ctrl, s_side), (r_ctrl, r_side)) = make_pair();
+    let peer_id = sender.add_peer(s_ctrl, s_side).expect("sender add_peer");
+    let chan_id = store
+        .attach_producer(r_ctrl, r_side)
+        .expect("store attach_producer");
+
+    sender
+        .lease_to_peer(
+            peer_id,
+            AhbLeaseRequest {
+                pool_id: 9,
+                buf_id: 3,
+                generation: 1,
+                handle: mock_nv12(99),
+                meta: AhbFrameMeta::default(),
+                acquire_fence: None,
+            },
+        )
+        .expect("lease");
+    let handle = store
+        .import_external_ahb(make_import_req(chan_id, 9, 3, 1, DRM_FORMAT_NV12, 0), None)
+        .expect("import");
+
+    let lease = store.begin_gfxstream_resolve(handle).expect("begin");
+    let pool = super::blitter::RgbaBlitPool::<MockAhbHandle>::new(1, 1, 0);
+    let acq = pool
+        .acquire_slot(1280, 720, |w, h| {
+            Ok(MockAhbHandle::with_format(777, w, h, 1))
+        })
+        .expect("acquire rgba slot");
+    assert!(store.attach_gl_rgba_slot(handle, &lease, acq.lease).is_ok());
+    drop(lease);
+
+    // Releasing triggers two-phase GL teardown which records a GL read fence via `close_gl`.
+    // Because `gl_rgba_slot` is attached, that fence must route to the pooled RGBA slot rather
+    // than the source YUV lease (which received its own blitter release fence earlier).
+    assert!(store.release(handle, None));
+    let (p, b, g, src_has_fence) = rel_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("source lease released");
+    assert_eq!((p, b, g, src_has_fence), (9, 3, 1, false));
+
+    // Reacquiring the returned pooled slot observes the unsignaled GL read fence recorded above.
+    let reused = pool
+        .acquire_slot(1280, 720, |_, _| panic!("should reuse returned slot"))
+        .expect("reuse");
+    assert_eq!(reused.lease.handle().tag, 777);
+    assert!(reused.last_read_fence.is_some());
+
+    *store_slot.lock().unwrap() = None;
+}
+
+#[test]
+fn rgba_blit_pool_handles_multi_resolution_and_bounds_overflow() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let pool = super::RgbaBlitPool::<u64>::new(2, 4, 1);
+    let next_id = AtomicU64::new(1);
+    let alloc = |_w: u32, _h: u32| Ok(next_id.fetch_add(1, Ordering::Relaxed));
+
+    let a1 = pool.acquire_slot(1920, 1080, alloc).expect("1080p #1");
+    let a2 = pool.acquire_slot(1920, 1080, alloc).expect("1080p #2");
+    let b1 = pool.acquire_slot(1280, 720, alloc).expect("720p #1");
+    let b2 = pool.acquire_slot(1280, 720, alloc).expect("720p #2");
+    assert_eq!(next_id.load(Ordering::Relaxed), 5);
+
+    // Overflow bounded to 1 transient slot when 1080p slots are pinned.
+    let ov = pool.acquire_slot(1920, 1080, alloc).expect("overflow");
+    assert!(pool.acquire_slot(1920, 1080, alloc).is_err());
+
+    // Dropping overflow retires its handle without polluting the pooled ring.
+    let ov_id = *ov.lease.handle();
+    drop(ov);
+    assert_eq!(pool.take_retired(), vec![ov_id]);
+
+    // Returning both resolutions preserves both in the 4-slot total pool without eviction.
+    let a1_id = *a1.lease.handle();
+    let b1_id = *b1.lease.handle();
+    drop(a1);
+    drop(b1);
+
+    let a_reused = pool.acquire_slot(1920, 1080, alloc).expect("reuse 1080p");
+    let b_reused = pool.acquire_slot(1280, 720, alloc).expect("reuse 720p");
+    assert_eq!(*a_reused.lease.handle(), a1_id);
+    assert_eq!(*b_reused.lease.handle(), b1_id);
+
+    drop((a2, b2, a_reused, b_reused));
+}
+
+#[test]
+fn rgba_blit_pool_prefers_signaled_slot_and_propagates_unsignaled_read_fence() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let pool = super::RgbaBlitPool::<u64>::new(2, 4, 0);
+    let next_id = AtomicU64::new(10);
+    let alloc = |_w: u32, _h: u32| Ok(next_id.fetch_add(1, Ordering::Relaxed));
+
+    let s1 = pool.acquire_slot(640, 480, alloc).expect("slot 1");
+    let s2 = pool.acquire_slot(640, 480, alloc).expect("slot 2");
+    let id1 = *s1.lease.handle();
+    let id2 = *s2.lease.handle();
+
+    let (unsig_r, _unsig_w) = pipe().expect("unsignaled pipe");
+    s1.lease.record_read_fence(unsig_r);
+    let (sig_r, sig_w) = pipe().expect("signaled pipe");
+    rustix::io::write(&sig_w, &[1u8]).expect("signal");
+    s2.lease.record_read_fence(sig_r);
+
+    drop(s1);
+    drop(s2);
+
+    // Must pick signaled slot 2 first with `last_read_fence == None`.
+    let first = pool.acquire_slot(640, 480, alloc).expect("prefer signaled");
+    assert_eq!(*first.lease.handle(), id2);
+    assert!(first.last_read_fence.is_none());
+
+    // Next acquisition reuses slot 1 and hands back its unsignaled read fence for GPU wait.
+    let second = pool
+        .acquire_slot(640, 480, alloc)
+        .expect("fallback unsignaled");
+    assert_eq!(*second.lease.handle(), id1);
+    assert!(second.last_read_fence.is_some());
+    assert!(super::is_yuv_fourcc(DRM_FORMAT_NV12));
+    assert!(super::is_yuv_fourcc(crate::pixel::DRM_FORMAT_P010));
+    assert!(!super::is_yuv_fourcc(crate::pixel::DRM_FORMAT_ABGR8888));
+}

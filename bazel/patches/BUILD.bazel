@@ -3,6 +3,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "acfs_android_seccomp_openat2.patch",
     "box64_x64_abi_and_xcb.patch",
+    "containerd_platforms_android_default_os.patch",
     "dbus_codegen_go_signal_store.patch",
     "francis_sqlite3.patch",
     "go_sqlite3_shared_lib.patch",
@@ -10,7 +11,9 @@ exports_files([
     "http_rfc3986_pct_encoded_host.patch",
     "kishonti_gfxbench_headless_vk.patch",
     "libadrenotools_apk_zip_path.patch",
+    "moby_sys_mount_android.patch",
     "oboe.patch",
+    "pulseaudio_srbchannel_nonblock.patch",
     "rules_android_bootclasspath.patch",
     "rules_android_dex_min_sdk.patch",
     "rules_jvm_external_android.patch",

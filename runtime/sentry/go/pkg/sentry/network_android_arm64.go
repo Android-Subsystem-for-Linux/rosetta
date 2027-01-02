@@ -112,6 +112,22 @@ func (s *Sentry) Redirect(ctx context.Context, network, guest, host string) erro
 	})
 }
 
+// Unredirect removes a previously configured redirect for network and guest.
+func (s *Sentry) Unredirect(ctx context.Context, network, guest string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	from, err := netip.ParseAddrPort(guest)
+	if err != nil {
+		return fmt.Errorf("sentry: 取消转发的 guest 地址: %w", err)
+	}
+	from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
+	return s.changeNetwork(networkChange{
+		apply: func(r *boot.Runtime) error { return r.Unredirect(network, from) },
+		fds:   emptyRingFDs,
+	})
+}
+
 func parseRoute(encoded []byte) (boot.Route, error) {
 	var config hostedpb.Route
 	if err := proto.Unmarshal(encoded, &config); err != nil {
