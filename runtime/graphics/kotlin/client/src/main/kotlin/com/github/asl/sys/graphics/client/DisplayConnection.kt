@@ -33,6 +33,7 @@ internal class DisplayConnection(
     activity: DisplayActivity,
     private val scope: CoroutineScope,
     private val containerId: String,
+    private val containerIdPrefixes: List<String>,
     externalMonitor: ExternalDisplayMonitor,
     initialScale: Float,
     private val isProjectingExternal: () -> Boolean,
@@ -297,7 +298,10 @@ internal class DisplayConnection(
     }
 
     private suspend fun findDisplayWithRetry(supervisor: Supervisor): GraphicsControl? {
-        val candidates = GraphicsSockets.employeeNameCandidates(containerId)
+        val candidates = GraphicsSockets.employeeNameCandidates(
+            containerId,
+            prefixes = containerIdPrefixes,
+        )
         repeat(DISCOVERY_ATTEMPTS) {
             for (name in candidates) {
                 val foundBinder = try {

@@ -61,6 +61,7 @@ internal class DisplayController(
         initialScale = uiState.resolvedScale,
         initialCutoutMode = uiState.prefs.cutoutMode,
         externalDisplayObserver = externalDisplayObserver,
+        containerIdPrefixes = listOf("moby:"),
     )
     private val external = DisplayExternalController(
         activity = activity,

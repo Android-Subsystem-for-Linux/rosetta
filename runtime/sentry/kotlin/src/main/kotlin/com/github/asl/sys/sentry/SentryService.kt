@@ -253,7 +253,8 @@ class SentryService : EmployeeService<SentryArguments>() {
                     ?: runtime.state()
                         .takeIf {
                             ContainerStatus.forNumber(it.status.toInt()) ==
-                                ContainerStatus.CONTAINER_STOPPED
+                                ContainerStatus.CONTAINER_STOPPED &&
+                                it.exitCode >= 0L
                         }
                         ?.exitCode
                         ?.toInt()

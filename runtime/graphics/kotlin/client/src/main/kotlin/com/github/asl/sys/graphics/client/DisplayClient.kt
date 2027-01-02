@@ -35,6 +35,7 @@ class DisplayClient(
         DisplayMetrics.defaultHiDpiScale(activity.resources.displayMetrics.density),
     initialCutoutMode: CutoutMode = CutoutMode.AVOID,
     externalDisplayObserver: ExternalDisplayObserver? = null,
+    containerIdPrefixes: List<String> = emptyList(),
 ) : AutoCloseable {
     enum class UnavailableReason { BIND_FAILED, NOT_FOUND, DISCONNECTED }
 
@@ -180,6 +181,7 @@ class DisplayClient(
         activity = activity,
         scope = scope,
         containerId = containerId,
+        containerIdPrefixes = containerIdPrefixes,
         externalMonitor = externalMonitor,
         initialScale = initialScale,
         isProjectingExternal = { projection.isProjecting.value },

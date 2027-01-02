@@ -421,7 +421,7 @@ func TestDecorfsChown(t *testing.T) {
 		}
 		defer f.Close()
 		var st unix.Statx_t
-		if err := f.Stat(0, &st); err != nil {
+		if err := f.Stat(f.FD(), &st); err != nil {
 			t.Fatalf("Stat: %v", err)
 		}
 		if st.Uid != wantUID || st.Gid != wantGID {
