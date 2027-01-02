@@ -77,9 +77,9 @@ flowchart TB
 | 音频规格 | `float32le`、48 kHz、立体声（2 ch） | `float32le`、48 kHz、单声道（1 ch，使用局部 spec，不修改 `core->default_sample_spec`） |
 | Oboe 策略 | `Output`，优先 `Exclusive` 模式（按 `device_id` 缓存 `i16` 探测结果并带防抢占冷却），搭配 `2×burst` 与 `XRunTuner` | `Input`、`Shared`、`VoiceRecognition`、`LowLatency`、`Mono` 配合 `setChannelConversionAllowed(true)`；格式优先 `Float`，不支持时回退 `I16`，保留最大输入 FIFO |
 | 无锁 SPSC 环 | `ring`（单 `AtomicU64` 配合 `read_done`，支持回退，容量 4096–32768 帧） | `capture_ring`（双 `AtomicU32`，无 CAS、无回退、无补零；溢出时丢弃最新样本，并用 `skip_excess` 限制时钟漂移） |
-| 延迟与唤醒 | `PA_SINK_DYNAMIC_LATENCY`（8–64 ms）、`asl-sink`（nice -16）、Dekker `SeqCst` `playback_wake` 加 1 s 看门狗 | `PA_SOURCE_DYNAMIC_LATENCY`（8–64 ms）、`asl-source`（nice -16）、独立 `capture_wake`、`PA_SOURCE_MESSAGE_GET_LATENCY` |
+| 延迟与唤醒 | `PA_SINK_DYNAMIC_LATENCY`（`Exclusive` 按 `2×burst` 维持 `8–64 ms`，`Shared` 下限按 burst 向上对齐至 `32 ms`，即 `32–64 ms`，避免 `PA_STREAM_ADJUST_LATENCY` 客户端在 AudioFlinger 共享混音抖动下欠载）、`asl-sink`（nice -16）、Dekker `SeqCst` `playback_wake` 加 1 s 看门狗 | `PA_SOURCE_DYNAMIC_LATENCY`（8–64 ms）、`asl-source`（nice -16）、独立 `capture_wake`、`PA_SOURCE_MESSAGE_GET_LATENCY` |
 
-- **输出回退与动态延迟**：最大可回退字节数由 `max_rewind = (high_water - water_floor) × FRAME_BYTES` 决定（8 ms 档位时为 0，64 ms 档位时允许无锁回退到 `water_floor`）；下调延迟前会先调用 `pa_sink_request_rewind`，再收缩 `max_rewind`。渲染时 `pa_sink_render_into_full` 直接写入环形缓冲的 1–2 段连续切片，并叠加可回退的 10 ms（480 帧）线性 Duck 音量斜坡；滞回水线 `[low_water, high_water]` 在发生欠载时按 `+effective_burst` 上调，连续稳定 5 s 后自动降回。
+- **输出回退与动态延迟**：最大可回退字节数由 `max_rewind = (high_water - water_floor) × FRAME_BYTES` 决定（最低延迟档位时为 0，64 ms 档位时允许无锁回退到 `water_floor`）；下调延迟前会先调用 `pa_sink_request_rewind`，再收缩 `max_rewind`。渲染时 `pa_sink_render_into_full` 直接写入环形缓冲的 1–2 段连续切片，并叠加可回退的 10 ms（480 帧）线性 Duck 音量斜坡；滞回水线 `[low_water, high_water]` 在发生欠载时按 `+effective_burst` 上调，连续稳定 5 s 后自动降回。
 - **采集零拷贝投递**：Oboe 输入回调根据声道数直接拷贝或均权下混，并将 `i16` 转换为 `f32`；环形缓冲溢出时丢弃最新数据，绝不阻塞实时回调线程。`PostBuffer` 持有一块约 64 KiB 的 `pa_memblock`，每次 `pa_source_post` 直接按 `chunk.index` 写入子切片并推进偏移，停流时立即调用 `pa_memblock_unref` 释放。
 
 ### 焦点状态机、权限门禁与 `monitor` 隔离

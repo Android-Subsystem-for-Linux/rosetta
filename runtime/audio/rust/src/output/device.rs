@@ -206,7 +206,8 @@ impl Device {
             ));
         }
         let child_rate = u32::try_from(stream.get_device_sample_rate()).unwrap_or(0);
-        let geometry = BurstGeometry::new(rate, child_rate, raw_burst as usize)?;
+        let geometry =
+            BurstGeometry::for_playback(rate, child_rate, raw_burst as usize, exclusive)?;
         let (producer, consumer, observer) = ring::channel(geometry.capacity);
         state.low_water.store(geometry.min_water, Ordering::Release);
         // SAFETY: `stream` has not been started yet, so no data callback can overlap `init`.

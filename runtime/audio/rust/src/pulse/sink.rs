@@ -545,9 +545,13 @@ impl SinkIo {
     }
 
     fn on_device_closed(&self) {
+        let prev = self.latency_control.get();
         let ctrl = LatencyControl {
-            requested_us: self.latency_control.get().requested_us,
-            ..LatencyControl::default()
+            water_floor: prev.min_water,
+            high_water: prev.min_water,
+            device_open: false,
+            in_device_open: false,
+            ..prev
         };
         self.latency_control.set(ctrl);
         self.apply_sink_limits(ctrl);

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 pub(crate) const MIN_CAPACITY: usize = 4096;
 pub(crate) const MAX_CAPACITY: usize = 32768;
 pub(crate) const MAX_BATCH_FRAMES: usize = 3072; // 64 ms at 48 kHz
+pub(crate) const SHARED_OUTPUT_MIN_LATENCY_US: u64 = 32_000; // 32 ms floor for Shared AudioFlinger output
 pub(crate) const WATER_DECAY_INTERVAL: Duration = Duration::from_secs(5);
 
 #[cfg(any(test, feature = "pulse-server"))]
@@ -140,6 +141,29 @@ impl BurstGeometry {
             min_water,
             max_water,
         })
+    }
+
+    /// Returns playback geometry adjusted for Oboe's active sharing mode.
+    ///
+    /// Exclusive MMAP output bypasses AudioFlinger and preserves the tight `2×burst` floor;
+    /// Shared output traverses AudioFlinger's mixer (typically 20–50 ms total latency with higher
+    /// scheduling jitter), so enforcing `SHARED_OUTPUT_MIN_LATENCY_US` prevents
+    /// `PA_STREAM_ADJUST_LATENCY` clients from negotiating an under-provisioned 8 ms floor.
+    pub(crate) fn for_playback(
+        rate: u32,
+        child_rate: u32,
+        raw_burst: usize,
+        exclusive: bool,
+    ) -> Result<Self, String> {
+        let mut geom = Self::new(rate, child_rate, raw_burst)?;
+        if !exclusive {
+            let burst = geom.effective_burst;
+            let floor = usec_to_frames(SHARED_OUTPUT_MIN_LATENCY_US, rate)
+                .div_ceil(burst)
+                .saturating_mul(burst);
+            geom.min_water = geom.min_water.max(floor).min(geom.max_water);
+        }
+        Ok(geom)
     }
 
     pub(crate) fn period(&self) -> Duration {
@@ -325,6 +349,24 @@ mod tests {
         assert_eq!(geom.max_water, 3072);
         assert_eq!(geom.period(), Duration::from_millis(4));
         assert_eq!(geom.latency_range_usec(), (8_000, 64_000));
+    }
+
+    #[test]
+    fn burst_geometry_for_playback_enforces_shared_floor_without_touching_exclusive() {
+        let excl = BurstGeometry::for_playback(48_000, 48_000, 240, true).unwrap();
+        assert_eq!(excl.min_water, 480);
+        assert_eq!(excl.latency_range_usec(), (10_000, 64_000));
+
+        let shared = BurstGeometry::for_playback(48_000, 48_000, 192, false).unwrap();
+        assert_eq!(shared.min_water, 1536);
+        assert_eq!(shared.max_water, 3072);
+        assert_eq!(shared.capacity, 4096);
+        assert_eq!(shared.latency_range_usec(), (32_000, 64_000));
+
+        // Large HFP burst already exceeds 32 ms and must keep its higher min_water.
+        let hfp_shared = BurstGeometry::for_playback(48_000, 8_000, 160, false).unwrap();
+        assert_eq!(hfp_shared.min_water, 2880);
+        assert_eq!(hfp_shared.max_water, 3072);
     }
 
     #[test]
