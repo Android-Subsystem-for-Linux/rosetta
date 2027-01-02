@@ -297,8 +297,11 @@ impl Compiler {
             });
         }
         let plain = address.address_width == AddressWidth::Bits64 && address.segment.is_none();
+        let x86_plain = self.isa == crate::source::Isa::X86
+            && address.address_width == AddressWidth::Bits32
+            && address.segment.is_none();
         let scale = u32::from(bytes);
-        if plain && address.index.is_none() {
+        if (plain || x86_plain) && address.index.is_none() {
             let direct = match mode {
                 AddressMode::General => {
                     displacement_fields(address.displacement, scale).map(|f| (f, 0))
@@ -313,7 +316,8 @@ impl Compiler {
             };
             if let Some((fields, simm9)) = direct {
                 // [Xn] 用 [X27, Xhw] 一条指令访存；SP 与未驻留保留寄存器仍按基址映射。
-                if general
+                if plain
+                    && general
                     && address.displacement == 0
                     && let Value::Register(base) = address.base
                     && let Some(index) = self.hardware_register(base)
@@ -329,21 +333,28 @@ impl Compiler {
                         ))
                     });
                 }
-                let (rn, cached_base) = match self
+                if let Some(shadow) = self
                     .sp_cache_carrier(instruction.pc, address.base)
                     .or_else(|| self.shadow_of(&address))
                 {
-                    Some(shadow) => (u32::from(shadow), self.a64_reuse_base),
-                    None if general => {
+                    return Ok(MemoryOperand {
+                        simm9,
+                        cached_base: self.a64_reuse_base,
+                        ..MemoryOperand::direct(fields | (u32::from(shadow) << 5))
+                    });
+                }
+                if plain {
+                    let (rn, cached_base) = if general {
                         self.register_base_reusing(address.base, instruction, access)?
-                    }
-                    None => (self.register_base(address.base, instruction, access)?, None),
-                };
-                return Ok(MemoryOperand {
-                    simm9,
-                    cached_base,
-                    ..MemoryOperand::direct(fields | (rn << 5))
-                });
+                    } else {
+                        (self.register_base(address.base, instruction, access)?, None)
+                    };
+                    return Ok(MemoryOperand {
+                        simm9,
+                        cached_base,
+                        ..MemoryOperand::direct(fields | (rn << 5))
+                    });
+                }
             }
         }
         if general
@@ -377,7 +388,7 @@ impl Compiler {
         if let Some(shadow) = self.shadow_of(&address) {
             // 基址加索引再带位移：索引并入影子，位移并入访存的立即数。
             if general && let Some(fields) = displacement_fields(address.displacement, scale) {
-                self.address(
+                self.shadow_address(
                     Address {
                         displacement: 0,
                         ..address
@@ -390,7 +401,7 @@ impl Compiler {
                 });
             }
             if mode == AddressMode::UnscaledImm9 && (-256..=255).contains(&address.displacement) {
-                self.address(
+                self.shadow_address(
                     Address {
                         displacement: 0,
                         ..address
@@ -403,9 +414,15 @@ impl Compiler {
                     ..MemoryOperand::direct(mem_uimm12_fields(0, 16))
                 });
             }
-            self.address(address, shadow)?;
-        } else if general && plain {
-            // x16 只合成 guest 有效地址，窗口基址由寄存器偏移 `[X27, X16]` 加上。
+            self.shadow_address(address, shadow)?;
+        } else if general
+            && address.segment.is_none()
+            && matches!(
+                address.address_width,
+                AddressWidth::Bits64 | AddressWidth::Bits32
+            )
+        {
+            // x16 只合成 guest 有效地址（32 位路径硬件清零高 32 位），窗口基址由 `[X27, X16]` 加上。
             let base = self.memory_base(address.base, instruction, access)?;
             self.address(address, base)?;
             return Ok(MemoryOperand {

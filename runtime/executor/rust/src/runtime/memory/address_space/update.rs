@@ -361,13 +361,17 @@ impl AddressSpace {
     }
 
     /// `ProtectIfMapped` 语义（对应 Sentry `SYS_mprotect`）：
-    /// 1. 仅允许降权（相对区间簿当前权限新增任何位返回 `EACCES`）；
+    /// 1. 对每个与目标范围重叠的已映射段按交集收窄（`effective = entry.protection & protection`），
+    ///    绝不新增任何原区间簿缺失的权限位（兼容 gVisor 懒提权如 `RW -> RWX` 后再降权 `RWX -> RX`
+    ///    或 `fork` CoW 时，执行端区间簿仍持有更严子集的情形）：
+    ///    - `effective == entry.protection`：已足够严格，跳过；
+    ///    - `effective == 0`：与目标权限无交集，解除该子段映射（恢复 `PROT_NONE` 预留并移出 `Ledger`）；
+    ///    - 否则原地收窄至 `effective`；
     /// 2. `protection == 0`（`PROT_NONE`）或未知位返回 `EINVAL`（`PROT_NONE` 须走 `SYS_munmap`）；
     /// 3. 静默跳过 `Ledger` 中的未映射空洞，不返回 `ENOMEM`；
     /// 4. 保留 `PROT_EXEC` 于区间簿，宿主 `mprotect` 仍剥离 `PROT_EXEC`。
     ///
-    /// 命中协议页先于权限与空洞校验返回 `EBUSY`。按已有映射顺序提交，
-    /// 后段权限错误保留已成功的前缀，不假称事务回滚。
+    /// 命中协议页先于权限与空洞校验返回 `EBUSY`。
     ///
     /// # Safety
     /// 与 map 的执行/视图同步要求相同。未能确定实际权限时使本地址空间不可用，
@@ -414,17 +418,34 @@ impl AddressSpace {
         for (lo, entry) in entries {
             let seg_start = lo.max(range.start);
             let seg_end = entry.end.min(range.end);
-            if (protection & !entry.protection) != 0 {
-                return Err(io::Error::from_raw_os_error(libc::EACCES).into());
-            }
-            if protection == entry.protection {
+            let effective = entry.protection & protection;
+            if effective == entry.protection {
                 continue;
             }
             let (stub, relative) = self.select(seg_start, seg_end - seg_start)?;
+            let seg_len = (seg_end - seg_start) as usize;
+            if effective == 0 {
+                let mut owner = ManuallyDrop::new(self.slot(stub).take().expect("live owner"));
+                // SAFETY: 遵循地址空间同步契约；与 `unmap_with_suspend` 相同，重置为 `PROT_NONE` 预留。
+                let result = unsafe { owner.reset(relative, seg_len) };
+                self.finish_fixed(stub, relative, seg_len, seg_start..seg_end, owner, result)?;
+                self.ledger
+                    .as_mut()
+                    .expect("restored ledger")
+                    .remove(seg_start..seg_end)
+                    .map_err(Self::ledger_error)?;
+                self.faults
+                    .retain(|page, _| !(seg_start..seg_end).contains(page));
+                self.watched
+                    .retain(|page| !(seg_start..seg_end).contains(page));
+                self.folded_readonly
+                    .retain(|page| !(seg_start..seg_end).contains(page));
+                continue;
+            }
             if let Err(original) = self.slot(stub).as_mut().expect("live owner").protect(
                 relative,
-                (seg_end - seg_start) as usize,
-                Self::native_protection(protection),
+                seg_len,
+                Self::native_protection(effective),
             ) {
                 self.ledger = None;
                 return Err(MappingError::Unusable {
@@ -432,12 +453,17 @@ impl AddressSpace {
                     recovery: io::Error::other("native protection may be partially changed"),
                 });
             }
+            if effective & libc::PROT_WRITE == 0 {
+                self.watched
+                    .retain(|page| !(seg_start..seg_end).contains(page));
+            }
             self.ledger
                 .as_mut()
                 .expect("live ledger")
-                .protect(seg_start..seg_end, protection)
+                .protect(seg_start..seg_end, effective)
                 .map_err(Self::ledger_error)?;
         }
+        self.sync_watched_count();
         Ok(())
     }
 
@@ -449,40 +475,49 @@ impl AddressSpace {
         suspended: bool,
     ) -> Result<(), MappingError> {
         let h_size = self.host_page_size;
-        let mut affected = BTreeSet::new();
-        let mut failed_upgrade = false;
+        let mut affected: BTreeMap<u64, reconcile::PrevHostState> = BTreeMap::new();
         for (lo, entry) in entries {
             let seg_start = lo.max(range.start);
             let seg_end = entry.end.min(range.end);
-            if (protection & !entry.protection) != 0 {
-                failed_upgrade = true;
-                break;
-            }
-            if protection == entry.protection {
+            let effective = entry.protection & protection;
+            if effective == entry.protection {
                 continue;
             }
-            if protection & libc::PROT_WRITE == 0 {
-                self.watched
-                    .retain(|page| !(seg_start..seg_end).contains(page));
-            }
-            self.ledger
-                .as_mut()
-                .expect("live ledger")
-                .protect(seg_start..seg_end, protection)
-                .map_err(Self::ledger_error)?;
             let mut h = self.host_page_floor(seg_start);
             let h_end = self.host_page_ceil(seg_end);
             while h < h_end {
-                affected.insert(h);
+                affected
+                    .entry(h)
+                    .or_insert_with(|| self.prev_host_state_from_ledger(h));
                 h += h_size;
+            }
+            if effective == 0 {
+                self.ledger
+                    .as_mut()
+                    .expect("live ledger")
+                    .remove(seg_start..seg_end)
+                    .map_err(Self::ledger_error)?;
+                self.faults
+                    .retain(|page, _| !(seg_start..seg_end).contains(page));
+                self.watched
+                    .retain(|page| !(seg_start..seg_end).contains(page));
+                self.folded_readonly
+                    .retain(|page| !(seg_start..seg_end).contains(page));
+            } else {
+                if effective & libc::PROT_WRITE == 0 {
+                    self.watched
+                        .retain(|page| !(seg_start..seg_end).contains(page));
+                }
+                self.ledger
+                    .as_mut()
+                    .expect("live ledger")
+                    .protect(seg_start..seg_end, effective)
+                    .map_err(Self::ledger_error)?;
             }
         }
         self.sync_watched_count();
-        for h in affected {
-            self.reconcile_host_page_live(h, suspended)?;
-        }
-        if failed_upgrade {
-            return Err(io::Error::from_raw_os_error(libc::EACCES).into());
+        for (h, prev) in affected {
+            self.reconcile_host_page(h, prev, suspended, false, &[])?;
         }
         Ok(())
     }

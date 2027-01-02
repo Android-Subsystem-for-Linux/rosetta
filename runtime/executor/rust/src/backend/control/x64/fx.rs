@@ -4,7 +4,7 @@ mod environment;
 use super::*;
 
 const IMAGE_BYTES: u16 = 512;
-const MXCSR_MASK: u64 = 0xffbf;
+const MXCSR_MASK: u64 = 0xffff;
 
 impl Compiler {
     pub(in crate::backend) fn x64_fx_state(

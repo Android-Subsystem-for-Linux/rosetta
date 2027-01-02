@@ -78,7 +78,7 @@ flowchart TB
 | 编辑类型 | 处理 |
 |---|---|
 | 改变已有代码 / `edit_requires_pre_suspend` | 暂停全部执行线程 → 提交映射（16 KiB 宿主同步调和宿主页） → 撤下相交产物的原生准入 → 释放已撤销产物 → 恢复执行 |
-| `ProtectIfMapped` 纯降权 | `AddressSpace::protect` 只处理单 PMA 降权：遇到 `Ledger` 空洞静默跳过（不报 `ENOMEM`），拒绝 `prot == 0`（`EINVAL`）与提权（`EACCES`），并保留 `Ledger` 里的逻辑 `PROT_EXEC`；提权与混合权限变更由 Sentry 走 `MapFile` 路径 |
+| `ProtectIfMapped` 交集收窄 | `AddressSpace::protect` 按区间簿已有权限做交集收窄（`effective = entry.protection & prot`），绝不新增原区间缺失的权限位（兼容 gVisor 懒提权后再降权/CoW）：遇到 `Ledger` 空洞或已足够严格的段静默跳过，无交集段（`effective == 0`）解除映射回归 `PROT_NONE` 预留，拒绝 `prot == 0`（`EINVAL`），并保留 `Ledger` 里的逻辑 `PROT_EXEC`；真正提权由 Sentry 缺页或 `MapFile` 路径完成 |
 | 首次映射 `/dev/xta64` 或纯 A64 `needs_atomic_sync` | 按需启用 `atomic_sync`：先通过 `RunControl::suspend()` 排空此前跳过原子同步入口的线程，再提交映射或发布需要串行化的 A64 Soft-MMU 原子产物 |
 | 整窗 `munmap`（空闲归池） | 暂停线程，回收 L1 Arena 物理页与全部跳转表叶（见[L1 Arena 与回收](cache-and-coherence.md#取码l1-arena-与-l2-持久缓存)）；在 16 KiB 宿主上清零平坦 PTE 物理页并重置 `AliasPool`；清空 `x64_features`/`rewritten`/`execution_isa`/`native_code_bitmap`/`deopt_pcs`/`tso_unaligned_pcs`，并触发 `purge_thread_heap` 与 `request_collect()` |
 | 只授予 `EXEC`（非预暂停） | 持 AS 锁直接提交，撤下相交产物的原生准入并推进 `revision`，让新变可读的缺边重新校验 |

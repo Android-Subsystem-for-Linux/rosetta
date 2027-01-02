@@ -4,8 +4,10 @@
 mod atomic;
 mod location;
 mod vector;
+mod x87;
 pub use atomic::{X64AtomicCompletion, X64AtomicKind, X64AtomicOutcome};
 pub use vector::VectorCompletion;
+pub use x87::{X87CacheState, X87Completion};
 
 use crate::{ir::*, source::Isa, state::Frame, target::Target};
 
@@ -120,6 +122,8 @@ pub struct Layout {
     /// 168 字节，而布局是常驻产物元数据的主要部分。
     pub complete_binary: Option<Box<BinaryCompletion>>,
     pub complete_vector: Option<Box<VectorCompletion>>,
+    pub complete_x87: Option<Box<X87Completion>>,
+    pub x87_cache: Option<X87CacheState>,
     pub complete_mmx: Option<MmxCompletion>,
     pub complete_atomic: Option<Box<X64AtomicCompletion>>,
     /// 临时改变宿主浮点环境时，在原始 PC 的冷恢复中还原入口值。
@@ -170,6 +174,12 @@ impl Layout {
             self.complete_operation(native, saved, &mut result)?;
         }
         if let Some(&operation) = self.complete_vector.as_deref() {
+            operation.recover(native, &mut result)?;
+        }
+        if let Some(cache) = self.x87_cache {
+            cache.recover(native, &mut result)?;
+        }
+        if let Some(&operation) = self.complete_x87.as_deref() {
             operation.recover(native, &mut result)?;
         }
         result.pc = match pc {

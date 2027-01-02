@@ -4,7 +4,7 @@ use super::*;
 impl Compiler {
     /// 这些指令的未提交恢复点从 Frame.deferred 取指令开始时的记录
     /// （preserve_deferred 或原子完成记录），因此记录变化后先写回。
-    pub(super) fn x64_publish_deferred(&mut self, operation: &Operation) {
+    pub(in crate::backend) fn x64_publish_deferred(&mut self, operation: &Operation) {
         // 内存 ALU 只有读改写在读取之前改写 x19/x20。
         if !self.x64_deferred_dirty
             || matches!(
@@ -57,7 +57,7 @@ impl Compiler {
     /// 发射时重新设置，NOT/INC/DEC 与内存形式在发射时清空。
     /// Jcc 在已知 NZCV 时只发射条件分支，转移路径的出口代码不在顺序后继上，所以
     /// `jg; jge` 一类的连续判断都读同一 NZCV；未知时它不建立已知标志。
-    pub(super) fn x64_keeps_nzcv(operation: &Operation) -> bool {
+    pub(in crate::backend) fn x64_keeps_nzcv(operation: &Operation) -> bool {
         matches!(
             operation,
             Operation::Binary {
@@ -91,7 +91,7 @@ impl Compiler {
         )
     }
 
-    pub(super) fn x64_keeps_deferred(operation: &Operation) -> bool {
+    pub(in crate::backend) fn x64_keeps_deferred(operation: &Operation) -> bool {
         !matches!(
             operation,
             Operation::Vector(VectorOp::Compare { .. } | VectorOp::Test { .. })

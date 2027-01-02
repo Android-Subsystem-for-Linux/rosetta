@@ -34,8 +34,13 @@ fn a_warm_call_target_loses_execute_on_success_and_partial_mprotect_failure() {
         assert_eq!(syndrome & 0x3f, 0xf);
         assert_eq!(
             fixture.request(libc::SYS_mprotect, [SECOND, PAGE, RX as u64, 0, 0, 0]),
-            -i64::from(libc::EACCES),
-            "ProtectIfMapped rejects permission upgrades"
+            0,
+            "ProtectIfMapped intersects with existing PROT_READ instead of failing"
+        );
+        fixture.native_fetch_fault(
+            &input,
+            libc::SIGSEGV,
+            linux_raw_sys::general::SEGV_ACCERR as i32,
         );
         fixture.map(SECOND, PAGE, RX, 11, 0, false);
         fixture.native_call(&input, 9);

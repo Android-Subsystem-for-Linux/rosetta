@@ -66,7 +66,7 @@ fn saved_image(before: &Frame, wide: bool, mut image: [u8; 512]) -> [u8; 512] {
         }
     }
     put(&mut image, 24, &(before.mxcsr as u32).to_le_bytes());
-    put(&mut image, 28, &0xffbf_u32.to_le_bytes());
+    put(&mut image, 28, &0xffff_u32.to_le_bytes());
     let top = ((before.x87_status >> 27) & 7) as usize;
     for index in 0..8 {
         let value = &before.x87[(top + index) & 7];
@@ -167,7 +167,25 @@ fn fxrstor_restores_both_formats_and_ignores_the_software_tail() {
 #[test]
 fn fxrstor_rejects_reserved_mxcsr_and_fx_rejects_misalignment_atomically() {
     for wide in [false, true] {
-        for bit in [6, 16] {
+        // bit 6（DAZ）在 SSE2/x86-64 上有效（MXCSR_MASK = 0xffff），FXRSTOR 须接受 0x9fc0。
+        {
+            let mut fixture = Fixture::new(CAPACITY);
+            let mut source = input(&fixture);
+            source.mxcsr = 0x9fc0;
+            let image = saved_image(&source, wide, [0; 512]);
+            fixture.write_bytes(SLOT as usize, &image);
+            let bytes = encoding(true, wide);
+            let code = fixture.code(PC, &bytes);
+            let before = input(&fixture);
+            let expected = restored_frame(&before, &image, wide, bytes.len());
+            let mut actual = before;
+            assert_eq!(
+                fixture.execute(&code, &mut actual),
+                Stop::Boundary(ExitKind::Fallthrough)
+            );
+            assert_eq!(actual, expected);
+        }
+        for bit in [16, 31] {
             let mut fixture = Fixture::new(CAPACITY);
             let source = input(&fixture);
             let mut image = saved_image(&source, wide, [0; 512]);

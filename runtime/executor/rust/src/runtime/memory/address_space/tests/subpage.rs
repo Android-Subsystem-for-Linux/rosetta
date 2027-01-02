@@ -538,3 +538,74 @@ fn pinned_protocol_subpage_unmap_returns_ebusy_before_stub_alignment_einval() {
     let unmap_unpinned = unsafe { space.unmap(SIM_STUB + H16K, PAGE) }.unwrap_err();
     assert_eq!(unmap_unpinned.original().raw_os_error(), Some(libc::EINVAL));
 }
+
+#[test]
+fn subpage_protect_narrows_by_intersection_and_unmaps_disjoint() {
+    let _exec = ExecutionThread::new().unwrap();
+    let mut space = sim_space(Arc::new(Table::default()), 32, 32);
+    let rx = libc::PROT_READ | libc::PROT_EXEC;
+    let rwx = RW | libc::PROT_EXEC;
+
+    // 1. Uniform RW 整页收到 ProtectIfMapped(RX)（模拟 RW -> RWX 懒提权后再 RWX -> RX）：
+    //    必须原地收窄为只读 Uniform（不授予 EXEC、不报 EACCES），数据保持完好。
+    Fixture::anonymous(&mut space, 0, H16K, RW);
+    Fixture::store(translate(&space, 0), 0x3a);
+    unsafe { space.protect(0, H16K, rx) }.unwrap();
+    assert_eq!(
+        Fixture::permissions(space.window_base().unwrap()).as_deref(),
+        Some("r--p")
+    );
+    assert_eq!(
+        space.mapping(0).unwrap().unwrap().protection,
+        libc::PROT_READ
+    );
+    assert_eq!(Fixture::byte(translate(&space, 0)), 0x3a);
+
+    // 2. 混合 M2 宿主页含 [RWX, RW, X, <hole>]：按 RW 收窄后 RWX->RW、RW 保持、X 无交集解除映射。
+    Fixture::anonymous(&mut space, H16K, PAGE, rwx);
+    Fixture::anonymous(&mut space, H16K + PAGE, PAGE, RW);
+    Fixture::anonymous(&mut space, H16K + 2 * PAGE, PAGE, libc::PROT_EXEC);
+    Fixture::store(translate(&space, H16K), 0x71);
+    Fixture::store(translate(&space, H16K + PAGE), 0x82);
+    unsafe { space.protect(H16K, H16K, RW) }.unwrap();
+    assert_eq!(space.mapping(H16K).unwrap().unwrap().protection, RW);
+    assert_eq!(space.mapping(H16K + PAGE).unwrap().unwrap().protection, RW);
+    assert!(space.mapping(H16K + 2 * PAGE).unwrap().is_none());
+    assert_eq!(space.pte_for(H16K + 2 * PAGE).unwrap(), 0);
+    assert_eq!(Fixture::byte(translate(&space, H16K)), 0x71);
+    assert_eq!(Fixture::byte(translate(&space, H16K + PAGE)), 0x82);
+
+    // 3. Uniform -> Empty：整张 16 KiB 为纯写页，按 RX 收窄后全 4 子页交集为空，主窗口须重置为 PROT_NONE。
+    Fixture::anonymous(&mut space, 2 * H16K, H16K, libc::PROT_WRITE);
+    unsafe { space.protect(2 * H16K, H16K, rx) }.unwrap();
+    assert_eq!(
+        Fixture::permissions(space.window_base().unwrap() + 2 * H16K).as_deref(),
+        Some("---p")
+    );
+    for idx in 0..4u64 {
+        assert!(space.mapping(2 * H16K + idx * PAGE).unwrap().is_none());
+        assert_eq!(space.pte_for(2 * H16K + idx * PAGE).unwrap(), 0);
+    }
+
+    // 4. Uniform -> M2：整张 16 KiB 为纯写页，仅子页 0 按 RX 收窄（交集为空解除映射），
+    //    主窗口须退为 PROT_NONE 且存活兄弟子页 1..3 保持数据完好。
+    Fixture::anonymous(&mut space, 3 * H16K, H16K, libc::PROT_WRITE);
+    for idx in 0..4u64 {
+        Fixture::store(translate(&space, 3 * H16K + idx * PAGE), (0xc0 + idx) as u8);
+    }
+    unsafe { space.protect(3 * H16K, PAGE, rx) }.unwrap();
+    assert_eq!(
+        Fixture::permissions(space.window_base().unwrap() + 3 * H16K).as_deref(),
+        Some("---p")
+    );
+    assert!(space.mapping(3 * H16K).unwrap().is_none());
+    assert_eq!(space.pte_for(3 * H16K).unwrap(), 0);
+    for idx in 1..4u64 {
+        let addr = 3 * H16K + idx * PAGE;
+        assert_eq!(
+            space.mapping(addr).unwrap().unwrap().protection,
+            libc::PROT_WRITE
+        );
+        assert_eq!(Fixture::byte(translate(&space, addr)), (0xc0 + idx) as u8);
+    }
+}

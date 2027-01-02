@@ -125,7 +125,7 @@ fn mxcsr_memory_access_roundtrips_and_rejects_reserved_bits_atomically() {
     assert_eq!(&memory[..4], &(before.mxcsr as u32).to_le_bytes());
     assert_eq!(&memory[4..], &[0xcc; 4]);
 
-    let value = 0x9f80_u32;
+    let value = 0x9fc0_u32;
     fixture.write_bytes(SLOT as usize, &value.to_le_bytes());
     let load = fixture.code(PC, &[0x0f, 0xae, 0x13]);
     let mut actual = before.clone();
@@ -138,7 +138,7 @@ fn mxcsr_memory_access_roundtrips_and_rejects_reserved_bits_atomically() {
     expected.fpcr = Fixture::mxcsr_fpcr(before.fpcr, expected.mxcsr);
     assert_eq!(actual, expected);
 
-    for bit in [6, 16, 31] {
+    for bit in [16, 31] {
         let value = before.mxcsr as u32 | (1 << bit);
         fixture.write_bytes(SLOT as usize, &value.to_le_bytes());
         let mut actual = before.clone();

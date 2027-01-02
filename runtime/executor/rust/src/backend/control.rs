@@ -10,7 +10,7 @@ pub(super) use calls::ReturnLabels;
 pub(super) use condition::DeferredCondition;
 pub(super) use native::{ColdExit, ExitTarget, NativeLabels, PendingTransfer, SlotLabels};
 pub(super) use range::{BranchLayout, BranchSite};
-pub(super) use x64::AtomicResume;
+pub(super) use x64::{AtomicResume, X87Fallback, X87SlowRun};
 
 use super::{CompileError, Compiler};
 use crate::{

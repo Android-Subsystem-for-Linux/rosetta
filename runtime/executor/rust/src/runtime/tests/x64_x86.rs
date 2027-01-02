@@ -4,6 +4,7 @@ use super::x64_fixture::Fixture;
 use super::*;
 
 mod segments;
+mod shadows;
 
 const PC: u64 = 0x2000;
 const STACK: u64 = 0x8000;

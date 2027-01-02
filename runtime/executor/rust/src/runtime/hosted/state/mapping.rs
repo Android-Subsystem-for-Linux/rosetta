@@ -16,7 +16,7 @@ impl State {
         }
         let mut space = self.space.lock().expect("hosted address space poisoned");
         let range = args[0]..args[0].saturating_add(args[1]);
-        let grants_exec = number != libc::SYS_munmap && args[2] & libc::PROT_EXEC as u64 != 0;
+        let grants_exec = number == libc::SYS_mmap && args[2] & libc::PROT_EXEC as u64 != 0;
         // 上游 Release 归还空闲 executor 前会 unmap 整段 guest 窗口；借此主动清空 L1 代码区
         // 并把物理页和 mimalloc 堆归还内核，保留已预热的进程与共享 L2 持久缓存。
         let full_guest_unmap =

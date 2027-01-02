@@ -129,6 +129,20 @@ impl Compiler {
             {
                 self.emit_x64_fast_forward_guard(instruction.pc, fast_forwards[found].1);
             }
+            if fused_until.is_none()
+                && self.recovery_base_id == 0
+                && let Some(end) = self.try_emit_x87_cached_run(
+                    instructions,
+                    position,
+                    dead_flags,
+                    fused_flags,
+                    fast_forwards,
+                )?
+            {
+                skip = end - position - 1;
+                next_pc = instructions[end - 1].next_pc_for(self.isa);
+                continue;
+            }
             self.shadow_load(position);
             if self.isa == Isa::A64
                 && let Some(plt) = Self::a64_plt(instructions, position)
@@ -269,6 +283,116 @@ impl Compiler {
             self.exit(ExitKind::Fallthrough, Value::Immediate(pc), 0)?;
         }
         Ok(())
+    }
+
+    pub(super) fn emit_x86_guarded_shadow_bodies(
+        &mut self,
+        instructions: &[Instruction],
+        entry_pc: u64,
+        targets: &BTreeSet<u64>,
+        dead_flags: &[bool],
+        fused_flags: &[Option<usize>],
+        fast_forwards: &[(usize, u64)],
+    ) -> Result<(), CompileError> {
+        let slow_labels: Labels = targets
+            .iter()
+            .copied()
+            .chain(self.shadows.guarded_pcs(instructions))
+            .map(|pc| (pc, self.code.new_dynamic_label()))
+            .collect();
+        let entry_recovery = (self.recovery_base.clone(), self.recovery_base_id);
+        self.x86_slow_labels = slow_labels.clone();
+        let fast_next = self.emit_instructions(
+            instructions,
+            entry_pc,
+            dead_flags,
+            fused_flags,
+            fast_forwards,
+        )?;
+        self.emit_block_fallthrough(instructions, fast_next)?;
+        self.finish_x87_slow_runs(instructions, dead_flags)?;
+
+        let fast_shadows = std::mem::take(&mut self.shadows);
+        self.x86_slow_labels.clear();
+        self.x87_cache_enabled = false;
+        self.reset_slow_body(slow_labels, entry_recovery, entry_pc);
+        let slow_next = self.emit_instructions(
+            instructions,
+            entry_pc,
+            dead_flags,
+            fused_flags,
+            fast_forwards,
+        )?;
+        self.emit_block_fallthrough(instructions, slow_next)?;
+        self.x87_cache_enabled = true;
+        self.shadows = fast_shadows;
+        Ok(())
+    }
+
+    pub(super) fn emit_soft_mmu_split_bodies(
+        &mut self,
+        instructions: &[Instruction],
+        entry_pc: u64,
+        targets: &BTreeSet<u64>,
+        dead_flags: &[bool],
+        fused_flags: &[Option<usize>],
+        fast_forwards: &[(usize, u64)],
+        fast_path: &memory::SoftMmuFastPath,
+    ) -> Result<(), CompileError> {
+        let slow_entry = self.code.new_dynamic_label();
+        let slow_labels: Labels = targets
+            .iter()
+            .map(|&pc| (pc, self.code.new_dynamic_label()))
+            .collect();
+        self.emit_soft_mmu_entry_guard(entry_pc, fast_path, slow_entry)?;
+        let entry_recovery = (self.recovery_base.clone(), self.recovery_base_id);
+
+        self.soft_mmu.enter_fast_body(fast_path);
+        let fast_next = self.emit_instructions(
+            instructions,
+            entry_pc,
+            dead_flags,
+            fused_flags,
+            fast_forwards,
+        )?;
+        self.emit_block_fallthrough(instructions, fast_next)?;
+        self.finish_x87_slow_runs(instructions, dead_flags)?;
+
+        self.soft_mmu.enter_slow_body();
+        self.reset_slow_body(slow_labels, entry_recovery, entry_pc);
+        self.code.dynamic_label(slow_entry);
+        let slow_next = self.emit_instructions(
+            instructions,
+            entry_pc,
+            dead_flags,
+            fused_flags,
+            fast_forwards,
+        )?;
+        self.emit_block_fallthrough(instructions, slow_next)?;
+        self.finish_x87_slow_runs(instructions, dead_flags)?;
+        Ok(())
+    }
+
+    fn reset_slow_body(
+        &mut self,
+        slow_labels: Labels,
+        entry_recovery: (Layout, u32),
+        entry_pc: u64,
+    ) {
+        self.labels = slow_labels;
+        self.recovery_base = entry_recovery.0;
+        self.recovery_base_id = entry_recovery.1;
+        self.known_flags = None;
+        self.known_plain_rotate = false;
+        self.known_shift = None;
+        self.known_preserved_carry = false;
+        self.x64_deferred_dirty = true;
+        self.x64_flags_dead = false;
+        self.a64_reuse_base = None;
+        self.a64_mapped_base = None;
+        self.mmx_pc = None;
+        self.vector_state = vector::upper::VectorState::default();
+        self.checkpoint(Pc::Guest(entry_pc), 0, false);
     }
 
     pub(super) fn emit_block_fallthrough(

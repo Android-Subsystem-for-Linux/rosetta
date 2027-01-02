@@ -1,4 +1,4 @@
-//! 基址影子的 IR 级读写与控制流分析（同时支持 A64 与 x64）。
+//! 基址影子的 IR 级读写与控制流分析（支持 A64、x64 与 32 位 x86）。
 mod clobbers;
 
 pub(super) use clobbers::{CLOBBER_X25, CLOBBER_X26, x64_scratch_clobbers};
@@ -8,6 +8,9 @@ use crate::{ir::*, source::Isa};
 use std::collections::HashMap;
 
 pub(super) type Index = HashMap<u64, usize, foldhash::fast::FixedState>;
+
+/// 32 位 `Isa::X86` 受守卫有位移影子的位移绝对值上限（±4096 守卫窗内预留 32 字节供宽访存不越界）。
+pub(super) const X86_SHADOW_MAX_DISP: i64 = 4064;
 
 /// 区域内向后的转移界出一个循环；嵌套越深权重越大。
 pub(super) fn weights(successors: &[[Option<usize>; 2]]) -> Vec<i64> {
@@ -72,22 +75,53 @@ pub(super) fn successors(
     [target, next]
 }
 
-/// 返回该地址基址对应的硬件 GPR 号（无 32 位截断与段基址）。
-pub(super) fn candidate(isa: Isa, address: &Address, aliases: &Aliases) -> Option<u8> {
-    if address.address_width != AddressWidth::Bits64 || address.segment.is_some() {
+/// 返回 `(基址硬件 GPR 号, 是否为 32 位非零位移)`。
+/// `Isa::X86` 仅放行无段覆盖、无 SIB 索引的 32 位地址，且位移在 `[-X86_SHADOW_MAX_DISP, X86_SHADOW_MAX_DISP]` 内。
+pub(super) fn candidate(isa: Isa, address: &Address, aliases: &Aliases) -> Option<(u8, bool)> {
+    if address.segment.is_some() {
         return None;
     }
     let Value::Register(register) = address.base else {
         return None;
     };
     match isa {
-        Isa::X64 => match register {
-            Register::Gpr(base) if base < 16 => Some(base),
+        Isa::X64 if address.address_width == AddressWidth::Bits64 => match register {
+            Register::Gpr(base) if base < 16 => Some((base, false)),
             _ => None,
         },
-        Isa::X86 => None,
-        Isa::A64 => aliases.hardware_gpr(register),
+        Isa::X86
+            if address.address_width == AddressWidth::Bits32
+                && address.index.is_none()
+                && (-X86_SHADOW_MAX_DISP..=X86_SHADOW_MAX_DISP).contains(&address.displacement) =>
+        {
+            match register {
+                Register::Gpr(base) if base < 8 => Some((base, address.displacement != 0)),
+                _ => None,
+            }
+        }
+        Isa::A64 if address.address_width == AddressWidth::Bits64 => {
+            aliases.hardware_gpr(register).map(|hw| (hw, false))
+        }
+        _ => None,
     }
+}
+
+/// 区域含会占用 `x29`/`x30` 暂存的 32 位旧指令（`POPA/POPAD`、16 位串操作）时禁用 `Isa::X86` 影子。
+pub(super) fn x86_disqualifies_shadows(instructions: &[Instruction]) -> bool {
+    instructions.iter().any(|i| {
+        matches!(
+            i.operation,
+            Operation::X86(X86Operation::PopAll { .. })
+                | Operation::X64String {
+                    address_width: AddressWidth::Bits16,
+                    ..
+                }
+                | Operation::X64CompareString {
+                    address_width: AddressWidth::Bits16,
+                    ..
+                }
+        )
+    })
 }
 
 fn register_bit(isa: Isa, register: Register, aliases: &Aliases) -> u32 {
@@ -104,14 +138,38 @@ fn register_bit(isa: Isa, register: Register, aliases: &Aliases) -> u32 {
     }
 }
 
-/// 用影子能省掉窗口加法的基址硬件寄存器位图。`[X27, Xhw]` 已是一条指令的
-/// 普通载入/存储不计；成对访存无寄存器偏移形式，位移 0 同样受益。
-pub(super) fn uses(isa: Isa, operation: &Operation, aliases: &Aliases) -> u32 {
-    let memory_base = |operand: &Operand| match operand {
-        Operand::Memory(address) => candidate(isa, address, aliases).map_or(0, |b| 1u32 << b),
-        Operand::Value(_) => 0,
-    };
+/// 返回 `(总使用基址位图, 32 位非零位移使用位图)`。`[X27, Xhw]` 已是一条指令的
+/// 普通载入/存储不计；有序 TSO 下的 `Isa::X86` 零位移访存仍省一条 `ADD X16, X27, Wbase, UXTW`。
+pub(super) fn uses(
+    isa: Isa,
+    operation: &Operation,
+    aliases: &Aliases,
+    allow_x86_displaced: bool,
+    x86_ordered: bool,
+) -> (u32, u32) {
     let mut bases = 0u32;
+    let mut displaced = 0u32;
+    let mut record = |address: &Address, need_disp_or_index: bool| {
+        let Some((base, is_disp)) = candidate(isa, address, aliases) else {
+            return;
+        };
+        if is_disp && !allow_x86_displaced {
+            return;
+        }
+        if need_disp_or_index && address.displacement == 0 && address.index.is_none() {
+            return;
+        }
+        let bit = 1u32 << base;
+        bases |= bit;
+        if is_disp {
+            displaced |= bit;
+        }
+    };
+    let mut record_op = |operand: &Operand| {
+        if let Operand::Memory(address) = operand {
+            record(address, false);
+        }
+    };
     match operation {
         Operation::Load {
             address: MemoryAddress::Offset(address),
@@ -120,14 +178,8 @@ pub(super) fn uses(isa: Isa, operation: &Operation, aliases: &Aliases) -> u32 {
         | Operation::Store {
             address: MemoryAddress::Offset(address),
             ..
-        }
-        | Operation::Prefetch { address, .. } => {
-            if let Some(base) = candidate(isa, address, aliases)
-                && (address.displacement != 0 || address.index.is_some())
-            {
-                bases |= 1 << base;
-            }
-        }
+        } => record(address, !(isa == Isa::X86 && x86_ordered)),
+        Operation::Prefetch { address, .. } => record(address, true),
         Operation::LoadPair {
             address: MemoryAddress::Offset(address),
             width,
@@ -139,26 +191,20 @@ pub(super) fn uses(isa: Isa, operation: &Operation, aliases: &Aliases) -> u32 {
             ..
         } => {
             let scale = i64::from(width.bits() / 8);
-            if let Some(base) = candidate(isa, address, aliases)
-                && address.index.is_none()
+            if address.index.is_none()
                 && address.displacement % scale == 0
                 && (-64..=63).contains(&(address.displacement / scale))
             {
-                bases |= 1 << base;
+                record(address, false);
             }
         }
         Operation::SimdMemory {
             address: MemoryAddress::Offset(address),
             ..
-        } => {
-            if let Some(base) = candidate(isa, address, aliases)
-                && (isa == Isa::X64 || address.displacement != 0 || address.index.is_some())
-            {
-                bases |= 1 << base;
-            }
-        }
+        } => record(address, isa != Isa::X64),
         Operation::Binary { left, right, .. } | Operation::X64Multiply { left, right, .. } => {
-            bases = memory_base(left) | memory_base(right);
+            record_op(left);
+            record_op(right);
         }
         Operation::X64Shift {
             destination: operand,
@@ -185,21 +231,52 @@ pub(super) fn uses(isa: Isa, operation: &Operation, aliases: &Aliases) -> u32 {
         | Operation::X64Cmov {
             source: operand, ..
         }
-        | Operation::X64Jump { target: operand } => bases = memory_base(operand),
+        | Operation::X64Jump { target: operand }
+        | Operation::X64Call { target: operand }
+        | Operation::X64Push {
+            source: operand, ..
+        } => record_op(operand),
         Operation::Vector(vector)
         | Operation::Vex {
             operation: vector, ..
         } => {
             if let Some(address) = vector_address(vector) {
-                bases = memory_base(&Operand::Memory(address));
+                record(&address, false);
             }
         }
         Operation::VexMemory { address, .. } | Operation::X64Clflush { address } => {
-            bases = memory_base(&Operand::Memory(*address));
+            record(address, false);
+        }
+        Operation::X87(op) => {
+            if let Some(address) = x87_address(op) {
+                record(&address, false);
+            }
         }
         _ => {}
     }
-    bases
+    (bases, displaced)
+}
+
+fn x87_address(op: &X87Operation) -> Option<Address> {
+    match *op {
+        X87Operation::Load {
+            source: X87Source::Memory { address, .. } | X87Source::IntegerMemory { address, .. },
+        }
+        | X87Operation::Store {
+            destination: X87Destination::Memory { address, .. },
+            ..
+        }
+        | X87Operation::StoreInteger { address, .. }
+        | X87Operation::Compare {
+            other: X87Source::Memory { address, .. } | X87Source::IntegerMemory { address, .. },
+            ..
+        }
+        | X87Operation::Binary {
+            source: X87Source::Memory { address, .. } | X87Source::IntegerMemory { address, .. },
+            ..
+        } => Some(address),
+        _ => None,
+    }
 }
 
 fn vector_address(vector: &VectorOp) -> Option<Address> {

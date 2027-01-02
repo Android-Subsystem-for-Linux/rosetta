@@ -87,7 +87,7 @@ impl AddressSpace {
         )
     }
 
-    /// 供未增删 `Ledger` 映射范围的路径（`protect`、`watch`）协调宿主页。
+    /// 供未增删 `Ledger` 映射范围的 `watch` 路径协调宿主页。
     pub(super) fn reconcile_host_page_live(
         &mut self,
         host_page: u64,

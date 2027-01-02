@@ -5,6 +5,9 @@ use crate::ir::*;
 use dynasm::dynasm;
 use dynasmrt::DynasmApi;
 
+const ADD_IMM32: u32 = 0x1100_0000;
+const SUB_IMM32: u32 = 0x5100_0000;
+const ADD_SHIFTED_REG32: u32 = 0x0b00_0000;
 const ADD_IMM64: u32 = 0x9100_0000;
 const SUB_IMM64: u32 = 0xd100_0000;
 const ADD_SHIFTED_REG64: u32 = 0x8b00_0000;
@@ -31,7 +34,7 @@ const fn extend_encoding(extend: Extend) -> u32 {
     }
 }
 
-/// `ADD/SUB Xd, Xn, #imm12{, LSL #12}`。
+/// `ADD/SUB Xd/Wd, Xn/Wn, #imm12{, LSL #12}`。
 pub(super) const fn add_sub_imm(
     subtract: bool,
     rd: u32,
@@ -44,9 +47,19 @@ pub(super) const fn add_sub_imm(
     opcode | shift | (imm12 << 10) | (rn << 5) | rd
 }
 
+const fn add_sub_imm32(subtract: bool, rd: u32, rn: u32, imm12: u32, shift12: bool) -> u32 {
+    let opcode = if subtract { SUB_IMM32 } else { ADD_IMM32 };
+    let shift = if shift12 { 1 << 22 } else { 0 };
+    opcode | shift | (imm12 << 10) | (rn << 5) | rd
+}
+
 /// `ADD Xd, Xn, Xm`（无移位）。
 pub(super) const fn add_reg(rd: u32, rn: u32, rm: u32) -> u32 {
     ADD_SHIFTED_REG64 | (rm << 16) | (rn << 5) | rd
+}
+
+const fn add_shifted_reg32(rd: u32, rn: u32, rm: u32, shift: u32) -> u32 {
+    ADD_SHIFTED_REG32 | (rm << 16) | (shift << 10) | (rn << 5) | rd
 }
 
 /// `ADD Xd, Xn, Wm/Xm, <extend> {#shift}`。
@@ -130,6 +143,24 @@ impl Compiler {
         self.effective_address(address, base, false, result)
     }
 
+    /// x16 = shadow + guest 位移（及可选 64 位索引）：`shadow` 已含 64 位窗口基址，按 64 位
+    /// 累加避免对 `Isa::X86` 截断高 32 位。
+    pub(in crate::backend) fn shadow_address(
+        &mut self,
+        address: Address,
+        shadow: u8,
+    ) -> Result<(), CompileError> {
+        self.effective_address(
+            Address {
+                address_width: AddressWidth::Bits64,
+                ..address
+            },
+            shadow,
+            false,
+            16,
+        )
+    }
+
     /// x16 = B + guest 有效地址：窗口加法并入最后一步，`[Xn]` 与 32 位截断各省一条。
     pub(in crate::backend) fn host_address(
         &mut self,
@@ -151,6 +182,12 @@ impl Compiler {
         {
             self.rebase_safe = false;
         }
+        // 无段覆盖、不叠加窗口基址的 32 位地址直接用 32 位 ADD/SUB 写回 result，
+        // 硬件自动按 2^32 回绕并清零高 32 位，省掉尾部的 `mov W(result), w16`。
+        let direct32 = address.address_width == AddressWidth::Bits32
+            && !window
+            && address.segment.is_none()
+            && address.index.is_none_or(|idx| idx.extend == Extend::Lsl);
         // 各步骤写 x16；最后一步留在 last，结束时把 Rd 换成 result 再发射。其余直接
         // 发射的代码之前先送出 last，保持原顺序。
         let mut last: Option<u32> = None;
@@ -173,13 +210,17 @@ impl Compiler {
             }
             let register = self.read(Value::Register(index.register), 17)?;
             // ADD (extended register) 也覆盖 X64 的 LSL；不修改 NZCV。
-            last = Some(add_extended_reg(
-                16,
-                source,
-                u32::from(register),
-                index.extend,
-                u32::from(index.shift),
-            ));
+            last = Some(if direct32 {
+                add_shifted_reg32(16, source, u32::from(register), u32::from(index.shift))
+            } else {
+                add_extended_reg(
+                    16,
+                    source,
+                    u32::from(register),
+                    index.extend,
+                    u32::from(index.shift),
+                )
+            });
             source = 16;
         }
         if address.displacement != 0 {
@@ -190,16 +231,33 @@ impl Compiler {
                 for (shift12, part) in [(true, amount >> 12), (false, amount & 0xfff)] {
                     if part != 0 {
                         flush(self, &mut last);
-                        last = Some(add_sub_imm(subtract, 16, source, part as u32, shift12));
+                        last = Some(if direct32 {
+                            add_sub_imm32(subtract, 16, source, part as u32, shift12)
+                        } else {
+                            add_sub_imm(subtract, 16, source, part as u32, shift12)
+                        });
                         source = 16;
                     }
                 }
             } else {
                 flush(self, &mut last);
                 self.constant(17, address.displacement as u64);
-                last = Some(add_reg(16, source, 17));
+                last = Some(if direct32 {
+                    add_shifted_reg32(16, source, 17, 0)
+                } else {
+                    add_reg(16, source, 17)
+                });
                 source = 16;
             }
+        }
+        if direct32 {
+            let result = u32::from(result);
+            if let Some(word) = last.take() {
+                self.code.push_u32(with_rd(word, result));
+            } else {
+                dynasm!(self.code; .arch aarch64; mov W(result as u8), W(source as u8));
+            }
+            return Ok(());
         }
         // 剩余的截断、段基址与窗口加法。
         // Isa::X86 保护模式 32 位线性地址必须先对 `(seg_base + ea) mod 2^32` 回绕再加窗口基址 X27。

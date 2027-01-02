@@ -83,7 +83,7 @@ impl Shadows {
                 return false;
             }
             for (k, base, register) in self.pairs() {
-                if words[position] == Self::load_word(base, register) {
+                if words[position] == Self::load_word(self.isa, base, register) {
                     valid |= 1 << k;
                 } else if effect.writes & (1 << base | 1 << register) != 0 {
                     valid &= !(1 << k);

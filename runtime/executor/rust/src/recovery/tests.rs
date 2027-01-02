@@ -454,6 +454,136 @@ fn complete_mmx_sets_architectural_ffff_exponent_bytes() {
 }
 
 #[test]
+fn complete_x87_recovers_write_swap_and_flags_and_status() {
+    let mut fixture = Fixture::new(Isa::X64);
+    fixture.native.gpr[26] = 5;
+    fixture.native.gpr[23] = 0xc000_0000_0000_0000;
+    fixture.native.gpr[24] = 0x3fff;
+    fixture.native.gpr[25] = 0x023f | (5 << 27) | (0xf3ff_u64 << 32);
+    let write_layout = Layout {
+        complete_x87: Some(Box::new(X87Completion::WriteSlot {
+            slot_reg: 26,
+            sig_reg: 23,
+            exp_reg: 24,
+            status_reg: 25,
+        })),
+        ..Layout::default()
+    };
+    let recovered = fixture.recover(&write_layout).unwrap();
+    assert_eq!(recovered.x87_status, fixture.native.gpr[25]);
+    assert_eq!(
+        &recovered.x87[5][..10],
+        &[0, 0, 0, 0, 0, 0, 0, 0xc0, 0xff, 0x3f]
+    );
+    assert_eq!(&recovered.x87[5][10..], &[0; 6]);
+
+    fixture.native.gpr[23] = 1;
+    fixture.native.gpr[24] = 4;
+    fixture.native.q[17] = [0x11; 16];
+    fixture.native.q[18] = [0x22; 16];
+    let swap_layout = Layout {
+        complete_x87: Some(Box::new(X87Completion::SwapSlots {
+            slot0_reg: 23,
+            slot1_reg: 24,
+            status_reg: 25,
+        })),
+        ..Layout::default()
+    };
+    let recovered = fixture.recover(&swap_layout).unwrap();
+    assert_eq!(recovered.x87[1], [0x22; 16]);
+    assert_eq!(recovered.x87[4], [0x11; 16]);
+
+    fixture.native.gpr[24] = 0x246;
+    let flags_layout = Layout {
+        preserve_deferred: true,
+        complete_x87: Some(Box::new(X87Completion::FlagsAndStatus {
+            flags_reg: 24,
+            status_reg: Some(25),
+        })),
+        ..Layout::default()
+    };
+    let recovered = fixture.recover(&flags_layout).unwrap();
+    assert_eq!(recovered.flags, 0x246);
+    assert_eq!(recovered.deferred, [0; 4]);
+    assert_eq!(recovered.x87_status, fixture.native.gpr[25]);
+}
+
+#[test]
+fn x87_cache_state_recovers_dirty_normal_zero_subnormal_inf_nan_and_popped() {
+    let mut fixture = Fixture::new(Isa::X86);
+    fixture.native.gpr[22] = 0;
+    // 入口 TOP=3，槽 3(r=0)/4(r=1) 原为非空；r=0 弹栈变 EMPTY，r=1 写 -0.0，
+    // r=2 写 1.5，r=3 写 f64 最小次正规 2^-1074，r=4 写 +Inf，r=5 写 sNaN(静默为 QNaN)。
+    fixture.saved.x87_status = 0x027f | (1u64 << 25) | (3u64 << 27) | (0xfc3f_u64 << 32);
+    let vals: [(usize, u64); 5] = [
+        (20, (-0.0_f64).to_bits()),
+        (21, 1.5_f64.to_bits()),
+        (22, 1u64), // 2^-1074 subnormal
+        (23, f64::INFINITY.to_bits()),
+        (24, 0x7ff0_0000_0000_0001_u64), // sNaN -> QNaN
+    ];
+    for (q_idx, bits) in vals {
+        fixture.native.q[q_idx][..8].copy_from_slice(&bits.to_le_bytes());
+    }
+    let layout = Layout {
+        x87_cache: Some(X87CacheState {
+            push_delta: 4, // new_top = (3 - 4) mod 8 = 7
+            empty_mask: 1 << 0,
+            clear_c1: true,
+            dirty_regs: (1 << 4) | (2 << 8) | (3 << 12) | (4 << 16) | (5 << 20),
+        }),
+        ..Layout::default()
+    };
+    let recovered = fixture.recover(&layout).unwrap();
+    assert_eq!((recovered.x87_status >> 27) & 7, 7);
+    assert_eq!(recovered.x87_status & (1 << 25), 0);
+    // r=0 -> phys 3: EMPTY(3)
+    assert_eq!((recovered.x87_status >> (32 + 3 * 2)) & 3, 3);
+    // r=1 -> phys 4: -0.0, TAG_ZERO(1)
+    assert_eq!((recovered.x87_status >> (32 + 4 * 2)) & 3, 1);
+    assert_eq!(
+        &recovered.x87[4][..10],
+        &[0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x80]
+    );
+    // r=2 -> phys 5: 1.5, TAG_VALID(0)
+    assert_eq!((recovered.x87_status >> (32 + 5 * 2)) & 3, 0);
+    assert_eq!(
+        &recovered.x87[5][..10],
+        &[0, 0, 0, 0, 0, 0, 0, 0xc0, 0xff, 0x3f]
+    );
+    // r=3 -> phys 6: 2^-1074 -> sig=1<<63, exp=15309=0x3bcd, TAG_VALID(0)
+    assert_eq!((recovered.x87_status >> (32 + 6 * 2)) & 3, 0);
+    assert_eq!(
+        u64::from_le_bytes(recovered.x87[6][..8].try_into().unwrap()),
+        1u64 << 63
+    );
+    assert_eq!(
+        u16::from_le_bytes([recovered.x87[6][8], recovered.x87[6][9]]),
+        15309
+    );
+    // r=4 -> phys 7: +Inf, TAG_SPECIAL(2)
+    assert_eq!((recovered.x87_status >> (32 + 7 * 2)) & 3, 2);
+    assert_eq!(
+        u64::from_le_bytes(recovered.x87[7][..8].try_into().unwrap()),
+        1u64 << 63
+    );
+    assert_eq!(
+        u16::from_le_bytes([recovered.x87[7][8], recovered.x87[7][9]]),
+        0x7fff
+    );
+    // r=5 -> phys 0: QNaN (bit 62 set), TAG_SPECIAL(2)
+    assert_eq!((recovered.x87_status >> 32) & 3, 2);
+    assert_eq!(
+        u64::from_le_bytes(recovered.x87[0][..8].try_into().unwrap()),
+        (1u64 << 63) | (1u64 << 62) | (1u64 << 11)
+    );
+    assert_eq!(
+        u16::from_le_bytes([recovered.x87[0][8], recovered.x87[0][9]]),
+        0x7fff
+    );
+}
+
+#[test]
 fn displaced_sp_recovers_a64_guest_sp_and_rejects_x86_family() {
     let mut fixture = Fixture::new(Isa::A64);
     fixture.saved.window_base = 0x0001_0000_0000;

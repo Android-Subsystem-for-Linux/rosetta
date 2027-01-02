@@ -153,6 +153,8 @@ pub struct Compiler {
     sp_faults: Vec<(DynamicLabel, u64, u8)>,
     x64_faults: Vec<(DynamicLabel, u64, u8, ExitKind, u32)>,
     x87_fault_dispatches: Vec<(DynamicLabel, u64, u8, u32)>,
+    x87_fallbacks: Vec<control::X87Fallback>,
+    x87_slow_runs: Vec<control::X87SlowRun>,
     /// 出口的查表与未命中路径，放到产物末尾：入口标签、出口内的恢复点、目标、
     /// 待提交的转移、出口类型与长度。
     cold_exits: Vec<control::ColdExit>,
@@ -173,6 +175,10 @@ pub struct Compiler {
     /// 来源附带的编译期 guest 数据，见 [`crate::source::Reads`]。
     reads: crate::source::Reads,
     shadows: shadow::Shadows,
+    /// `Isa::X86` 受守卫有位移影子的无影子慢路径标签（PC -> 慢路径指令起点）。
+    x86_slow_labels: Labels,
+    /// 启用块内 x87 `d20..d27` 缓存；无影子慢路径体关闭以避免冷路径膨胀。
+    x87_cache_enabled: bool,
     /// 本条指令进入前 x16 缓存的 A64 映射基址（`x16 == B + Xn`，仅限普通非保留非别名 GPR）。
     a64_reuse_base: Option<u8>,
     /// 本条指令结束后仍保留在 x16 的 A64 映射基址，供下一条顺序指令消费。
@@ -289,6 +295,9 @@ impl Compiler {
             }
             if layout.x64_flags.is_none() {
                 layout.x64_flags = self.recovery_base.x64_flags.clone();
+            }
+            if layout.x87_cache.is_none() {
+                layout.x87_cache = self.recovery_base.x87_cache;
             }
         }
         self.raw_layout(layout)

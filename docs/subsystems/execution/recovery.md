@@ -24,7 +24,7 @@ flowchart TB
 |---|---|
 | 整数访存读取成功 | 整数二元 ALU 与 `CMOV` 直接拿已经读出的捕获值算出结果，不重读 guest 内存 |
 | 纯整数计算中断 | 可以用还没被覆盖的输入把计算补完；该规则只用于纯计算，绝不用于可能故障的访存或原子操作 |
-| SIMD / 向量与多状态提交 | `SIMD`、`DIV`、`x87`、`FXRSTOR` 与 256 位 VEX 在真正提交架构状态之前（即使读访存已完成）如果遇到异步通知，一律退回原指令 PC 重启。需要同时提交多项状态（如向量/GPR/RFLAGS 加 `MXCSR`）时，先把全部结果在临时寄存器算完，再登记零数学计算的纯提交记录（`FpResult`、`ToInteger`、`FlagsAndStatus`），彻底杜绝半提交 |
+| SIMD / 向量与多状态提交 | `SIMD`、`DIV`、`x87`、`FXRSTOR` 与 256 位 VEX 在真正提交架构状态之前（即使读访存已完成）如果遇到异步通知，一律退回原指令 PC 重启。需要同时提交多项状态（如向量/GPR/RFLAGS 加 `MXCSR`，或 x87 内联快路径同时写 `Frame.x87` 与 `X87_STATUS`、`FXCH` 双槽交换、`FCOMI*` 标志加弹栈）时，先把全部结果在临时寄存器算完，再登记零数学计算的纯提交记录（`VectorCompletion::{FpResult, ToInteger, FlagsAndStatus}` 与 `X87Completion::{WriteSlot, SwapSlots, FlagsAndStatus}`），彻底杜绝半提交；块内 x87 `d20..d27` 缓存段运行与刷回期间登记 `X87CacheState`（`push_delta`/`empty_mask`/`clear_c1`/`dirty_regs`），在段尾单条 `STR X25, [X28, #X87_STATUS]` 之前任一字同步缺页或异步中断均由 `native.q[20..27]` 幂等重建规范 80 位槽、FTW、TOP 与 C1 |
 | 常数直写目的 | 立即数 `MOV`、`ADR`/`ADRP` 与区域内 `BL` 写 `LR` 时，会用多条 `MOVZ`/`MOVK` 直接往目的寄存器写；编译器在序列开头就登记“已完成且目的等于该常数”（guest PC 派生常数随产物重定位），中途被打断时直接提交完整常数并推进 PC |
 | A64 `SP` | 没有单独覆盖记录时，等于硬件 `SP` 减去窗口基址 `B`（Soft-MMU 下的写回改用 `Location::DisplacedSp(delta)`，绝不引用 `Location::GuestAddress(16)`） |
 | 真实同步故障 | 保留宿主 `siginfo` 与 `ESR`（A64 异常原因寄存器），只把故障地址换算回 guest 地址；A64 load 的 `UNKNOWN` 目的按架构规则处理，x86/x64 load 的目的保护见[访存](codegen.md#访存) |

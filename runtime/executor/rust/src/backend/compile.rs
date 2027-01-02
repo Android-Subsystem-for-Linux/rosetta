@@ -141,6 +141,12 @@ impl Compiler {
         };
         // Soft-MMU 模式下禁用地址基址影子（避免把宿主映射基址带入需要逻辑 guest_ea 的路径，
         // 同时释放 x29/x30 供 x64 字符串与旋转指令避让 x16/x17）。
+        let allow_x86_displaced = source.isa() == Isa::X86
+            && !has_soft_mmu
+            && !needs_atomic_sync
+            && continuations.is_empty()
+            && source.execution_entry().is_none()
+            && instructions.len() <= 256;
         let shadows = if has_soft_mmu {
             shadow::Shadows::default()
         } else {
@@ -155,6 +161,7 @@ impl Compiler {
                 &fused_flags,
                 target,
                 true,
+                allow_x86_displaced,
             )
         };
         let fallback_aliases = (!shadows.is_empty()).then(|| aliases.clone());
@@ -238,6 +245,7 @@ impl Compiler {
                 &fused_flags,
                 target,
                 false,
+                allow_x86_displaced,
             );
             if !preserved.is_empty() {
                 let (artifact, verified) = try_emit(source, deferred, base_aliases, &preserved)?;
@@ -453,6 +461,8 @@ impl Compiler {
             sp_faults: Vec::new(),
             x64_faults: Vec::new(),
             x87_fault_dispatches: Vec::new(),
+            x87_fallbacks: Vec::new(),
+            x87_slow_runs: Vec::new(),
             cold_exits: Vec::new(),
             far_exits: Vec::new(),
             native_trampolines: Vec::new(),
@@ -468,6 +478,8 @@ impl Compiler {
             literals: Vec::new(),
             reads: source.reads().clone(),
             shadows,
+            x86_slow_labels: Labels::default(),
+            x87_cache_enabled: true,
             a64_reuse_base: None,
             a64_mapped_base: None,
             soft_mmu: memory::SoftMmuState::new(mode, a64_exclusive),
@@ -496,7 +508,7 @@ impl Compiler {
             compiler.constant(16, binding.bridge_cache);
             compiler.store64(16, Frame::EXECUTION_BINDING + 8);
         }
-        if matches!(fast_path, memory::SoftMmuFastPath::None) {
+        if matches!(fast_path, memory::SoftMmuFastPath::None) && !compiler.shadows.has_guarded() {
             let next_pc = compiler.emit_instructions(
                 instructions,
                 entry_pc,
@@ -505,49 +517,26 @@ impl Compiler {
                 fast_forwards,
             )?;
             compiler.emit_block_fallthrough(instructions, next_pc)?;
+            compiler.finish_x87_slow_runs(instructions, dead_flags)?;
+        } else if compiler.shadows.has_guarded() {
+            compiler.emit_x86_guarded_shadow_bodies(
+                instructions,
+                entry_pc,
+                targets,
+                dead_flags,
+                fused_flags,
+                fast_forwards,
+            )?;
         } else {
-            let slow_entry = compiler.code.new_dynamic_label();
-            let slow_labels: Labels = targets
-                .iter()
-                .map(|&pc| (pc, compiler.code.new_dynamic_label()))
-                .collect();
-            compiler.emit_soft_mmu_entry_guard(entry_pc, fast_path, slow_entry)?;
-            let entry_recovery = (compiler.recovery_base.clone(), compiler.recovery_base_id);
-
-            compiler.soft_mmu.enter_fast_body(fast_path);
-            let fast_next = compiler.emit_instructions(
+            compiler.emit_soft_mmu_split_bodies(
                 instructions,
                 entry_pc,
+                targets,
                 dead_flags,
                 fused_flags,
                 fast_forwards,
+                fast_path,
             )?;
-            compiler.emit_block_fallthrough(instructions, fast_next)?;
-
-            compiler.soft_mmu.enter_slow_body();
-            compiler.labels = slow_labels;
-            compiler.recovery_base = entry_recovery.0;
-            compiler.recovery_base_id = entry_recovery.1;
-            compiler.known_flags = None;
-            compiler.known_plain_rotate = false;
-            compiler.known_shift = None;
-            compiler.known_preserved_carry = false;
-            compiler.x64_deferred_dirty = true;
-            compiler.x64_flags_dead = false;
-            compiler.a64_reuse_base = None;
-            compiler.a64_mapped_base = None;
-            compiler.mmx_pc = None;
-            compiler.vector_state = vector::upper::VectorState::default();
-            compiler.checkpoint(Pc::Guest(entry_pc), 0, false);
-            compiler.code.dynamic_label(slow_entry);
-            let slow_next = compiler.emit_instructions(
-                instructions,
-                entry_pc,
-                dead_flags,
-                fused_flags,
-                fast_forwards,
-            )?;
-            compiler.emit_block_fallthrough(instructions, slow_next)?;
         }
         for (label, pc, length) in std::mem::take(&mut compiler.sp_faults) {
             compiler.checkpoint(Pc::Guest(pc), 0, false);
@@ -559,6 +548,7 @@ impl Compiler {
         compiler.finish_atomic_resumes()?;
         compiler.finish_x64_conditions();
         compiler.finish_minmax_nans()?;
+        compiler.finish_x87_fallbacks();
         compiler.finish_x64_faults()?;
         compiler.finish_soft_mmu_stubs()?;
         compiler.finish_cold_exits();

@@ -107,6 +107,7 @@ mod x64_xsave;
 mod x64_ymm;
 mod x87_arithmetic;
 mod x87_compare;
+mod x87_fast_path;
 mod x87_integer_load;
 mod x87_narrow;
 mod x87_round_integral;

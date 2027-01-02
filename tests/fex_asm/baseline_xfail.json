@@ -112,7 +112,7 @@
     "ASM/TwoByte/0F_D7.asm": "decode_unsupported: pc=0x10062: opcode: PMOVMSKB",
     "ASM/TwoByte/0F_E7.asm": "decode_unsupported: pc=0x10022: opcode: MOVNTQ",
     "ASM/TwoByte/0F_F7.asm": "decode_unsupported: pc=0x1005d: opcode: MASKMOVQ",
-    "ASM/VEX/vldmxcsr.asm": "fault: unexpected stop at pc=0x10007: Fault(Fault { info: SignalInfo { bytes: [11, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 0, 0, 0, 0, ",
+    "ASM/VEX/vldmxcsr.asm": "mismatch: RAX[0]: got=0x000000000000ffff want=0x000000000000ffc0",
     "ASM/VEX/vpclmulqdq_256.asm": "decode_invalid: pc=0x10024: X64 0x10024: 非法指令",
     "ASM/X87/D9_EC.asm": "mismatch: MM7[0]: got=0x9a209a84fbcff798 want=0x9a209a84fbcff799",
     "ASM/X87/D9_F3.asm": "mismatch: MM7[0]: got=0xc90fdaa22168c000 want=0xc90fdaa22168c235",

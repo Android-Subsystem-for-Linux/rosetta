@@ -276,7 +276,12 @@ impl Compiler {
                 _ => {
                     let base = self.read(address.base, 16)?;
                     match self.hardware_register(destination) {
-                        Some(result) if width == Width::Double => {
+                        Some(result)
+                            if width == Width::Double
+                                || (width == Width::Word
+                                    && address.address_width == AddressWidth::Bits32
+                                    && address.segment.is_none()) =>
+                        {
                             self.address_into(address, base, result)?
                         }
                         _ => {

@@ -31,13 +31,18 @@ impl Compiler {
         instruction: &Instruction,
         id: HelperId,
     ) {
+        self.emit_x87_helper_call_at(instruction.pc, instruction.length, id);
+    }
+
+    pub(in crate::backend) fn emit_x87_helper_call_at(
+        &mut self,
+        pc: u64,
+        length: u8,
+        id: HelperId,
+    ) {
         let fault = self.code.new_dynamic_label();
-        self.x87_fault_dispatches.push((
-            fault,
-            instruction.pc,
-            instruction.length,
-            self.active_layout,
-        ));
+        self.x87_fault_dispatches
+            .push((fault, pc, length, self.active_layout));
         let ret = self.code.new_dynamic_label();
         let adr_word = self.offset() / 4;
         dynasm!(self.code; .arch aarch64

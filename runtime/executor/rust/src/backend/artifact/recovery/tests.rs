@@ -78,6 +78,8 @@ fn compact_layout_rebases_every_guest_pc_field_and_rejects_overflow() {
             flags: Location::GuestPc(origin + 0x30),
             status: Location::GuestPc(origin + 0x34),
         })),
+        complete_x87: None,
+        x87_cache: None,
         complete_mmx: None,
         complete_atomic: Some(Box::new(X64AtomicCompletion {
             pc: origin + 0x10,

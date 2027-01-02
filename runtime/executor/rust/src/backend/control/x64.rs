@@ -34,6 +34,7 @@ mod tsc;
 mod unary;
 mod x86;
 mod x87;
+pub(in crate::backend) use x87::{X87Fallback, X87SlowRun};
 mod xsave;
 use crate::{
     backend::{
@@ -349,7 +350,7 @@ impl Compiler {
             self.x87_dispatch_fault_bits(pc, length, 23, true);
         }
         for (label, pc, length, kind, layout_id) in std::mem::take(&mut self.x64_faults) {
-            let (fault_flags, fpcr, saved_vectors) = self
+            let (fault_flags, fpcr, saved_vectors, x87_cache) = self
                 .layouts
                 .iter()
                 .find_map(|(layout, &id)| {
@@ -357,6 +358,7 @@ impl Compiler {
                         layout.fault_flags,
                         layout.fpcr,
                         layout.saved_vectors,
+                        layout.x87_cache,
                     ))
                 })
                 .expect("fault label has a published recovery layout");
@@ -379,6 +381,10 @@ impl Compiler {
                 if saved_vectors & (1 << index) != 0 {
                     self.vector_frame_access(index, index, true);
                 }
+            }
+            if let Some(cache_state) = x87_cache {
+                self.x87_cache_emit_flush(cache_state);
+                self.checkpoint(Pc::Guest(pc), 0, false);
             }
             self.exit(kind, Value::Immediate(pc), length)?;
         }

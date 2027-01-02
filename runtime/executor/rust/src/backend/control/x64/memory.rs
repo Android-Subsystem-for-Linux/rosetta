@@ -31,7 +31,7 @@ impl Compiler {
             }
             dynasm!(self.code; .arch aarch64; add x16, x27, x16);
         } else if let Some(shadow) = self.shadow_of(&address) {
-            self.address(address, shadow)?;
+            self.shadow_address(address, shadow)?;
         } else {
             let base = self.read(address.base, 16)?;
             self.host_address(address, base)?;

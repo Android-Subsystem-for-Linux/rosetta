@@ -1,3 +1,4 @@
+mod x86;
 use super::{machine::effect, *};
 use dynasm::dynasm;
 use dynasmrt::{DynasmLabelApi, VecAssembler, aarch64::Aarch64Relocation};
@@ -7,11 +8,8 @@ fn assemble(build: impl FnOnce(&mut VecAssembler<Aarch64Relocation>)) -> Vec<u8>
     build(&mut code);
     code.finalize().unwrap()
 }
-
 fn word(build: impl FnOnce(&mut VecAssembler<Aarch64Relocation>)) -> u32 {
-    let bytes = assemble(build);
-    assert_eq!(bytes.len(), 4);
-    u32::from_le_bytes(bytes.try_into().unwrap())
+    u32::from_le_bytes(assemble(build).try_into().unwrap())
 }
 
 /// x29 影射 RBP（GPR 5）。
@@ -490,6 +488,7 @@ fn multi_entry_and_external_entry_loop_headers_do_not_hoist() {
         &[],
         x64_target,
         true,
+        false,
     );
     assert!(plan.hoist.iter().all(|&mask| mask == 0), "{plan:?}");
 }

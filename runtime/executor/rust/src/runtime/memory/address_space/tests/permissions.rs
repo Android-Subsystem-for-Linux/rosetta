@@ -38,17 +38,20 @@ fn a_readonly_descriptor_still_supports_private_copy_on_write() {
 }
 
 #[test]
-fn protect_rejects_upgrades_and_prot_none_while_keeping_successful_downgrade_prefix() {
+fn protect_narrows_by_intersection_never_upgrades_and_rejects_prot_none() {
     let mut space = Fixture::empty();
     let rwx = RW | libc::PROT_EXEC;
     let rx = libc::PROT_READ | libc::PROT_EXEC;
     Fixture::anonymous(&mut space, 0, PAGE, rwx);
     Fixture::anonymous(&mut space, PAGE, PAGE, rx);
-    Fixture::anonymous(&mut space, 2 * PAGE, PAGE, rwx);
+    Fixture::anonymous(&mut space, 2 * PAGE, PAGE, RW);
+    Fixture::anonymous(&mut space, 3 * PAGE, PAGE, libc::PROT_READ);
+    Fixture::anonymous(&mut space, 4 * PAGE, PAGE, libc::PROT_EXEC);
     Fixture::store(space.guest_host_va(0), 0x68);
+    Fixture::store(space.guest_host_va(2 * PAGE), 0x91);
     // PROT_NONE 必须走 munmap，不改动任何现有映射。
     Fixture::errno(
-        unsafe { space.protect(0, 3 * PAGE, libc::PROT_NONE) },
+        unsafe { space.protect(0, 5 * PAGE, libc::PROT_NONE) },
         libc::EINVAL,
     );
     assert_eq!(
@@ -56,32 +59,55 @@ fn protect_rejects_upgrades_and_prot_none_while_keeping_successful_downgrade_pre
         vec![
             (0..PAGE, 0, rwx),
             (PAGE..2 * PAGE, 0, rx),
-            (2 * PAGE..3 * PAGE, 0, rwx)
+            (2 * PAGE..3 * PAGE, 0, RW),
+            (3 * PAGE..4 * PAGE, 0, libc::PROT_READ),
+            (4 * PAGE..5 * PAGE, 0, libc::PROT_EXEC),
         ]
     );
-    // Page 0（RWX -> RW）降权成功；Page 1（RX -> RW）试图新增写权限，返回 EACCES 并保留前缀。
-    Fixture::errno(unsafe { space.protect(0, 3 * PAGE, RW) }, libc::EACCES);
+    // 模拟 gVisor 懒提权（如 RW -> RWX）后降权（RWX -> RX）：逐段按 `entry.protection & RX` 收窄，
+    // RW 降为 R（去写且绝不授予 EXEC）、R 保持 R、RWX 降为 RX、X 保持 X。
+    unsafe { space.protect(0, 5 * PAGE, rx) }.unwrap();
     assert_eq!(
         Fixture::entries(&space),
         vec![
-            (0..PAGE, 0, RW),
+            (0..PAGE, 0, rx),
             (PAGE..2 * PAGE, 0, rx),
-            (2 * PAGE..3 * PAGE, 0, rwx)
+            (2 * PAGE..3 * PAGE, 0, libc::PROT_READ),
+            (3 * PAGE..4 * PAGE, 0, libc::PROT_READ),
+            (4 * PAGE..5 * PAGE, 0, libc::PROT_EXEC),
         ]
     );
     assert_eq!(
         Fixture::guest_permissions(&space, 0).as_deref(),
-        Some("rw-p")
-    );
-    assert_eq!(
-        Fixture::guest_permissions(&space, PAGE).as_deref(),
         Some("r--p")
     );
     assert_eq!(
         Fixture::guest_permissions(&space, 2 * PAGE).as_deref(),
-        Some("rw-p")
+        Some("r--p")
     );
     assert_eq!(Fixture::byte(space.guest_host_va(0)), 0x68);
+    assert_eq!(Fixture::byte(space.guest_host_va(2 * PAGE)), 0x91);
+
+    // 再按 RW 收窄：RX -> R（去 EXEC 且不加写）、R 保持 R、纯 X 与 RW 无交集则解除映射回归 PROT_NONE。
+    unsafe { space.protect(0, 5 * PAGE, RW) }.unwrap();
+    assert_eq!(
+        Fixture::entries(&space),
+        vec![
+            (0..PAGE, 0, libc::PROT_READ),
+            (PAGE..2 * PAGE, 0, libc::PROT_READ),
+            (2 * PAGE..3 * PAGE, 0, libc::PROT_READ),
+            (3 * PAGE..4 * PAGE, 0, libc::PROT_READ),
+        ]
+    );
+    assert!(space.mapping(4 * PAGE).unwrap().is_none());
+    assert_eq!(
+        Fixture::guest_permissions(&space, 0).as_deref(),
+        Some("r--p")
+    );
+    assert_eq!(
+        Fixture::guest_permissions(&space, 4 * PAGE).as_deref(),
+        Some("---p")
+    );
 }
 
 #[test]

@@ -133,6 +133,8 @@ fn visit_layout(
         saved_vectors: _,
         complete_binary,
         complete_vector,
+        complete_x87: _,
+        x87_cache: _,
         complete_mmx: _,
         complete_atomic,
         fpcr,

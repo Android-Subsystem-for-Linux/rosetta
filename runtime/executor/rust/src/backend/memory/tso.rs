@@ -393,6 +393,43 @@ impl Compiler {
         Ok(())
     }
 
+    /// x64 内存目的存储：按当前 TSO 档位以最短寻址形式把暂存寄存器 `source`（非 x16/x17）
+    /// 写入 `address`，供 x87 缓存段 `FST`/`FSTP` 复用 `LDAPUR`/`STLUR [Xshadow, #simm9]`。
+    pub(in crate::backend) fn x64_store_scratch(
+        &mut self,
+        instruction: &Instruction,
+        address: Address,
+        width: Width,
+        source: u8,
+    ) -> Result<(), CompileError> {
+        debug_assert!(!matches!(source, 16 | 17));
+        let order = self.x64_store_order(instruction.pc);
+        let mode = match order {
+            X64StoreOrder::Plain | X64StoreOrder::HalfBarrier => AddressMode::General,
+            X64StoreOrder::Lrcpc2 => AddressMode::UnscaledImm9,
+            X64StoreOrder::Stlr => AddressMode::BaseOnly,
+        };
+        let operand = self.mapped_address(
+            MemoryAddress::Offset(address),
+            width.bits() / 8,
+            instruction,
+            Access::Read,
+            mode,
+        )?;
+        if order == X64StoreOrder::HalfBarrier {
+            self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+            self.code.push_u32(DMB_ISH);
+        }
+        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        let word = match order {
+            X64StoreOrder::Plain | X64StoreOrder::HalfBarrier => operand.encode(source, width, 0),
+            X64StoreOrder::Lrcpc2 => encode_stlur(width, operand.simm9, source, operand.rn()),
+            X64StoreOrder::Stlr => encode_stlr(width, source, operand.rn()),
+        };
+        self.code.push_u32(word);
+        Ok(())
+    }
+
     /// 统一 x64 SIMD 存储（`[base]`）：档位 `Full` 用 LRCPC3 `STLUR` 或 Half-Barrier。
     pub(in crate::backend) fn emit_x64_simd_store(
         &mut self,

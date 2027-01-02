@@ -227,7 +227,7 @@ fn xsave_partial_rfbm_saves_mxcsr_and_preserves_header_reserved_bytes() {
             let saved_mxcsr = u32::from_le_bytes(bytes[base + 24..base + 28].try_into().unwrap());
             let saved_mask = u32::from_le_bytes(bytes[base + 28..base + 32].try_into().unwrap());
             let expect_mxcsr = if mask & 6 != 0 { 0x5f80 } else { 0 };
-            let expect_mask = if mask & 6 != 0 { 0xffbf } else { 0 };
+            let expect_mask = if mask & 6 != 0 { 0xffff } else { 0 };
             assert_eq!(
                 saved_mxcsr, expect_mxcsr,
                 "mxcsr mask={mask} save={save:02x?}"
@@ -311,7 +311,7 @@ fn xrstor_invalid_mxcsr_faults_gp_for_ymm_only_and_preserves_x87() {
         fixture.write_bytes(SLOT as usize, &[0; 1024]);
         fixture.write_bytes(SLOT as usize, &0x027fu16.to_le_bytes());
         fixture.write_bytes(SLOT as usize + 32, &[0x77; 10]);
-        // 设置保留位 bit 16（超出 MXCSR_MASK=0xffbf），须触发 #GP。
+        // 设置保留位 bit 16（超出 MXCSR_MASK=0xffff），须触发 #GP。
         fixture.write_bytes(SLOT as usize + 24, &0x0001_1f80u32.to_le_bytes());
         fixture.write(SLOT + 512, bv);
 
