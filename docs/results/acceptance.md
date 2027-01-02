@@ -1,6 +1,6 @@
 # 验收结果
 
-[文档目录](../README.md) · [验收契约](../testing/validation.md) · [一致性套件](../testing/conformance.md) · [执行成本](shim.md) · [GPU 基准](gpu.md) · [桌面实测](desktop.md) · [编解码实测](codec.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [验收契约](../testing/validation.md) · [一致性套件](../testing/conformance.md) · [执行成本](shim.md) · [GPU 基准](gpu.md) · [桌面实测](desktop.md) · [Wine 实测](wine.md) · [编解码实测](codec.md) · [术语表](../guide/glossary.md)
 
 **本页汇总各验收域当前最新有效轮次的实测结果和覆盖边界。** 几条核心结论：
 
@@ -39,6 +39,7 @@
 | **16 KiB 宿主页与 4 KiB 回归** | **全通 / 零回退** | 详见[16 KiB 宿主页兼容验证](#16-kib-宿主页兼容验证) |
 | **Wine `/dev/xta64` 探针** | **通过** | Honor YAL-AL10：`packed=10000 rounds (314 ns/roundtrip), doorbell, smc, wow64 ok` |
 | **Wine 11.16 图形 E2E（Mali-G76）** | **双驱动全通**（`exit=0`） | `builtin:panvk-bifrost`（Vulkan `1.3.368`，106 扩展，`AndroidAhb` 零拷贝）：`x64` / `x86` 双架构全过 `wine_runtime`、`ntsync_sync`、`winevulkan`、`dxvk_d3d9`（DXVK 3.2.1）、`dxvk_d3d11`（`rgba=[51,102,153,255]`）、`vkd3d_d3d12`（VKD3D-Proton 3.2）、`gecko_mshtml`、`mono` 与 `smoke`。`system` 驱动（Vulkan `1.1.97`）全过基础项与 Mono/Gecko，DXVK 与 VKD3D 按特性检测干净跳过 |
+| **Wine 32 位商业游戏（Redmi 真机）** | **全屏可玩（Release）** | Redmi 22101317C（Adreno 619，`builtin:turnip` Vulkan `1.3.359` + D8VK `2.7.1` + `asl.xtajit.dll`）：魔兽争霸 III 1.24e 全屏 `2306×1080` 主菜单 `21.0–23.1 FPS`、对战 `18.5–19.8 FPS`，音频零爆音/零欠载，`asl_test` `19/19 PASS`，详见[Wine 真机实测](wine.md) |
 | **宿主加速推理（`InferenceService`）** | **通过** | Redmi 22101317C（SM4375 / Hexagon v66，API 34）：联合安装 `split_inference` + `qnn` + `neuropilot`，跑通原版 Triton 客户端、`/dev/shm` 零拷贝、双容器隔离与压测（本机无 HTP v68+，自动退回 `BACKEND_NNAPI` / `BACKEND_CPU`） |
 | **runsc checkpoint / restore** | **6/6** | 前台与分离容器保存/恢复、`--leave-running`、stdio 与退出码还原、损坏镜像报错与失败回收 |
 | **decorfs 存储与 VFS** | **通过**（API 29/36 + VFS 12/12） | 空数据创建 `decorfs/state`、跨容器共享 inode 属主、跨实例换表与并发恢复、宿主 UDS/FIFO、改名与 `unlink` 后 mmap 存活 |

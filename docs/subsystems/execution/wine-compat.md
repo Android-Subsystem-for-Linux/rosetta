@@ -1,6 +1,6 @@
 # 原生 ARM64 Wine 兼容层（ARM64EC 与 WoW64）
 
-[文档目录](../../README.md) · [执行端总览](overview.md) · [x86 / x86_64 兼容层](x64-compat.md) · [x86 / x64 前端](x64-frontend.md) · [Wine 验证](../../testing/conformance.md#wine-arm64ec--wow64-仿真器验证) · [术语表](../../guide/glossary.md)
+[文档目录](../../README.md) · [执行端总览](overview.md) · [x86 / x86_64 兼容层](x64-compat.md) · [x86 / x64 前端](x64-frontend.md) · [Wine 验证](../../testing/conformance.md#wine-arm64ec--wow64-仿真器验证) · [Wine 实测](../../results/wine.md) · [术语表](../../guide/glossary.md)
 
 > 对应代码：`guest/xta64/wine/` · `contracts/abi/rust/shim/` · `bazel/rules/pe.bzl` · `bazel/rules/pe_audit.py` · `tests/wine/` · `tests/images/compat/wine/`
 

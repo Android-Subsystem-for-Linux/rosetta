@@ -1,6 +1,6 @@
 # Rosetta 文档中心
 
-**Rosetta（Android Subsystem for Linux，ASL）在普通现代 Android 应用里运行未修改的 `arm64`、`x86`、`x86_64` Linux 容器、硬件加速桌面和原生 ARM64 Wine 程序，无需 Root、KVM 或 ADB。** 全仓共 **62 篇**六层工程文档（外加看板娘视觉规范附录和 `docs/todo/` 两份待办上下文），遵循“同一事实只在最权威的一处维护，其余页面链接引用”的原则；遇到陌生缩写可随时查阅[术语表](guide/glossary.md)。
+**Rosetta（Android Subsystem for Linux，ASL）在普通现代 Android 应用里运行未修改的 `arm64`、`x86`、`x86_64` Linux 容器、硬件加速桌面和原生 ARM64 Wine 程序，无需 Root、KVM 或 ADB。** 全仓共 **63 篇**六层工程文档（外加看板娘视觉规范附录和 `docs/todo/` 两份待办上下文），遵循“同一事实只在最权威的一处维护，其余页面链接引用”的原则；遇到陌生缩写可随时查阅[术语表](guide/glossary.md)。
 
 ```mermaid
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
 | **上手跑容器、桌面与硬件扩展** | [快速上手](guide/running.md) → [能力标签字典](guide/labels.md) → [排查问题](guide/troubleshooting.md) |
 | **建立全局架构心智（核心 5 篇）** | [总体架构](architecture/overview.md) → [模块职责](architecture/modules.md) → [存储布局](architecture/storage-layout.md) → [安全模型](architecture/security.md) → [子页虚拟化](subsystems/execution/subpage-virtualization.md) |
 | **拉源码、构建、提 PR 与排错** | [构建指南](development/building.md) → [质量检查](development/quality.md) → [测试索引](testing/overview.md) → [验收契约](testing/validation.md) |
-| **评估选型与真机性能** | [方案对比](../README.zh-CN.md#与其他-android-linux-方案对比) → [验收结果](results/acceptance.md) → [执行](results/shim.md) · [GPU](results/gpu.md) · [桌面](results/desktop.md) · [编解码](results/codec.md) |
+| **评估选型与真机性能** | [方案对比](../README.zh-CN.md#与其他-android-linux-方案对比) → [验收结果](results/acceptance.md) → [执行](results/shim.md) · [GPU](results/gpu.md) · [桌面](results/desktop.md) · [Wine](results/wine.md) · [编解码](results/codec.md) |
 
 ---
 
@@ -137,6 +137,7 @@ flowchart LR
 | [文件操作成本](results/filesystem.md) | decorfs 宿主存储层与 Sentry VFS `Shared`/`Exclusive` 真机微基准 |
 | [GPU 渲染、Vulkan、Zink 与 Box64 3D 实测](results/gpu.md) | `graphics` 9 项回归、`vkmark`/GFXBench 4.0 & 5.0、Turnip + Zink GL 4.6 与 Box64 3D 对照 |
 | [原生 Linux 桌面与重负载应用长稳实测](results/desktop.md) | 三大桌面验收、2D `wl_shm`、独占 KMS 混合模式与 Firefox/Chromium/VS Code/LibreOffice 长稳 |
+| [原生 ARM64 Wine 商业游戏真机实测](results/wine.md) | 魔兽争霸 III 1.24e 全屏 `2306×1080` WoW64 + D8VK + Turnip 实拍、x87/x86 影子/Sentry/音频优化 A/B 与交互验收 |
 | [硬件视频编解码与摄像头零拷贝实测](results/codec.md) | `CodecService` 1080p60 硬解/硬编、VA-API 0 跳转码、Wayland 零拷贝录屏、缺包回退与 `CameraService` 真机闭环 |
 | [音频性能与开销](results/audio.md) | AAudio MMAP Exclusive 延迟、无锁 Rewind、`memfd + srbchannel` A/B 与空闲归零 |
 | [网络性能与开销](results/network.md) | `hostinet`、`sandbox`、`netring` 网桥与端口发布 7 路径吞吐/延迟与分进程 CPU 归因 |
