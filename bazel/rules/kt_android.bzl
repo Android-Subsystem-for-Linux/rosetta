@@ -25,6 +25,8 @@ def kt_android_module(
         exports = [],
         ksp_plugins = [],
         ksp_options = {},
+        hilt_injector_hook = None,
+        hilt_viewmodel_factory_hook = None,
         enable_hilt = False,
         enable_compose = False,
         enable_parcelize = False,
@@ -135,15 +137,17 @@ def kt_android_module(
         )
         hilt_transform(
             name = transformed_name,
+            feature_injector_hook = hilt_injector_hook,
+            feature_viewmodel_factory_hook = hilt_viewmodel_factory_hook,
             transform_deps = [":" + impl_name],
             deps = compile_deps,
         )
         android_library(
             name = name,
             custom_package = custom_package + ".api",
+            exports = [":" + transformed_name, ":" + res_name] + exported_deps,
             tags = fgs_tags,
             visibility = visibility,
-            exports = [":" + transformed_name, ":" + res_name] + exported_deps,
         )
     else:
         kt_android_library(

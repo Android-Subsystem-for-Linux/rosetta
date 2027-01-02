@@ -2,17 +2,17 @@ load("@rules_java//java:defs.bzl", "java_import", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_binary", "kt_jvm_library")
 load(
     "//bazel/rules:hilt.bzl",
-    "hilt_aggregate",
-    "hilt_compile_components",
-    "hilt_feature_bridge",
-    "hilt_transform",
+    "hilt_base_app",
+    "hilt_feature_module",
 )
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
-load("//bazel/rules:ksp2.bzl", "ksp2_generate")
 
 package(default_visibility = ["//visibility:private"])
 
-_TEST_SRCS = ["src/test/kotlin/com/github/asl/hilt/e2e/SplitHiltEndToEndTest.kt"]
+_TEST_SRCS = [
+    "src/test/kotlin/com/github/asl/hilt/e2e/SplitHiltEndToEndTest.kt",
+    "src/test/kotlin/com/github/asl/hilt/e2e/SplitHiltTestFixtures.kt",
+]
 
 _ALL_TEST_SRCS = glob(["src/test/kotlin/**/*.kt"])
 
@@ -31,84 +31,32 @@ _COMMON_DEPS = [
 
 # --- Base APK Hilt component assembly & transform (ZERO Split references) ---
 
-hilt_aggregate(
-    name = "base_hilt_agg",
-    testonly = True,
-    deps = ["//tests/hilt/base:base_impl"] + _COMMON_DEPS,
-)
-
-ksp2_generate(
-    name = "base_hilt_components_ksp",
-    testonly = True,
-    module_name = "e2e_base_components",
-    options = {
-        "dagger.fastInit": "enabled",
-        "dagger.hilt.android.internal.disableAndroidSuperclassValidation": "true",
-        "dagger.hilt.android.internal.projectType": "APP",
-        "dagger.hilt.internal.useAggregatingRootProcessor": "false",
-    },
-    plugins = ["@build_tools_maven//:com_google_dagger_hilt_compiler"],
-    srcjars = [":base_hilt_agg"],
-    deps = ["//tests/hilt/base:base_impl"] + _COMMON_DEPS,
-)
-
-filegroup(
-    name = "base_hilt_components_ksp_java",
-    testonly = True,
-    srcs = [":base_hilt_components_ksp"],
-    output_group = "java_srcjar",
-)
-
-hilt_compile_components(
-    name = "base_hilt_components",
-    testonly = True,
-    srcjars = [
-        ":base_hilt_agg",
-        ":base_hilt_components_ksp_java",
-    ],
-    deps = ["//tests/hilt/base:base_impl"] + _COMMON_DEPS,
-)
-
-hilt_transform(
+hilt_base_app(
     name = "base_transformed",
     testonly = True,
     feature_viewmodel_factory_hook = "com/github/asl/hilt/FeatureHiltBridge#wrapViewModelFactory",
-    transform_deps = ["//tests/hilt/base:base_impl"],
+    impl = "//tests/hilt/base:base_impl",
+    module_name = "e2e_base_components",
     visibility = ["//tests/hilt/split:__pkg__"],
-    deps = [":base_hilt_components"] + _COMMON_DEPS,
+    deps = _COMMON_DEPS,
 )
 
 # --- Split APK Hilt bridge & ASM transform ---
 
-hilt_feature_bridge(
-    name = "split_hilt_bridge",
+hilt_feature_module(
+    name = "split",
     testonly = True,
     base_deps = [":base_transformed"] + _COMMON_DEPS,
-    base_entry_points = [
-        "com.github.asl.hilt.e2e.base.BaseActivityBridge",
-        "com.github.asl.hilt.e2e.base.BaseFragmentBridge",
-        "com.github.asl.hilt.e2e.base.BaseRetainedBridge",
-        "com.github.asl.hilt.e2e.base.BaseServiceBridge",
-        "com.github.asl.hilt.e2e.base.BaseSingletonBridge",
-    ],
+    bridge_annotations = ["com.github.asl.hilt.SplitBridge"],
     bridge_name = "SplitFeature",
     context_class = "com.github.asl.hilt.FeatureHiltContext",
     contributor_interface = "com.github.asl.hilt.FeatureHiltContributor",
-    feature_deps = ["//tests/hilt/split:split_impl"],
-    package = "com.github.asl.hilt.e2e.split.bridge",
-    viewmodel_context_class = "com.github.asl.hilt.FeatureHiltViewModelContext",
-)
-
-hilt_transform(
-    name = "split_transformed",
-    testonly = True,
     feature_injector_hook = "com/github/asl/hilt/FeatureHiltBridge#inject",
     feature_viewmodel_factory_hook = "com/github/asl/hilt/FeatureHiltBridge#wrapViewModelFactory",
-    transform_deps = ["//tests/hilt/split:split_impl"],
-    deps = [
-        ":base_transformed",
-        ":split_hilt_bridge",
-    ] + _COMMON_DEPS,
+    impl = "//tests/hilt/split:split_impl",
+    package = "com.github.asl.hilt.e2e.split.bridge",
+    viewmodel_context_class = "com.github.asl.hilt.FeatureHiltViewModelContext",
+    deps = [":base_transformed"] + _COMMON_DEPS,
 )
 
 # --- End-to-End JVM Test Suite ---

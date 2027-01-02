@@ -6,13 +6,7 @@
 }
 -keep class com.github.asl.hilt.FeatureHiltContext { *; }
 -keep class com.github.asl.hilt.FeatureHiltViewModelContext { *; }
--keepclassmembers class com.github.asl.hilt.FeatureHiltBridge {
-    public static void inject(java.lang.Object, java.lang.Object);
-    public static androidx.lifecycle.ViewModelProvider$Factory wrapViewModelFactory(androidx.lifecycle.ViewModelProvider$Factory, java.lang.Object, java.lang.Object);
-}
-
-# Keep ActivityComponentManager's retained component manager field for Splits bridging
-# @InstallIn(ActivityRetainedComponent) base entry points.
--keepclassmembers class dagger.hilt.android.internal.managers.ActivityComponentManager {
-    private final dagger.hilt.internal.GeneratedComponentManager activityRetainedComponentManager;
+-keep class com.github.asl.hilt.FeatureHiltBridge {
+    public static void inject(java.lang.Object, java.lang.Object, java.lang.Class);
+    public static androidx.lifecycle.ViewModelProvider$Factory wrapViewModelFactory(androidx.lifecycle.ViewModelProvider$Factory, java.lang.Object);
 }

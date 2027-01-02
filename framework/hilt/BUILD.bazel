@@ -1,3 +1,6 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 load("//bazel/rules:kt_android.bzl", "kt_android_module")
 
 package(default_visibility = ["//visibility:public"])
@@ -6,8 +9,10 @@ kt_android_module(
     name = "hilt",
     custom_package = "com.github.asl.hilt",
     enable_hilt = True,
-    manifest = None,
+    lint_test_srcs = glob(["src/test/kotlin/**/*.kt"]),
+    manifest = "src/main/AndroidManifest.xml",
     proguard_specs = ["consumer-rules.pro"],
+    resource_files = glob(["src/main/res/**"]),
     exports = [
         "@android_maven//:androidx_fragment_fragment",
         "@android_maven//:androidx_lifecycle_lifecycle_viewmodel",
@@ -20,4 +25,29 @@ kt_android_module(
         "@android_maven//:androidx_lifecycle_lifecycle_viewmodel",
         "@android_maven//:com_google_dagger_hilt_android",
     ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    associates = [":hilt_impl"],
+    deps = [
+        "//bazel/toolchains/android_sdk:mockable_android_jar",
+        "@android_maven//:androidx_lifecycle_lifecycle_common",
+        "@android_maven//:androidx_lifecycle_lifecycle_runtime",
+        "@android_maven//:com_google_dagger_hilt_android",
+        "@android_maven//:junit_junit",
+    ],
+)
+
+java_test(
+    name = "feature_component_registry_test",
+    test_class = "com.github.asl.hilt.FeatureComponentRegistryTest",
+    runtime_deps = [":unit_tests_lib"],
+)
+
+kotlin_analysis_target(
+    name = "unit_tests_lib_kotlin_analysis",
+    targets = [":unit_tests_lib"],
 )

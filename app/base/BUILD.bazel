@@ -2,9 +2,9 @@ load("@rules_android//android:rules.bzl", "aar_import", "android_library")
 load("@rules_java//java:defs.bzl", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 load("//bazel/rules:android_lint.bzl", "android_lint_test")
-load("//bazel/rules:hilt.bzl", "hilt_aggregate", "hilt_compile_components", "hilt_transform")
+load("//bazel/rules:hilt.bzl", "hilt_base_app")
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
-load("//bazel/rules:ksp2.bzl", "ksp2_generate", "ksp2_kt_android_library")
+load("//bazel/rules:ksp2.bzl", "ksp2_kt_android_library")
 load("//bazel/rules:splash_portraits.bzl", "splash_portraits_res")
 
 package(default_visibility = ["//visibility:private"])
@@ -195,50 +195,15 @@ ksp2_kt_android_library(
     deps = [":app_res"] + _APP_BASE_CODE_DEPS,
 )
 
-# Pass 2: Base-only Hilt aggregation (strictly excludes all 13 feature modules so both fat and
-# split APKs execute the exact same FeatureHiltBridge runtime path).
-hilt_aggregate(
-    name = "app_hilt_agg",
-    deps = [":app_impl"] + _APP_BASE_CODE_DEPS,
-)
-
-ksp2_generate(
-    name = "app_hilt_components_ksp",
-    module_name = "app_hilt_components",
-    options = {
-        "dagger.fastInit": "enabled",
-        "dagger.hilt.android.internal.disableAndroidSuperclassValidation": "true",
-        "dagger.hilt.android.internal.projectType": "APP",
-        "dagger.hilt.internal.useAggregatingRootProcessor": "false",
-    },
-    plugins = [
-        "@build_tools_maven//:com_google_dagger_hilt_compiler",
-    ],
-    srcjars = [":app_hilt_agg"],
-    deps = [":app_impl"] + _APP_BASE_CODE_DEPS,
-)
-
-filegroup(
-    name = "app_hilt_components_ksp_java",
-    srcs = [":app_hilt_components_ksp"],
-    output_group = "java_srcjar",
-)
-
-hilt_compile_components(
-    name = "app_hilt_components",
-    srcjars = [
-        ":app_hilt_agg",
-        ":app_hilt_components_ksp_java",
-    ],
-    deps = [":app_impl"] + _APP_BASE_CODE_DEPS,
-)
-
-# Pass 3: ASM bytecode transform rewriting @HiltAndroidApp / @AndroidEntryPoint superclasses.
-hilt_transform(
+# Pass 2-3: Base-only Hilt aggregation, component compilation, and ASM entry-point transform
+# (strictly excludes all 13 feature modules so both fat and split APKs execute the exact same
+# FeatureHiltBridge runtime path).
+hilt_base_app(
     name = "app_transformed",
     feature_viewmodel_factory_hook = "com/github/asl/hilt/FeatureHiltBridge#wrapViewModelFactory",
-    transform_deps = [":app_impl"],
-    deps = [":app_hilt_components"] + _APP_BASE_CODE_DEPS,
+    impl = ":app_impl",
+    module_name = "app_hilt_components",
+    deps = _APP_BASE_CODE_DEPS,
 )
 
 # Public base API/resources surface consumed by //app/graphics and feature split diffing.

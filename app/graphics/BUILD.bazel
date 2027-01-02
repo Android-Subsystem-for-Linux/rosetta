@@ -1,6 +1,6 @@
 load("@rules_android//android:rules.bzl", "android_library")
 load("//bazel/rules:android_lint.bzl", "android_lint_test")
-load("//bazel/rules:hilt.bzl", "hilt_feature_bridge", "hilt_transform")
+load("//bazel/rules:hilt.bzl", "hilt_feature_module")
 load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
 load("//bazel/rules:ksp2.bzl", "ksp2_kt_android_library")
 
@@ -71,42 +71,25 @@ ksp2_kt_android_library(
     deps = [":graphics_res"] + _DEPS,
 )
 
-hilt_feature_bridge(
-    name = "graphics_hilt_bridge",
+hilt_feature_module(
+    name = "graphics",
     base_deps = ["//app/base:app_base_lib"],
-    base_entry_points = [
-        "com.github.asl.rosetta.di.BaseActivityBridge",
-        "com.github.asl.rosetta.di.BaseSingletonBridge",
-    ],
+    bridge_annotations = ["com.github.asl.hilt.SplitBridge"],
     bridge_name = "GraphicsFeature",
     context_class = "com.github.asl.hilt.FeatureHiltContext",
     contributor_interface = "com.github.asl.hilt.FeatureHiltContributor",
-    feature_deps = [":graphics_impl"],
-    package = "com.github.asl.rosetta.graphics.bridge",
-    viewmodel_context_class = "com.github.asl.hilt.FeatureHiltViewModelContext",
-)
-
-hilt_transform(
-    name = "graphics_transformed",
-    feature_injector_hook = "com/github/asl/hilt/FeatureHiltBridge#inject",
-    feature_viewmodel_factory_hook = "com/github/asl/hilt/FeatureHiltBridge#wrapViewModelFactory",
-    transform_deps = [":graphics_impl"],
-    deps = [
-        ":graphics_hilt_bridge",
-        ":graphics_res",
-    ] + _DEPS,
-)
-
-android_library(
-    name = "graphics",
     custom_package = "com.github.asl.rosetta.graphics.api",
-    visibility = ["//visibility:public"],
-    exports = [
-        ":graphics_hilt_bridge",
+    extra_exports = [
         ":graphics_impl_ksp_resources",
         ":graphics_res",
-        ":graphics_transformed",
-    ] + _DEPS,
+    ],
+    feature_injector_hook = "com/github/asl/hilt/FeatureHiltBridge#inject",
+    feature_viewmodel_factory_hook = "com/github/asl/hilt/FeatureHiltBridge#wrapViewModelFactory",
+    impl = ":graphics_impl",
+    package = "com.github.asl.rosetta.graphics.bridge",
+    viewmodel_context_class = "com.github.asl.hilt.FeatureHiltViewModelContext",
+    visibility = ["//visibility:public"],
+    deps = _DEPS,
 )
 
 android_lint_test(

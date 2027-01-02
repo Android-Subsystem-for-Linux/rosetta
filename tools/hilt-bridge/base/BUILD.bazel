@@ -1,0 +1,72 @@
+load("@rules_java//java:defs.bzl", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/rules:kotlin_analysis.bzl", "kotlin_analysis_target")
+
+package(default_visibility = ["//visibility:public"])
+
+kt_jvm_library(
+    name = "hilt_base_lib",
+    srcs = glob(["src/main/kotlin/**/*.kt"]),
+    deps = [
+        "//tools/bridge-common:bridge_common",
+        "@build_tools_maven//:com_android_tools_build_gradle_api",
+        "@build_tools_maven//:com_google_dagger_hilt_android_gradle_plugin",
+        "@build_tools_maven//:com_squareup_javapoet",
+        "@build_tools_maven//:org_ow2_asm_asm",
+        "@build_tools_maven//:org_ow2_asm_asm_analysis",
+        "@build_tools_maven//:org_ow2_asm_asm_commons",
+        "@build_tools_maven//:org_ow2_asm_asm_tree",
+        "@build_tools_maven//:org_slf4j_slf4j_api",
+    ],
+)
+
+kt_jvm_library(
+    name = "unit_tests_lib",
+    testonly = True,
+    srcs = glob(["src/test/kotlin/**/*.kt"]),
+    deps = [
+        ":hilt_base_lib",
+        "@build_tools_maven//:com_google_dagger_hilt_android_gradle_plugin",
+        "@build_tools_maven//:com_squareup_javapoet",
+        "@build_tools_maven//:junit_junit",
+        "@build_tools_maven//:org_ow2_asm_asm",
+        "@build_tools_maven//:org_ow2_asm_asm_tree",
+        "@build_tools_maven//:org_slf4j_slf4j_api",
+    ],
+)
+
+java_test(
+    name = "feature_hilt_bytecode_rewriter_test",
+    test_class = "buildtools.hilt.FeatureHiltBytecodeRewriterTest",
+    runtime_deps = [
+        ":unit_tests_lib",
+    ],
+)
+
+java_test(
+    name = "hilt_aggregate_main_test",
+    test_class = "buildtools.hilt.HiltAggregateMainTest",
+    runtime_deps = [
+        ":unit_tests_lib",
+        "@build_tools_maven//:org_slf4j_slf4j_simple",
+    ],
+)
+
+filegroup(
+    name = "kt_srcs",
+    srcs = glob([
+        "src/main/kotlin/**/*.kt",
+        "src/test/kotlin/**/*.kt",
+    ]),
+    visibility = ["//bazel/lint:__pkg__"],
+)
+
+kotlin_analysis_target(
+    name = "hilt_base_lib_kotlin_analysis",
+    targets = [":hilt_base_lib"],
+)
+
+kotlin_analysis_target(
+    name = "unit_tests_lib_kotlin_analysis",
+    targets = [":unit_tests_lib"],
+)
