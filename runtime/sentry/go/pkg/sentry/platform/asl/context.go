@@ -47,6 +47,7 @@ type Context struct {
 	lastRegs       linux.PtraceRegs
 	lastTLS        uint64
 	sampleCounter  uint32
+	spinMisses     uint8
 	waiter         fastWaiter
 }
 
@@ -93,6 +94,7 @@ func (c *Context) Release() {
 		sc.as.releaseSlot(sc)
 	}
 	c.lastWasSyscall = false
+	c.spinMisses = 0
 }
 
 // PrepareSleep implements platform.Context.PrepareSleep.
@@ -147,6 +149,7 @@ func (c *Context) activateIn(as *AddressSpace) (*contextSlot, error) {
 	}
 	c.needRestoreFPState = true
 	c.lastWasSyscall = false
+	c.spinMisses = 0
 	c.slot.Store(next)
 	return next, nil
 }
@@ -296,189 +299,105 @@ func sampleStartTS(sample bool) uint64 {
 	return uint64(cputicks())
 }
 
-func (c *Context) waitForCompletion(as *AddressSpace, sc *contextSlot, cmd uint32) error {
-	if as.dead.Load() {
-		return errDeadSubprocess
-	}
-	p := c.platform
-	slowPath := true
-	if !p.disableFastPath {
-		for {
-			if p.tryAcquireSpinner() {
-				completed, err := c.spinWait(as, sc, cmd)
-				p.releaseSpinner()
-				if err != nil {
-					return err
-				}
-				slowPath = !completed
-				break
-			}
-			completed, retry, err := c.waitViaSpinner(as, sc, cmd)
-			if err != nil {
-				return err
-			}
-			if completed {
-				slowPath = false
-				break
-			}
-			if !retry {
-				break
-			}
-		}
-	}
-	if slowPath {
-		if cmd == hosted.DoorbellRunQueued && !sc.isAcked() {
-			as.ensureExecThread()
-		}
-		if err := c.sleepOnDoorbell(as, sc, cmd); err != nil {
-			return err
-		}
-	}
-	c.recordSpinSample(sc, slowPath)
-	return nil
-}
-
-// waitViaSpinner registers this Context onto the active spinner's userspace
-// poll set instead of immediately falling into kernel FUTEX_WAIT/FUTEX_WAKE.
-func (c *Context) waitViaSpinner(as *AddressSpace, sc *contextSlot, cmd uint32) (completed, retry bool, err error) {
-	raw := sc.raw
-	if atomic.LoadUint32(&raw.Doorbell)&^hosted.DoorbellWaitBit != cmd {
-		return true, false, nil
-	}
-	if as.dead.Load() {
-		return false, false, errDeadSubprocess
-	}
-	if cmd == hosted.DoorbellRunQueued && !sc.isAcked() {
-		as.ensureExecThread()
-	}
-	w := &c.waiter
-	if w.ch == nil {
-		w.ch = make(chan struct{}, 1)
-	}
-	w.as = as
-	w.slot = raw
-	w.cmd = cmd
-	p := c.platform
-	idx := p.waiters.add(w)
-	if idx < 0 {
-		return false, false, nil
-	}
-	// StoreLoad pair with releaseSpinner(): if all spinners exited right as we
-	// registered, reclaim our slot and retry acquiring the spinner token.
-	if p.spinActive.Load() == 0 && p.waiters.removeIfPresent(idx, w) {
-		return false, true, nil
-	}
-	<-w.ch
-	done := atomic.LoadUint32(&raw.Doorbell)&^hosted.DoorbellWaitBit != cmd
-	dead := as.dead.Load()
-	if done || dead {
-		// If we received a spinner handoff baton (spinActive==0) and do not
-		// become the next spinner ourselves, forward the baton to another waiter.
-		if p.spinActive.Load() == 0 && p.waiters.hasWaiters() {
-			p.waiters.handoffOne()
-		}
-		if done {
-			return true, false, nil
-		}
-		return false, false, errDeadSubprocess
-	}
-	if w.timedOut.Load() {
-		if p.spinActive.Load() == 0 && p.waiters.hasWaiters() {
-			p.waiters.handoffOne()
-		}
-		return false, false, nil
-	}
-	// Woken by spinner handoff while still pending: retry acquiring spinner.
-	return false, true, nil
-}
-
-func (c *Context) spinWait(as *AddressSpace, sc *contextSlot, cmd uint32) (bool, error) {
-	raw := sc.raw
-	p := c.platform
-	waiterProgressed := false
-	// First batch runs with zero ISB+cntvct overhead; fast syscalls finish here.
-	for i := range spinSampleBatch {
-		if atomic.LoadUint32(&raw.Doorbell)&^hosted.DoorbellWaitBit != cmd {
-			return true, nil
-		}
-		if (i&7) == 7 && p.waiters.hasWaiters() && p.waiters.poll() {
-			waiterProgressed = true
-		}
-		spinloop()
-	}
-	if as.dead.Load() {
-		return false, errDeadSubprocess
-	}
-
-	spinStart := sc.startWaitingTS
-	if spinStart == 0 {
-		spinStart = uint64(cputicks())
-	}
-	limit := 2 * p.spin.timeout()
-	kicked := cmd != hosted.DoorbellRunQueued
-
-	for {
-		for i := range spinSampleBatch {
-			if atomic.LoadUint32(&raw.Doorbell)&^hosted.DoorbellWaitBit != cmd {
-				return true, nil
-			}
-			if (i&7) == 7 && p.waiters.hasWaiters() && p.waiters.poll() {
-				waiterProgressed = true
-			}
-			spinloop()
-		}
-		if as.dead.Load() {
-			return false, errDeadSubprocess
-		}
-		now := uint64(cputicks())
-		elapsed := uint64(0)
-		if now > spinStart {
-			elapsed = now - spinStart
-		}
-		if !kicked && elapsed >= p.handshakeTicks {
-			kicked = true
-			if !sc.isAcked() {
-				as.ensureExecThread()
-			}
-		}
-		if elapsed >= limit {
-			if !waiterProgressed {
-				p.waiters.wakeAllTimedOut()
-			}
-			return false, nil
-		}
-	}
-}
-
-func (c *Context) sleepOnDoorbell(as *AddressSpace, sc *contextSlot, cmd uint32) error {
-	err := c.sleepOnDoorbellWithTimeout(as, sc, cmd, stuckContextTimeout, contextCheckupTimeout, as.alive)
+func (c *Context) sleepOnDoorbell(as *AddressSpace, sc *contextSlot, cmd uint32) (bool, error) {
+	slept, err := c.sleepOnDoorbellWithTimeout(as, sc, cmd, stuckContextTimeout, contextCheckupTimeout, as.alive)
 	if errors.Is(err, errStuckContext) {
 		log.TracebackAll(fmt.Sprintf("asl context cid=%d is stuck; killing executor", sc.cid))
 		as.kill()
-		return errDeadSubprocess
+		return slept, errDeadSubprocess
 	}
 	if errors.Is(err, unix.ESRCH) {
 		log.Warningf("asl executor thread disappeared on cid=%d; killing executor", sc.cid)
 		as.kill()
-		return errDeadSubprocess
+		return slept, errDeadSubprocess
 	}
-	return err
+	return slept, err
 }
 
-func (*Context) sleepOnDoorbellWithTimeout(as *AddressSpace, sc *contextSlot, cmd uint32, stuckTimeout, checkupTimeout time.Duration, alive func() bool) error {
+type doorbellWatchdog struct {
+	sleep          time.Duration
+	timeout        unix.Timespec
+	stuckTimeout   time.Duration
+	checkupTimeout time.Duration
+	interruptsSent int
+	now            time.Time
+	deadline       time.Time
+}
+
+func (w *doorbellWatchdog) advanceClock() {
+	prev := w.now
+	w.now = time.Now()
+	if prev.IsZero() {
+		w.deadline = w.now.Add(w.stuckTimeout)
+		return
+	}
+	if stall := w.now.Sub(prev) - w.sleep; stall > hostStallThreshold {
+		w.deadline = w.deadline.Add(stall)
+		if checkupDeadline := w.now.Add(w.checkupTimeout); checkupDeadline.After(w.deadline) {
+			w.deadline = checkupDeadline
+		}
+	}
+}
+
+func (w *doorbellWatchdog) onTimeout(as *AddressSpace, sc *contextSlot, cmd uint32, alive func() bool) (done bool, err error) {
+	if !alive() {
+		return false, errDeadSubprocess
+	}
+	acked := sc.isAcked()
+	if (w.interruptsSent > 0 || !acked) && w.now.After(w.deadline) {
+		if atomic.LoadUint32(&sc.raw.Doorbell)&^hosted.DoorbellWaitBit != cmd {
+			return true, nil
+		}
+		return false, errStuckContext
+	}
+	if !acked {
+		as.ensureExecThread()
+		return false, nil
+	}
+	if as.queue.isEmpty() {
+		// Keep polling at contextPreemptTimeout so newly woken contexts are
+		// preempted within one quantum rather than waiting up to checkupTimeout.
+		// While uncontended and un-interrupted, slide the stuck deadline forward
+		// so long CPU-bound guest runs do not trip stuckTimeout.
+		if w.interruptsSent == 0 {
+			w.deadline = w.now.Add(w.stuckTimeout)
+		}
+		return false, nil
+	}
+	if err := sc.interrupt(); err != nil {
+		if atomic.LoadUint32(&sc.raw.Doorbell)&^hosted.DoorbellWaitBit != cmd {
+			return true, nil
+		}
+		return false, err
+	}
+	if w.interruptsSent == 0 {
+		if checkupDeadline := w.now.Add(w.checkupTimeout); checkupDeadline.After(w.deadline) {
+			w.deadline = checkupDeadline
+		}
+		w.sleep = w.checkupTimeout
+		w.timeout = unix.NsecToTimespec(w.sleep.Nanoseconds())
+	}
+	w.interruptsSent++
+	return false, nil
+}
+
+func (*Context) sleepOnDoorbellWithTimeout(as *AddressSpace, sc *contextSlot, cmd uint32, stuckTimeout, checkupTimeout time.Duration, alive func() bool) (bool, error) {
 	raw := sc.raw
-	sleep := contextPreemptTimeout
-	timeout := unix.NsecToTimespec(sleep.Nanoseconds())
-	interruptsSent := 0
-	var now, deadline time.Time
+	wd := doorbellWatchdog{
+		sleep:          contextPreemptTimeout,
+		timeout:        unix.NsecToTimespec(contextPreemptTimeout.Nanoseconds()),
+		stuckTimeout:   stuckTimeout,
+		checkupTimeout: checkupTimeout,
+	}
+	slept := false
 
 	for {
 		cur := atomic.LoadUint32(&raw.Doorbell)
 		if cur&^hosted.DoorbellWaitBit != cmd {
-			return nil
+			return slept, nil
 		}
 		if as.dead.Load() {
-			return errDeadSubprocess
+			return slept, errDeadSubprocess
 		}
 		waitVal := cmd | hosted.DoorbellWaitBit
 		if cur&hosted.DoorbellWaitBit == 0 {
@@ -486,89 +405,27 @@ func (*Context) sleepOnDoorbellWithTimeout(as *AddressSpace, sc *contextSlot, cm
 				continue
 			}
 		}
+		slept = true
 		if as.dead.Load() {
-			return errDeadSubprocess
+			return slept, errDeadSubprocess
 		}
 
-		errno := futexWait(&raw.Doorbell, waitVal, &timeout)
+		errno := futexWait(&raw.Doorbell, waitVal, &wd.timeout)
 		if atomic.LoadUint32(&raw.Doorbell)&^hosted.DoorbellWaitBit != cmd {
-			return nil
+			return slept, nil
 		}
 		if errno != 0 && errno != unix.ETIMEDOUT {
-			return fmt.Errorf("asl doorbell futex wait: %w", errno)
+			return slept, fmt.Errorf("asl doorbell futex wait: %w", errno)
 		}
-
-		prev := now
-		now = time.Now()
-		if prev.IsZero() {
-			deadline = now.Add(stuckTimeout)
-		} else if stall := now.Sub(prev) - sleep; stall > hostStallThreshold {
-			deadline = deadline.Add(stall)
-			if checkupDeadline := now.Add(checkupTimeout); checkupDeadline.After(deadline) {
-				deadline = checkupDeadline
-			}
-		}
+		wd.advanceClock()
 		if errno == 0 {
 			continue
 		}
-		if !alive() {
-			return errDeadSubprocess
-		}
-		acked := sc.isAcked()
-		if (interruptsSent > 0 || !acked) && now.After(deadline) {
-			if atomic.LoadUint32(&raw.Doorbell)&^hosted.DoorbellWaitBit != cmd {
-				return nil
-			}
-			return errStuckContext
-		}
-		if !acked {
-			as.ensureExecThread()
-			continue
-		}
-		if as.queue.isEmpty() {
-			// Keep polling at contextPreemptTimeout so newly woken contexts are
-			// preempted within one quantum rather than waiting up to checkupTimeout.
-			// While uncontended and un-interrupted, slide the stuck deadline forward
-			// so long CPU-bound guest runs do not trip stuckTimeout.
-			if interruptsSent == 0 {
-				deadline = now.Add(stuckTimeout)
-			}
-			continue
-		}
-		if err := sc.interrupt(); err != nil {
-			if atomic.LoadUint32(&raw.Doorbell)&^hosted.DoorbellWaitBit != cmd {
-				return nil
-			}
-			return err
-		}
-		if interruptsSent == 0 {
-			if checkupDeadline := now.Add(checkupTimeout); checkupDeadline.After(deadline) {
-				deadline = checkupDeadline
-			}
-			sleep = checkupTimeout
-			timeout = unix.NsecToTimespec(sleep.Nanoseconds())
-		}
-		interruptsSent++
-	}
-}
-
-func (c *Context) recordSpinSample(sc *contextSlot, slowPath bool) {
-	if !slowPath && sc.startWaitingTS == 0 {
-		return
-	}
-	doneTicks := atomic.LoadUint64(&sc.raw.DoneTicks)
-	var woke uint64
-	if slowPath && doneTicks != 0 {
-		now := uint64(cputicks())
-		if now > doneTicks {
-			woke = now - doneTicks
+		done, err := wd.onTimeout(as, sc, cmd, alive)
+		if err != nil || done {
+			return slept, err
 		}
 	}
-	var waited uint64
-	if sc.startWaitingTS != 0 && doneTicks > sc.startWaitingTS {
-		waited = doneTicks - sc.startWaitingTS
-	}
-	c.platform.spin.record(waited, woke)
 }
 
 func (c *Context) collectResult(sc *contextSlot, ac *arch.Context64) (bool, hostarch.AccessType, *platform.ContextError) {

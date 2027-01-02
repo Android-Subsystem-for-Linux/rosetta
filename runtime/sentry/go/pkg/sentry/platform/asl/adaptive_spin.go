@@ -31,20 +31,25 @@ func nsToTicks(ns, freq uint64) uint64 {
 	return ticks
 }
 
-// adaptiveSpin tracks the recent wait duration against the slow-path futex
-// wake penalty and chooses a spin limit (up to 16x wake penalty).
+// adaptiveSpin tracks catchable guest wait durations against the slow-path
+// futex wake penalty and picks a bounded 2-competitive spin limit in
+// [base/4, 2*base] (5-40 us at the default 20 us base).
 type adaptiveSpin struct {
-	base  uint64
-	wait  atomic.Uint64
-	wake  atomic.Uint64
-	limit atomic.Uint64
+	minLimit uint64
+	maxLimit uint64
+	wait     atomic.Uint64
+	wake     atomic.Uint64
+	limit    atomic.Uint64
 }
 
 func (a *adaptiveSpin) init(baseTicks uint64) {
-	a.base = baseTicks
+	minLimit := max(uint64(1), baseTicks/4)
+	maxLimit := max(minLimit, 2*baseTicks)
+	a.minLimit = minLimit
+	a.maxLimit = maxLimit
 	a.wait.Store(0)
 	a.wake.Store(baseTicks)
-	a.limit.Store(baseTicks)
+	a.limit.Store(max(minLimit, baseTicks))
 }
 
 //go:nosplit
@@ -53,28 +58,32 @@ func (a *adaptiveSpin) timeout() uint64 {
 }
 
 // record folds a completed context switch sample into the wait/wake EMAs.
-// waited may be 0 on non-sampled slow-path rounds; woke is non-zero only when
-// Sentry fell asleep in FUTEX_WAIT.
+// waited may be 0 on non-sampled rounds; woke is non-zero only when Sentry
+// published WaitBit and slept in FUTEX_WAIT.
 //
 //go:nosplit
 func (a *adaptiveSpin) record(waited, woke uint64) {
 	wake := a.wake.Load()
 	if woke != 0 {
-		wake = ema8(wake, woke)
+		wake = ema8(wake, min(woke, a.maxLimit))
 		a.wake.Store(wake)
 	}
 	if waited == 0 {
 		return
 	}
-	// Cap ceiling at 8*base (max limit 4*base = 80 us) so wake latency spikes on
-	// mobile SoCs cannot expand busy-spinning to millisecond durations.
-	ceiling := min(8*a.base, max(a.base, 16*wake))
-	wait := ema8(a.wait.Load(), min(waited, 2*ceiling))
-	a.wait.Store(wait)
-	limit := a.base
-	if 2*wait <= ceiling {
-		limit = max(a.base, wait)
+	// 2-competitive ceiling bounded by maxLimit (40 us): never spin longer than
+	// 2x the measured slow-path futex wake penalty.
+	ceiling := min(a.maxLimit, max(a.minLimit, 2*wake))
+	// Only catchable waits (<= ceiling) raise the wait EMA; uncatchable long
+	// runs (> ceiling) decay it toward 0 so bimodal workloads (fast syscall
+	// bursts + ms compute runs) do not inflate spinning into the empty valley.
+	sample := uint64(0)
+	if waited <= ceiling {
+		sample = waited
 	}
+	wait := ema8(a.wait.Load(), sample)
+	a.wait.Store(wait)
+	limit := min(ceiling, max(a.minLimit, 2*wait))
 	if a.limit.Load() != limit {
 		a.limit.Store(limit)
 	}

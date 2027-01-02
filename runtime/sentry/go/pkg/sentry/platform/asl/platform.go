@@ -92,9 +92,10 @@ func New(opts platform.Options, host *hostedhost.Host, nativeThreads int) (*Plat
 	if disableFastPath {
 		deepSleepTicks = 0
 	} else {
-		// Cap concurrent Sentry spinners on big.LITTLE mobile SoCs: fastWaiterSet
-		// lets 1-2 spinners poll up to 64 waiting contexts without saturating big cores.
-		spinBudget = int32(min(max(1, availCPUs/4), 2, nativeThreads))
+		// Cap Sentry at a single active spinner: mobile big.LITTLE SoCs commonly
+		// have only 1-2 big cores, and fastWaiterSet lets one spinner poll up to
+		// 64 hot waiting contexts in userspace without starving guest big cores.
+		spinBudget = 1
 	}
 
 	memoryFile, err := host.NewMemoryFile("asl-memory")
@@ -139,23 +140,12 @@ func (p *Platform) addressSpaceDiedCallback() func(platform.AddressSpace) {
 }
 
 func (p *Platform) tryAcquireSpinner() bool {
-	if p.spinBudget <= 0 {
-		return false
-	}
-	for {
-		cur := p.spinActive.Load()
-		if cur >= p.spinBudget {
-			return false
-		}
-		if p.spinActive.CompareAndSwap(cur, cur+1) {
-			return true
-		}
-	}
+	return p.spinBudget > 0 && p.spinActive.CompareAndSwap(0, 1)
 }
 
 func (p *Platform) releaseSpinner() {
 	if p.spinActive.Add(-1) == 0 && p.waiters.hasWaiters() {
-		p.waiters.handoffOne()
+		p.waiters.handoffOne(uint64(cputicks()))
 	}
 }
 

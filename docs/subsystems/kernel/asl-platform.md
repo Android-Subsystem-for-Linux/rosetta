@@ -35,7 +35,7 @@ flowchart TB
 整个协议区总大小是 `ProtocolBytes = 0x814000` 字节，在 `MemoryFile` 中按 `Align: ProtocolAlign, Phase: 0` 分配。建链时，`IExecutor.attach` 会把它一次性映射到高位逻辑地址区间 `StubStart`（`1 << 47`）至 `StubEnd`（`StubStart + 0x814000`）。之后新建的执行线程直接复用这块共享协议区，不用再逐线程映射共享栈页。
 
 - **4 KiB / 16 KiB 宿主页双兼容与 `ProtectIfMapped`**：初始化时，`asl.New` 会校验客体页大小必须为 `PageSize == 4 KiB`，宿主页大小必须是 `4 KiB` 或 `16 KiB`。`AddressSpace` 实现了 `platform.ProtectIfMappedAddressSpace`，按权限变化方向分路径处理：
-  - **纯降权**：通过 `MappingChannel` 发送 `SYS_MPROTECT`（跳过未映射空洞，并保留逻辑 `PROT_EXEC`）；如果降至 `PROT_NONE`，直接走 `Unmap` 解除映射；
+  - **纯降权**：通过 `MappingChannel` 发送 `SYS_MPROTECT`（静默跳过未映射空洞，对已映射段按 `entry.protection & newPerms` 交集收窄、绝不新增缺失位，无交集段解除映射，并在区间簿保留逻辑 `PROT_EXEC`）；如果降至 `PROT_NONE`，直接走 `Unmap` 解除映射；
   - **提权或混合权限变更**：由 `mm.MProtect` 走 `MapFile` 重新映射。
   完整的三层 4 KiB / 16 KiB 虚拟化架构见[双宿主页与子页虚拟化](../execution/subpage-virtualization.md#layer-1-sentry-与-gvisor-双页兼容)。
 
@@ -83,7 +83,7 @@ stateDiagram-v2
 | 死亡观察 | 依靠 `AIBinder_linkToDeath` 与终止 pipe 共同监测执行端异常退出。一旦进程死亡，`markDead()` 会置位 `dead`、`MappingDeadBit` 并将所有活跃槽位标记为 `DoorbellUnexpectedDeath`，立刻唤醒全部等待者；共享内存页等到[对应 Employee Binder 确认死亡](../process/lifecycle.md#最终退役)后再回收 |
 | 进程名同步 | 通过 gVisor `ProcessNameObserver` 监听改名事件，再经 [`oneway IExecutor.setProcessName`](../ipc/executor-channel.md#setprocessname) 异步把代表线程组（ThreadGroup）的名称同步给执行端；地址空间空闲时显示为 `swapper` |
 | 进程优先级正向降权 | 通过 `ProcessPriorityObserver` 与 `oneway IExecutor.setProcessPriority(nice)` 把容器内的低优先级策略同步为执行线程的正向降权（只降不升）：`SCHED_IDLE -> 19`，`SCHED_BATCH -> clamp(max(n, 5), 0, 19)`，`SCHED_OTHER` 只透传 `1..=19`（`n <= 0` 一律钳位为 `0`）。同地址空间有多个活跃线程组时取最小降权偏移，宿主线程最终 nice 值为 `min(19, baseNice + demotionNice)`，归还空闲池时重置回 `baseNice` |
-| 自旋预算与协询等待 | 客体执行线程的基准 nice 值与 Sentry 同级。为防止大核被自旋打满，并发自旋数限制在 `spinBudget = min(max(1, availCPUs/4), 2, nativeThreads)`。`adaptive_spin.go` 每 64 次采样动态估算 `timeout()`（范围 20–80 µs，`spinWait` 上限为 `2 * timeout()`）。超过自旋预算的并发 Task 会进入 `waiters.go` 的 64 位协询集合，由自旋中的线程在用户态直接唤醒；准备休眠前，`PrepareSleep()` 会主动发起 `DETACHING_*` 释放绑定的亲和线程 |
+| 自旋预算与协询等待 | 客体执行线程的基准 nice 值与 Sentry 同级。为防止大核被自旋打满，Sentry 全局并发自旋预算限制为 `spinBudget = 1`（`!disableFastPath`），由 `adaptive_spin.go` 按 2-竞争上限（`[base/4, 2*base]` 即 `5–40 µs`，仅可捕获等待 `<= ceiling` 抬高 EMA、长计算运行 `> ceiling` 向 0 衰减）动态收敛单次自旋上限；单个 `Context` 连续两次慢路径休眠后直接跳过自旋与协询集合进入 `FUTEX_WAIT`，直至再次观测到快返回才恢复自旋。热路径冲突时，超出预算的并发热 Task 携带不可变截止时间进入 `waiters.go` 的 64 位协询集合，由唯一自旋者用户态唤醒或按个体截止时间逐个驱逐（接力只延续原剩余预算）；准备休眠前，`PrepareSleep()` 会主动发起 `DETACHING_*` 释放绑定的亲和线程 |
 | 空闲复用池 | `pool.go` 按历史并发峰值自适应保留一批空闲 `AddressSpace`，并执行两级淘汰与内存压力回收，详见[空闲 executor 复用池](../process/lifecycle.md#空闲-executor-复用池) |
 
 ### 单核配置

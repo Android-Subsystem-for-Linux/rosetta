@@ -55,6 +55,7 @@ go_test(
     name = "asl_test",
     srcs = [
         "asl_test.go",
+        "spin_test.go",
     ],
     embed = [":asl"],
     target_compatible_with = [
