@@ -6,5 +6,5 @@ Convention:
 - APP_VERSION_CODE: 9-digit integer `YYYYMMDD` + daily revision `0..9`.
 """
 
-APP_VERSION_NAME = "2027.01.01-alpha.1"
-APP_VERSION_CODE = 202701010
+APP_VERSION_NAME = "2027.01.02-alpha.1"
+APP_VERSION_CODE = 202701020
