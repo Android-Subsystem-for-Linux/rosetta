@@ -137,7 +137,7 @@ flowchart LR
 | [文件操作成本](results/filesystem.md) | decorfs 宿主存储层与 Sentry VFS `Shared`/`Exclusive` 真机微基准 |
 | [GPU 渲染、Vulkan、Zink 与 Box64 3D 实测](results/gpu.md) | `graphics` 9 项回归、`vkmark`/GFXBench 4.0 & 5.0、Turnip + Zink GL 4.6 与 Box64 3D 对照 |
 | [原生 Linux 桌面与重负载应用长稳实测](results/desktop.md) | 三大桌面验收、2D `wl_shm`、独占 KMS 混合模式与 Firefox/Chromium/VS Code/LibreOffice 长稳 |
-| [原生 ARM64 Wine 商业游戏真机实测](results/wine.md) | 魔兽争霸 III 1.24e 全屏 `2306×1080` WoW64 + D8VK + Turnip 实拍、x87/x86 影子/Sentry/音频优化 A/B 与交互验收 |
+| [原生 ARM64 Wine 商业游戏真机实测](results/wine.md) | 魔兽争霸 III 1.24e 全屏 `2306×1080` D3D8（D8VK）与 OpenGL（Mesa Zink）双路径实测、实拍与边界 |
 | [硬件视频编解码与摄像头零拷贝实测](results/codec.md) | `CodecService` 1080p60 硬解/硬编、VA-API 0 跳转码、Wayland 零拷贝录屏、缺包回退与 `CameraService` 真机闭环 |
 | [音频性能与开销](results/audio.md) | AAudio MMAP Exclusive 延迟、无锁 Rewind、`memfd + srbchannel` A/B 与空闲归零 |
 | [网络性能与开销](results/network.md) | `hostinet`、`sandbox`、`netring` 网桥与端口发布 7 路径吞吐/延迟与分进程 CPU 归因 |
