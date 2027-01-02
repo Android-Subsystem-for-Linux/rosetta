@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import unittest
 from collections.abc import Coroutine
 from unittest import mock
@@ -21,6 +22,7 @@ from devtools_cli.net_addr import listen_tcp_socket
 from devtools_cli.session import EdgeSession, EdgeSessionOptions
 from devtools_common.adb_async import AsyncAdbDevice
 from devtools_common.docker_tunnel import (
+    TLS_BUNDLE_AUTHORITY,
     ActiveConns,
     StreamLocalConn,
     TunnelForward,
@@ -122,7 +124,13 @@ class _ProgrammableH2Server:
                         auth = header_value(hdrs, ":authority") or ""
                         stream_auth[ev.stream_id] = auth
                         stream_bufs[ev.stream_id] = bytearray()
-                        if auth == "deny":
+                        if auth == TLS_BUNDLE_AUTHORITY:
+                            payload = json.dumps(
+                                {"cert_pem": "CERT-PEM", "key_pem": "KEY-PEM"}
+                            ).encode("utf-8")
+                            conn.send_headers(ev.stream_id, [(":status", "200")], end_stream=False)
+                            conn.send_data(ev.stream_id, payload, end_stream=True)
+                        elif auth == "deny":
                             conn.send_headers(ev.stream_id, [(":status", "503")], end_stream=False)
                             conn.send_data(ev.stream_id, b"denied", end_stream=True)
                         elif auth == "padded":

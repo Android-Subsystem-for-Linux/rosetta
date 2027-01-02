@@ -12,8 +12,8 @@
 
 - **禁 `sys.platform == "win32"` / `os.name == "nt"`**：`cosmo-python` 中 `os.name` 恒为 `"posix"`、`sys.platform` 为编译期静态值，统一用 `devtools_common.platform.is_windows()` 读取 `os.uname().sysname`。
 - **隔离与事件循环**：APE `/zip/.args` 固定 `-I -m devtools_cli` 隔绝宿主机 `PYTHONPATH`；最早设 `PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python` 与 `MULTIDICT_NO_EXTENSIONS=1`，统一跑 `SelectorEventLoop(PollSelector())`。
-- **子进程与 Windows 命名管道**：`adb` 异步子进程一律经 `devtools_common.subprocess_util` 并设 `stdin=DEVNULL`（防 `adb shell -T` 抢读 CLI stdin）；Windows 命名管道用 `OVERLAPPED.Internal` `NTSTATUS` 判定异步状态，**禁止**二次 `GetLastError()`。
-- **共享传输与协议**：gRPC 复用 `grpclib` 生成桩（单源 `@protobuf//:protoc`），HTTP/2 `CONNECT` 复用 `devtools_common.{h2_connect,docker_tunnel}`，`adb reverse`/`forward` 在 `finally` 精确回收。
+- **子进程与 Windows 路径**：`adb` / `docker` 异步子进程一律经 `devtools_common.subprocess_util` 并设 `stdin=DEVNULL`（防 `adb shell -T` 抢读 CLI stdin）；Windows 宿主路径在传给外部原生二进制前须由 `to_host_path()` 从 Cosmopolitan `/C/...` 转为 `C:/...`。
+- **共享传输与协议**：gRPC 复用 `grpclib` 生成桩（单源 `@protobuf//:protoc`），Docker API 隧道三端统一走本机回环 TCP（`127.0.0.1`）+ HTTP/2 `CONNECT` 端到端 mTLS（复用 `devtools_common.{h2_connect,docker_tunnel}`），`adb reverse`/`forward` 在 `finally` 精确回收。
 
 ## 验证命令
 

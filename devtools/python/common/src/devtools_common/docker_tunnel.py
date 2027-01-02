@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import threading
+import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Protocol
 
 from .adb_async import AsyncAdbDevice
@@ -15,7 +18,70 @@ from .platform import CancelError, CancelToken, new_poll_event_loop
 
 RELAY_CHUNK_BYTES = 65536
 DOCKER_CONNECT_AUTHORITY = "docker"
+TLS_BUNDLE_AUTHORITY = "tls"
 ErrorCallback = Callable[[str], None]
+
+
+@dataclass(frozen=True)
+class DockerTlsBundle:
+    """Ephemeral self-signed mTLS cert/key pair minted by the device Docker tunnel."""
+
+    cert_pem: str
+    key_pem: str
+
+
+async def fetch_tls_bundle(
+    pool: H2ConnectPool,
+    cancel: CancelToken | None = None,
+) -> DockerTlsBundle:
+    opened = await pool.open_connect(TLS_BUNDLE_AUTHORITY, cancel)
+    try:
+        await opened.stream.end()
+        chunks: list[bytes] = []
+        while chunk := await opened.stream.read(cancel):
+            chunks.append(chunk)
+        body = b"".join(chunks)
+    finally:
+        opened.stream.close()
+    if opened.status != 200:
+        detail = body[:4096].decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"CONNECT {TLS_BUNDLE_AUTHORITY} failed: {opened.status}: {detail}")
+    data: object = json.loads(body.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise RuntimeError("invalid Docker tunnel TLS bundle")
+    cert_pem, key_pem = data.get("cert_pem"), data.get("key_pem")
+    if not isinstance(cert_pem, str) or not isinstance(key_pem, str) or not cert_pem or not key_pem:
+        raise RuntimeError("Docker tunnel TLS bundle missing PEM fields")
+    return DockerTlsBundle(cert_pem=cert_pem, key_pem=key_pem)
+
+
+async def wait_for_tls_bundle(
+    pool: H2ConnectPool,
+    forward: TunnelForward,
+    cancel: CancelToken,
+    *,
+    timeout: float = 30.0,
+) -> DockerTlsBundle:
+    """Wait until EngineService binds the tunnel socket and returns its mTLS bundle."""
+    deadline = time.monotonic() + timeout
+    last_err = ""
+    attempt = 0
+    while not cancel.cancelled:
+        attempt += 1
+        port_before = forward.port
+        try:
+            return await fetch_tls_bundle(pool, cancel)
+        except Exception as exc:
+            if cancel.cancelled:
+                raise RuntimeError("cancelled") from exc
+            last_err = str(exc)
+            if time.monotonic() >= deadline:
+                break
+            if attempt % 5 == 0:
+                await forward.recover(port_before, cancel)
+            if not await cancel.sleep(min(0.2, max(0.0, deadline - time.monotonic()))):
+                raise RuntimeError("cancelled") from exc
+    raise RuntimeError("cancelled" if cancel.cancelled else f"Docker tunnel not ready: {last_err}")
 
 
 class AsyncLocalConn(Protocol):
@@ -94,6 +160,7 @@ class TunnelForward:
         self.port = port
         self._pool = pool
         self._on_error = on_error
+        self.on_recovered: Callable[[], Awaitable[None]] | None = None
         self._lock = asyncio.Lock()
 
     async def recover(self, failed_port: int, cancel: CancelToken) -> bool:
@@ -118,6 +185,11 @@ class TunnelForward:
             self._pool.set_port(new_port)
             if old_port != new_port:
                 await safe_remove_forward(self._device, old_port, on_error=self._on_error)
+            if self.on_recovered is not None:
+                try:
+                    await self.on_recovered()
+                except Exception as rec_exc:
+                    _report_error(self._on_error, str(rec_exc))
             return True
 
 
@@ -283,7 +355,7 @@ async def relay_docker_conn(
 
 
 class LoopbackDockerBridge:
-    """Runs an asyncio PollSelector thread relaying 127.0.0.1 sockets through H2ConnectPool."""
+    """Runs an asyncio PollSelector thread relaying 127.0.0.1 TCP sockets through H2ConnectPool."""
 
     def __init__(self, serial: str, adb_bin: str = "adb", *, target: AppTarget) -> None:
         self._serial = serial
@@ -294,6 +366,7 @@ class LoopbackDockerBridge:
         self._stopped = False
         self._error: BaseException | None = None
         self._local_port = 0
+        self._tls_bundle: DockerTlsBundle | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._cancel = CancelToken()
         self._thread = threading.Thread(
@@ -302,13 +375,19 @@ class LoopbackDockerBridge:
             daemon=True,
         )
 
+    @property
+    def tls_bundle(self) -> DockerTlsBundle:
+        if self._tls_bundle is None:
+            raise RuntimeError("docker bridge TLS bundle is not initialized")
+        return self._tls_bundle
+
     def start(self, timeout: float = 30.0) -> int:
         self._thread.start()
         ready = self._ready.wait(timeout=timeout)
         if self._error is not None:
             self.stop()
             raise RuntimeError(f"start in-process docker bridge: {self._error}") from self._error
-        if not ready or self._local_port <= 0:
+        if not ready or self._local_port <= 0 or self._tls_bundle is None:
             self.stop()
             raise RuntimeError("timed out starting in-process docker bridge")
         return self._local_port
@@ -355,6 +434,7 @@ class LoopbackDockerBridge:
         )
         server: asyncio.Server | None = None
         try:
+            self._tls_bundle = await wait_for_tls_bundle(pool, forward, self._cancel)
             server = await asyncio.start_server(
                 lambda r, w: active.on_conn(StreamLocalConn(r, w)),
                 host="127.0.0.1",

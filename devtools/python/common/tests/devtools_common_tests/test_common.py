@@ -18,7 +18,7 @@ from devtools_common.adb_core import (
     resolve_adb_bin,
 )
 from devtools_common.adb_sync import AdbClient
-from devtools_common.docker_tunnel import LoopbackDockerBridge
+from devtools_common.docker_tunnel import DockerTlsBundle, LoopbackDockerBridge
 from devtools_common.duration import (
     format_go_duration,
     parse_go_duration_nanos,
@@ -317,6 +317,9 @@ def test_loopback_docker_bridge_cleans_up_thread_and_forward_on_failure() -> Non
     async def _fake_remove_forward(self: AsyncAdbDevice, port: int) -> None:
         removed_ports.append(port)
 
+    async def _fake_bundle(*_args: object, **_kwargs: object) -> DockerTlsBundle:
+        return DockerTlsBundle(cert_pem="CERT", key_pem="KEY")
+
     # 1. Server bind failure must still remove the created adb forward and stop the thread.
     bridge = LoopbackDockerBridge("DEV1", adb_bin="/fake/adb", target=_TEST_TARGET)
     with (
@@ -324,6 +327,7 @@ def test_loopback_docker_bridge_cleans_up_thread_and_forward_on_failure() -> Non
         mock.patch.object(AsyncAdbDevice, "start_supervisor", _fake_start_supervisor),
         mock.patch.object(AsyncAdbDevice, "forward", _fake_forward),
         mock.patch.object(AsyncAdbDevice, "remove_forward", _fake_remove_forward),
+        mock.patch("devtools_common.docker_tunnel.wait_for_tls_bundle", _fake_bundle),
         mock.patch("asyncio.start_server", side_effect=OSError("bind failed")),
         pytest.raises(RuntimeError, match="bind failed"),
     ):

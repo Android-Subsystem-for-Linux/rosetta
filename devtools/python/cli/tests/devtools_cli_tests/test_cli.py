@@ -26,12 +26,30 @@ class CliTest(unittest.TestCase):
             os.environ["ANDROID_SERIAL"] = "envdev"
 
             serial, parsed = parse_devtools_args(
-                ["--device", "abc123", "docker", "--context", "dev", "--socket", "/tmp/d.sock"]
+                ["--device", "abc123", "docker", "--context", "dev", "--listen", "127.0.0.1:23750"]
             )
             self.assertEqual(serial, "abc123")
             assert isinstance(parsed, DockerCommandSpec)
             self.assertEqual(parsed.context_name, "dev")
-            self.assertEqual(parsed.socket_address, "/tmp/d.sock")
+            self.assertEqual(parsed.listen_host, "127.0.0.1")
+            self.assertEqual(parsed.listen_port, 23750)
+            self.assertTrue(parsed.context_explicit)
+
+            # Default docker listener is 127.0.0.1:0; non-loopback or invalid ports are rejected.
+            _, default_docker = parse_devtools_args(["docker"])
+            assert isinstance(default_docker, DockerCommandSpec)
+            self.assertEqual(default_docker.listen_host, "127.0.0.1")
+            self.assertEqual(default_docker.listen_port, 0)
+            self.assertEqual(default_docker.context_name, "asl")
+            self.assertFalse(default_docker.context_explicit)
+            for bad_docker in (
+                ["docker", "--listen", "0.0.0.0:2375"],
+                ["docker", "--listen", "localhost:2375"],
+                ["docker", "--listen", "127.0.0.1:70000"],
+                ["docker", "--socket", "/tmp/d.sock"],
+            ):
+                with self.assertRaises(UsageError, msg=f"argv={bad_docker}"):
+                    parse_devtools_args(bad_docker)
 
             # Single-dash long flags work at every level (`-device`, `-quiet`, `-format=json`).
             serial_single, parsed_single = parse_devtools_args(

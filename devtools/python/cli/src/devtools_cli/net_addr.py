@@ -1,14 +1,10 @@
-"""IP literal validation, host:port formatting, and POSIX socket listener helpers."""
+"""IP literal validation, host:port formatting, and loopback TCP listener helpers."""
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import errno
 import ipaddress
-import os
 import socket
-import stat
 from typing import Protocol
 
 from devtools_common.net import parse_port as parse_port
@@ -59,56 +55,6 @@ def listen_tcp_socket(host: str, port: int, backlog: int = 128) -> tuple[socket.
     except Exception:
         sock.close()
         raise
-
-
-def listen_unix_socket(target: str, backlog: int = 128) -> socket.socket:
-    """Bind Unix domain socket: 0700 parent dir, stale socket cleanup, never delete regular files."""
-    parent = os.path.dirname(target)
-    if parent not in ("", "."):
-        os.makedirs(parent, mode=0o700, exist_ok=True)
-        with contextlib.suppress(OSError):
-            os.chmod(parent, 0o700)
-    try:
-        st = os.lstat(target)
-    except FileNotFoundError:
-        st = None
-    if st is not None and stat.S_ISSOCK(st.st_mode):
-        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            probe.setblocking(False)
-            probe.connect(target)
-        except OSError as exc:
-            if exc.errno in (errno.ECONNREFUSED, errno.ENOENT):
-                os.unlink(target)
-            elif exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINPROGRESS):
-                raise OSError(errno.EADDRINUSE, f"Unix socket already in use: {target}") from exc
-            else:
-                raise
-        else:
-            raise OSError(errno.EADDRINUSE, f"Unix socket already in use: {target}")
-        finally:
-            probe.close()
-
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        sock.bind(target)
-        with contextlib.suppress(OSError):
-            os.chmod(target, 0o600)
-        sock.listen(backlog)
-        sock.setblocking(False)
-        return sock
-    except Exception:
-        sock.close()
-        raise
-
-
-def remove_unix_socket(target: str) -> None:
-    try:
-        st = os.lstat(target)
-        if stat.S_ISSOCK(st.st_mode):
-            os.unlink(target)
-    except OSError:
-        pass
 
 
 class _ClosableServer(Protocol):

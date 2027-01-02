@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import ssl
 import struct
 import sys
 import tempfile
@@ -16,7 +17,7 @@ from typing import Any
 
 import httpx
 
-from devtools_common.docker_tunnel import LoopbackDockerBridge
+from devtools_common.docker_tunnel import DockerTlsBundle, LoopbackDockerBridge
 
 from .context import APP_TARGET
 from .rootfs import TarArchiveBuilder, write_tar_file
@@ -83,15 +84,35 @@ def _iter_file_chunks(path: str, chunk_size: int = 256 * 1024) -> Iterator[bytes
             yield chunk
 
 
+def _build_ssl_context(bundle: DockerTlsBundle) -> ssl.SSLContext:
+    ctx = ssl.create_default_context(cadata=bundle.cert_pem)
+    with tempfile.TemporaryDirectory(prefix="rosetta-docker-tls-") as tmp_dir:
+        cert_path = os.path.join(tmp_dir, "cert.pem")
+        key_path = os.path.join(tmp_dir, "key.pem")
+        with open(cert_path, "w", encoding="utf-8") as cf:
+            cf.write(bundle.cert_pem)
+        with open(key_path, "w", encoding="utf-8") as kf:
+            kf.write(bundle.key_pem)
+        ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
+    return ctx
+
+
 class DockerClient:
     """Synchronous Docker Engine API client speaking over an in-process H2ConnectPool bridge."""
 
-    def __init__(self, base_url: str, bridge: LoopbackDockerBridge | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        bridge: LoopbackDockerBridge | None = None,
+        *,
+        ssl_context: ssl.SSLContext | None = None,
+    ) -> None:
         self._bridge = bridge
         # Disable HTTP/1.1 keep-alive pooling on the loopback hop so hijacked/streamed
         # endpoints never poison subsequent requests; device transport stays multiplexed over H2.
         self._client = httpx.Client(
             base_url=base_url,
+            verify=ssl_context if ssl_context is not None else True,
             limits=httpx.Limits(max_keepalive_connections=0),
         )
 
@@ -99,7 +120,12 @@ class DockerClient:
     def connect(cls, serial: str, *, adb_bin: str = "adb") -> DockerClient:
         bridge = LoopbackDockerBridge(serial, adb_bin, target=APP_TARGET)
         port = bridge.start()
-        docker = cls(f"http://127.0.0.1:{port}", bridge)
+        try:
+            ssl_ctx = _build_ssl_context(bridge.tls_bundle)
+        except Exception:
+            bridge.stop()
+            raise
+        docker = cls(f"https://127.0.0.1:{port}", bridge, ssl_context=ssl_ctx)
         deadline = time.monotonic() + 20.0
         last_err = ""
         while time.monotonic() < deadline:

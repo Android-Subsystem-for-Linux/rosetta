@@ -8,7 +8,7 @@
 
 ```mermaid
 flowchart TB
-    HostCLI["宿主机 docker CLI（context: asl）"] -->|"本机 Unix socket · Windows 命名管道"| Fwd["宿主 devtools docker"]
+    HostCLI["宿主机 docker CLI（context: asl · mTLS）"] -->|"本机回环 TCP（127.0.0.1）"| Fwd["宿主 devtools docker"]
     Fwd -->|"HTTP/2 CONNECT（adb forward）"| T
     subgraph EngP["engine Employee 进程（libasl.engine.so · 零 gVisor 依赖）"]
         T["API 隧道（@*.docker）"] -->|"docker.sock"| D["dockerd 29.10 + embedded containerd"]
@@ -41,8 +41,8 @@ flowchart TB
 
 因为 `adb forward` 不传递 TCP 半关闭（宿主机关闭写端会让 `adbd` 断开整条连接，导致 `docker attach` 丢输出），宿主机统一通过 HTTP/2 `CONNECT` 隧道访问引擎：
 
-- **设备端（`runtime/engine/go/tunnel.go`）**：在抽象套接字 `@<包名>.docker` 上只接受 HTTP/2，按 `SO_PEERCRED` 只放行 App UID、root 与 shell UID（`adbd`）；每条 `CONNECT` 流连到本地 `docker.sock` 并独立支持双向半关闭。
-- **宿主机端**：由 [`devtools docker`](../devtools/overview.md#devtools-docker-与-devtools-display) 自动维护 `adb forward` 和 `asl` docker context（macOS / Linux 监听 `~/.asl/docker.sock`；Windows 通过 Cosmopolitan NT 创建 `PIPE_TYPE_MESSAGE` 命名管道，以零长消息表达写端半关闭并设 `D:P(A;;GA;;;OW)` ACL）。
+- **设备端（`runtime/engine/go/tunnel.go`）**：在抽象套接字 `@<包名>.docker` 上只接受 HTTP/2，按 `SO_PEERCRED` 只放行 App UID、root 与 shell UID（`adbd`）。进程启动时用 Go 标准库生成一张临时自签 ECDSA P-256 mTLS 证书（SAN 含 `127.0.0.1`/`::1`/`localhost`），经 `CONNECT :authority=tls` 分发给已通过 `SO_PEERCRED` 校验的隧道端；每条 Docker `CONNECT` 流先完成端到端 mTLS 握手（`tls.RequireAndVerifyClientCert`）再连到本地 `docker.sock`，并依靠 Go `crypto/tls` `CloseWrite()` 与 HTTP/2 独立流保持双向半关闭。
+- **宿主机端**：由 [`devtools docker`](../devtools/overview.md#devtools-docker-与-devtools-display) 自动维护 `adb forward` 与 `asl` docker context——三端（macOS / Linux / Windows）统一监听本机回环 TCP（默认 `127.0.0.1:0`）透明透传 TLS 密文，将拉取的临时 mTLS 证书写入 `docker context` 并在退出时清理临时文件（同机其他未授权用户即使连到回环端口也会在设备端 mTLS 握手阶段被拒）。
 
 ---
 

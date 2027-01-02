@@ -39,14 +39,14 @@ flowchart TB
 |---|---|---|
 | 底座与启动隔离 | `@cosmo_python` · `devtools_cli/__main__.py` | 双架构 Cosmopolitan Python 与 `/zip/.args`（`-I -m devtools_cli`）隔离宿主机环境；启用纯 Python Protobuf、忽略 `SIGPIPE` 并固定使用 `SelectorEventLoop(PollSelector())` |
 | 跨平台与传输共享层 | `devtools/python/common/`（`devtools_common`） | 平台判定、同步/异步 ADB 与子进程封装、Go 时长解析、网络地址解析、`H2ConnectPool` 与 Docker HTTP/2 `CONNECT` 隧道 |
-| CLI 会话与平台适配 | `devtools/python/cli/`（`devtools_cli` 顶层模块） | `DevToolsEdge` h2c gRPC 双向流与 90 s 引导状态机、Windows 可取消命名管道、Click Go 风格选项归一、OCI spec / `statefile` / Prometheus 指标服务 |
+| CLI 会话与平台适配 | `devtools/python/cli/`（`devtools_cli` 顶层模块） | `DevToolsEdge` h2c gRPC 双向流与 90 s 引导状态机、回环 TCP 监听封装、Click Go 风格选项归一、OCI spec / `statefile` / Prometheus 指标服务 |
 | 命令树 | `devtools/python/cli/.../commands/` | 分组承载 `docker`、`display` 与 `runsc`（生命周期、检查诊断、端口转发、spec/sandboxexec）全部子命令 |
 
 ---
 
 ## `devtools docker` 与 `devtools display`
 
-- **`devtools docker`**：命令格式为 `devtools [--device {serial}] docker [--socket {addr}] [--context {name}]`。它会先拉起设备端 FGS，再通过 `adb forward` 直连 `EngineService` 的 `@<包名>.docker` HTTP/2 `CONNECT` 隧道（不经过 `DevToolsProvider` 或 gRPC），在宿主机暴露出 Docker 端点（macOS / Linux 默认 `~/.asl/docker.sock`，Windows 默认 `\\.\pipe\asl-docker`）并维护 `asl` docker context；隧道与半关闭细节见[容器引擎 — Docker API](../engine/overview.md#docker-api)。
+- **`devtools docker`**：命令格式为 `devtools [--device {serial}] docker [--listen {addr}] [--context {name}]`（默认监听 `127.0.0.1:0`，仅允许回环 IP）。它会先拉起设备端 FGS，再通过 `adb forward` 直连 `EngineService` 的 `@<包名>.docker` HTTP/2 `CONNECT` 隧道（不经过 `DevToolsProvider` 或 gRPC），经 `CONNECT :authority=tls` 拉取设备签发的临时 mTLS 证书并在三端统一暴露本机回环 TCP 端口、自动维护带 mTLS 凭据的 `asl` docker context（引擎重启后自动刷新证书）；隧道与半关闭细节见[容器引擎 — Docker API](../engine/overview.md#docker-api)。
 - **`devtools display`**：`devtools display open {container_id} [--name {title}]` 和 `devtools display close` 都通过统一的 `DevToolsEdge` gRPC 会话连到 `:supervisor`。`display open` 先由宿主机执行 `am start -W MainShellActivity` 把主进程拉到前台，再由 `:supervisor` 经 `BinderDiscovery` 远程调用主进程发布的 `DisplayExtension`（端点发现与冻结边界见[跨进程端点发现](protocol.md#跨进程端点发现binderdiscovery)）。
 
 ---

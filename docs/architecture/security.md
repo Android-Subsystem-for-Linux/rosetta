@@ -37,7 +37,7 @@ flowchart TB
 | **硬件外设权限门禁** | 摄像头、麦克风、蓝牙和 USB 默认全部关闭，必须显式声明 `dev.asl.*` 标签才会开启 | 摄像头与麦克风实时校验权限并申请 FGS 租约，停止采集后 0 ms 立即熄灭系统绿点；蓝牙在 Android 12+ 声明 `neverForLocation`；USB 查看设备列表时不弹授权框，读写时逐设备弹窗授权并申请 `connectedDevice` FGS |
 | **宿主加速推理** | 全局单例服务同时面向多个容器，重点防范路径穿越和恶意篡改 `/dev/shm` 诱发宿主崩溃 | 每个容器隔离 UDS 与模型仓目录；加载模型时加 `O_NOFOLLOW` 并先写入私有暂存区；对 `memfd` 加上 `F_SEAL_SHRINK` 密封并配合 `MmapRaw`，防止恶意截断触发 `SIGBUS` 或未定义行为（UB），见[宿主加速推理](../subsystems/inference/overview.md) |
 | **宿主 CA 证书同步** | `dev.asl.ca-certs` 默认关闭；开启后以只读权限 `0444` 投影进容器，即使容器内的 root（uid 0）也无法修改 | 统一读取公开的 `AndroidCAStore`；引擎写入 `0600` 快照，并把 `SSL_CERT_DIR` 设为不存在的路径，防止工具回扫已停用的系统 CA |
-| **宿主机工具与 Docker API** | 能通过 `adb` 连上手机就能控制 `dockerd` 和所有容器，权限边界等同于本机 `docker` 用户组 | `SO_PEERCRED` 与 `DevToolsProvider` 只放行当前 App UID、`root(0)` 和 `shell(2000)`；每条 `adb reverse` gRPC 流都校验一次性 `x-asl-token` |
+| **宿主机工具与 Docker API** | 能通过 `adb` 连上手机就能控制 `dockerd` 和所有容器，权限边界等同于本机 `docker` 用户组 | `SO_PEERCRED` 与 `DevToolsProvider` 只放行当前 App UID、`root(0)` 和 `shell(2000)`；每条 `adb reverse` gRPC 流校验一次性 `x-asl-token`；Docker 隧道的每条 `CONNECT` 流由设备端 Go 强制端到端 mTLS（临时 CA + 客户端证书），防止宿主机多用户环境下未授权进程接入本机回环 TCP 端口 |
 
 ---
 
