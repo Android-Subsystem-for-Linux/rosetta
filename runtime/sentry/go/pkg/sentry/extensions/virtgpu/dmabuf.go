@@ -91,15 +91,12 @@ func (d *dmabufFD) Readiness(mask waiter.EventMask) waiter.EventMask {
 }
 
 func (d *dmabufFD) EventRegister(e *waiter.Entry) error {
-	d.obj.wq.EventRegister(e)
-	if ready := d.obj.dmabufReadiness(e.Mask()); ready != 0 {
-		d.obj.wq.Notify(ready)
-	}
+	d.obj.registerDmabufWaiter(e)
 	return nil
 }
 
 func (d *dmabufFD) EventUnregister(e *waiter.Entry) {
-	d.obj.wq.EventUnregister(e)
+	d.obj.unregisterDmabufWaiter(e)
 }
 
 func (d *dmabufFD) ConfigureMMap(_ context.Context, opts *memmap.MMapOpts) error {

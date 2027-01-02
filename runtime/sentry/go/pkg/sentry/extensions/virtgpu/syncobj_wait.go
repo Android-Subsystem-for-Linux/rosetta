@@ -7,11 +7,15 @@ import (
 	"math"
 
 	"github.com/Android-Subsystem-for-Linux/rosetta/runtime/sentry/go/pkg/sentry/extensions/internal/hostdev"
+	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/eventfd"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/ktime"
+	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 	"gvisor.dev/gvisor/pkg/waiter"
 )
@@ -258,4 +262,85 @@ func (c *drmFD) ioctlSyncobjEventfd(t *kernel.Task, io usermem.IO, addr hostarch
 		}
 	}()
 	return nil
+}
+
+// syncobjFD implements a Linux DRM syncobj guest FD exported via
+// DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD(flags=0) and passed between guest processes
+// over Unix socket SCM_RIGHTS.
+//
+// +stateify savable
+type syncobjFD struct {
+	vfs.FileDescriptionDefaultImpl
+	vfs.DentryMetadataFileDescriptionImpl
+	vfs.NoLockFD
+	file vfs.FileDescription
+
+	sobj *drmSyncobj `state:"nosave"`
+}
+
+var _ vfs.FileDescriptionImpl = (*syncobjFD)(nil)
+
+func newSyncobjFD(t *kernel.Task, sobj *drmSyncobj) (*vfs.FileDescription, error) {
+	sobj.incRef()
+	sf := &syncobjFD{sobj: sobj}
+	vd := t.Kernel().VFS().NewAnonVirtualDentry("drm_syncobj")
+	defer vd.DecRef(t)
+	if err := sf.file.Init(sf, linux.O_RDONLY, auth.CredentialsFromContext(t), vd.Mount(), vd.Dentry(), &vfs.FileDescriptionOptions{
+		UseDentryMetadata: true, DenyPRead: true, DenyPWrite: true,
+	}); err != nil {
+		sobj.decRef(nil)
+		return nil, err
+	}
+	return &sf.file, nil
+}
+
+func (sf *syncobjFD) Release(context.Context) {
+	if sf.sobj != nil {
+		sf.sobj.decRef(nil)
+		sf.sobj = nil
+	}
+}
+
+func (s *drmSyncobj) registerWaiter(e *waiter.Entry) {
+	s.wq.EventRegister(e)
+	var toAttach []*fenceHook
+	s.mu.Lock()
+	s.wqWaiters++
+	if !s.closed {
+		if !s.binaryHooked && len(s.binaryFences) > 0 {
+			toAttach = append(toAttach, s.hookFencesLocked(s.binaryFences)...)
+			s.binaryHooked = true
+		}
+		for i := range s.points {
+			if !s.points[i].hooked && len(s.points[i].fences) > 0 {
+				toAttach = append(toAttach, s.hookFencesLocked(s.points[i].fences)...)
+				s.points[i].hooked = true
+			}
+		}
+	}
+	s.mu.Unlock()
+	attachFenceHooks(toAttach)
+}
+
+func (s *drmSyncobj) unregisterWaiter(e *waiter.Entry) {
+	s.wq.EventUnregister(e)
+	s.mu.Lock()
+	s.wqWaiters--
+	s.mu.Unlock()
+}
+
+func (s *drmSyncobj) hookFencesLocked(fences []*hostdev.HostFence) []*fenceHook {
+	var added []*fenceHook
+	for _, f := range fences {
+		if f.IsSignaled() {
+			continue
+		}
+		f.IncRef() // owned by s.fenceHooks (released by detach)
+		f.IncRef() // temporary ref for caller's attachFenceHooks
+		h := &fenceHook{fence: f}
+		h.entry.Init(syncobjFenceCB{sobj: s}, waiter.ReadableEvents)
+		s.fenceHooks = append(s.fenceHooks, h)
+		added = append(added, h)
+	}
+	return added
 }

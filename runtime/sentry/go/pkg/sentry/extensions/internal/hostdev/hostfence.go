@@ -29,7 +29,8 @@ type HostFence struct {
 
 	mu         sync.Mutex
 	hostFD     int
-	completing bool
+	arming     bool
+	registered bool
 	closed     bool
 	watching   bool
 	wantWatch  bool
@@ -39,14 +40,15 @@ type HostFence struct {
 }
 
 // NewHostFence takes ownership of hostFD and wraps it as a refcounted HostFence.
+// Registration with fdnotifier is deferred until a waiter calls Register/WaitTask
+// so unwaited or already-signaled GPU fences incur zero epoll_ctl or fdnotifier lock overhead.
 func NewHostFence(hostFD int) (*HostFence, error) {
+	if hostFD < 0 {
+		return nil, unix.EBADF
+	}
 	f := &HostFence{hostFD: hostFD}
 	f.refs.Store(1)
 	f.rawEntry.Init(fenceCallback{fence: f}, waiter.ReadableEvents)
-	if err := fdnotifier.AddFD(int32(hostFD), &f.rawQueue); err != nil {
-		_ = unix.Close(hostFD)
-		return nil, err
-	}
 	return f, nil
 }
 
@@ -72,8 +74,9 @@ func (f *HostFence) tryIncRef() bool {
 }
 
 // Complete resolves a completable HostFence. If hostFD < 0, the fence signals
-// immediately; otherwise ownership of hostFD is adopted and the fence signals
-// when hostFD becomes readable. Safe to call after all guest references drop.
+// immediately; otherwise ownership of hostFD is adopted and fdnotifier is armed
+// lazily only if a waiter has already registered (or registers later). Safe to
+// call after all guest references drop.
 func (f *HostFence) Complete(hostFD int) {
 	if hostFD < 0 {
 		f.markSignaled()
@@ -86,41 +89,18 @@ func (f *HostFence) Complete(hostFD int) {
 	defer f.DecRef()
 
 	f.mu.Lock()
-	if f.closed || f.signaled.Load() || f.hostFD >= 0 || f.completing {
+	if f.closed || f.signaled.Load() || f.hostFD >= 0 {
 		f.mu.Unlock()
-		_ = unix.Close(hostFD)
-		return
-	}
-	f.completing = true
-	f.mu.Unlock()
-
-	if err := fdnotifier.AddFD(int32(hostFD), &f.rawQueue); err != nil {
-		f.mu.Lock()
-		f.completing = false
-		f.mu.Unlock()
-		_ = unix.Close(hostFD)
-		f.markSignaled()
-		return
-	}
-
-	f.mu.Lock()
-	f.completing = false
-	if f.closed || f.signaled.Load() {
-		f.mu.Unlock()
-		fdnotifier.RemoveFD(int32(hostFD))
 		_ = unix.Close(hostFD)
 		return
 	}
 	f.hostFD = hostFD
-	needWatch := f.wantWatch && !f.watching
-	if needWatch {
-		f.rawQueue.EventRegister(&f.rawEntry)
-		f.watching = true
-	}
+	needWatch := f.wantWatch && !f.watching && !f.arming
 	f.mu.Unlock()
 
 	if needWatch {
-		_ = fdnotifier.UpdateFD(int32(hostFD))
+		f.ensureWatch()
+		return
 	}
 	if f.IsSignaled() {
 		f.markSignaled()
@@ -148,13 +128,17 @@ func (f *HostFence) DecRef() {
 	f.closed = true
 	fd := f.hostFD
 	f.hostFD = -1
+	registered := f.registered
+	f.registered = false
 	if f.watching {
 		f.rawQueue.EventUnregister(&f.rawEntry)
 		f.watching = false
 	}
 	f.mu.Unlock()
 	if fd >= 0 {
-		fdnotifier.RemoveFD(int32(fd))
+		if registered {
+			fdnotifier.RemoveFD(int32(fd))
+		}
 		_ = unix.Close(fd)
 	}
 }
@@ -201,18 +185,42 @@ func (f *HostFence) ensureWatch() {
 	if f.signaled.Load() {
 		return
 	}
+	if !f.tryIncRef() {
+		return
+	}
+	defer f.DecRef()
+
 	f.mu.Lock()
 	f.wantWatch = true
 	fd := f.hostFD
-	needUpdate := false
-	if fd >= 0 && !f.watching {
-		f.rawQueue.EventRegister(&f.rawEntry)
-		f.watching = true
-		needUpdate = true
+	if f.closed || f.signaled.Load() || fd < 0 || f.watching || f.arming {
+		f.mu.Unlock()
+		return
 	}
+	f.arming = true
+	f.rawQueue.EventRegister(&f.rawEntry)
+	f.watching = true
 	f.mu.Unlock()
-	if needUpdate {
-		_ = fdnotifier.UpdateFD(int32(fd))
+
+	err := fdnotifier.AddFD(int32(fd), &f.rawQueue)
+
+	f.mu.Lock()
+	f.arming = false
+	if err != nil {
+		if f.watching {
+			f.rawQueue.EventUnregister(&f.rawEntry)
+			f.watching = false
+		}
+		f.mu.Unlock()
+		f.markSignaled()
+		return
+	}
+	f.registered = true
+	f.mu.Unlock()
+
+	// Close the edge-triggered epoll window if fd signaled before AddFD.
+	if f.IsSignaled() {
+		f.markSignaled()
 	}
 }
 

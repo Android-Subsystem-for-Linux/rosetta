@@ -16,9 +16,48 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
-type dmabufFenceHook struct {
-	fence *hostdev.HostFence
-	entry waiter.Entry
+// fenceHook serializes lazy Register/Unregister of a HostFence waiter entry
+// outside the owning gemObject/drmSyncobj mutex so attach() and detach() can
+// never reorder across concurrent waiter registration and pruning/teardown.
+type fenceHook struct {
+	fence      *hostdev.HostFence
+	entry      waiter.Entry
+	mu         sync.Mutex
+	registered bool
+	detached   bool
+}
+
+func (h *fenceHook) attach() {
+	h.mu.Lock()
+	if !h.detached && !h.registered {
+		h.registered = true
+		h.fence.Register(&h.entry)
+	}
+	h.mu.Unlock()
+}
+
+func (h *fenceHook) detach() {
+	h.mu.Lock()
+	h.detached = true
+	if h.registered {
+		h.registered = false
+		h.fence.Unregister(&h.entry)
+	}
+	h.mu.Unlock()
+	h.fence.DecRef()
+}
+
+func detachFenceHooks(hooks []*fenceHook) {
+	for _, h := range hooks {
+		h.detach()
+	}
+}
+
+func attachFenceHooks(hooks []*fenceHook) {
+	for _, h := range hooks {
+		h.attach()
+		h.fence.DecRef()
+	}
 }
 
 type asgWakeChannel struct {
@@ -78,12 +117,13 @@ type gemObject struct {
 	blobMem         uint32
 	externalRelease func() `state:"nosave"`
 
-	mu             sync.Mutex         `state:"nosave"`
-	attachedFences []*dmabufFenceHook `state:"nosave"`
-	writeFences    []*dmabufFenceHook `state:"nosave"`
-	readFences     []*dmabufFenceHook `state:"nosave"`
-	wq             waiter.Queue       `state:"nosave"`
-	asgWake        *asgWakeChannel    `state:"nosave"`
+	mu             sync.Mutex      `state:"nosave"`
+	attachedFences []*fenceHook    `state:"nosave"`
+	writeFences    []*fenceHook    `state:"nosave"`
+	readFences     []*fenceHook    `state:"nosave"`
+	wq             waiter.Queue    `state:"nosave"`
+	wqWaiters      int             `state:"nosave"`
+	asgWake        *asgWakeChannel `state:"nosave"`
 }
 
 var (
@@ -244,18 +284,9 @@ func (o *gemObject) decRef() {
 	if asgWake != nil {
 		asgWake.close()
 	}
-	for _, h := range attached {
-		h.fence.Unregister(&h.entry)
-		h.fence.DecRef()
-	}
-	for _, h := range writes {
-		h.fence.Unregister(&h.entry)
-		h.fence.DecRef()
-	}
-	for _, h := range reads {
-		h.fence.Unregister(&h.entry)
-		h.fence.DecRef()
-	}
+	detachFenceHooks(attached)
+	detachFenceHooks(writes)
+	detachFenceHooks(reads)
 	if o.Backing != nil {
 		o.Backing.MappableRelease()
 	}
@@ -326,23 +357,27 @@ func (o *gemObject) addAttachedFence(f *hostdev.HostFence) {
 		return
 	}
 	f.IncRef()
-	h := &dmabufFenceHook{fence: f}
+	h := &fenceHook{fence: f}
 	h.entry.Init(dmabufNotify{obj: o}, waiter.ReadableEvents)
-	var dropped []*dmabufFenceHook
+	var dropped []*fenceHook
 	o.mu.Lock()
 	o.attachedFences, dropped = pruneHooks(o.attachedFences, dropped)
 	o.attachedFences = append(o.attachedFences, h)
-	o.mu.Unlock()
-	for _, old := range dropped {
-		old.fence.Unregister(&old.entry)
-		old.fence.DecRef()
+	needAttach := o.wqWaiters > 0
+	if needAttach {
+		h.fence.IncRef()
 	}
-	h.fence.Register(&h.entry)
+	o.mu.Unlock()
+	detachFenceHooks(dropped)
+	if needAttach {
+		h.attach()
+		h.fence.DecRef()
+	}
 }
 
 func (o *gemObject) waitAttached(t *kernel.Task, noWait bool) error {
 	var pending []*hostdev.HostFence
-	var dropped []*dmabufFenceHook
+	var dropped []*fenceHook
 	o.mu.Lock()
 	o.attachedFences, dropped = pruneHooks(o.attachedFences, dropped)
 	for _, h := range o.attachedFences {
@@ -350,10 +385,7 @@ func (o *gemObject) waitAttached(t *kernel.Task, noWait bool) error {
 		pending = append(pending, h.fence)
 	}
 	o.mu.Unlock()
-	for _, h := range dropped {
-		h.fence.Unregister(&h.entry)
-		h.fence.DecRef()
-	}
+	detachFenceHooks(dropped)
 	if len(pending) == 0 {
 		return nil
 	}
@@ -376,11 +408,36 @@ func (o *gemObject) waitAttached(t *kernel.Task, noWait bool) error {
 	o.mu.Lock()
 	o.attachedFences, dropped = pruneHooks(o.attachedFences, nil)
 	o.mu.Unlock()
-	for _, h := range dropped {
-		h.fence.Unregister(&h.entry)
-		h.fence.DecRef()
-	}
+	detachFenceHooks(dropped)
 	return nil
+}
+
+func (o *gemObject) registerDmabufWaiter(e *waiter.Entry) {
+	o.wq.EventRegister(e)
+	var toAttach []*fenceHook
+	o.mu.Lock()
+	o.wqWaiters++
+	collect := func(hooks []*fenceHook) {
+		for _, h := range hooks {
+			h.fence.IncRef()
+			toAttach = append(toAttach, h)
+		}
+	}
+	collect(o.attachedFences)
+	collect(o.writeFences)
+	collect(o.readFences)
+	o.mu.Unlock()
+	attachFenceHooks(toAttach)
+	if ready := o.dmabufReadiness(e.Mask()); ready != 0 {
+		o.wq.Notify(ready)
+	}
+}
+
+func (o *gemObject) unregisterDmabufWaiter(e *waiter.Entry) {
+	o.wq.EventUnregister(e)
+	o.mu.Lock()
+	o.wqWaiters--
+	o.mu.Unlock()
 }
 
 type dmabufNotify struct {
@@ -395,39 +452,38 @@ func (cb dmabufNotify) NotifyEvent(waiter.EventMask) {
 }
 
 func (o *gemObject) importSyncFile(fences []*hostdev.HostFence, isWrite bool) {
-	var added []*dmabufFenceHook
-	var dropped []*dmabufFenceHook
+	var added []*fenceHook
+	var dropped []*fenceHook
 	o.mu.Lock()
 	o.writeFences, dropped = pruneHooks(o.writeFences, dropped)
 	o.readFences, dropped = pruneHooks(o.readFences, dropped)
+	needAttach := o.wqWaiters > 0
 	for _, f := range fences {
 		if f.IsSignaled() {
 			continue
 		}
 		f.IncRef()
-		h := &dmabufFenceHook{fence: f}
+		h := &fenceHook{fence: f}
 		h.entry.Init(dmabufNotify{obj: o}, waiter.ReadableEvents)
 		if isWrite {
 			o.writeFences = append(o.writeFences, h)
 		} else {
 			o.readFences = append(o.readFences, h)
 		}
-		added = append(added, h)
+		if needAttach {
+			h.fence.IncRef()
+			added = append(added, h)
+		}
 	}
 	o.mu.Unlock()
-	for _, h := range dropped {
-		h.fence.Unregister(&h.entry)
-		h.fence.DecRef()
-	}
-	for _, h := range added {
-		h.fence.Register(&h.entry)
-	}
+	detachFenceHooks(dropped)
+	attachFenceHooks(added)
 }
 
 func (o *gemObject) snapshotFences(includeReads bool) []*hostdev.HostFence {
 	o.mu.Lock()
 	var out []*hostdev.HostFence
-	var dropped []*dmabufFenceHook
+	var dropped []*fenceHook
 	o.attachedFences, dropped = pruneHooks(o.attachedFences, dropped)
 	for _, h := range o.attachedFences {
 		h.fence.IncRef()
@@ -448,10 +504,7 @@ func (o *gemObject) snapshotFences(includeReads bool) []*hostdev.HostFence {
 		}
 	}
 	o.mu.Unlock()
-	for _, h := range dropped {
-		h.fence.Unregister(&h.entry)
-		h.fence.DecRef()
-	}
+	detachFenceHooks(dropped)
 	return out
 }
 
@@ -462,7 +515,7 @@ func (o *gemObject) snapshotImplicitWriteFences() []*hostdev.HostFence {
 	return o.snapshotFences(false)
 }
 
-func pruneHooks(hooks, dropped []*dmabufFenceHook) (kept, outDropped []*dmabufFenceHook) {
+func pruneHooks(hooks, dropped []*fenceHook) (kept, outDropped []*fenceHook) {
 	kept = hooks[:0]
 	for _, h := range hooks {
 		if h.fence.IsSignaled() {

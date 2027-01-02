@@ -81,6 +81,7 @@ go_test(
     srcs = [
         "ahb_broker_test.go",
         "backing_test.go",
+        "hostfence_test.go",
         "p2p_dbus_test.go",
         "seqpacket_test.go",
         "uevent_test.go",
@@ -94,7 +95,9 @@ go_test(
     deps = [
         "@com_github_godbus_dbus_v5//:dbus",
         "@dev_gvisor_gvisor//pkg/errors/linuxerr",
+        "@dev_gvisor_gvisor//pkg/fdnotifier",
         "@dev_gvisor_gvisor//pkg/sentry/fsimpl/sys",
+        "@dev_gvisor_gvisor//pkg/waiter",
         "@org_golang_x_sys//unix",
     ],
 )

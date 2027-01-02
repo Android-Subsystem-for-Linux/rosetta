@@ -1,6 +1,7 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_library")
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 load("//bazel/rules:abi_codegen.bzl", "abi_go_bindings")
 load("//bazel/rules:go_stateify.bzl", "go_stateify")
+load("//bazel/rules:qemu_test.bzl", "qemu_aarch64_test")
 
 abi_go_bindings(
     name = "kms_abi_generated",
@@ -75,4 +76,30 @@ go_library(
         "@dev_gvisor_gvisor//pkg/waiter",
         "@org_golang_x_sys//unix",
     ],
+)
+
+go_test(
+    name = "virtgpu_test",
+    srcs = [
+        "fence_hook_test.go",
+    ],
+    embed = [":virtgpu"],
+    target_compatible_with = select({
+        "@platforms//os:android": ["@platforms//cpu:aarch64"],
+        "@platforms//os:linux": ["@platforms//cpu:aarch64"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//runtime/sentry/go/pkg/sentry/extensions/internal/hostdev",
+        "@dev_gvisor_gvisor//pkg/fdnotifier",
+        "@dev_gvisor_gvisor//pkg/waiter",
+        "@org_golang_x_sys//unix",
+    ],
+)
+
+qemu_aarch64_test(
+    name = "virtgpu_qemu_test",
+    size = "small",
+    src = ":virtgpu_test",
+    use_gnu_sysroot = True,
 )

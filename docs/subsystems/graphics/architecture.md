@@ -108,7 +108,7 @@ flowchart TB
 
 | 维度 | 实现与关键参数 |
 | --- | --- |
-| **Sentry 客户端与宿主页对齐** | `virtgpu/kumquat.go` 在 `drmFD.mu` 锁保护下复用固定收发与 `oob` 缓冲，消除热路径堆分配。GEM、2D Dumb 与外部 DMA-BUF 内存对象统一通过 `hostdev.HostPageRoundUp` 按宿主页大小（4 KiB / 16 KiB）对齐，详见[双宿主页与子页虚拟化](../execution/subpage-virtualization.md#layer-1-sentry-与-gvisor-双页兼容) |
+| **Sentry 客户端与宿主页对齐** | `virtgpu/kumquat.go` 在 `drmFD.mu` 锁保护下复用固定收发与 `oob` 缓冲，消除热路径堆分配；`hostdev.HostFence`、`gemObject` 与 `drmSyncobj` 仅在有真实客体等待者阻塞于未触发围栏时才惰性登记 `fdnotifier` epoll 监听，避免未等待或已触发的 GPU 提交产生多余的 `EPOLL_CTL_ADD/DEL` 与空队列唤醒。GEM、2D Dumb 与外部 DMA-BUF 内存对象统一通过 `hostdev.HostPageRoundUp` 按宿主页大小（4 KiB / 16 KiB）对齐，详见[双宿主页与子页虚拟化](../execution/subpage-virtualization.md#layer-1-sentry-与-gvisor-双页兼容) |
 | **宿主并发与导出** | `KumquatServer` 为每条连接派生独立线程 `asl-kq-{id}`（强制并发上限 `MAX_ACTIVE_CLIENTS = 128`，超限直接拒绝报错），并开启 `RENDERER_FLAG_USE_EXTERNAL_BLOB` 导出 ASG `memfd`。锁内只做归属校验并钉住 `Arc<MemoryMapping>`，在锁外完成释放与提取 AHB 主 DMA-BUF FD |
 | **ASG 共享环与合批** | 写缓冲 2 MiB、`kAsgWriteStepSize` 256 KiB、`maxOutstanding = 7`、宿主 `kStreamBufferSize` 288 KiB、大包分块 1 MiB。容器侧通过 `asg_context_attach` 只读附着，≤ 256 KiB 的小包在 `writeFully` 中合批发送，`eglDestroySyncKHR` 走异步 `rcDestroySyncKHRAsync` |
 | **双向 Dekker 唤醒** | `GFXSTREAM_CONTEXT_CREATE` 通过 `KUMQUAT_CMD_ASG_ATTACH_WAKE`（`0x405`）绑定持久 `eventfd`。容器侧先自旋 500 µs，再通过 `VIRTGPU_WAIT_ASG_EVENT`（`0x02`）睡眠等待；宿主侧自旋 200 µs，唤醒后单次延展至 600 µs。全程不调用 `sched_yield`，且能及时感知容器退出 |
