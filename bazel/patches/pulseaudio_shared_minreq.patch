@@ -1,0 +1,162 @@
+diff --git a/src/pulsecore/protocol-native.c b/src/pulsecore/protocol-native.c
+--- a/src/pulsecore/protocol-native.c
++++ b/src/pulsecore/protocol-native.c
+@@ -227,7 +227,8 @@
+     PLAYBACK_STREAM_MESSAGE_OVERFLOW,
+     PLAYBACK_STREAM_MESSAGE_DRAIN_ACK,
+     PLAYBACK_STREAM_MESSAGE_STARTED,
+-    PLAYBACK_STREAM_MESSAGE_UPDATE_TLENGTH
++    PLAYBACK_STREAM_MESSAGE_UPDATE_TLENGTH,
++    PLAYBACK_STREAM_MESSAGE_UPDATE_LATENCY_RANGE
+ };
+ 
+ enum {
+@@ -247,10 +248,12 @@
+ static void sink_input_process_rewind_cb(pa_sink_input *i, size_t nbytes);
+ static void sink_input_update_max_rewind_cb(pa_sink_input *i, size_t nbytes);
+ static void sink_input_update_max_request_cb(pa_sink_input *i, size_t nbytes);
++static void sink_input_update_sink_latency_range_cb(pa_sink_input *i);
+ static void sink_input_send_event_cb(pa_sink_input *i, const char *event, pa_proplist *pl);
+ 
+ static void native_connection_send_memblock(pa_native_connection *c);
+ static void playback_stream_request_bytes(struct playback_stream*s);
++static void fix_playback_buffer_attr(playback_stream *s);
+ 
+ static void source_output_kill_cb(pa_source_output *o);
+ static void source_output_push_cb(pa_source_output *o, const pa_memchunk *chunk);
+@@ -661,6 +664,27 @@
+ }
+ 
+ /* Called from main context */
++static void playback_stream_send_buffer_attr_changed(playback_stream *s) {
++    pa_tagstruct *t;
++
++    playback_stream_assert_ref(s);
++
++    if (s->connection->version < 15)
++        return;
++
++    t = pa_tagstruct_new();
++    pa_tagstruct_putu32(t, PA_COMMAND_PLAYBACK_BUFFER_ATTR_CHANGED);
++    pa_tagstruct_putu32(t, (uint32_t) -1); /* tag */
++    pa_tagstruct_putu32(t, s->index);
++    pa_tagstruct_putu32(t, s->buffer_attr.maxlength);
++    pa_tagstruct_putu32(t, s->buffer_attr.tlength);
++    pa_tagstruct_putu32(t, s->buffer_attr.prebuf);
++    pa_tagstruct_putu32(t, s->buffer_attr.minreq);
++    pa_tagstruct_put_usec(t, s->configured_sink_latency);
++    pa_pstream_send_tagstruct(s->connection->pstream, t);
++}
++
++/* Called from main context */
+ static int playback_stream_process_msg(pa_msgobject *o, int code, void*userdata, int64_t offset, pa_memchunk *chunk) {
+     playback_stream *s = PLAYBACK_STREAM(o);
+     playback_stream_assert_ref(s);
+@@ -746,24 +770,35 @@
+ 
+         case PLAYBACK_STREAM_MESSAGE_UPDATE_TLENGTH:
+ 
++            if ((uint32_t) offset <= s->buffer_attr.tlength)
++                break;
++
+             s->buffer_attr.tlength = (uint32_t) offset;
+-
+-            if (s->connection->version >= 15) {
+-                pa_tagstruct *t;
+-
+-                t = pa_tagstruct_new();
+-                pa_tagstruct_putu32(t, PA_COMMAND_PLAYBACK_BUFFER_ATTR_CHANGED);
+-                pa_tagstruct_putu32(t, (uint32_t) -1); /* tag */
+-                pa_tagstruct_putu32(t, s->index);
+-                pa_tagstruct_putu32(t, s->buffer_attr.maxlength);
+-                pa_tagstruct_putu32(t, s->buffer_attr.tlength);
+-                pa_tagstruct_putu32(t, s->buffer_attr.prebuf);
+-                pa_tagstruct_putu32(t, s->buffer_attr.minreq);
+-                pa_tagstruct_put_usec(t, s->configured_sink_latency);
+-                pa_pstream_send_tagstruct(s->connection->pstream, t);
+-            }
+-
++            playback_stream_send_buffer_attr_changed(s);
+             break;
++
++        case PLAYBACK_STREAM_MESSAGE_UPDATE_LATENCY_RANGE: {
++            pa_buffer_attr old_attr;
++            pa_usec_t old_sink_latency;
++
++            if (!s->sink_input || !s->sink_input->sink || !PA_SINK_INPUT_IS_LINKED(s->sink_input->state))
++                break;
++
++            old_attr = s->buffer_attr;
++            old_sink_latency = s->configured_sink_latency;
++
++            fix_playback_buffer_attr(s);
++            pa_assert_se(pa_asyncmsgq_send(s->sink_input->sink->asyncmsgq, PA_MSGOBJECT(s->sink_input), SINK_INPUT_MESSAGE_UPDATE_BUFFER_ATTR, NULL, 0, NULL) == 0);
++
++            if (s->buffer_attr.maxlength != old_attr.maxlength ||
++                s->buffer_attr.tlength != old_attr.tlength ||
++                s->buffer_attr.prebuf != old_attr.prebuf ||
++                s->buffer_attr.minreq != old_attr.minreq ||
++                s->configured_sink_latency != old_sink_latency)
++                playback_stream_send_buffer_attr_changed(s);
++
++            break;
++        }
+     }
+ 
+     return 0;
+@@ -773,6 +808,7 @@
+ static void fix_playback_buffer_attr(playback_stream *s) {
+     size_t frame_size, max_prebuf;
+     pa_usec_t orig_tlength_usec, tlength_usec, orig_minreq_usec, minreq_usec, sink_usec;
++    pa_usec_t sink_min_usec = 0, sink_max_usec = 0;
+ 
+     pa_assert(s);
+ 
+@@ -907,6 +943,21 @@
+     pa_log_debug("Requested latency=%0.2f ms, Received latency=%0.2f ms",
+                  (double) sink_usec / PA_USEC_PER_MSEC,
+                  (double) s->configured_sink_latency / PA_USEC_PER_MSEC);
++
++    if (s->sink_input->sink)
++        pa_sink_get_latency_range(s->sink_input->sink, &sink_min_usec, &sink_max_usec);
++
++    /* When the sink's minimum latency is already >= DEFAULT_PROCESS_MSEC (e.g.
++     * Shared AudioFlinger at 32 ms), smaller client minreq requests cannot lower
++     * total latency and only multiply IPC/timer wakeups. Floor minreq to 20 ms
++     * (bounded by maxlength/4), leaving low-latency Exclusive sinks untouched. */
++    if (sink_min_usec >= DEFAULT_PROCESS_MSEC * PA_USEC_PER_MSEC) {
++        pa_usec_t max_minreq_usec = pa_bytes_to_usec(s->buffer_attr.maxlength, &s->sink_input->sample_spec) / 4;
++        pa_usec_t floor_usec = PA_MIN(DEFAULT_PROCESS_MSEC * PA_USEC_PER_MSEC, max_minreq_usec);
++
++        if (minreq_usec < floor_usec)
++            minreq_usec = floor_usec;
++    }
+ 
+     /* FIXME: This is actually larger than necessary, since not all of
+      * the sink latency is actually rewritable. */
+@@ -1060,6 +1111,7 @@
+     s->sink_input->process_rewind = sink_input_process_rewind_cb;
+     s->sink_input->update_max_rewind = sink_input_update_max_rewind_cb;
+     s->sink_input->update_max_request = sink_input_update_max_request_cb;
++    s->sink_input->update_sink_latency_range = sink_input_update_sink_latency_range_cb;
+     s->sink_input->kill = sink_input_kill_cb;
+     s->sink_input->moving = sink_input_moving_cb;
+     s->sink_input->suspend = sink_input_suspend_cb;
+@@ -1585,6 +1637,17 @@
+             pa_asyncmsgq_post(pa_thread_mq_get()->outq, PA_MSGOBJECT(s), PLAYBACK_STREAM_MESSAGE_UPDATE_TLENGTH, NULL, pa_memblockq_get_tlength(s->memblockq), NULL, NULL);
+         }
+     }
++}
++
++/* Called from thread context */
++static void sink_input_update_sink_latency_range_cb(pa_sink_input *i) {
++    playback_stream *s;
++
++    pa_sink_input_assert_ref(i);
++    s = PLAYBACK_STREAM(i->userdata);
++    playback_stream_assert_ref(s);
++
++    pa_asyncmsgq_post(pa_thread_mq_get()->outq, PA_MSGOBJECT(s), PLAYBACK_STREAM_MESSAGE_UPDATE_LATENCY_RANGE, NULL, 0, NULL, NULL);
+ }
+ 
+ /* Called from main context */

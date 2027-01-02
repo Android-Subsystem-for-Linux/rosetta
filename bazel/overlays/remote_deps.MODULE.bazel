@@ -100,7 +100,10 @@ remote_deps.archive(
 remote_deps.archive(
     name = "pulseaudio",
     build_file = "//bindings/pulseaudio:overlay.BUILD.bazel",
-    patches = ["//bazel/patches:pulseaudio_srbchannel_nonblock.patch"],
+    patches = [
+        "//bazel/patches:pulseaudio_srbchannel_nonblock.patch",
+        "//bazel/patches:pulseaudio_shared_minreq.patch",
+    ],
     strip_prefix = "pulseaudio-17.0",
     url = "https://github.com/pulseaudio/pulseaudio/archive/refs/tags/v17.0.tar.gz",
 )

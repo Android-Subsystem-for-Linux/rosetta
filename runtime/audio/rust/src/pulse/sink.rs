@@ -25,7 +25,8 @@ use std::{
 
 const RATE: u32 = 48_000;
 const FRAME_BYTES: usize = 2 * size_of::<f32>();
-const INITIAL_MIN_LATENCY_US: u64 = 8_000;
+// Start at the Shared floor before Oboe opens; Exclusive lowers it in `on_device_opened`.
+const INITIAL_MIN_LATENCY_US: u64 = crate::policy::SHARED_OUTPUT_MIN_LATENCY_US;
 const INITIAL_MAX_LATENCY_US: u64 = 64_000;
 const OUTPUT_FAILED: i32 = pa_sink_message_PA_SINK_MESSAGE_MAX as i32;
 

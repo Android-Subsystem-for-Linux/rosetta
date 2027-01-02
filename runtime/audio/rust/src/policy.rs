@@ -20,8 +20,8 @@ pub(crate) const WATER_DECAY_INTERVAL: Duration = Duration::from_secs(5);
 pub(crate) const ABSOLUTE_MIN_LATENCY_US: u64 = 500;
 #[cfg(any(test, feature = "pulse-server"))]
 pub(crate) const ABSOLUTE_MAX_LATENCY_US: u64 = 10_000_000;
-#[cfg(all(target_os = "android", feature = "pulse-server"))]
-pub(crate) const DEFAULT_MIN_WATER: usize = 384; // 8 ms at 48 kHz
+#[cfg(any(test, all(target_os = "android", feature = "pulse-server")))]
+pub(crate) const DEFAULT_MIN_WATER: usize = 1536; // 32 ms at 48 kHz (matches SHARED_OUTPUT_MIN_LATENCY_US)
 #[cfg(all(target_os = "android", feature = "pulse-server"))]
 pub(crate) const DEFAULT_MAX_WATER: usize = MAX_BATCH_FRAMES;
 #[cfg(any(test, feature = "pulse-server"))]
@@ -353,20 +353,43 @@ mod tests {
 
     #[test]
     fn burst_geometry_for_playback_enforces_shared_floor_without_touching_exclusive() {
-        let excl = BurstGeometry::for_playback(48_000, 48_000, 240, true).unwrap();
-        assert_eq!(excl.min_water, 480);
-        assert_eq!(excl.latency_range_usec(), (10_000, 64_000));
+        // Matches PulseAudio `DEFAULT_PROCESS_MSEC` (20 ms) threshold in `pulseaudio_shared_minreq.patch`.
+        const PA_SHARED_MINREQ_THRESHOLD_US: u64 = 20_000;
+
+        for (raw_burst, expected_min_water, expected_min_us) in [
+            (96, 192, 4_000),
+            (192, 384, 8_000),
+            (240, 480, 10_000),
+            (384, 768, 16_000),
+        ] {
+            let excl = BurstGeometry::for_playback(48_000, 48_000, raw_burst, true).unwrap();
+            assert_eq!(excl.min_water, expected_min_water);
+            assert_eq!(excl.latency_range_usec(), (expected_min_us, 64_000));
+            assert!(excl.latency_range_usec().0 < PA_SHARED_MINREQ_THRESHOLD_US);
+        }
 
         let shared = BurstGeometry::for_playback(48_000, 48_000, 192, false).unwrap();
         assert_eq!(shared.min_water, 1536);
         assert_eq!(shared.max_water, 3072);
         assert_eq!(shared.capacity, 4096);
         assert_eq!(shared.latency_range_usec(), (32_000, 64_000));
+        assert!(shared.latency_range_usec().0 >= PA_SHARED_MINREQ_THRESHOLD_US);
+        assert_eq!(
+            frames_to_usec(DEFAULT_MIN_WATER, 48_000),
+            SHARED_OUTPUT_MIN_LATENCY_US
+        );
+
+        // Shared 240-frame burst rounds up to a burst multiple >= 32 ms.
+        let shared_240 = BurstGeometry::for_playback(48_000, 48_000, 240, false).unwrap();
+        assert_eq!(shared_240.min_water, 1680);
+        assert_eq!(shared_240.latency_range_usec(), (35_000, 64_000));
+        assert!(shared_240.latency_range_usec().0 >= PA_SHARED_MINREQ_THRESHOLD_US);
 
         // Large HFP burst already exceeds 32 ms and must keep its higher min_water.
         let hfp_shared = BurstGeometry::for_playback(48_000, 8_000, 160, false).unwrap();
         assert_eq!(hfp_shared.min_water, 2880);
         assert_eq!(hfp_shared.max_water, 3072);
+        assert!(hfp_shared.latency_range_usec().0 >= PA_SHARED_MINREQ_THRESHOLD_US);
     }
 
     #[test]

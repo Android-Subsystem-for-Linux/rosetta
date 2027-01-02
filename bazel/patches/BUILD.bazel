@@ -13,6 +13,7 @@ exports_files([
     "libadrenotools_apk_zip_path.patch",
     "moby_sys_mount_android.patch",
     "oboe.patch",
+    "pulseaudio_shared_minreq.patch",
     "pulseaudio_srbchannel_nonblock.patch",
     "rules_android_bootclasspath.patch",
     "rules_android_dex_min_sdk.patch",
